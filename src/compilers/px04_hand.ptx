@@ -1,0 +1,130 @@
+//
+// px04_hand.ptx : three versions of the triad kernel a[i] = b[i] + s*c[i],
+// written by hand (no compiler involved).  They differ only in how the
+// multiplication and the addition are written:
+//   triad_fused    fma.rn.f64                (one rounding)
+//   triad_unfused  mul.rn.f64 + add.rn.f64   (two roundings, must not be fused)
+//   triad_default  mul.f64 + add.f64         (no modifier: ptxas may fuse)
+// Assemble:  ptxas -arch=sm_121 px04_hand.ptx -o px04_hand.cubin
+// Run:       px04_loadptx px04_hand.ptx
+//
+
+.version 9.0
+.target sm_75
+.address_size 64
+
+.visible .entry triad_fused(
+	.param .u64 pa,
+	.param .u64 pb,
+	.param .u64 pc,
+	.param .f64 ps,
+	.param .u64 pn
+)
+{
+	.reg .pred 	%p<2>;
+	.reg .b32 	%r<4>;
+	.reg .f64 	%fd<5>;
+	.reg .b64 	%rd<12>;
+
+	ld.param.u64 	%rd1, [pa];
+	ld.param.u64 	%rd2, [pb];
+	ld.param.u64 	%rd3, [pc];
+	ld.param.f64 	%fd1, [ps];
+	ld.param.u64 	%rd4, [pn];
+	mov.u32 	%r1, %ctaid.x;          // blockIdx.x
+	mov.u32 	%r2, %ntid.x;           // blockDim.x
+	mul.wide.u32 	%rd5, %r1, %r2;     // 32 x 32 -> 64 bit product
+	mov.u32 	%r3, %tid.x;            // threadIdx.x
+	cvt.u64.u32 	%rd6, %r3;
+	add.u64 	%rd7, %rd5, %rd6;       // i
+	setp.ge.u64 	%p1, %rd7, %rd4;    // i >= n ?
+	@%p1 bra 	done;
+	shl.b64 	%rd8, %rd7, 3;          // 8*i
+	add.u64 	%rd9, %rd2, %rd8;
+	ld.global.f64 	%fd2, [%rd9];       // b[i]
+	add.u64 	%rd10, %rd3, %rd8;
+	ld.global.f64 	%fd3, [%rd10];      // c[i]
+	fma.rn.f64 	%fd4, %fd1, %fd3, %fd2; // s*c[i] + b[i], rounded once
+	add.u64 	%rd11, %rd1, %rd8;
+	st.global.f64 	[%rd11], %fd4;      // a[i]
+done:
+	ret;
+}
+
+.visible .entry triad_unfused(
+	.param .u64 pa,
+	.param .u64 pb,
+	.param .u64 pc,
+	.param .f64 ps,
+	.param .u64 pn
+)
+{
+	.reg .pred 	%p<2>;
+	.reg .b32 	%r<4>;
+	.reg .f64 	%fd<6>;
+	.reg .b64 	%rd<12>;
+
+	ld.param.u64 	%rd1, [pa];
+	ld.param.u64 	%rd2, [pb];
+	ld.param.u64 	%rd3, [pc];
+	ld.param.f64 	%fd1, [ps];
+	ld.param.u64 	%rd4, [pn];
+	mov.u32 	%r1, %ctaid.x;
+	mov.u32 	%r2, %ntid.x;
+	mul.wide.u32 	%rd5, %r1, %r2;
+	mov.u32 	%r3, %tid.x;
+	cvt.u64.u32 	%rd6, %r3;
+	add.u64 	%rd7, %rd5, %rd6;
+	setp.ge.u64 	%p1, %rd7, %rd4;
+	@%p1 bra 	done;
+	shl.b64 	%rd8, %rd7, 3;
+	add.u64 	%rd9, %rd2, %rd8;
+	ld.global.f64 	%fd2, [%rd9];
+	add.u64 	%rd10, %rd3, %rd8;
+	ld.global.f64 	%fd3, [%rd10];
+	mul.rn.f64 	%fd4, %fd1, %fd3;       // s*c[i], rounded
+	add.rn.f64 	%fd5, %fd4, %fd2;       // + b[i], rounded again
+	add.u64 	%rd11, %rd1, %rd8;
+	st.global.f64 	[%rd11], %fd5;
+done:
+	ret;
+}
+
+.visible .entry triad_default(
+	.param .u64 pa,
+	.param .u64 pb,
+	.param .u64 pc,
+	.param .f64 ps,
+	.param .u64 pn
+)
+{
+	.reg .pred 	%p<2>;
+	.reg .b32 	%r<4>;
+	.reg .f64 	%fd<6>;
+	.reg .b64 	%rd<12>;
+
+	ld.param.u64 	%rd1, [pa];
+	ld.param.u64 	%rd2, [pb];
+	ld.param.u64 	%rd3, [pc];
+	ld.param.f64 	%fd1, [ps];
+	ld.param.u64 	%rd4, [pn];
+	mov.u32 	%r1, %ctaid.x;
+	mov.u32 	%r2, %ntid.x;
+	mul.wide.u32 	%rd5, %r1, %r2;
+	mov.u32 	%r3, %tid.x;
+	cvt.u64.u32 	%rd6, %r3;
+	add.u64 	%rd7, %rd5, %rd6;
+	setp.ge.u64 	%p1, %rd7, %rd4;
+	@%p1 bra 	done;
+	shl.b64 	%rd8, %rd7, 3;
+	add.u64 	%rd9, %rd2, %rd8;
+	ld.global.f64 	%fd2, [%rd9];
+	add.u64 	%rd10, %rd3, %rd8;
+	ld.global.f64 	%fd3, [%rd10];
+	mul.f64 	%fd4, %fd1, %fd3;       // no rounding modifier
+	add.f64 	%fd5, %fd4, %fd2;       // no rounding modifier
+	add.u64 	%rd11, %rd1, %rd8;
+	st.global.f64 	[%rd11], %fd5;
+done:
+	ret;
+}
