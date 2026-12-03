@@ -1,0 +1,98 @@
+; PTX CompilerJob of kernel #triad_kernel!(CuDeviceVector{Float64, 1}, CuDeviceVector{Float64, 1}, CuDeviceVector{Float64, 1}, Float64) for sm_62
+define ptx_kernel void @_Z24julia_triad_kernel__448013CuDeviceArrayI7Float64Li1ELi1EES_IS0_Li1ELi1EES_IS0_Li1ELi1EES0_({ i8 addrspace(1)*, i64, [1 x i64], i64 } %0, { i8 addrspace(1)*, i64, [1 x i64], i64 } %1, { i8 addrspace(1)*, i64, [1 x i64], i64 } %2, double %3) local_unnamed_addr #1 {
+conversion:
+  %4 = alloca { i8 addrspace(1)*, i64, [1 x i64], i64 }, align 8
+  store { i8 addrspace(1)*, i64, [1 x i64], i64 } %0, { i8 addrspace(1)*, i64, [1 x i64], i64 }* %4, align 8
+  %5 = alloca { i8 addrspace(1)*, i64, [1 x i64], i64 }, align 8
+  store { i8 addrspace(1)*, i64, [1 x i64], i64 } %1, { i8 addrspace(1)*, i64, [1 x i64], i64 }* %5, align 8
+  %6 = alloca { i8 addrspace(1)*, i64, [1 x i64], i64 }, align 8
+  store { i8 addrspace(1)*, i64, [1 x i64], i64 } %2, { i8 addrspace(1)*, i64, [1 x i64], i64 }* %6, align 8
+  br label %top
+
+top:                                              ; preds = %conversion
+  %7 = alloca [1 x i64], align 8
+  %8 = alloca [1 x i64], align 8
+  %9 = alloca [1 x i64], align 8
+  %10 = call {}*** @julia.get_pgcstack()
+  %11 = bitcast {}*** %10 to {}**
+  %current_task = getelementptr inbounds {}*, {}** %11, i64 -12
+  %12 = bitcast {}** %current_task to i64*
+  %world_age = getelementptr inbounds i64, i64* %12, i64 13
+  %13 = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x()
+  %14 = add i32 %13, 1
+  %15 = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.y()
+  %16 = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.z()
+  %17 = sext i32 %14 to i64
+  %18 = sub i64 %17, 1
+  %19 = call i32 @llvm.nvvm.read.ptx.sreg.ntid.x()
+  %20 = call i32 @llvm.nvvm.read.ptx.sreg.ntid.y()
+  %21 = call i32 @llvm.nvvm.read.ptx.sreg.ntid.z()
+  %22 = sext i32 %19 to i64
+  %23 = mul i64 %18, %22
+  %24 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x()
+  %25 = add i32 %24, 1
+  %26 = call i32 @llvm.nvvm.read.ptx.sreg.tid.y()
+  %27 = call i32 @llvm.nvvm.read.ptx.sreg.tid.z()
+  %28 = sext i32 %25 to i64
+  %29 = add i64 %23, %28
+  %30 = getelementptr inbounds { i8 addrspace(1)*, i64, [1 x i64], i64 }, { i8 addrspace(1)*, i64, [1 x i64], i64 }* %4, i32 0, i32 3
+  %31 = load i64, i64* %30, align 8
+  %32 = icmp sle i64 %29, %31
+  %33 = zext i1 %32 to i8
+  %34 = trunc i8 %33 to i1
+  %35 = xor i1 %34, true
+  br i1 %35, label %L111, label %L39
+
+L39:                                              ; preds = %top
+  br label %L55
+
+L55:                                              ; preds = %L39
+  %36 = getelementptr inbounds { i8 addrspace(1)*, i64, [1 x i64], i64 }, { i8 addrspace(1)*, i64, [1 x i64], i64 }* %5, i32 0, i32 0
+  %37 = sub i64 %29, 1
+  %38 = load i8 addrspace(1)*, i8 addrspace(1)** %36, align 8
+  %39 = bitcast i8 addrspace(1)* %38 to double addrspace(1)*
+  %40 = getelementptr inbounds double, double addrspace(1)* %39, i64 %37
+  %41 = load double, double addrspace(1)* %40, align 8
+  br label %L61
+
+L61:                                              ; preds = %L55
+  br label %L62
+
+L62:                                              ; preds = %L61
+  br label %L78
+
+L78:                                              ; preds = %L62
+  %42 = getelementptr inbounds { i8 addrspace(1)*, i64, [1 x i64], i64 }, { i8 addrspace(1)*, i64, [1 x i64], i64 }* %6, i32 0, i32 0
+  %43 = sub i64 %29, 1
+  %44 = load i8 addrspace(1)*, i8 addrspace(1)** %42, align 8
+  %45 = bitcast i8 addrspace(1)* %44 to double addrspace(1)*
+  %46 = getelementptr inbounds double, double addrspace(1)* %45, i64 %43
+  %47 = load double, double addrspace(1)* %46, align 8
+  br label %L84
+
+L84:                                              ; preds = %L78
+  br label %L85
+
+L85:                                              ; preds = %L84
+  %48 = fmul double %3, %47
+  %49 = fadd double %41, %48
+  br label %L103
+
+L103:                                             ; preds = %L85
+  %50 = getelementptr inbounds { i8 addrspace(1)*, i64, [1 x i64], i64 }, { i8 addrspace(1)*, i64, [1 x i64], i64 }* %4, i32 0, i32 0
+  %51 = sub i64 %29, 1
+  %52 = load i8 addrspace(1)*, i8 addrspace(1)** %50, align 8
+  %53 = bitcast i8 addrspace(1)* %52 to double addrspace(1)*
+  %54 = getelementptr inbounds double, double addrspace(1)* %53, i64 %51
+  store double %49, double addrspace(1)* %54, align 8
+  br label %L109
+
+L109:                                             ; preds = %L103
+  br label %L110
+
+L110:                                             ; preds = %L109
+  br label %L111
+
+L111:                                             ; preds = %L110, %top
+  ret void
+}

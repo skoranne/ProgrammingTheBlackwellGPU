@@ -1,0 +1,89 @@
+==PROF== Connected to process 972755 (/home/skoranne/blackwell_bench/bin121/lower_gpu)
+==PROF== Profiling "lower_k": 0%....50%....100% - 9 passes
+RESULT kernel=lower variant=gpu threads=0 n=134217728 seconds=0.001171 work=1.342177e+08 unit=bytes check=1.154695200000e+07
+==PROF== Disconnected from process 972755
+[972755] lower_gpu@127.0.0.1
+  lower_k(unsigned char *, unsigned long) (65536, 1, 1)x(256, 1, 1), Context 1, Stream 7, Device 0, CC 12.1
+    Section: GPU Speed Of Light Throughput
+    ----------------------- ----------- ------------
+    Metric Name             Metric Unit Metric Value
+    ----------------------- ----------- ------------
+    SM Frequency                    Ghz         2.14
+    Elapsed Cycles                cycle    2,620,690
+    Memory Throughput                 %        46.25
+    Duration                         ms         1.22
+    L1/TEX Cache Throughput           %        27.47
+    L2 Cache Throughput               %        46.25
+    SM Active Cycles              cycle 2,590,496.71
+    Compute (SM) Throughput           %        14.17
+    ----------------------- ----------- ------------
+
+    OPT   This workload exhibits low compute throughput and memory bandwidth utilization relative to the peak           
+          performance of this device. Achieved compute throughput and/or memory bandwidth below 60.0% of peak           
+          typically indicate latency issues. Look at Scheduler Statistics and Warp State Statistics for potential       
+          reasons.                                                                                                      
+
+    Section: Launch Statistics
+    -------------------------------- --------------- ---------------
+    Metric Name                          Metric Unit    Metric Value
+    -------------------------------- --------------- ---------------
+    Block Size                                                   256
+    Cluster Scheduling Policy                           PolicySpread
+    Cluster Size                                                   0
+    Function Cache Configuration                     CachePreferNone
+    Grid Size                                                 65,536
+    Preferred Cluster Size                                         0
+    Registers Per Thread             register/thread              18
+    Shared Memory Configuration Size           Kbyte           16.38
+    Driver Shared Memory Per Block       Kbyte/block            1.02
+    Dynamic Shared Memory Per Block       byte/block               0
+    Static Shared Memory Per Block        byte/block               0
+    # SMs                                         SM              48
+    Stack Size                                                 1,024
+    Threads                                   thread      16,777,216
+    # TPCs                                                        24
+    Enabled TPC IDs                                              all
+    Uses Green Context                                             0
+    Waves Per SM                                              227.56
+    -------------------------------- --------------- ---------------
+
+    Section: Occupancy
+    ------------------------------- ----------- ------------
+    Metric Name                     Metric Unit Metric Value
+    ------------------------------- ----------- ------------
+    Max Active Clusters                 cluster            0
+    Max Cluster Size                      block            8
+    Overall GPU Occupancy                     %            0
+    Cluster Occupancy                         %            0
+    Block Limit Barriers                  block           24
+    Block Limit SM                        block           24
+    Block Limit Registers                 block           10
+    Block Limit Shared Mem                block           16
+    Block Limit Warps                     block            6
+    Theoretical Active Warps per SM        warp           48
+    Theoretical Occupancy                     %          100
+    Achieved Occupancy                        %        85.48
+    Achieved Active Warps Per SM           warp        41.03
+    ------------------------------- ----------- ------------
+
+    OPT   Est. Local Speedup: 14.52%                                                                                    
+          The difference between calculated theoretical (100.0%) and measured achieved occupancy (85.5%) can be the     
+          result of warp scheduling overheads or workload imbalances during the kernel execution. Load imbalances can   
+          occur between warps within a block as well as across blocks of the same kernel. See the CUDA Best Practices   
+          Guide (https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#occupancy) for more details on     
+          optimizing occupancy.                                                                                         
+
+    Section: GPU and Memory Workload Distribution
+    -------------------------- ----------- ------------
+    Metric Name                Metric Unit Metric Value
+    -------------------------- ----------- ------------
+    Average L1 Active Cycles         cycle 2,590,496.71
+    Total L1 Elapsed Cycles          cycle  125,786,256
+    Average L2 Active Cycles         cycle 2,339,940.81
+    Total L2 Elapsed Cycles          cycle   37,833,440
+    Average SM Active Cycles         cycle 2,590,496.71
+    Total SM Elapsed Cycles          cycle  125,786,256
+    Average SMSP Active Cycles       cycle 2,581,137.32
+    Total SMSP Elapsed Cycles        cycle  503,145,024
+    -------------------------- ----------- ------------
+

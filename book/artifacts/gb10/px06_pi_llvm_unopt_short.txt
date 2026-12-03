@@ -1,0 +1,107 @@
+; PTX CompilerJob of MethodInstance for pi_kernel!(::CuDeviceVector{Float64, 1}, ::Int64, ::Float64) for sm_121a
+; Function Attrs: norecurse
+define ptx_kernel void @pi_kernel(%CuVec %"out", i64 signext %"nchunk::Int64", double %"h::Float64") local_unnamed_addr #1 {
+conversion:
+  %0 = alloca %CuVec, align 8
+  store %CuVec %"out", ptr %0, align 8
+  br label %top
+
+top:  ; preds = %conversion
+  %pgcstack = call ptr @julia.get_pgcstack()
+  %"jl_global#2458" = load ptr, ptr @pi_kernel_jl_global_b4c9f52b3f244b78, align 8
+  %"jl_global#2459" = load ptr, ptr @pi_kernel_jl_global_ef7679269d67cf27, align 8
+  %1 = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x()
+  %2 = add i32 %1, 1
+  %"jl_global#2461" = load ptr, ptr @pi_kernel_jl_global_b6ea584ad8070242, align 8
+  %"jl_global#24591" = load ptr, ptr @pi_kernel_jl_global_ef7679269d67cf27, align 8
+  %3 = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.y()
+  %"jl_global#2463" = load ptr, ptr @pi_kernel_jl_global_ed95fa280cca3add, align 8
+  %"jl_global#24592" = load ptr, ptr @pi_kernel_jl_global_ef7679269d67cf27, align 8
+  %4 = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.z()
+  %5 = sext i32 %2 to i64
+  %6 = sub i64 %5, 1
+  %"jl_global#2465" = load ptr, ptr @pi_kernel_jl_global_812207bf878e6156, align 8
+  %"jl_global#24593" = load ptr, ptr @pi_kernel_jl_global_ef7679269d67cf27, align 8
+  %7 = call i32 @llvm.nvvm.read.ptx.sreg.ntid.x()
+  %"jl_global#2467" = load ptr, ptr @pi_kernel_jl_global_7ff181e1fc8c812e, align 8
+  %"jl_global#24594" = load ptr, ptr @pi_kernel_jl_global_ef7679269d67cf27, align 8
+  %8 = call i32 @llvm.nvvm.read.ptx.sreg.ntid.y()
+  %"jl_global#2469" = load ptr, ptr @pi_kernel_jl_global_668007e7d29b467f, align 8
+  %"jl_global#24595" = load ptr, ptr @pi_kernel_jl_global_ef7679269d67cf27, align 8
+  %9 = call i32 @llvm.nvvm.read.ptx.sreg.ntid.z()
+  %10 = sext i32 %7 to i64
+  %11 = mul i64 %6, %10
+  %"jl_global#2471" = load ptr, ptr @pi_kernel_jl_global_6c2575a0d21bc72, align 8
+  %"jl_global#24596" = load ptr, ptr @pi_kernel_jl_global_ef7679269d67cf27, align 8
+  %12 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x()
+  %13 = add i32 %12, 1
+  %"jl_global#2473" = load ptr, ptr @pi_kernel_jl_global_f9a6a6904f1da5b8, align 8
+  %"jl_global#24597" = load ptr, ptr @pi_kernel_jl_global_ef7679269d67cf27, align 8
+  %14 = call i32 @llvm.nvvm.read.ptx.sreg.tid.y()
+  %"jl_global#2475" = load ptr, ptr @pi_kernel_jl_global_7c887b2ee06bac9b, align 8
+  %"jl_global#24598" = load ptr, ptr @pi_kernel_jl_global_ef7679269d67cf27, align 8
+  %15 = call i32 @llvm.nvvm.read.ptx.sreg.tid.z()
+  %16 = sext i32 %13 to i64
+  %17 = add i64 %11, %16
+  %18 = icmp sle i64 %17, %"nchunk::Int64"
+  %19 = xor i1 %18, true
+  br i1 %19, label %L69, label %L29
+
+L29:  ; preds = %top
+  %20 = sub i64 %17, 1
+  %21 = mul i64 %20, 16384
+  br label %L31
+
+L31:  ; preds = %L52, %L29
+  %value_phi = phi i64 [ 0, %L29 ], [ %value_phi11, %L52 ]
+  %value_phi9 = phi i64 [ 0, %L29 ], [ %value_phi12, %L52 ]
+  %value_phi10 = phi double [ 0.000000e+00, %L29 ], [ %29, %L52 ]
+  %22 = add i64 %21, %value_phi
+  %23 = sitofp i64 %22 to double
+  %24 = fadd double %23, 5.000000e-01
+  %25 = fmul double %24, %"h::Float64"
+  %26 = fmul double %25, %25
+  %27 = fadd double 1.000000e+00, %26
+  %28 = fdiv double 4.000000e+00, %27
+  %29 = fadd double %value_phi10, %28
+  %30 = icmp eq i64 %value_phi9, 16383
+  %31 = xor i1 %30, true
+  br i1 %31, label %L45, label %L44
+
+L44:  ; preds = %L31
+  br label %L47
+
+L45:  ; preds = %L31
+  %32 = add i64 %value_phi9, 1
+  br label %L47
+
+L47:  ; preds = %L45, %L44
+  %value_phi11 = phi i64 [ %32, %L45 ], [ undef, %L44 ]
+  %value_phi12 = phi i64 [ %32, %L45 ], [ undef, %L44 ]
+  %value_phi13 = phi i8 [ 1, %L44 ], [ 0, %L45 ]
+  %33 = trunc i8 %value_phi13 to i1
+  %34 = xor i1 %33, true
+  %35 = xor i1 %34, true
+  br i1 %35, label %L53, label %L52
+
+L52:  ; preds = %L47
+  br label %L31
+
+L53:  ; preds = %L47
+  br label %L63
+
+L63:  ; preds = %L53
+  %36 = sub i64 %17, 1
+  %"jl_global#2477" = load ptr, ptr @pi_kernel_jl_global_49816f06a6edf557, align 8
+  %"jl_global#245914" = load ptr, ptr @pi_kernel_jl_global_ef7679269d67cf27, align 8
+  %"out.unbox" = load ptr addrspace(1), ptr %0, align 8
+  %37 = getelementptr inbounds double, ptr addrspace(1) %"out.unbox", i64 %36
+  store double %29, ptr addrspace(1) %37, align 8
+  br label %L68
+
+L68:  ; preds = %L63
+  br label %L69
+
+L69:  ; preds = %L68, %top
+  ret void
+}

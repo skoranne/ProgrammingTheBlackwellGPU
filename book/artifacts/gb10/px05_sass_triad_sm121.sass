@@ -1,0 +1,29 @@
+Function : _Z7empty_kv
+.headerflags @"EF_CUDA_SM121 EF_CUDA_VIRTUAL_SM(EF_CUDA_SM121)"
+/*0000*/           LDC R1, c[0x0][0x37c] ;
+/*0010*/           EXIT ;
+
+Function : _Z7triad_kPdPKdS1_dm
+.headerflags @"EF_CUDA_SM121 EF_CUDA_VIRTUAL_SM(EF_CUDA_SM121)"
+/*0000*/           LDC R1, c[0x0][0x37c] ;
+/*0010*/           S2R R2, SR_TID.X ;
+/*0020*/           S2UR UR4, SR_CTAID.X ;
+/*0030*/           LDCU.64 UR6, c[0x0][0x3a0] ;
+/*0040*/           HFMA2 R3, -RZ, RZ, 0, 0 ;
+/*0050*/           LDC R5, c[0x0][0x360] ;
+/*0060*/           IMAD.WIDE.U32 R2, R5, UR4, R2 ;
+/*0070*/           ISETP.GE.U64.AND P0, PT, R2, UR6, PT ;
+/*0080*/       @P0 EXIT ;
+/*0090*/           LDCU.128 UR12, c[0x0][0x380] ;
+/*00a0*/           SHF.L.U64.HI R3, R2.reuse, 0x3, R3 ;
+/*00b0*/           IMAD.SHL.U32 R2, R2, 0x8, RZ ;
+/*00c0*/           LDCU.128 UR8, c[0x0][0x390] ;
+/*00d0*/           LDCU.64 UR4, c[0x0][0x358] ;
+/*00e0*/           IADD.64 R4, R2.reuse, UR14 ;
+/*00f0*/           IADD.64 R6, R2, UR8 ;
+/*0100*/           LDG.E.64 R4, desc[UR4][R4.64] ;
+/*0110*/           LDG.E.64 R6, desc[UR4][R6.64] ;
+/*0120*/           IADD.64 R8, R2, UR12 ;
+/*0130*/           DFMA R2, R6, UR10, R4 ;
+/*0140*/           STG.E.64 desc[UR4][R8.64], R2 ;
+/*0150*/           EXIT ;

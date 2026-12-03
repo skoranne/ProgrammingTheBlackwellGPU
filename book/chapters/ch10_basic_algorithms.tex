@@ -1,0 +1,464 @@
+\chapter{Basic Algorithms}
+\label{ch:basic}
+
+This chapter collects the small algorithms that the rest of the book builds
+on: two number-theoretic searches (the Collatz iteration and the merit factor
+of binary sequences), the greatest common divisor, sorting, table lookup and
+hashing. Three of them are kernels of the benchmark suite and are measured on
+all four machines; the others are discussed and marked as not measured.
+
+\begin{cellnote}
+The original chapter used these problems to introduce the 128-bit vector of
+the SPU: four Collatz iterations, four factorials or four keys of a sorting
+network advanced together in one register, and \code{spu\_shuffle} moved keys
+between slots. On a GPU the unit of parallelism is not a 4-wide register but a
+thread, and there are hundreds of thousands of them. The SIMD select
+(\code{spu\_sel}) becomes an ordinary \code{if} in a thread; the 256\,KB local
+store that limited table sizes becomes device memory shared by every thread;
+the tail-recursion discipline that kept the SPU stack small survives as a
+plain rule: avoid recursion in device code, which is allowed but runs on a
+small per-thread stack whose depth the compiler cannot size. What does not change is the method.
+We still look for the formulation of each problem in which the iterations are
+independent.
+\end{cellnote}
+
+\section{Some number theoretic problems}
+
+\subsection{The Collatz iteration}
+
+The Collatz function maps an odd $n$ to $3n+1$ and an even $n$ to $n/2$. The
+conjecture that every positive integer reaches 1 under repeated application
+is open, and the computational question that goes with it is the number of
+applications needed, the \emph{stopping time} of $n$. Our kernel computes the
+stopping time of every start value below $N=2^{24}$. The core function is
+five lines and is compiled for the host and for the device from the same
+source:
+
+\lstinputlisting[style=cuda, linerange={5-19}]{\benchsrc/collatz.cpp}
+
+There is nothing to parallelize inside one sequence: each value depends on the
+one before it. The parallelism is across start values, and the kernel
+\code{collatz\_k} gives each start value its own thread. The CPU program is
+the same loop under \code{\#pragma omp parallel for schedule(dynamic, 4096)}.
+The results go to an array of 16-bit counts, which the host reduces to the
+total number of steps and the longest sequence. Every machine reports the
+same answer: $2.695\times10^{9}$ steps in total, and the longest sequence
+below $2^{24}$ starts at 15\,733\,191 and takes 704 steps (the programs
+print it on standard error, e.g.\ \code{data/raw/xeon\_gpu.err}).
+
+The property of this kernel that matters on a GPU is that the trip count of
+the loop depends on the data. The threads of a warp execute the same
+instruction together, so a warp runs until its longest sequence has finished
+and the threads that finished earlier wait (Figure~\ref{fig:ch10-warp}). With
+32 consecutive start values in a warp and stopping times between a handful
+and several hundred steps, a good part of the issued instructions do no work:
+Nsight Compute counts 19.33 of 32 lanes active on average, so about 40\% of
+the lane slots idle, while the branch efficiency stays at 98.35\%.
+The measurements show that this is affordable: the \GB{} GPU still advances
+$395\times10^{9}$ steps per second.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=0.38cm, y=0.36cm]
+  % stopping times of 16 consecutive lanes (illustrative shape, not data)
+  \foreach \i/\h in {0/9,1/3,2/12,3/5,4/14,5/2,6/7,7/4,8/11,9/6,10/15,11/3,12/8,13/10,14/2,15/13} {
+    \fill[devc] (\i,0) rectangle ++(0.8,15);
+    \fill[gpu] (\i,0) rectangle ++(0.8,\h);
+    \draw[black!60] (\i,0) rectangle ++(0.8,15);
+  }
+  \draw[flow] (-0.8,0) -- (-0.8,15.6) node[above, note] {loop\\iterations};
+  \draw[accent, thick, dashed] (-0.4,15) -- (16.4,15);
+  \node[note, anchor=west, text=accent] at (16.5,15) {warp finishes with\\its longest lane};
+  \node[note, anchor=west] at (16.5,5) {dark: lane still iterating\\light: lane idle, masked};
+  \node[note] at (8,-1.2) {threads (lanes) of one warp, one start value each};
+\end{tikzpicture}
+\caption{A data-dependent loop in a warp. All lanes step together; a lane
+whose sequence has reached 1 is masked off and waits for the others. The
+heights are schematic.}
+\label{fig:ch10-warp}
+\end{figure}
+
+\benchfig{collatz}{Collatz stopping times for all $n<2^{24}$: rate in
+$10^{9}$ iterations of the inner loop per second.}
+
+\benchtab{collatz}{Collatz stopping times for all $n<2^{24}$. The last column
+is the speed-up over one thread of the same machine (for a GPU: over one
+thread of its host).}
+
+Figure~\ref{fig:collatz} and Table~\ref{tab:collatz} give the numbers. One
+thread of the \GB{} needs 2.99\,s (it ran on a Cortex-A725 core; pinned to a
+Cortex-X925 core the same program needs 2.01\,s), twenty threads 139\,ms and the
+GPU 6.82\,ms, including the copy of the 32\,MB result array to the host: 439
+times the single thread and 20.4 times all the CPU cores. The \TX{} GPU needs
+445\,ms for the same work, so the two GPUs are a factor of 65 apart; the four
+Cortex-A57 cores of the TX2 need 3.74\,s. The Quadro K600 of 2012 (830\,ms)
+is slower than 24 Xeon threads (196\,ms): a GPU does not win by being a GPU.
+With $2^{27}$ start values the \GB{} GPU takes 59.6\,ms against 1.19\,s for
+its twenty CPU threads (Table~\ref{tab:scale}), the same ratio of 20 as at
+the smaller size.
+
+The original chapter also ran the Takeuchi function, a doubly recursive
+benchmark from the Lisp world. We do not port it: device code may recurse
+(\code{nvcc} compiles a recursive \code{\_\_device\_\_} function into a PTX
+\code{.func} that calls itself, \code{artifacts/gb10/px09\_cxx\_recursion.ptx}),
+but each thread
+gets a small stack whose required depth the compiler cannot determine and
+which must be sized with \code{cudaLimitStackSize}, and a problem
+whose whole content is the depth of its call tree is the wrong shape for a
+kernel. The useful lesson of that section, that tail recursion should be
+written as iteration, is the form in which \code{collatz\_len} is already
+written.
+
+\section{Merit factor of sequences and autocorrelation}
+
+A binary sequence $a_0,\dots,a_{L-1}$ with $a_j=\pm1$ has the aperiodic
+autocorrelations
+\[
+  C_k=\sum_{j=0}^{L-1-k} a_j\,a_{j+k},\qquad k=1,\dots,L-1 .
+\]
+Radar and communication systems want sequences whose off-peak correlations
+are small, because the correlation of the received signal with the
+transmitted sequence then has one sharp peak and low side lobes; we meet the
+complex-valued version of this in the pulse compression of
+Chapter~\ref{ch:sar}. A Barker sequence has $|C_k|\le1$ for all $k$; the
+longest known has length 13. For other lengths the usual measure of quality
+is the energy of the side lobes and Golay's merit factor,
+\[
+  E=\sum_{k=1}^{L-1} C_k^2,\qquad F=\frac{L^2}{2E}.
+\]
+The Barker sequence of length 13 has $E=6$ and $F=14.08$. Finding the
+sequence of lowest energy for a given $L$ has no known shortcut that avoids
+an exponential search, which makes it a good load for a machine with many
+arithmetic units.
+
+\subsection{Sequences as bit strings}
+
+We store a sequence in the low $L$ bits of a 64-bit word, bit 1 for $+1$ and
+bit 0 for $-1$. The product $a_ja_{j+k}$ is $+1$ where the two bits agree, so
+the bits of \code{s \^{} (s >> k)} mark the disagreements, and with $d$
+disagreements among the $L-k$ overlapping positions $C_k=(L-k)-2d$. One
+correlation costs a shift, an exclusive or, a mask and a population count:
+
+\lstinputlisting[style=cuda, linerange={14-22}]{\benchsrc/merit.cpp}
+
+The population count is \code{\_\_popcll} in device code and
+\code{\_\_builtin\_popcountll} on the host; x86 and the GPU have it as one
+instruction, the Cortex-A57 computes it in its vector unit.
+
+\subsection{Partitioning the search}
+
+Complementing a sequence does not change any $C_k$, so we fix the top bit and
+enumerate $2^{L-1}$ sequences. The search space is cut into chunks of 1024
+consecutive integers. A chunk is one GPU thread or one iteration of the
+OpenMP loop, and it returns a single 64-bit word that packs the energy above
+the sequence, so that the minimum of the packed words is the lowest energy
+with the smallest sequence as tie-break:
+
+\lstinputlisting[style=cuda, linerange={24-41}]{\benchsrc/merit.cpp}
+
+Three decisions in these lines recur throughout the book. First, a thread
+does a substantial piece of work (1024 sequences, 26 correlations each)
+rather than one sequence; the cost of creating the thread and writing its
+result is spread over about 27\,000 population counts. Second, the reduction
+is done in two levels: within the thread in a register, and across threads on
+the host over an array of $2^{L-1}/1024$ words (65\,536 for $L=27$). No
+atomic operation or shared-memory reduction is needed. Third, the loop has a
+fixed trip count and no data-dependent branch except the comparison that
+keeps the minimum, so there is none of the idling of
+Figure~\ref{fig:ch10-warp}: Nsight Compute reports 32.00 active lanes per
+warp and no divergent branch. The launch, 512 blocks of 128 threads, fills
+only 0.89 of a wave on the \GB{} (55\% achieved occupancy), and the block
+size hardly matters: from 32 to 512 threads per block the kernel takes
+2.80 to 3.01\,ms (\code{data/raw/compilers.txt}).
+
+For $L=27$ every program reports $E=37$, $F=9.8514$ and the sequence
+\code{0xf1112d}; $E=37$ is the optimum listed for this length in the
+published tables of low-autocorrelation binary sequences.
+
+\benchfig{merit}{Merit-factor search, $L=27$: rate in $10^{9}$
+autocorrelation lags ($C_k$ evaluations) per second.}
+
+\benchtab{merit}{Exhaustive merit-factor search for $L=27$ ($2^{26}$
+sequences, $1.74\times10^{9}$ lags).}
+
+This is the kernel on which the GPUs do best
+(Figure~\ref{fig:merit}, Table~\ref{tab:merit}). The \GB{} GPU finishes in
+2.81\,ms what one of its CPU threads does in 2.51\,s and twenty threads in
+138\,ms: a factor of 893 and 49. It evaluates $621\times10^{9}$ lags per
+second. The \TX{} GPU takes 125\,ms, 17 times faster than its own four CPU
+threads (2.12\,s) but no faster than the 24 Xeon threads (103\,ms). At
+2.81\,ms the \GB{} run is short enough that we repeated it at a size where
+the time is not in doubt: $L=35$, that is $2^{34}$ sequences, takes 0.877\,s
+on the GPU and 38.5\,s on twenty CPU threads (Table~\ref{tab:scale}), a
+ratio of 44, at $666\times10^{9}$ lags per second.
+
+\section{Computing the greatest common divisor}
+
+The original chapter computed factorials four at a time and the GCD of
+multi-precision integers with the SDK's \code{libmpm}. We did not measure
+either on the GPU; what follows is how we would write them.
+
+For machine words the division-based Euclid step
+$\gcd(x,y)=\gcd(y,x \bmod y)$ is a poor fit for device code: integer division
+is one of the slowest instructions on a GPU, and the number of steps varies
+from pair to pair. The binary algorithm uses only shifts, subtractions and a
+count of trailing zeros:
+
+\begin{lstlisting}[style=cuda]
+HD static inline uint64_t gcd64(uint64_t a, uint64_t b) {
+  if (a == 0) return b;
+  if (b == 0) return a;
+  int sh = ctz64(a | b);         // common power of two
+  a >>= ctz64(a);
+  while (b != 0) {
+    b >>= ctz64(b);              // b is odd now
+    if (a > b) { uint64_t t = a; a = b; b = t; }
+    b -= a;                      // even, or zero
+  }
+  return a << sh;
+}
+\end{lstlisting}
+
+Here \code{ctz64} stands for \code{\_\_builtin\_ctzll} on the host and
+\code{\_\_ffsll(x) - 1} on the device. A batch of pairs is then processed
+exactly like the Collatz kernel, one pair per thread, with the same caveat
+about lanes that finish early. For multi-precision operands the picture
+changes: one GCD is a long sequential computation, and the profitable
+arrangement is again many independent operand pairs, each thread holding its
+limbs in local memory.
+
+\section{Sorting algorithms}
+
+\subsection{Why a sorting network}
+
+Comparison sorts such as quicksort decide what to do next from the outcome of
+each comparison. A sorting network fixes the sequence of compare-exchange
+operations in advance; only whether two keys are swapped depends on the data.
+The original chapter used this to sort inside SPU registers with compare,
+select and shuffle instructions. On a GPU the same property means that every
+compare-exchange of one pass of the network can be done by a different
+thread without any coordination, because a pass touches each key exactly
+once.
+
+We use Batcher's bitonic network. For $n=2^m$ keys it has $m$ stages; stage
+$k=2,4,\dots,n$ merges sorted runs of length $k/2$ into runs of length $k$
+in $\log_2 k$ passes with distances $j=k/2,k/4,\dots,1$. A pass compares
+the key at position $i$, where bit $j$ of $i$ is zero, with the key at
+$i+j$, and puts the smaller one first if bit $k$ of $i$ is zero and the
+larger one first otherwise. Figure~\ref{fig:ch10-bitonic} shows the network
+for eight keys.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1.25cm, y=0.5cm]
+  \foreach \w in {0,...,7} {
+    \draw[black!55] (0,-\w) -- (7.4,-\w);
+    \node[note, anchor=east] at (-0.05,-\w) {$a_{\w}$};
+  }
+  % comparator: column x, wires i and l, direction (1: larger key goes down)
+  \newcommand{\cmp}[4]{%
+    \ifnum#4=1
+      \draw[gpudark, thick, -{Stealth[length=1.6mm]}] (#1,-#2) -- (#1,-#3);
+    \else
+      \draw[accent, thick, -{Stealth[length=1.6mm]}] (#1,-#3) -- (#1,-#2);
+    \fi
+    \fill[black!70] (#1,-#2) circle (1.3pt) (#1,-#3) circle (1.3pt);}
+  % k=2, j=1
+  \cmp{0.6}{0}{1}{1}\cmp{0.6}{2}{3}{0}\cmp{0.6}{4}{5}{1}\cmp{0.6}{6}{7}{0}
+  % k=4, j=2
+  \cmp{1.7}{0}{2}{1}\cmp{1.9}{1}{3}{1}\cmp{1.7}{4}{6}{0}\cmp{1.9}{5}{7}{0}
+  % k=4, j=1
+  \cmp{2.9}{0}{1}{1}\cmp{2.9}{2}{3}{1}\cmp{2.9}{4}{5}{0}\cmp{2.9}{6}{7}{0}
+  % k=8, j=4
+  \cmp{4.0}{0}{4}{1}\cmp{4.15}{1}{5}{1}\cmp{4.3}{2}{6}{1}\cmp{4.45}{3}{7}{1}
+  % k=8, j=2
+  \cmp{5.5}{0}{2}{1}\cmp{5.7}{1}{3}{1}\cmp{5.5}{4}{6}{1}\cmp{5.7}{5}{7}{1}
+  % k=8, j=1
+  \cmp{6.8}{0}{1}{1}\cmp{6.8}{2}{3}{1}\cmp{6.8}{4}{5}{1}\cmp{6.8}{6}{7}{1}
+  \foreach \x/\t in {0.6/{$j{=}1$},1.8/{$j{=}2$},2.9/{$j{=}1$},4.22/{$j{=}4$},5.6/{$j{=}2$},6.8/{$j{=}1$}}
+    \node[note] at (\x,-8.0) {\t};
+  \draw[decorate, decoration={brace, mirror, amplitude=3pt}] (0.3,-8.7) -- (0.9,-8.7) node[midway, below=3pt, note] {$k=2$};
+  \draw[decorate, decoration={brace, mirror, amplitude=3pt}] (1.5,-8.7) -- (3.2,-8.7) node[midway, below=3pt, note] {$k=4$};
+  \draw[decorate, decoration={brace, mirror, amplitude=3pt}] (3.8,-8.7) -- (7.1,-8.7) node[midway, below=3pt, note] {$k=8$};
+\end{tikzpicture}
+\caption{The bitonic network of \code{sort.cpp} for eight keys: six passes,
+each one kernel launch with four threads. An arrow points to the wire that
+receives the larger key; green comparators sort ascending (bit $k$ of $i$ is
+0), red ones descending.}
+\label{fig:ch10-bitonic}
+\end{figure}
+
+\subsection{The kernel}
+
+One pass is one launch of this kernel with $n/2$ threads:
+
+\lstinputlisting[style=cuda, linerange={7-18}]{\benchsrc/sort.cpp}
+
+Thread $t$ must find the $t$-th position whose bit $j$ is zero. The
+expression on the third line of the body does that by inserting a zero bit
+into $t$ at the position of $j$: the bits of $t$ below $j$ stay, the bits
+from $j$ upward move left by one. The original chapter spent several pages
+on \code{spu\_shuffle} patterns that route keys between vector slots; this
+index computation is their counterpart, and it is all the routing there is.
+The driver is a double loop of launches:
+
+\lstinputlisting[style=cuda, linerange={37-41}]{\benchsrc/sort.cpp}
+
+For $2^{22}$ keys that is $22\cdot23/2=253$ launches. The launches are
+queued without waiting for one another; the copy of the sorted array back to
+the host at the end synchronizes. From the launch measurements of
+Chapter~\ref{ch:transfer} (2000 queued launches of an empty kernel take
+3.85\,ms on the \GB{} and 28.6\,ms on the TX2, that is 1.9 and
+14\,$\mu$s each) the launches themselves account for roughly 0.5\,ms and
+3.6\,ms of the totals below.
+
+The CPU program is not a network. It sorts one chunk per thread with
+\code{std::sort} and then merges neighboring chunks in parallel rounds with
+\code{std::inplace\_merge}; with one thread it is plain \code{std::sort}.
+This is the comparison we want: each machine runs the algorithm that suits
+it.
+
+\benchfig{sort}{Sorting $2^{22}$ 32-bit keys: rate in $10^{6}$ keys per
+second.}
+
+\benchtab{sort}{Sorting $2^{22}$ 32-bit keys. GPU times include the copy of
+the sorted keys to the host.}
+
+\subsection{Results, and where the network loses}
+
+At $2^{22}$ keys the \GB{} GPU sorts in 16.1\,ms, 3.4 times faster than
+twenty CPU threads (55.1\,ms) and than 24 Xeon threads (54.7\,ms), and 15
+times faster than the \TX{} GPU (242\,ms)
+(Figure~\ref{fig:sort}, Table~\ref{tab:sort}). These are the smallest GPU
+advantages of the chapter. The TX2 GPU barely beats its own four CPU threads
+(274\,ms), and the K600 (369\,ms) is slower than one Xeon thread (308\,ms).
+
+The reason is mainly the amount of work. Each pass is memory-bound (Nsight
+Compute finds the issue slots busy 2.76\% of the time and each warp stalled
+for 287 cycles on average waiting for L1/TEX data), and the network makes many more passes
+than a merge sort needs. It performs
+$\tfrac{n}{4}\log_2 n\,(\log_2 n+1)$ compare-exchanges, a merge sort about
+$n\log_2 n$ comparisons: the network does $(\log_2 n+1)/4$ times as many
+operations, 5.75 times as many at $2^{22}$ keys, and every pass streams the
+whole array through memory once. The ratio grows with $n$. At $2^{26}$ keys
+(351 passes over 256\,MB) the \GB{} GPU needs 761\,ms and its twenty CPU
+threads 688\,ms (Table~\ref{tab:scale}): the GPU is slower. The rate drops
+from $260\times10^{6}$ keys per second at $2^{22}$ to $88\times10^{6}$ at
+$2^{26}$.
+
+\begin{measured}
+A fixed network is the simplest correct GPU sort and the right tool for
+small or fixed-size inputs, such as sorting within a thread block. For large
+arrays it loses to an $n\log n$ method on the CPU cores of the same chip.
+Production GPU sorts are radix sorts (Thrust and CUB provide one, see
+Chapter~\ref{ch:libraries}); we did not measure them.
+\end{measured}
+
+\section{Table lookup}
+
+Physical models often replace an expensive function by a table and
+interpolation, and with unevenly spaced abscissae each evaluation starts
+with a search: given sorted $x_0\le\dots\le x_{n-1}$ and a query $y$, find
+$k$ with $x_k\le y<x_{k+1}$. A vector of queries is a data-parallel problem
+with one thread per query. The search should be written without a
+data-dependent exit, so that all lanes of a warp take the same number of
+steps:
+
+\begin{lstlisting}[style=cuda]
+// largest k with x[k] <= y; n is a power of two and x[0] <= y
+HD static inline uint32_t lower_index(const float *x, uint32_t n, float y) {
+  uint32_t k = 0;
+  for (uint32_t step = n >> 1; step > 0; step >>= 1)
+    if (x[k + step] <= y) k += step;    // compiles to a select
+  return k;
+}
+\end{lstlisting}
+
+The original implementation searched a small header of every $p$-th key
+first because only the header fitted comfortably in the local store. The
+same two-level idea is still useful, for a different reason: the top levels
+of a large table are touched by every query, and keeping them in a compact
+array (or in the shared memory of the block) keeps them close, while the
+full table is read once per query at the bottom. We have not measured this
+kernel.
+
+\section{Hash functions and minimal perfect hashing}
+
+A lookup by search costs $\log_2 n$ dependent memory reads. A hash table
+costs one or two, and a \emph{perfect} hash function for a fixed key set has
+no collisions at all; a \emph{minimal} perfect hash maps $n$ keys onto
+exactly $0,\dots,n-1$. For read-only tables such as the cell names of a
+netlist (Chapter~\ref{ch:vlsi}) this is the ideal device-side dictionary:
+the lookup has no loop, no branch and no probing.
+
+The construction of Czech, Havas and Majewski, which the original chapter
+implemented, uses functions of the form
+\[
+  H(x)=\bigl(g(f_1(x))+g(f_2(x))\bigr)\bmod n ,
+\]
+where $f_1$ and $f_2$ are ordinary hash functions into a range of $m>2n$
+values and $g$ is a table of $m$ integers. Each key is viewed as an edge
+between the vertices $f_1(x)$ and $f_2(x)$ of a graph on $m$ vertices. If
+the graph is acyclic, assigning the desired index of each key to its edge
+and walking every tree from a root determines $g$; if it has a cycle, new
+$f_1,f_2$ are drawn and the attempt is repeated.
+
+The division of labor on a GPU system is clear. Construction is done once,
+is sequential in nature (a graph traversal) and stays on the host.
+Evaluation is two hash computations and two reads of $g$, and runs in every
+thread that needs it. For $f_1$ and $f_2$ the suite already has a suitable
+function: \code{mix64}, the 64-bit mixer that generates all the test data,
+seeded differently for the two functions.
+
+\lstinputlisting[style=cuda, linerange={58-65}]{\benchsrc/bench.h}
+
+\begin{lstlisting}[style=cuda]
+// g has m entries; seed1, seed2 were chosen by the host construction
+HD static inline uint32_t mph(uint64_t key, const uint32_t *g, uint32_t m,
+                              uint32_t n, uint64_t seed1, uint64_t seed2) {
+  uint32_t u = (uint32_t)(mix64(key ^ seed1) % m);
+  uint32_t v = (uint32_t)(mix64(key ^ seed2) % m);
+  return (g[u] + g[v]) % n;
+}
+\end{lstlisting}
+
+We did not build or time this function on the device. The two modulo
+operations can be replaced by a multiply-shift reduction if they show up in
+a profile.
+
+\section{Heaps, union-find and Zech logarithms}
+
+The original chapter closed with three more structures. Their fate on a GPU
+is instructive, and none of them is measured here.
+
+A binary heap and a union-find forest are pointer-chasing structures whose
+operations are short, dependent and different for every element. A single
+heap or forest shared by many threads would need locks or compare-and-swap
+loops around every operation and gains nothing from a wide machine. We keep
+them on the host: Kruskal's algorithm in Chapter~\ref{ch:graphs} sorts on
+whichever processor is faster and runs its union-find on a CPU core. The
+exception is the pattern we use for annealing in
+Chapter~\ref{ch:floorplan}: thousands of \emph{independent} small
+structures, one per thread, each in the thread's local memory.
+
+Zech logarithms are the opposite case. In the field $GF(2^m)$ with primitive
+element $\alpha$, the table $Z$ defined by $\alpha^{Z(x)}=1+\alpha^{x}$
+turns addition of elements in logarithmic representation into a table
+lookup. Computing the table means evaluating an expression independently for
+each of the $2^m-1$ exponents, which the original did in batches on the
+SPEs and which is a one-thread-per-entry kernel of the Collatz kind: build
+the power table $\alpha^x$ by one sequential pass on the host, then let each
+thread look up $1+\alpha^x$ in the inverse table.
+
+\section{Conclusions}
+
+The three measured kernels span the range of what to expect from the GPU of
+the \GB{} against its own twenty CPU cores. A search with a fixed-length,
+branch-free inner loop on register data (merit factor) gains a factor of 49,
+or 44 at a size where the run lasts about a second. A loop whose length
+depends on the data (Collatz) gains 20, in spite of idle lanes. A sorting
+network gains 3.4 at four million keys and nothing at 67 million, because it
+does asymptotically more work than the algorithm it competes with. The same
+ordering holds on the 2017 \TX{}, at a level 15 to 65 times lower. The
+algorithms we did not measure were sorted by the same criterion: independent
+evaluations (GCD batches, table and hash lookups, Zech tables) are kernels;
+structures whose operations depend on one another (heaps, union-find, the
+construction of a perfect hash) stay on the host.

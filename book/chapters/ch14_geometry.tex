@@ -1,0 +1,379 @@
+\chapter{Computational Geometry on the GPU}
+\label{ch:geometry}
+
+This chapter covers the small geometric operations that layout tools,
+terrain analysis and graphics pipelines are built from: storing points and
+polygons, the orientation predicate, convexity, convex hulls, bounding
+boxes, signed area, and the clipping of lines and polygons. It also asks
+when a geometric answer computed on a GPU can be trusted to equal the one
+computed on a CPU. No kernel of its own was measured for this chapter; the
+measured geometry of the book is in Chapters~\ref{ch:los} and~\ref{ch:pdf},
+and we refer to those numbers where they apply.
+
+\begin{cellnote}
+The original chapter packed geometry into the SPU's 128-bit registers: a
+point or a rectangle was one \code{vec\_float4} or \code{vec\_int4}, an edge
+list was an array of such vectors, and the algorithms were phrased as
+compare-and-select on four lanes. On the GPU:
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item \emph{four coordinates in one register} become \emph{one primitive
+  per thread}; the vector type is replaced by a structure of arrays;
+\item \emph{compare and select} (\code{spu\_cmpgt}, \code{spu\_sel}) become
+  ordinary conditional expressions, which the compiler turns into selects;
+\item \emph{horizontal operations} over a register (minimum, sum) become
+  reductions, organized in chunks as in Chapter~\ref{ch:math};
+\item \emph{operations with a variable amount of output} (clipping) cannot
+  append to a list from many threads and become count, prefix sum, write;
+\item the question of \emph{exact predicates} is unchanged, and now has to
+  be answered for two instruction sets at once.
+\end{itemize}
+\end{cellnote}
+
+\section{Introduction}
+
+Geometric algorithms come in two kinds. Some are sequential at heart, a
+sweep line with a balanced tree, an incremental triangulation, and gain
+little from a data-parallel machine without being redesigned. Others apply
+one small predicate to very many primitives: is this point inside that
+polygon, do these two segments cross, which side of the clip window is this
+vertex on. The second kind is what the SPU chapter addressed with SIMD and
+what a GPU does well, and it is the subject here. The rectilinear polygons
+of VLSI layout, which Chapters~\ref{ch:vlsi} to~\ref{ch:placement} return
+to, are the running example, as they were in the original.
+
+\section{Points, polygons and their layout in memory}
+
+A polygon read from a layout file is a list of vertices. The obvious C
+declaration is an array of structures,
+
+\begin{lstlisting}[style=cuda]
+struct Point { int x, y; };                // array of structures (AoS)
+struct Poly  { int first, count; int layer; };   // vertices first..first+count-1
+\end{lstlisting}
+
+and for a set of polygons a vertex array plus an array of \code{Poly}
+records that index into it (the same compressed form as the adjacency
+arrays of Chapter~\ref{ch:graphs}). On a GPU the vertex data is better
+stored as a structure of arrays: one array of all $x$ and one of all $y$
+(Figure~\ref{ch14:fig:soa}). A kernel that needs only $x$, a bounding box
+in one direction or a sort by $x$, then reads half the memory, and the 32
+threads of a warp that process 32 consecutive points read consecutive
+words. With an array of structures the same threads read every other word,
+or every third or fourth when the structure carries more fields. The pair
+distribution kernel of Chapter~\ref{ch:pdf} stores its atoms interleaved as
+$x,y,z$ because every pair needs all three coordinates; that is the case
+where interleaving costs nothing.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=0.62cm, y=0.6cm]
+  \node[font=\footnotesize, anchor=east] at (-0.3,3.5) {AoS};
+  \foreach \i in {0,...,7} {
+    \draw[fill=cpuone, draw=black!60] (2*\i,3) rectangle (2*\i+1,4);
+    \draw[fill=memc, draw=black!60] (2*\i+1,3) rectangle (2*\i+2,4);
+    \node[font=\scriptsize] at (2*\i+0.5,3.5) {$x_{\i}$};
+    \node[font=\scriptsize] at (2*\i+1.5,3.5) {$y_{\i}$};
+  }
+  \node[font=\footnotesize, anchor=east] at (-0.3,1.5) {SoA};
+  \foreach \i in {0,...,7} {
+    \draw[fill=cpuone, draw=black!60] (\i,1) rectangle (\i+1,2);
+    \node[font=\scriptsize] at (\i+0.5,1.5) {$x_{\i}$};
+    \draw[fill=memc, draw=black!60] (\i+9,1) rectangle (\i+10,2);
+    \node[font=\scriptsize] at (\i+9.5,1.5) {$y_{\i}$};
+  }
+  \node[font=\scriptsize] at (8.5,1.5) {$\cdots$};
+  \foreach \i in {0,...,7} \draw[flow, gpudark] (\i+0.5,-0.3) -- (\i+0.5,1);
+  \node[note] at (4,-0.8) {threads $0\ldots7$ of a warp reading $x$: one contiguous run};
+  \foreach \i in {0,...,7} \draw[flow, gpudark] (2*\i+0.5,5.3) -- (2*\i+0.5,4);
+  \node[note] at (8,5.8) {the same threads on the array of structures: every other word};
+\end{tikzpicture}
+\caption{Array of structures and structure of arrays for a list of points.}
+\label{ch14:fig:soa}
+\end{figure}
+
+Coordinates in layout are integers (database units), and we keep them as
+integers on the device. Section~\ref{ch14:sec:exact} explains why.
+
+\section{The orientation predicate}
+
+Almost everything in planar geometry reduces to one question: for three
+points $a$, $b$, $c$, is $c$ to the left of the directed line from $a$ to
+$b$, to the right of it, or on it? The answer is the sign of a $2\times2$
+determinant, twice the signed area of the triangle $abc$:
+\begin{equation}
+  \operatorname{orient}(a,b,c) =
+  (b_x-a_x)(c_y-a_y) - (b_y-a_y)(c_x-a_x).
+  \label{ch14:eq:orient}
+\end{equation}
+
+\begin{lstlisting}[style=cuda]
+HD static inline int64_t orient(int ax, int ay, int bx, int by, int cx, int cy) {
+  return (int64_t)(bx - ax) * (cy - ay) - (int64_t)(by - ay) * (cx - ax);
+}
+\end{lstlisting}
+
+With coordinates bounded by $2^{29}$ in magnitude the differences fit in 31
+bits and the two products and their difference fit in 64, so the result is
+exact on every machine. Figure~\ref{ch14:fig:orient} shows the predicate
+and three tests built from it.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm]
+  % orientation
+  \begin{scope}
+    \coordinate (a) at (0,0); \coordinate (b) at (2.6,0.9); \coordinate (c) at (0.9,1.9); \coordinate (d) at (1.9,-0.7);
+    \fill[devc] (a) -- (b) -- (c) -- cycle;
+    \draw[flow] (a) -- (b);
+    \draw[black!60] (b) -- (c) -- (a);
+    \draw[black!40, dashed] (a) -- (d) -- (b);
+    \foreach \p/\l/\pos in {a/$a$/left, b/$b$/right, c/$c$/above, d/$c'$/below} { \fill (\p) circle (1.5pt); \node[font=\scriptsize, \pos] at (\p) {\l}; }
+    \node[note] at (1.2,0.95) {$>0$};
+    \node[note] at (1.55,-0.1) {$<0$};
+    \node[note] at (1.3,-1.5) {(a) orientation:\\left turn, right turn};
+  \end{scope}
+  % point in polygon
+  \begin{scope}[shift={(4.4,-0.6)}]
+    \draw[fill=hostc, draw=black!70] (0,0) -- (2.8,0) -- (2.8,1.2) -- (1.8,1.2) -- (1.8,2.4) -- (0.9,2.4) -- (0.9,1.5) -- (0,1.5) -- cycle;
+    \fill[accent] (0.4,0.7) circle (1.6pt);
+    \draw[flow, accent] (0.4,0.7) -- (3.5,0.7);
+    \fill[accent] (0.4,1.95) circle (1.6pt);
+    \draw[flow, accent] (0.4,1.95) -- (3.5,1.95);
+    \node[font=\scriptsize] at (3.75,0.7) {1};
+    \node[font=\scriptsize] at (3.75,1.95) {2};
+    \node[note] at (1.7,-0.9) {(b) point in polygon:\\parity of edge crossings};
+  \end{scope}
+  % outcodes
+  \begin{scope}[shift={(9.4,-0.6)}]
+    \draw[black!40] (-0.6,0) -- (3.0,0) (-0.6,1.6) -- (3.0,1.6) (0,-0.5) -- (0,2.3) (2.4,-0.5) -- (2.4,2.3);
+    \draw[fill=devc, draw=black!70] (0,0) rectangle (2.4,1.6);
+    \node[font=\scriptsize] at (1.2,0.8) {0000};
+    \node[font=\scriptsize] at (-0.33,0.8) {\rotatebox{90}{0001}};
+    \node[font=\scriptsize] at (2.73,0.8) {\rotatebox{90}{0010}};
+    \node[font=\scriptsize] at (1.2,-0.3) {0100};
+    \node[font=\scriptsize] at (1.2,1.95) {1000};
+    \draw[thick, accent] (-0.5,1.2) -- (1.5,2.25);
+    \draw[thick, gpudark] (0.5,0.3) -- (2.0,1.2);
+    \node[note] at (1.2,-0.9) {(c) clipping:\\outcodes of the end points};
+  \end{scope}
+\end{tikzpicture}
+\caption{The orientation predicate and two per-primitive tests that a GPU
+thread can evaluate independently.}
+\label{ch14:fig:orient}
+\end{figure}
+
+\subsection{Checking polygon convexity}
+
+A polygon is convex when every triple of consecutive vertices turns the
+same way. The SPU version tested four triples per instruction and combined
+the comparison masks. On the GPU thread $i$ evaluates
+$\operatorname{orient}(v_{i-1}, v_i, v_{i+1})$ and writes its sign; the
+polygon is convex when no two signs are opposite, which is a reduction with
+the operator ``have I seen a positive, have I seen a negative'' (two bits,
+combined with OR). For a single polygon of a few hundred vertices this is
+not worth a launch. The GPU case is a layer with millions of polygons,
+where one thread handles one polygon, loops over its vertices, and writes
+one flag; the work per thread varies with the vertex count, as it does with
+the sequence length in the Collatz kernel of Chapter~\ref{ch:basic}.
+
+\subsection{Point in polygon and segment intersection}
+
+A point is inside a simple polygon when a ray from it crosses the boundary
+an odd number of times (Figure~\ref{ch14:fig:orient}b). For a horizontal ray
+to the right, edge $(p,q)$ is crossed when exactly one of $p_y > c_y$,
+$q_y > c_y$ holds and $c$ is on the appropriate side of the edge, which is
+again the sign of (\ref{ch14:eq:orient}). The half-open comparison
+($>$ on both ends) makes a ray through a vertex count once and not twice.
+With $m$ query points and an $n$-edge polygon there are $m\,n$ independent
+tests; thread $j$ loops over the edges and keeps a parity bit.
+
+Two segments $ab$ and $cd$ cross properly when $c$ and $d$ are on opposite
+sides of $ab$ and $a$ and $b$ are on opposite sides of $cd$: four
+orientation tests and no division. Testing all pairs among $n$ segments is
+the all-pairs loop of the pair distribution kernel with a different inner
+function. That kernel, at 32768 atoms, evaluates $164\times10^9$ pairs per
+second on the \GB{} GPU and $10.2\times10^9$ on its 20 CPU threads, with a
+square root and a histogram update per pair; an intersection test has a
+similar amount of arithmetic and no histogram. The quadratic loop is the
+right choice up to some tens of thousands of segments; beyond that a
+uniform grid or a sort along one axis is needed to prune pairs, as it would
+be on a CPU.
+
+\section{Convex hull}
+
+The original computed the convex hull of a planar point set with a scan
+over points sorted by $x$ (Andrew's monotone chain), and then partitioned
+the points among the SPEs: each SPE built the hull of its slab, and the PPE
+merged the partial hulls. The stack discipline of the scan, pop while the
+last two hull points and the new one do not make a left turn, is sequential,
+and the same division of labor is the sensible one on a GPU:
+
+\begin{enumerate}\setlength{\itemsep}{1pt}
+\item Find the extreme points in $x$ and $y$ with a reduction and discard
+  every point inside the quadrilateral they span. This is one orientation
+  test per point and edge, one thread per point, and for uniformly
+  distributed points it removes most of the input.
+\item Sort the survivors by $x$ on the device (Chapter~\ref{ch:basic}).
+\item Run the scan on the host over what is left, or run it per slab in
+  one thread each and merge on the host.
+\end{enumerate}
+
+QuickHull offers a more thoroughly parallel alternative: the point farthest
+from the current hull edge is a reduction (the distance is
+(\ref{ch14:eq:orient}) up to a constant factor), the points are partitioned
+by the two new edges, and the step repeats. We implemented neither variant
+and have no measurement for hulls.
+
+\section{Bounding boxes and signed area}
+
+The bounding box of a polygon is the minimum and maximum of its $x$ and
+$y$ arrays. In one SPU register the four values were updated together with
+one compare and one select per vertex. On the device it is a reduction over
+a four-field record, organized in chunks exactly like the line-fit sums of
+Chapter~\ref{ch:math}; minimum and maximum are associative and exact, so
+the order of combination does not matter and no care about reproducibility
+is needed. For a layer of many polygons each thread computes the box of one
+polygon, and the boxes then drive the pruning step of every overlap or
+spacing check.
+
+The signed area of a polygon with vertices $v_0,\ldots,v_{n-1}$ is the
+trapezoid (shoelace) sum
+\begin{equation}
+  2A = \sum_{i=0}^{n-1} (x_i\,y_{i+1} - x_{i+1}\,y_i), \qquad v_n = v_0,
+\end{equation}
+positive for counterclockwise orientation. Each term is independent, so
+this too is a map followed by a sum. In 64-bit integers it is exact as long
+as the total fits, and the sum may then be taken in any order. In floating
+point the terms are large and of both signs, and the result depends on the
+order of summation; the chunked sum of Section~\ref{ch13:sec:pi} makes the
+order the same on host and device.
+
+\section{Clipping}
+
+\subsection{Lines}
+
+Clipping line segments against a rectangular window was the original's
+example of a fully SIMD algorithm, and it is the easiest of this chapter's
+operations to port. In the Cohen--Sutherland scheme each end point gets a
+4-bit outcode (Figure~\ref{ch14:fig:orient}c), one bit per window edge that
+the point is beyond. If both outcodes are zero the segment is accepted
+unchanged; if their AND is non-zero both ends are beyond the same edge and
+the segment is rejected; otherwise it is cut at a window edge and tested
+again.
+
+\begin{lstlisting}[style=cuda]
+HD static inline int outcode(int x, int y, int x0, int y0, int x1, int y1) {
+  return (x < x0) | ((x > x1) << 1) | ((y < y0) << 2) | ((y > y1) << 3);
+}
+\end{lstlisting}
+
+One thread per segment computes both outcodes, decides the two trivial
+cases, and handles the third with at most four cuts. The output has the
+same length as the input, a clipped segment plus a ``rejected'' flag in the
+slot of each input segment, so no thread needs to know what any other
+produced. For rectilinear layout wires the cut is a clamp of one coordinate
+and is exact; for general segments the intersection with a window edge
+involves a division, and the rounded intersection point is not exactly on
+the original line. A program that later asks whether that point lies on the
+line must not expect yes.
+
+\subsection{Polygons}
+
+Clipping a polygon against a window (Sutherland--Hodgman: clip against each
+of the four window edges in turn) differs in one essential way: the number
+of output vertices is not known in advance. An edge of the polygon
+contributes zero, one or two vertices to the result. On the SPU the output
+was appended to a list in local store. Many GPU threads cannot append to
+one list, and the standard replacement has three steps:
+
+\begin{enumerate}\setlength{\itemsep}{1pt}
+\item \emph{Count.} Thread $i$ classifies edge $i$ against the clip edge
+  and writes how many vertices it will emit.
+\item \emph{Scan.} A prefix sum of the counts gives each edge its offset in
+  the output, and the total gives the output size.
+\item \emph{Write.} Thread $i$ computes its vertices again and stores them
+  at its offset.
+\end{enumerate}
+
+The output order equals the input order, so the result is a valid polygon
+without sorting. The pattern recurs wherever a kernel filters or expands
+its input, and it is the reason that the level-by-level root search of
+Section~\ref{ch13:sec:complex} compacts its list of boxes on the host. With
+many small polygons the simpler arrangement is again one polygon per
+thread, with a fixed upper bound on the output of each (a window adds at
+most four vertices per pass to a convex polygon) and a count returned
+alongside.
+
+\section{Exactness and agreement between devices}
+\label{ch14:sec:exact}
+
+A geometric predicate returns a sign, and a program branches on it. If the
+CPU and the GPU round an intermediate differently, the two programs do not
+return slightly different numbers; they take different branches and return
+different topology. Three sources of difference exist between the machines
+of this book: the contraction of $a\,b + c$ into a fused multiply-add, which
+each compiler decides on its own; the order of additions in a reduction;
+and the math library functions beyond the correctly rounded
+$+,-,\times,/,\sqrt{\ }$. The one measured case in the suite where results
+differ shows that the source is not always where one expects it: the radar
+filter of Chapter~\ref{ch:sar} disagrees in the tenth digit only between the
+\GB{} CPU build and everything else, including the \GB{} GPU run on the same
+host's chirp (Chapter~\ref{ch:math}).
+
+The remedy the suite uses wherever it can is integer arithmetic. The
+visibility test of the line-of-sight kernel is a geometric predicate: is
+the terrain sample at step $s$ above the line from the observer to the
+target? In real numbers that is a comparison of two slopes,
+$(H - h_o)/s > (h_t - h_o)/\textit{steps}$. The kernel cross-multiplies and
+compares integers, and it walks the ray with an integer Bresenham
+interpolation:
+
+\lstinputlisting[style=cuda, linerange={18-28}]{\benchsrc/los.cpp}
+
+There is nothing here for a compiler to contract or reorder. The check
+value of that kernel, the number of visible cells together with the number
+of steps examined, is identical on all eleven device configurations and in
+the additional thread counts we ran (relative spread $0$ over 12 runs in
+\code{data/summary.txt}). When one configuration did once disagree, the
+four-thread run on the Jetson, the cause was not arithmetic but an OpenMP
+reduction on a captured variable that g++~7 mishandled; an exact check
+value is what made a discrepancy of that kind visible at all.
+
+Floating point predicates can agree too, but that is an observation and not
+a property. The binning function of the pair distribution kernel,
+
+\lstinputlisting[style=cuda, linerange={7-11}]{\benchsrc/pdf.cpp}
+
+computes a squared distance in single precision, takes a correctly rounded
+square root, and truncates to a bin index. A different contraction of
+$dx^2 + dy^2 + dz^2$ could move a distance across a bin boundary. Across
+our 11 runs, with several compilers on two CPU architectures and three GPU
+generations, the histograms came out identical (spread $0$). We report
+this as measured for these builds; a new compiler version or a different
+optimization flag is free to change it, whereas the integer predicate
+cannot change.
+
+Where integers are not available, the usual tools apply on the device as
+on the host: a floating point filter (evaluate the predicate in
+\code{double}, and accept the sign only if the magnitude exceeds an error
+bound) with an exact fallback for the few inputs that fail the filter. The
+fallback is rare and irregular, so it is natural to flag those inputs in
+the kernel and finish them on the host.
+
+\section{Conclusion}
+
+The geometric operations of the original chapter fall into three GPU
+patterns. Predicates on independent primitives, orientation, convexity of
+one polygon among many, point in polygon, outcodes, are one thread per
+primitive. Bounding boxes and areas are reductions. Operations with
+variable output, polygon clipping and the hull, need the count, scan, write
+arrangement or a bound on the output per thread, and the sequential core of
+a hull scan stays on the host.
+
+We did not time a geometry kernel in isolation. The two measured kernels
+with geometric inner loops are the line-of-sight computation of
+Chapter~\ref{ch:los}, an integer ray walk with early exit that the \GB{}
+GPU executes at $314\times10^9$ steps per second against $11.4\times10^9$
+for its 20 CPU threads, and the all-pairs distance histogram of
+Chapter~\ref{ch:pdf}. Both produce the same answer on every device, and for
+the first of them that is guaranteed by construction.

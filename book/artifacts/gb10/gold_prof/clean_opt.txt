@@ -1,0 +1,20 @@
+** cuda_api_sum
+ Time (%)  Total Time (ns)  Num Calls    Avg (ns)       Med (ns)     Min (ns)   Max (ns)     StdDev (ns)            Name
+     94.4    8,492,726,304         19  446,985,594.9  509,595,520.0    96,560  856,370,064  316,637,317.3  cudaMemcpy
+      5.5      499,102,544          2  249,551,272.0  249,551,272.0    24,416  499,078,128  352,884,263.9  cudaMalloc
+      0.0        3,720,448         18      206,691.6        3,432.0     2,864    3,642,128      857,378.6  cudaLaunchKernel
+      0.0          323,696          1      323,696.0      323,696.0   323,696      323,696            0.0  cuLibraryLoadData
+      0.0           55,328         18        3,073.8        2,216.0     1,808       12,416        2,473.8  cudaMemset
+      0.0            2,928         18          162.7           48.0        32        1,968          452.1  cuKernelGetName
+      0.0            2,512          1        2,512.0        2,512.0     2,512        2,512            0.0  cuModuleGetLoadingMode
+      0.0              928          3          309.3          336.0        96          496          201.3  cuLibraryGetKernel
+** cuda_gpu_kern_sum
+ Time (%)  Total Time (ns)  Instances    Avg (ns)       Med (ns)      Min (ns)     Max (ns)    StdDev (ns)                                        Name
+     56.5    4,759,381,760          6  793,230,293.3  794,867,344.0  731,585,984  849,559,392  41,956,467.0  gold_v0(GoldParams, const unsigned long *, unsigned
+     38.0    3,196,882,784          6  532,813,797.3  527,925,616.0  504,055,616  569,438,848  31,572,556.2  void gold_v1<(int)16>(GoldParams, const unsigned lo
+      5.5      461,029,184          6   76,838,197.3   75,486,496.0   52,780,480  109,356,576  18,586,904.6  void gold_v2<(int)16>(GoldParams, const unsigned lo
+** cuda_gpu_mem_time_sum
+ Time (%)  Total Time (ns)  Count  Avg (ns)  Med (ns)  Min (ns)  Max (ns)  StdDev (ns)           Operation
+     70.9           98,240     18   5,457.8   5,232.0     4,032     7,200        782.7  [CUDA memcpy Device-to-Host]
+     15.7           21,728      1  21,728.0  21,728.0    21,728    21,728          0.0  [CUDA memcpy Host-to-Device]
+     13.4           18,528     18   1,029.3     304.0       192     4,992      1,418.0  [CUDA memset]

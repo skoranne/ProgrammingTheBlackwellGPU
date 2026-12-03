@@ -1,0 +1,6 @@
+.version 9.0
+.target sm_100a
+.address_size 64
+.visible .entry k(.param .u64 p) {
+ .reg .b32 r<4>; .reg .b64 d<2>; .reg .b16 m;
+ cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes.multicast::cluster [r1], [d0, {r2, r3}], [r0], m; ret; }

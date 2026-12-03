@@ -1,0 +1,43 @@
+== nvfortran -O3 -stdpar=gpu -Minfo=all px08_rayleigh.F90
+px08_rayleigh:
+     36, Generating NVIDIA GPU code
+         36,   ! blockidx%x threadidx%x auto-collapsed
+             Loop parallelized across CUDA thread blocks, CUDA threads(128) collapse(2) ! blockidx%x threadidx%x
+     36, Generating implicit copyout(matrix(1:8192,1:8192)) [if not already present]
+     40, Recognized memory set idiom
+     70, Recognized memory copy idiom
+     83, dot_product reduction inlined
+         Loop not fused: different loop trip count
+         Generated vector simd code for the loop containing reductions
+         Loop unrolled 2 times
+     84, dot_product reduction inlined
+         Loop not fused: function call before adjacent loop
+         Generated vector simd code for the loop containing reductions
+         Loop unrolled 4 times
+     85, Generated vector simd code for the loop
+== nvfortran -O3 -stdpar=gpu -Minfo=accel -DDC px08_rayleigh.F90
+px08_rayleigh:
+     36, Generating NVIDIA GPU code
+         36,   ! blockidx%x threadidx%x auto-collapsed
+             Loop parallelized across CUDA thread blocks, CUDA threads(128) collapse(2) ! blockidx%x threadidx%x
+     36, Generating implicit copyout(matrix(1:8192,1:8192)) [if not already present]
+     49, Generating NVIDIA GPU code
+         49, Loop parallelized across CUDA thread blocks, CUDA threads(128) blockidx%x threadidx%x
+         51, Loop run sequentially 
+             Generating implicit reduction(+:t)
+     49, Generating implicit copyout(v_new(1:8192)) [if not already present]
+         Generating implicit copyin(v(1:8192),matrix(1:8192,1:8192)) [if not already present]
+     57, Generating NVIDIA GPU code
+         57, Loop parallelized across CUDA thread blocks, CUDA threads(128) blockidx%x threadidx%x
+             Generating reduction(+:lambda)
+     57, Generating implicit copy(lambda) [if not already present]
+         Generating implicit copyin(v_new(1:8192),v(1:8192)) [if not already present]
+     61, Generating NVIDIA GPU code
+         61, Loop parallelized across CUDA thread blocks, CUDA threads(128) blockidx%x threadidx%x
+             Generating reduction(+:t)
+     61, Generating implicit copyin(v_new(1:8192)) [if not already present]
+         Generating implicit copy(t) [if not already present]
+     65, Generating NVIDIA GPU code
+         65, Loop parallelized across CUDA thread blocks, CUDA threads(128) blockidx%x threadidx%x
+     65, Generating implicit copyin(v_new(1:8192)) [if not already present]
+         Generating implicit copyout(v(1:8192)) [if not already present]

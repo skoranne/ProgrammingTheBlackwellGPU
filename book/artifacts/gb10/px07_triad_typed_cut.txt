@@ -1,0 +1,81 @@
+Dict{Any, Any} with 1 entry:
+  PTX CompilerJob of MethodInstance for triad_kernel!(::CuDeviceVector{Float64, 1}, ::CuDeviceVector{Float64, 1}
+1 -- %1  =   builtin Core.tuple("; ModuleID = 'llvmcall'\nsource_filename = \"llvmcall\"\n\n; Function Attrs: al
+|    %2  = intrinsic Core.Intrinsics.llvmcall(%1, Int32, Tuple{})::Int32
+|    %3  = intrinsic Base.add_int(%2, 1)::Int32
+|    %4  =   builtin Core.tuple("; ModuleID = 'llvmcall'\nsource_filename = \"llvmcall\"\n\n; Function Attrs: al
+|          intrinsic Core.Intrinsics.llvmcall(%4, Int32, Tuple{})::Int32
+|    %6  =   builtin Core.tuple("; ModuleID = 'llvmcall'\nsource_filename = \"llvmcall\"\n\n; Function Attrs: al
+|          intrinsic Core.Intrinsics.llvmcall(%6, Int32, Tuple{})::Int32
+|    %8  = intrinsic Base.sext_int(Int64, %3)::Int64
+|    %9  = intrinsic Base.sub_int(%8, 1)::Int64
+|    %10 =   builtin Core.tuple("; ModuleID = 'llvmcall'\nsource_filename = \"llvmcall\"\n\n; Function Attrs: al
+|    %11 = intrinsic Core.Intrinsics.llvmcall(%10, Int32, Tuple{})::Int32
+|    %12 =   builtin Core.tuple("; ModuleID = 'llvmcall'\nsource_filename = \"llvmcall\"\n\n; Function Attrs: al
+|          intrinsic Core.Intrinsics.llvmcall(%12, Int32, Tuple{})::Int32
+|    %14 =   builtin Core.tuple("; ModuleID = 'llvmcall'\nsource_filename = \"llvmcall\"\n\n; Function Attrs: al
+|          intrinsic Core.Intrinsics.llvmcall(%14, Int32, Tuple{})::Int32
+|    %16 = intrinsic Base.sext_int(Int64, %11)::Int64
+|    %17 = intrinsic Base.mul_int(%9, %16)::Int64
+|    %18 =   builtin Core.tuple("; ModuleID = 'llvmcall'\nsource_filename = \"llvmcall\"\n\n; Function Attrs: al
+|    %19 = intrinsic Core.Intrinsics.llvmcall(%18, Int32, Tuple{})::Int32
+|    %20 = intrinsic Base.add_int(%19, 1)::Int32
+|    %21 =   builtin Core.tuple("; ModuleID = 'llvmcall'\nsource_filename = \"llvmcall\"\n\n; Function Attrs: al
+|          intrinsic Core.Intrinsics.llvmcall(%21, Int32, Tuple{})::Int32
+|    %23 =   builtin Core.tuple("; ModuleID = 'llvmcall'\nsource_filename = \"llvmcall\"\n\n; Function Attrs: al
+|          intrinsic Core.Intrinsics.llvmcall(%23, Int32, Tuple{})::Int32
+|    %25 = intrinsic Base.sext_int(Int64, %20)::Int64
+|    %26 = intrinsic Base.add_int(%17, %25)::Int64
+|    %27 =   builtin Base.getfield(a, :len)::Int64
+|    %28 = intrinsic Base.sle_int(%26, %27)::Bool
++---       goto #18 if not %28
+2 -- %30 = $(Expr(:boundscheck, false))::Bool
++---       goto #6 if not %30
+3 -- %32 =   builtin Base.getfield(b, :len)::Int64
+|    %33 = intrinsic Base.sle_int(1, %26)::Bool
+|    %34 = intrinsic Base.sle_int(%26, %32)::Bool
+|    %35 = intrinsic Base.and_int(%33, %34)::Bool
++---       goto #5 if not %35
+4 --       goto #6
+5 --          invoke CUDACore.throw_boundserror()::Union{}
++---       unreachable
+6 :- %40 =   builtin Base.getfield(b, :ptr)::LLVMPtr{Float64, 1}
+|    %41 = intrinsic Base.sub_int(%26, 1)::Int64
+|    %42 =   builtin Core.tuple("; ModuleID = 'llvmcall'\nsource_filename = \"llvmcall\"\n\n; Function Attrs: al
+|    %43 = intrinsic Core.Intrinsics.llvmcall(%42, Float64, Tuple{LLVMPtr{Float64, 1}, Int64}, %40, %41)::Float6
++---       goto #7
+7 -- %45 = $(Expr(:boundscheck, false))::Bool
++---       goto #11 if not %45
+8 -- %47 =   builtin Base.getfield(c, :len)::Int64
+|    %48 = intrinsic Base.sle_int(1, %26)::Bool
+|    %49 = intrinsic Base.sle_int(%26, %47)::Bool
+|    %50 = intrinsic Base.and_int(%48, %49)::Bool
++---       goto #10 if not %50
+9 --       goto #11
+10 -          invoke CUDACore.throw_boundserror()::Union{}
++---       unreachable
+11 : %55 =   builtin Base.getfield(c, :ptr)::LLVMPtr{Float64, 1}
+|    %56 = intrinsic Base.sub_int(%26, 1)::Int64
+|    %57 =   builtin Core.tuple("; ModuleID = 'llvmcall'\nsource_filename = \"llvmcall\"\n\n; Function Attrs: al
+|    %58 = intrinsic Core.Intrinsics.llvmcall(%57, Float64, Tuple{LLVMPtr{Float64, 1}, Int64}, %55, %56)::Float6
++---       goto #12
+12 - %60 = intrinsic Base.mul_float(s, %58)::Float64
+|    %61 = intrinsic Base.add_float(%43, %60)::Float64
+|    %62 = $(Expr(:boundscheck, false))::Bool
++---       goto #16 if not %62
+13 - %64 =   builtin Base.getfield(a, :len)::Int64
+|    %65 = intrinsic Base.sle_int(1, %26)::Bool
+|    %66 = intrinsic Base.sle_int(%26, %64)::Bool
+|    %67 = intrinsic Base.and_int(%65, %66)::Bool
++---       goto #15 if not %67
+14 -       goto #16
+15 -          invoke CUDACore.throw_boundserror()::Union{}
++---       unreachable
+16 : %72 =   builtin Base.getfield(a, :ptr)::LLVMPtr{Float64, 1}
+|    %73 = intrinsic Base.sub_int(%26, 1)::Int64
+|    %74 =   builtin Core.tuple("; ModuleID = 'llvmcall'\nsource_filename = \"llvmcall\"\n\n; Function Attrs: al
+|          intrinsic Core.Intrinsics.llvmcall(%74, Nothing, Tuple{LLVMPtr{Float64, 1}, Float64, Int64}, %72, %61
++---       goto #17
+17 -       nothing::Nothing
+18 :       return Main.nothing
+)=>Nothing]

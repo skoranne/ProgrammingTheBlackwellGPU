@@ -1,0 +1,13 @@
+17:#$ gcc -std=c++11 -D__CUDA_ARCH__=300 -E -x c++  -DCUDA_DOUBLE_MATH_FUNCTIONS -D__CUDACC__ -D
+18:#$ cicc --c++11 --gnu_version=70500 --allow_managed --unsigned_chars   -arch compute_30 -m64 
+19:#$ ptxas -arch=sm_30 -m64  "/tmp/tmpxft_00001199_00000000-5_pi.ptx"  -o "/tmp/tmpxft_00001199
+20:#$ fatbinary -64 --cicc-cmdline="-ftz=0 -prec_div=1 -prec_sqrt=1 -fmad=1 " -no-asm "--image3=
+21:#$ rm /tmp/tmpxft_00001199_00000000-2_pi.fatbin
+22:#$ gcc -std=c++11 -E -x c++ -D__CUDACC__ -D__NVCC__  -O3 "-I/usr/local/cuda-10.2/bin/../targe
+23:#$ cudafe++ --c++11 --gnu_version=70500 --allow_managed --unsigned_chars  --m64 --parse_templ
+24:#$ gcc -std=c++11 -D__CUDA_ARCH__=300 -c -x c++  -DCUDA_DOUBLE_MATH_FUNCTIONS -O3 "-I/usr/loc
+25:#$ nvlink --arch=sm_30 --register-link-binaries="/tmp/tmpxft_00001199_00000000-6_x_dlink.reg.
+26:#$ fatbinary -64 --cicc-cmdline="-ftz=0 -prec_div=1 -prec_sqrt=1 -fmad=1 " -no-asm -link "--i
+27:#$ rm /tmp/tmpxft_00001199_00000000-7_x_dlink.fatbin
+28:#$ gcc -std=c++11 -c -x c++ -DFATBINFILE="\"/tmp/tmpxft_00001199_00000000-7_x_dlink.fatbin.c\
+29:#$ g++ -O3 -std=c++11 -Wl,--start-group "/tmp/tmpxft_00001199_00000000-12_x_dlink.o" "/tmp/tm

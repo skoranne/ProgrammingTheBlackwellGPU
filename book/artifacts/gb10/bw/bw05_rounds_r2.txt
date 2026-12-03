@@ -1,0 +1,97 @@
+# round 2 2026-11-25T15:19:51-08:00
+# app: 3902813, python, 3753 MiB
+# app: 3965815, python, 2015 MiB
+# app: 4013598, /home/skoranne/.julia/juliaup/julia-1.13.4+0.aarch64.linux.gnu/bin/julia, 1478 MiB
+# app: 4022873, ./bw06_gemm, 694 MiB
+RESULT kernel=triad variant=gpu threads=0 n=33554432 seconds=0.004642 work=8.053064e+08 unit=bytes check=7.321860000000e+06
+RESULT kernel=triad variant=cutile_T256 n=33554432 seconds=4.210016e-03 work=8.053064e+08 unit=bytes rate=1.9128e+11 check=True
+RESULT kernel=triad variant=cutile_T1024 n=33554432 seconds=4.436416e-03 work=8.053064e+08 unit=bytes rate=1.8152e+11 check=True
+RESULT kernel=triad variant=cutile_T4096 n=33554432 seconds=6.546624e-03 work=8.053064e+08 unit=bytes rate=1.2301e+11 check=True
+RESULT kernel=triad variant=cutile_persist_T1024_g192 n=33554432 seconds=6.533664e-03 work=8.053064e+08 unit=bytes rate=1.2325e+11 check=True
+RESULT kernel=triad variant=cutile_persist_T1024_g768 n=33554432 seconds=6.601600e-03 work=8.053064e+08 unit=bytes rate=1.2199e+11 check=True
+RESULT kernel=triad variant=cutile_persist_T4096_g192 n=33554432 seconds=4.434304e-03 work=8.053064e+08 unit=bytes rate=1.8161e+11 check=True
+RESULT kernel=triad variant=cutile_persist_T4096_g768 n=33554432 seconds=4.255584e-03 work=8.053064e+08 unit=bytes rate=1.8924e+11 check=True
+RESULT kernel=triad variant=torch_add_alpha n=33554432 seconds=4.539264e-03 work=8.053064e+08 unit=bytes rate=1.7741e+11 check=True
+RESULT kernel=pi variant=gpu threads=0 n=536870912 seconds=0.045427 work=5.368709e+08 unit=points check=3.141592653590e+00
+RESULT kernel=pi variant=cutile_fp64_T256_S64 n=536870912 seconds=4.354989e-02 work=5.368709e+08 unit=points rate=1.2328e+10 check=3.141592653589793 err=0.000e+00 with_copy_s=4.645761e-02 blocks=32768
+RESULT kernel=pi variant=cutile_fp64_T1024_S16 n=536870912 seconds=4.276522e-02 work=5.368709e+08 unit=points rate=1.2554e+10 check=3.141592653589793 err=0.000e+00 with_copy_s=4.716245e-02 blocks=32768
+RESULT kernel=pi variant=cutile_fp64_T1024_S64 n=536870912 seconds=4.579712e-02 work=5.368709e+08 unit=points rate=1.1723e+10 check=3.141592653589793 err=0.000e+00 with_copy_s=4.444421e-02 blocks=8192
+RESULT kernel=pi variant=cutile_fp64_T4096_S16 n=536870912 seconds=4.437321e-02 work=5.368709e+08 unit=points rate=1.2099e+10 check=3.141592653589794 err=4.441e-16 with_copy_s=4.393398e-02 blocks=8192
+RESULT kernel=pi variant=cutile_fp32_T1024_S16 n=536870912 seconds=2.848288e-03 work=5.368709e+08 unit=points rate=1.8849e+11 check=3.141592663239862 err=9.650e-09 with_copy_s=3.615922e-03 blocks=32768
+RESULT kernel=pi variant=cutile_fp32_T1024_S64 n=536870912 seconds=2.959488e-03 work=5.368709e+08 unit=points rate=1.8141e+11 check=3.141592667088844 err=1.350e-08 with_copy_s=3.907955e-03 blocks=8192
+RESULT kernel=matmul variant=gpu threads=0 n=1536 seconds=0.008666 work=7.247757e+09 unit=flops check=4.097365874255e+05
+RESULT kernel=matmul variant=gpu_tiled threads=0 n=1536 seconds=0.006691 work=7.247757e+09 unit=flops check=4.097365874255e+05
+RESULT kernel=matmul variant=gpu_cublas threads=0 n=1536 seconds=0.000848 work=7.247757e+09 unit=flops check=4.097365826221e+05
+RESULT kernel=matmul variant=gpu threads=0 n=4096 seconds=0.273511 work=1.374390e+11 unit=flops check=7.832825733232e+06
+RESULT kernel=matmul variant=gpu_tiled threads=0 n=4096 seconds=0.216150 work=1.374390e+11 unit=flops check=7.832825733232e+06
+RESULT kernel=matmul variant=gpu_cublas threads=0 n=4096 seconds=0.015427 work=1.374390e+11 unit=flops check=7.832825733232e+06
+RESULT kernel=matmul variant=cublas_fp16 n=1536 seconds=7.597867e-05 work=7.247757e+09 unit=flops rate=9.5392e+13 check=2.42e-04
+RESULT kernel=matmul variant=cutile_fp16_64x64x32 n=1536 seconds=1.388800e-04 work=7.247757e+09 unit=flops rate=5.2187e+13 check=2.42e-04
+RESULT kernel=matmul variant=cutile_fp16_128x128x32 n=1536 seconds=9.243734e-05 work=7.247757e+09 unit=flops rate=7.8407e+13 check=2.42e-04
+RESULT kernel=matmul variant=cutile_fp16_128x128x64 n=1536 seconds=8.489600e-05 work=7.247757e+09 unit=flops rate=8.5372e+13 check=2.42e-04
+RESULT kernel=matmul variant=cutile_fp16_128x256x64 n=1536 seconds=1.236661e-03 work=7.247757e+09 unit=flops rate=5.8607e+12 check=2.42e-04
+RESULT kernel=matmul variant=triton_fp16_128x128x32 n=1536 seconds=7.938133e-05 work=7.247757e+09 unit=flops rate=9.1303e+13 check=2.42e-04
+RESULT kernel=matmul variant=triton_fp16_128x128x64 n=1536 seconds=8.982400e-05 work=7.247757e+09 unit=flops rate=8.0688e+13 check=2.42e-04
+RESULT kernel=matmul variant=triton_fp16_64x64x32 n=1536 seconds=1.136747e-04 work=7.247757e+09 unit=flops rate=6.3759e+13 check=2.42e-04
+RESULT kernel=matmul variant=cublas_bf16 n=1536 seconds=7.536000e-05 work=7.247757e+09 unit=flops rate=9.6175e+13 check=1.88e-03
+RESULT kernel=matmul variant=cutile_bf16_128x128x32 n=1536 seconds=9.118933e-05 work=7.247757e+09 unit=flops rate=7.9480e+13 check=1.88e-03
+RESULT kernel=matmul variant=cutile_bf16_128x128x64 n=1536 seconds=8.432000e-05 work=7.247757e+09 unit=flops rate=8.5955e+13 check=1.88e-03
+RESULT kernel=matmul variant=triton_bf16_128x128x32 n=1536 seconds=7.872000e-05 work=7.247757e+09 unit=flops rate=9.2070e+13 check=1.88e-03
+RESULT kernel=matmul variant=triton_bf16_128x128x64 n=1536 seconds=8.987734e-05 work=7.247757e+09 unit=flops rate=8.0641e+13 check=1.88e-03
+RESULT kernel=matmul variant=triton_bf16_64x64x32 n=1536 seconds=1.129067e-04 work=7.247757e+09 unit=flops rate=6.4192e+13 check=1.88e-03
+RESULT kernel=matmul variant=cublas_tf32 n=1536 seconds=1.648213e-04 work=7.247757e+09 unit=flops rate=4.3973e+13 check=2.66e-04
+RESULT kernel=matmul variant=cutile_tf32_64x64x32 n=1536 seconds=2.957333e-04 work=7.247757e+09 unit=flops rate=2.4508e+13 check=2.66e-04
+RESULT kernel=matmul variant=cutile_tf32_128x128x32 n=1536 seconds=2.058667e-04 work=7.247757e+09 unit=flops rate=3.5206e+13 check=2.66e-04
+RESULT kernel=matmul variant=triton_tf32_128x128x32 n=1536 seconds=1.856747e-04 work=7.247757e+09 unit=flops rate=3.9035e+13 check=6.96e-04
+RESULT kernel=matmul variant=triton_tf32_64x64x32 n=1536 seconds=2.558187e-04 work=7.247757e+09 unit=flops rate=2.8332e+13 check=6.96e-04
+RESULT kernel=matmul variant=cublas_fp32 n=1536 seconds=4.303360e-04 work=7.247757e+09 unit=flops rate=1.6842e+13 check=5.79e-07
+RESULT kernel=matmul variant=cutile_fp32_32x32x32 n=1536 seconds=1.270709e-02 work=7.247757e+09 unit=flops rate=5.7037e+11 check=3.17e-07
+RESULT kernel=matmul variant=cutile_fp32_64x64x32 n=1536 seconds=1.720746e-02 work=7.247757e+09 unit=flops rate=4.2120e+11 check=3.17e-07
+RESULT kernel=matmul variant=triton_fp32_128x128x32 n=1536 seconds=4.928213e-04 work=7.247757e+09 unit=flops rate=1.4707e+13 check=1.80e-06
+RESULT kernel=matmul variant=triton_fp32_64x64x32 n=1536 seconds=4.409707e-04 work=7.247757e+09 unit=flops rate=1.6436e+13 check=1.80e-06
+RESULT kernel=matmul variant=cublas_fp16 n=4096 seconds=3.600533e-03 work=1.374390e+11 unit=flops rate=3.8172e+13 check=2.69e-04
+RESULT kernel=matmul variant=cutile_fp16_64x64x32 n=4096 seconds=2.717382e-02 work=1.374390e+11 unit=flops rate=5.0578e+12 check=2.69e-04
+RESULT kernel=matmul variant=cutile_fp16_128x128x32 n=4096 seconds=1.223757e-02 work=1.374390e+11 unit=flops rate=1.1231e+13 check=2.69e-04
+RESULT kernel=matmul variant=cutile_fp16_128x128x64 n=4096 seconds=6.357824e-03 work=1.374390e+11 unit=flops rate=2.1617e+13 check=2.69e-04
+RESULT kernel=matmul variant=cutile_fp16_128x256x64 n=4096 seconds=4.041778e-02 work=1.374390e+11 unit=flops rate=3.4005e+12 check=2.69e-04
+RESULT kernel=matmul variant=triton_fp16_128x128x32 n=4096 seconds=3.170859e-03 work=1.374390e+11 unit=flops rate=4.3344e+13 check=2.69e-04
+RESULT kernel=matmul variant=triton_fp16_128x128x64 n=4096 seconds=4.759979e-03 work=1.374390e+11 unit=flops rate=2.8874e+13 check=2.69e-04
+RESULT kernel=matmul variant=triton_fp16_64x64x32 n=4096 seconds=4.609088e-03 work=1.374390e+11 unit=flops rate=2.9819e+13 check=2.69e-04
+RESULT kernel=matmul variant=cublas_bf16 n=4096 seconds=1.885653e-03 work=1.374390e+11 unit=flops rate=7.2887e+13 check=2.27e-03
+RESULT kernel=matmul variant=cutile_bf16_128x128x32 n=4096 seconds=7.820448e-03 work=1.374390e+11 unit=flops rate=1.7574e+13 check=2.27e-03
+RESULT kernel=matmul variant=cutile_bf16_128x128x64 n=4096 seconds=5.254411e-03 work=1.374390e+11 unit=flops rate=2.6157e+13 check=2.27e-03
+RESULT kernel=matmul variant=triton_bf16_128x128x32 n=4096 seconds=4.486325e-03 work=1.374390e+11 unit=flops rate=3.0635e+13 check=2.27e-03
+RESULT kernel=matmul variant=triton_bf16_128x128x64 n=4096 seconds=4.773611e-03 work=1.374390e+11 unit=flops rate=2.8791e+13 check=2.27e-03
+RESULT kernel=matmul variant=triton_bf16_64x64x32 n=4096 seconds=5.472608e-03 work=1.374390e+11 unit=flops rate=2.5114e+13 check=2.27e-03
+RESULT kernel=matmul variant=cublas_tf32 n=4096 seconds=4.556789e-03 work=1.374390e+11 unit=flops rate=3.0161e+13 check=2.60e-04
+RESULT kernel=matmul variant=cutile_tf32_64x64x32 n=4096 seconds=3.397723e-02 work=1.374390e+11 unit=flops rate=4.0450e+12 check=2.60e-04
+RESULT kernel=matmul variant=cutile_tf32_128x128x32 n=4096 seconds=9.904107e-03 work=1.374390e+11 unit=flops rate=1.3877e+13 check=2.60e-04
+RESULT kernel=matmul variant=triton_tf32_128x128x32 n=4096 seconds=1.099838e-02 work=1.374390e+11 unit=flops rate=1.2496e+13 check=7.10e-04
+RESULT kernel=matmul variant=triton_tf32_64x64x32 n=4096 seconds=2.403237e-02 work=1.374390e+11 unit=flops rate=5.7189e+12 check=7.10e-04
+RESULT kernel=matmul variant=cublas_fp32 n=4096 seconds=1.420557e-02 work=1.374390e+11 unit=flops rate=9.6750e+12 check=3.07e-06
+RESULT kernel=matmul variant=cutile_fp32_32x32x32 n=4096 seconds=1.650054e-01 work=1.374390e+11 unit=flops rate=8.3294e+11 check=5.30e-07
+RESULT kernel=matmul variant=cutile_fp32_64x64x32 n=4096 seconds=1.785709e-01 work=1.374390e+11 unit=flops rate=7.6966e+11 check=5.30e-07
+RESULT kernel=matmul variant=triton_fp32_128x128x32 n=4096 seconds=2.253395e-02 work=1.374390e+11 unit=flops rate=6.0992e+12 check=3.07e-06
+RESULT kernel=matmul variant=triton_fp32_64x64x32 n=4096 seconds=2.427443e-02 work=1.374390e+11 unit=flops rate=5.6619e+12 check=3.07e-06
+RESULT kernel=matmul variant=cublas_fp16 n=8192 seconds=1.605034e-02 work=1.099512e+12 unit=flops rate=6.8504e+13 check=3.64e-04
+RESULT kernel=matmul variant=cutile_fp16_64x64x32 n=8192 seconds=1.852183e-01 work=1.099512e+12 unit=flops rate=5.9363e+12 check=3.64e-04
+RESULT kernel=matmul variant=cutile_fp16_128x128x32 n=8192 seconds=1.063149e-01 work=1.099512e+12 unit=flops rate=1.0342e+13 check=3.64e-04
+RESULT kernel=matmul variant=cutile_fp16_128x128x64 n=8192 seconds=8.135181e-02 work=1.099512e+12 unit=flops rate=1.3516e+13 check=3.64e-04
+RESULT kernel=matmul variant=cutile_fp16_128x256x64 n=8192 seconds=1.700275e-01 work=1.099512e+12 unit=flops rate=6.4667e+12 check=3.64e-04
+RESULT kernel=matmul variant=triton_fp16_128x128x32 n=8192 seconds=4.005011e-02 work=1.099512e+12 unit=flops rate=2.7453e+13 check=3.64e-04
+RESULT kernel=matmul variant=triton_fp16_128x128x64 n=8192 seconds=5.284173e-02 work=1.099512e+12 unit=flops rate=2.0808e+13 check=3.64e-04
+RESULT kernel=matmul variant=triton_fp16_64x64x32 n=8192 seconds=7.101059e-02 work=1.099512e+12 unit=flops rate=1.5484e+13 check=3.64e-04
+RESULT kernel=gold variant=cuda_v0 lang=c++ threads=0 n=10 seconds=0.376135 work=1.074789e+09 unit=correlations m1=806353406 mt=125828880 tm2=142606064 peak=1025 other=0
+RESULT kernel=gold variant=cuda_v1 lang=c++ threads=0 n=10 seconds=0.255892 work=1.074789e+09 unit=correlations m1=806353406 mt=125828880 tm2=142606064 peak=1025 other=0
+RESULT kernel=gold variant=cuda_v2 lang=c++ threads=0 n=10 seconds=0.040331 work=1.074789e+09 unit=correlations m1=806353406 mt=125828880 tm2=142606064 peak=1025 other=0
+RESULT kernel=gold variant=cutile_TA32 n=10 seconds=3.199630e-01 work=1.074789e+09 unit=correlations rate=3.3591e+09 check=True m1=806353406 mt=125828880 tm2=142606064 peak=1025 other=0
+RESULT kernel=gold variant=cutile_TA64 n=10 seconds=2.459435e-01 work=1.074789e+09 unit=correlations rate=4.3701e+09 check=True m1=806353406 mt=125828880 tm2=142606064 peak=1025 other=0
+RESULT kernel=gold variant=cutile_TA128 n=10 seconds=2.458972e-01 work=1.074789e+09 unit=correlations rate=4.3709e+09 check=True m1=806353406 mt=125828880 tm2=142606064 peak=1025 other=0
+RESULT kernel=gold variant=cutile3_TA32_KT4 n=10 seconds=1.761878e-01 work=1.074789e+09 unit=correlations rate=6.1002e+09 check=True m1=806353406 mt=125828880 tm2=142606064 peak=1025 other=0
+RESULT kernel=gold variant=cutile3_TA64_KT4 n=10 seconds=2.907525e-01 work=1.074789e+09 unit=correlations rate=3.6966e+09 check=True m1=806353406 mt=125828880 tm2=142606064 peak=1025 other=0
+RESULT kernel=gold variant=cutile3_TA128_KT4 n=10 seconds=2.899091e+00 work=1.074789e+09 unit=correlations rate=3.7073e+08 check=True m1=806353406 mt=125828880 tm2=142606064 peak=1025 other=0
+RESULT kernel=gold variant=cutile_TA64 n=9 seconds=2.058910e-02 work=1.344794e+08 unit=correlations rate=6.5316e+09 check=True m1=67370494 mt=31457040 tm2=35651312 peak=513 other=0
+RESULT kernel=gold variant=cutile3_TA64_KT4 n=9 seconds=1.812216e-02 work=1.344794e+08 unit=correlations rate=7.4207e+09 check=True m1=67370494 mt=31457040 tm2=35651312 peak=513 other=0
+RESULT kernel=gold variant=cuda_v0 lang=c++ threads=0 n=9 seconds=0.019539 work=1.344794e+08 unit=correlations m1=67370494 mt=31457040 tm2=35651312 peak=513 other=0
+RESULT kernel=gold variant=cuda_v1 lang=c++ threads=0 n=9 seconds=0.013099 work=1.344794e+08 unit=correlations m1=67370494 mt=31457040 tm2=35651312 peak=513 other=0
+RESULT kernel=gold variant=cuda_v2 lang=c++ threads=0 n=9 seconds=0.006590 work=1.344794e+08 unit=correlations m1=67370494 mt=31457040 tm2=35651312 peak=513 other=0

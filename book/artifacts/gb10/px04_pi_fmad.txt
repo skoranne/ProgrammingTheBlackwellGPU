@@ -1,0 +1,18 @@
+== pi_gpu built with nvcc -O3 (default -fmad=true), 3 runs
+pi: 3.141592653589804  error 1.066e-14
+RESULT kernel=pi variant=gpu threads=0 n=536870912 seconds=0.081730 work=5.368709e+08 unit=points check=3.141592653590e+00
+pi: 3.141592653589804  error 1.066e-14
+RESULT kernel=pi variant=gpu threads=0 n=536870912 seconds=0.082131 work=5.368709e+08 unit=points check=3.141592653590e+00
+pi: 3.141592653589804  error 1.066e-14
+RESULT kernel=pi variant=gpu threads=0 n=536870912 seconds=0.113502 work=5.368709e+08 unit=points check=3.141592653590e+00
+== pi_gpu built with nvcc -O3 -fmad=false, 3 runs
+pi: 3.141592653589804  error 1.066e-14
+RESULT kernel=pi variant=gpu threads=0 n=536870912 seconds=0.165627 work=5.368709e+08 unit=points check=3.141592653590e+00
+pi: 3.141592653589804  error 1.066e-14
+RESULT kernel=pi variant=gpu threads=0 n=536870912 seconds=0.138353 work=5.368709e+08 unit=points check=3.141592653590e+00
+pi: 3.141592653589804  error 1.066e-14
+RESULT kernel=pi variant=gpu threads=0 n=536870912 seconds=0.199272 work=5.368709e+08 unit=points check=3.141592653590e+00
+== pi_cpu (g++ -O3 -march=native -fopenmp), OMP_NUM_THREADS=20
+../bin/pi_cpu
+pi: 3.141592653589804  error 1.066e-14
+RESULT kernel=pi variant=cpu threads=20 n=536870912 seconds=0.057646 work=5.368709e+08 unit=points check=3.141592653590e+00

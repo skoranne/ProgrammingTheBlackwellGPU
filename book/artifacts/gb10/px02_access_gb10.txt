@@ -1,0 +1,153 @@
+# px02_access_gb10.txt : output of src/compilers/px02_devmem_access.cu on the GB10, 2026-11-24.
+# Built with: nvcc -O3 -std=c++17 -arch=sm_121 px02_devmem_access.cu -o px02_devmem_access
+# The device was shared with the jobs of other experiments during all runs (up to five other
+# compute processes), so single runs are disturbed.  The chapter quotes, per line, the smallest
+# time over the batches below (section "minimum").  Contention can only lengthen a run.
+# The GPU became unavailable (no CUDA context could be created) before quiet runs, the managed-memory
+# program px02_devmem_managed.cu and the Nsight Compute memory sections could be collected.
+
+== batch A: one program run, every time the best of 3-7 launches (./px02_devmem_access all)
+RESULT exp=stride stride=1 bytes_spanned_per_warp=128 seconds=0.003268 check=8.386560e+06
+RESULT exp=stride stride=2 bytes_spanned_per_warp=256 seconds=0.003867 check=8.384512e+06
+RESULT exp=stride stride=4 bytes_spanned_per_warp=512 seconds=0.005427 check=8.380416e+06
+RESULT exp=stride stride=8 bytes_spanned_per_warp=1024 seconds=0.012040 check=8.372224e+06
+RESULT exp=stride stride=16 bytes_spanned_per_warp=2048 seconds=0.017153 check=8.355840e+06
+RESULT exp=stride stride=32 bytes_spanned_per_warp=4096 seconds=0.011266 check=8.323072e+06
+RESULT exp=stride stride=64 bytes_spanned_per_warp=8192 seconds=0.009921 check=8.257536e+06
+RESULT exp=offset elements=1 seconds=0.001369 check=8.386560e+06
+RESULT exp=offset elements=8 seconds=0.000877 check=8.386560e+06
+RESULT exp=offset elements=16 seconds=0.000860 check=8.386560e+06
+RESULT exp=random range_bytes=67108864 seconds=0.010349 check=8.397427e+06
+RESULT exp=random range_bytes=4294967296 seconds=0.016661 check=8.397427e+06
+RESULT exp=random_index_only seconds=0.004635 check=8.397427e+06
+RESULT exp=layout kind=aos fields=2of8 seconds=0.018665
+RESULT exp=layout kind=soa fields=2of8 seconds=0.005488
+RESULT exp=layout kind=aos fields=6of8 seconds=0.019454
+RESULT exp=layout kind=soa fields=6of8 seconds=0.015534
+RESULT exp=hist data=uniform bins=global seconds=0.069542 check=6.710886e+07
+RESULT exp=hist data=uniform bins=shared seconds=0.007300 check=6.710886e+07
+RESULT exp=hist data=one_value bins=global seconds=0.108497 check=6.710886e+07
+RESULT exp=hist data=one_value bins=shared seconds=0.002904 check=6.710886e+07
+RESULT exp=pdf bins=shared seconds=0.010841 check=2.100226022e+11
+RESULT exp=pdf bins=global seconds=0.450534 check=2.100226022e+11
+RESULT exp=ring place=local seconds=0.081569 check=8.061715340000e+08
+RESULT exp=ring place=shared seconds=0.012362 check=8.061715340000e+08
+RESULT exp=ring place=global_interleaved seconds=0.070653 check=8.061715340000e+08
+RESULT exp=ring place=global_per_thread seconds=0.303860 check=8.061715340000e+08
+RESULT exp=table place=constant seconds=0.058538 check=2.088232e+06
+RESULT exp=table place=global seconds=0.003640 check=2.088232e+06
+RESULT exp=table place=shared seconds=0.005206 check=2.088232e+06
+
+== batch B: ./px02_devmem_access hist three times (pdf lines), then ./px02_devmem_access stride once
+RESULT exp=pdf bins=shared seconds=0.003370 check=2.100226022e+11
+RESULT exp=pdf bins=global seconds=0.203706 check=2.100226022e+11
+RESULT exp=pdf bins=shared seconds=0.003416 check=2.100226022e+11
+RESULT exp=pdf bins=global seconds=0.154950 check=2.100226022e+11
+RESULT exp=pdf bins=shared seconds=0.003418 check=2.100226022e+11
+RESULT exp=pdf bins=global seconds=0.164514 check=2.100226022e+11
+RESULT exp=stride stride=1 bytes_spanned_per_warp=128 seconds=0.000561 check=8.386560e+06
+RESULT exp=stride stride=2 bytes_spanned_per_warp=256 seconds=0.000834 check=8.384512e+06
+RESULT exp=stride stride=4 bytes_spanned_per_warp=512 seconds=0.001395 check=8.380416e+06
+RESULT exp=stride stride=8 bytes_spanned_per_warp=1024 seconds=0.002489 check=8.372224e+06
+RESULT exp=stride stride=16 bytes_spanned_per_warp=2048 seconds=0.004755 check=8.355840e+06
+RESULT exp=stride stride=32 bytes_spanned_per_warp=4096 seconds=0.003915 check=8.323072e+06
+RESULT exp=stride stride=64 bytes_spanned_per_warp=8192 seconds=0.004540 check=8.257536e+06
+RESULT exp=offset elements=1 seconds=0.000595 check=8.386560e+06
+RESULT exp=offset elements=8 seconds=0.000587 check=8.386560e+06
+RESULT exp=offset elements=16 seconds=0.000573 check=8.386560e+06
+RESULT exp=random range_bytes=67108864 seconds=0.004505 check=8.397427e+06
+RESULT exp=random range_bytes=4294967296 seconds=0.005817 check=8.397427e+06
+RESULT exp=random_index_only seconds=0.000345 check=8.397427e+06
+
+== batch C: eight program runs of "all"; per line the best run, then the median and the maximum of the eight
+RESULT exp=stride stride=1 bytes_spanned_per_warp=128 seconds=0.001430 check=8.386560e+06   # best of 8 runs; median 0.002965 max 0.005391
+RESULT exp=stride stride=2 bytes_spanned_per_warp=256 seconds=0.001106 check=8.384512e+06   # best of 8 runs; median 0.004531 max 0.006136
+RESULT exp=stride stride=4 bytes_spanned_per_warp=512 seconds=0.001691 check=8.380416e+06   # best of 8 runs; median 0.002501 max 0.005923
+RESULT exp=stride stride=8 bytes_spanned_per_warp=1024 seconds=0.005275 check=8.372224e+06   # best of 8 runs; median 0.010827 max 0.011938
+RESULT exp=stride stride=16 bytes_spanned_per_warp=2048 seconds=0.009362 check=8.355840e+06   # best of 8 runs; median 0.016833 max 0.022365
+RESULT exp=stride stride=32 bytes_spanned_per_warp=4096 seconds=0.006240 check=8.323072e+06   # best of 8 runs; median 0.012115 max 0.016901
+RESULT exp=stride stride=64 bytes_spanned_per_warp=8192 seconds=0.009293 check=8.257536e+06   # best of 8 runs; median 0.016347 max 0.021163
+RESULT exp=offset elements=1 seconds=0.000824 check=8.386560e+06   # best of 8 runs; median 0.004289 max 0.005135
+RESULT exp=offset elements=8 seconds=0.000840 check=8.386560e+06   # best of 8 runs; median 0.003733 max 0.005454
+RESULT exp=offset elements=16 seconds=0.000818 check=8.386560e+06   # best of 8 runs; median 0.003368 max 0.005042
+RESULT exp=random range_bytes=67108864 seconds=0.009764 check=8.397427e+06   # best of 8 runs; median 0.012701 max 0.018374
+RESULT exp=random range_bytes=4294967296 seconds=0.012266 check=8.397427e+06   # best of 8 runs; median 0.017607 max 0.026760
+RESULT exp=random_index_only seconds=0.000599 check=8.397427e+06   # best of 8 runs; median 0.002450 max 0.004861
+RESULT exp=layout kind=aos fields=2of8 seconds=0.012349   # best of 8 runs; median 0.016640 max 0.025125
+RESULT exp=layout kind=soa fields=2of8 seconds=0.000976   # best of 8 runs; median 0.003472 max 0.005340
+RESULT exp=layout kind=aos fields=6of8 seconds=0.006172   # best of 8 runs; median 0.017373 max 0.023468
+RESULT exp=layout kind=soa fields=6of8 seconds=0.002657   # best of 8 runs; median 0.010729 max 0.012001
+RESULT exp=hist data=uniform bins=global seconds=0.014781 check=6.710886e+07   # best of 8 runs; median 0.049945 max 0.059756
+RESULT exp=hist data=uniform bins=shared seconds=0.000507 check=6.710886e+07   # best of 8 runs; median 0.003399 max 0.005005
+RESULT exp=hist data=one_value bins=global seconds=0.030472 check=6.710886e+07   # best of 8 runs; median 0.100023 max 0.141529
+RESULT exp=hist data=one_value bins=shared seconds=0.000538 check=6.710886e+07   # best of 8 runs; median 0.005032 max 0.005238
+RESULT exp=pdf bins=shared seconds=0.003461 check=2.100226022e+11   # best of 8 runs; median 0.012524 max 0.017485
+RESULT exp=pdf bins=global seconds=0.160246 check=2.100226022e+11   # best of 8 runs; median 0.473131 max 0.610150
+RESULT exp=ring place=local seconds=0.020522 check=8.061715340000e+08   # best of 8 runs; median 0.042545 max 0.081709
+RESULT exp=ring place=shared seconds=0.004127 check=8.061715340000e+08   # best of 8 runs; median 0.008979 max 0.018108
+RESULT exp=ring place=global_interleaved seconds=0.022576 check=8.061715340000e+08   # best of 8 runs; median 0.048317 max 0.095256
+RESULT exp=ring place=global_per_thread seconds=0.079556 check=8.061715340000e+08   # best of 8 runs; median 0.152026 max 0.259118
+RESULT exp=table place=constant seconds=0.016502 check=2.088232e+06   # best of 8 runs; median 0.049883 max 0.073291
+RESULT exp=table place=global seconds=0.000635 check=2.088232e+06   # best of 8 runs; median 0.001340 max 0.006064
+RESULT exp=table place=shared seconds=0.000632 check=2.088232e+06   # best of 8 runs; median 0.002722 max 0.006802
+
+== batch D: five program runs of "all" with PX02_REPS=4 (12-28 launches per time); best run and median of the five
+RESULT exp=stride stride=1 bytes_spanned_per_warp=128 seconds=0.001440 check=8.386560e+06 runs=5 median=0.002325
+RESULT exp=stride stride=2 bytes_spanned_per_warp=256 seconds=0.000822 check=8.384512e+06 runs=5 median=0.003070
+RESULT exp=stride stride=4 bytes_spanned_per_warp=512 seconds=0.001369 check=8.380416e+06 runs=5 median=0.002695
+RESULT exp=stride stride=8 bytes_spanned_per_warp=1024 seconds=0.002458 check=8.372224e+06 runs=5 median=0.008122
+RESULT exp=stride stride=16 bytes_spanned_per_warp=2048 seconds=0.004637 check=8.355840e+06 runs=5 median=0.011563
+RESULT exp=stride stride=32 bytes_spanned_per_warp=4096 seconds=0.003624 check=8.323072e+06 runs=5 median=0.009116
+RESULT exp=stride stride=64 bytes_spanned_per_warp=8192 seconds=0.004018 check=8.257536e+06 runs=5 median=0.010396
+RESULT exp=offset elements=1 seconds=0.000732 check=8.386560e+06 runs=5 median=0.001517
+RESULT exp=offset elements=8 seconds=0.000586 check=8.386560e+06 runs=5 median=0.001796
+RESULT exp=offset elements=16 seconds=0.000549 check=8.386560e+06 runs=5 median=0.001646
+RESULT exp=random range_bytes=67108864 seconds=0.004556 check=8.397427e+06 runs=5 median=0.010521
+RESULT exp=random range_bytes=4294967296 seconds=0.005609 check=8.397427e+06 runs=5 median=0.015506
+RESULT exp=random_index_only seconds=0.000393 check=8.397427e+06 runs=5 median=0.001353
+RESULT exp=layout kind=aos fields=2of8 seconds=0.005818 runs=5 median=0.011785
+RESULT exp=layout kind=soa fields=2of8 seconds=0.000823 runs=5 median=0.002343
+RESULT exp=layout kind=aos fields=6of8 seconds=0.005864 runs=5 median=0.012899
+RESULT exp=layout kind=soa fields=6of8 seconds=0.002639 runs=5 median=0.006618
+RESULT exp=hist data=uniform bins=global seconds=0.016867 check=6.710886e+07 runs=5 median=0.017663
+RESULT exp=hist data=uniform bins=shared seconds=0.000490 check=6.710886e+07 runs=5 median=0.000843
+RESULT exp=hist data=one_value bins=global seconds=0.035237 check=6.710886e+07 runs=5 median=0.063379
+RESULT exp=hist data=one_value bins=shared seconds=0.000489 check=6.710886e+07 runs=5 median=0.001394
+RESULT exp=pdf bins=shared seconds=0.003963 check=2.100226022e+11 runs=5 median=0.006859
+RESULT exp=pdf bins=global seconds=0.173238 check=2.100226022e+11 runs=5 median=0.214181
+RESULT exp=ring place=local seconds=0.045717 check=8.061715340000e+08 runs=5 median=0.052498
+RESULT exp=ring place=shared seconds=0.009016 check=8.061715340000e+08 runs=5 median=0.018955
+RESULT exp=ring place=global_interleaved seconds=0.043986 check=8.061715340000e+08 runs=5 median=0.065769
+RESULT exp=ring place=global_per_thread seconds=0.123307 check=8.061715340000e+08 runs=5 median=0.147488
+RESULT exp=table place=constant seconds=0.019558 check=2.088232e+06 runs=5 median=0.043160
+RESULT exp=table place=global seconds=0.000747 check=2.088232e+06 runs=5 median=0.001840
+RESULT exp=table place=shared seconds=0.000741 check=2.088232e+06 runs=5 median=0.001198
+
+== minimum over batches A-D (seconds)
+stride 1 0.000561   2 0.000822   4 0.001369   8 0.002458   16 0.004637   32 0.003624   64 0.004018
+offset 1 0.000595   8 0.000586   16 0.000549
+random 64 MB 0.004505   4 GB 0.005609   index only 0.000345
+layout aos 2of8 0.005818   soa 2of8 0.000823   aos 6of8 0.005864   soa 6of8 0.002639
+hist uniform global 0.014781  shared 0.000490   one_value global 0.030472  shared 0.000489
+pdf shared 0.003370   global 0.154950
+ring local 0.020522   shared 0.004127   global_interleaved 0.022576   global_per_thread 0.079556
+table constant 0.016502   global 0.000635   shared 0.000632
+
+== Nsight Compute, one profile of bin121/triad_gpu taken while other jobs ran (SM frequency read 1.06 GHz):
+ncu --section SpeedOfLight --section MemoryWorkloadAnalysis --launch-count 1 ../bin121/triad_gpu
+    Section: Memory Workload Analysis
+    -------------------------------------- ----------- ------------
+    Metric Name                            Metric Unit Metric Value
+    -------------------------------------- ----------- ------------
+    Local Memory Spilling Requests                                0
+    Local Memory Spilling Request Overhead           %            0
+    Mem Busy                                         %        11.63
+    Max Bandwidth                                    %         9.25
+    L1/TEX Hit Rate                                  %            0
+    L2 Persisting Size                           Mbyte         4.72
+    L2 Compression Success Rate                      %            0
+    L2 Compression Ratio                                          0
+    L2 Compression Input Sectors                sector            0
+    L2 Hit Rate                                      %         0.02
+    Mem Pipes Busy                                   %         2.21
+    -------------------------------------- ----------- ------------

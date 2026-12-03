@@ -1,0 +1,26 @@
+CodeInfo(
+1 ─       Core.NewvarNode(:(val))
+│   %2  = Main.blockIdx()
+│   %3  = Base.getproperty(%2, :x)
+│   %4  = %3 - 1
+│   %5  = Main.blockDim()
+│   %6  = Base.getproperty(%5, :x)
+│   %7  = %4 * %6
+│   %8  = Main.threadIdx()
+│   %9  = Base.getproperty(%8, :x)
+│         i = %7 + %9
+│   %11 = i
+│   %12 = Main.length(a)
+│   %13 = %11 <= %12
+└──       goto #3 if not %13
+2 ─       nothing
+│   %16 = Base.getindex(b, i)
+│   %17 = Base.getindex(c, i)
+│   %18 = s * %17
+│   %19 = %16 + %18
+│         Base.setindex!(a, %19, i)
+│         val = %19
+│         nothing
+└──       val
+3 ┄       return Main.nothing
+)

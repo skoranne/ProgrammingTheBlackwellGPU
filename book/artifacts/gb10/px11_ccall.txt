@@ -1,0 +1,17 @@
+device pointer        CuPtr{Float32}(0x0000000340000000)
+context seen by Julia Ptr{Nothing}(0x0000000002d012f0)
+context seen by C     Ptr{Nothing}(0x0000000002d012f0)   same=true
+pointer type reported by the CUDA runtime in the library: 2 (2 = device)
+Julia's stream    run 1: wrong=0 of 1048576  a[1]=2097150.0 (expected 2097150.0)
+Julia's stream    run 2: wrong=0 of 1048576  a[1]=2097150.0 (expected 2097150.0)
+Julia's stream    run 3: wrong=0 of 1048576  a[1]=2097150.0 (expected 2097150.0)
+null stream       run 1: wrong=0 of 1048576  a[1]=2097150.0 (expected 2097150.0)
+null stream       run 2: wrong=0 of 1048576  a[1]=2097150.0 (expected 2097150.0)
+null stream       run 3: wrong=0 of 1048576  a[1]=2097150.0 (expected 2097150.0)
+library's stream  run 1: wrong=0 of 1048576  a[1]=2097150.0 (expected 2097150.0)
+library's stream  run 2: wrong=0 of 1048576  a[1]=2097150.0 (expected 2097150.0)
+library's stream  run 3: wrong=1048576 of 1048576  a[1]=1048575.0 (expected 2097150.0)
+RESULT kernel=jl_ccall_scale seconds=0.000021
+RESULT kernel=jl_cuda_addone seconds=0.000028
+launch cost: ccall into the library 5.48 us, Julia kernel object 5.69 us
+check b[1] = 50011.0 (expected 50011)

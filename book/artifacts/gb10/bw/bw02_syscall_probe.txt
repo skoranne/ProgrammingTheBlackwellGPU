@@ -1,0 +1,60 @@
+# driver 'syscall' references in sm_100a / sm_121a cubins of the bw02 probes and binaries (cuobjdump -elf), CUDA 13.0
+IM2COL sm_100a: calls=0 syscalls=
+IM2COL sm_121a: calls=1 syscalls=__cuda_syscall_cp_async_bulk_tensor_4d_im2col_unicast 
+REDUCE_TENSOR sm_100a: calls=0 syscalls=
+REDUCE_TENSOR sm_121a: calls=0 syscalls=
+REDUCE_BULK sm_100a: calls=0 syscalls=
+REDUCE_BULK sm_121a: calls=0 syscalls=
+BULK_1D sm_100a: calls=0 syscalls=
+BULK_1D sm_121a: calls=1 syscalls=__cuda_syscall_cp_async_bulk_unicast 
+PREFETCH_TENSOR sm_100a: calls=0 syscalls=
+PREFETCH_TENSOR sm_121a: calls=0 syscalls=
+ST_ASYNC sm_100a: calls=0 syscalls=
+ST_ASYNC sm_121a: calls=0 syscalls=
+TENSORMAP_REPLACE sm_100a: calls=0 syscalls=
+TENSORMAP_REPLACE sm_121a: calls=0 syscalls=
+tma_copy: __cuda_syscall_cp_async_bulk_tensor_2d_tile_unicast 
+pipeline: __cuda_syscall_cp_async_bulk_tensor_2d_tile_unicast 
+cluster: __cuda_syscall_cp_async_bulk_tensor_2d_tile_multicast 
+dsmem: 
+clc: 
+
+# copy_tile_tma<64,64> on sm_121a: destination CTA id (top byte of the shared::cluster address) compared with SR_CgaCtaId; other CTA -> CALL.ABS.NOINC to the syscall, own CTA -> UTMALDG
+		Function : _Z13copy_tile_tmaILi64ELi64EEv14CUtensorMap_stS0_
+	.headerflags	@"EF_CUDA_ACCELERATORS EF_CUDA_SM121 EF_CUDA_VIRTUAL_SM(EF_CUDA_SM121)"
+        /*0000*/                   LDC R1, c[0x0][0x37c] ;                          
+        /*0010*/                   S2R R0, SR_TID.X ;                               
+        /*0020*/                   IADD3 R1, PT, PT, R1, -0x8, RZ ;                 
+        /*0030*/                   ISETP.NE.AND P0, PT, R0, RZ, PT ;                
+        /*0040*/               @P0 EXIT ;                                           
+        /*0050*/                   S2UR UR6, SR_CgaCtaId ;                          
+        /*0060*/                   UMOV UR36, 0x400 ;                               
+        /*0070*/                   UMOV UR4, 0x1 ;                                  
+        /*0080*/                   UIADD3 UR37, UPT, UPT, UR36, 0x4000, URZ ;       
+        /*0090*/                   UIADD3 UR4, UPT, UPT, -UR4, 0x100000, URZ ;      
+        /*00a0*/                   USHF.L.U32 UR5, UR4, 0xb, URZ ;                  
+        /*00b0*/                   USHF.L.U32 UR4, UR4, 0x1, URZ ;                  
+        /*00c0*/                   HFMA2 R0, -RZ, RZ, 0, 2 ;                        
+        /*00d0*/                   LDCU.64 UR8, c[0x0][0x348] ;                     
+        /*00e0*/                   S2UR UR38, SR_CTAID.X ;                          
+        /*00f0*/                   S2UR UR39, SR_CTAID.Y ;                          
+        /*0100*/                   ULEA UR37, UR6, UR37, 0x18 ;                     
+        /*0110*/                   ULEA UR36, UR6, UR36, 0x18 ;                     
+        /*0120*/                   USHF.L.U32 UR38, UR38, 0x6, URZ ;                
+        /*0130*/                   FENCE.VIEW.ASYNC.S ;                             
+        /*0140*/                   SYNCS.EXCH.64 URZ, [UR37], UR4 ;                 
+        /*0150*/                   NOP ;                                            
+        /*0160*/              @!PT LDS RZ, [RZ] ;                                   
+        /*0170*/              @!PT LDS RZ, [RZ] ;                                   
+        /*0180*/              @!PT LDS RZ, [RZ] ;                                   
+        /*0190*/              @!PT LDS RZ, [RZ] ;                                   
+        /*01a0*/                   MEMBAR.ALL.CTA ;                                 
+        /*01b0*/                   FENCE.VIEW.ASYNC.S ;                             
+        /*01c0*/                   USHF.L.U32 UR39, UR39, 0x6, URZ ;                
+        /*01d0*/                   UMOV UR4, UR36 ;                                 
+        /*01e0*/                   UMOV UR5, URZ ;                                  
+        /*01f0*/                   USHF.L.U64.HI UR4, UR4, 0x8, URZ ;               
+        /*0200*/                   UISETP.NE.U32.AND UP0, UPT, UR4, UR6, UPT ;      
+        /*0210*/                   SYNCS.ARRIVE.TRANS64 RZ, [UR37], R0 ;            
+        /*0220*/                   BRA.U !UP0, 0x320 ;                              
+        /*0230*/                   STL.64 [R1], RZ ;                                

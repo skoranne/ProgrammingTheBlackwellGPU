@@ -1,0 +1,142 @@
+% cover.tex : title-page illustration, pure TikZ (no bitmap).
+% A schematic GB10 board in the middle, the Julia call of the Gold-sequence
+% chapter on top, and four applications of the book in the corners:
+% Gold sequences (GPS), pair distribution, line of sight, VLSI floorplanning.
+\definecolor{cvbg}{HTML}{0B0E18}
+\definecolor{cvgrid}{HTML}{1E2A44}
+\definecolor{cvpanel}{HTML}{121A2C}
+\definecolor{cvedge}{HTML}{3A6EA5}
+\definecolor{cvboard}{HTML}{1A1D24}
+\definecolor{cvchip}{HTML}{0F1116}
+\definecolor{cvgold}{HTML}{C9A227}
+\definecolor{cvtext}{HTML}{E6E9EF}
+\definecolor{cvdim}{HTML}{8A93A6}
+\definecolor{cvkw}{HTML}{C678DD}
+\definecolor{cvfn}{HTML}{61AFEF}
+\definecolor{cvnum}{HTML}{D19A66}
+\definecolor{cvok}{HTML}{98C379}
+\definecolor{cvbad}{HTML}{E06C75}
+\begin{tikzpicture}[x=1cm, y=1cm, font=\sffamily,
+    panel/.style={draw=cvedge, line width=0.5pt, rounded corners=3pt, fill=cvpanel, fill opacity=0.92},
+    cvcap/.style={font=\sffamily\scriptsize, text=cvtext}]
+  % ---------------------------------------------------------- background
+  \fill[cvbg] (0,0) rectangle (15.5,10.6);
+  % perspective floor
+  \begin{scope}
+    \clip (0,0) rectangle (15.5,3.6);
+    \foreach \x in {-12,-10,...,28} \draw[cvgrid, line width=0.4pt] (7.75,3.6) -- (\x*0.75+7.75-7.5,0);
+    \foreach \y/\o in {0.25/0.9, 0.7/0.8, 1.25/0.7, 1.9/0.55, 2.6/0.4, 3.25/0.25}
+      \draw[cvgrid, line width=0.4pt, opacity=\o] (0,\y) -- (15.5,\y);
+  \end{scope}
+  % glow behind the board
+  \shade[inner color=cvedge!55!cvbg, outer color=cvbg] (7.75,5.0) ellipse (6.2 and 3.3);
+
+  % ---------------------------------------------------------- the board
+  \fill[black, opacity=0.5] (3.85,2.35) rectangle (11.95,7.45);           % shadow
+  \fill[cvboard, rounded corners=4pt] (3.65,2.6) rectangle (11.85,7.65);
+  \draw[cvdim!60, line width=0.3pt, rounded corners=4pt] (3.65,2.6) rectangle (11.85,7.65);
+  % edge connector
+  \foreach \i in {0,...,33} \fill[cvgold] (4.5+\i*0.19,2.42) rectangle (4.62+\i*0.19,2.68);
+  % memory packages (LPDDR5X) along top and bottom
+  \foreach \i in {0,...,7} {
+    \fill[cvchip] (4.1+\i*0.95,7.0) rectangle (4.85+\i*0.95,7.45);
+    \draw[cvdim!50, line width=0.2pt] (4.1+\i*0.95,7.0) rectangle (4.85+\i*0.95,7.45);
+    \fill[cvchip] (4.1+\i*0.95,2.85) rectangle (4.85+\i*0.95,3.25);
+    \draw[cvdim!50, line width=0.2pt] (4.1+\i*0.95,2.85) rectangle (4.85+\i*0.95,3.25);
+  }
+  % small passives
+  \foreach \i in {0,...,11} {
+    \fill[cvdim!40] (11.25,3.5+\i*0.27) rectangle (11.55,3.66+\i*0.27);
+    \fill[cvdim!40] (3.9,3.5+\i*0.27) rectangle (4.05,3.66+\i*0.27);
+  }
+  % ---- CPU die: 10 + 10 cores
+  \fill[cvchip] (4.35,3.55) rectangle (7.35,6.75);
+  \draw[cvdim!70, line width=0.4pt] (4.35,3.55) rectangle (7.35,6.75);
+  \fill[black!80] (4.6,3.8) rectangle (7.1,6.5);
+  \foreach \c in {0,...,4} \foreach \r in {0,...,3} {
+    \pgfmathsetmacro{\hue}{\r<2 ? 0.58 : 0.50}
+    \definecolor{cc}{hsb}{\hue,0.65,0.95}
+    \fill[cc] (4.75+\c*0.47,3.95+\r*0.62) rectangle (5.13+\c*0.47,4.45+\r*0.62);
+  }
+  \node[cvcap, text=cvdim, font=\sffamily\tiny] at (5.85,3.66) {10 X925 + 10 A725};
+  % ---- GPU die: 48 streaming multiprocessors
+  \fill[cvchip] (7.85,3.35) rectangle (11.1,6.95);
+  \draw[cvdim!70, line width=0.4pt] (7.85,3.35) rectangle (11.1,6.95);
+  \shade[inner color=white!30!cvchip, outer color=cvchip] (9.47,5.15) circle (1.7);
+  \foreach \c in {0,...,7} \foreach \r in {0,...,5} {
+    \pgfmathsetmacro{\hue}{mod(0.02+0.11*\c+0.045*\r,1)}
+    \definecolor{sm}{hsb}{\hue,0.75,0.98}
+    \fill[sm] (8.05+\c*0.36,3.62+\r*0.52) rectangle (8.35+\c*0.36,4.06+\r*0.52);
+  }
+  \node[cvcap, text=cvdim, font=\sffamily\tiny] at (9.47,3.46) {48 SMs, 6144 cores};
+  % chip-to-chip link
+  \foreach \y in {4.6,4.8,...,5.8} \draw[cvgold, line width=0.6pt] (7.35,\y) -- (7.85,\y);
+  \node[cvcap, font=\sffamily\footnotesize\bfseries] at (7.75,2.0) {GB10: one CPU, one GPU, 128 GB shared memory};
+  \node[cvcap, text=cvdim, font=\sffamily\tiny] at (7.75,1.62) {schematic, not a die photograph};
+
+  % ---------------------------------------------------------- Julia, top middle
+  \draw[panel] (4.35,8.15) rectangle (11.15,10.35);
+  \foreach \i/\c in {0/cvbad, 1/cvnum, 2/cvok} \fill[\c] (4.6+\i*0.22,10.12) circle (0.06);
+  \node[anchor=north west, align=left, font=\ttfamily\tiny, text=cvtext, inner sep=0pt] at (4.6,9.88) {%
+    {\color{cvdim}\# Gold sequences: all pairs, all shifts, on the GPU}\\[1pt]
+    g = {\color{cvfn}GoldPair}({\color{cvfn}cudaconvert}({\color{cvfn}CuArray}(D)), N, K, W, t, m)\\[1pt]
+    S = {\color{cvfn}mapreduce}(g, combine, {\color{cvfn}CuArray}({\color{cvnum}0}:K\textasciicircum{\color{cvnum}2}-{\color{cvnum}1});\\[1pt]
+    \hspace*{8.4em}init = ({\color{cvnum}0}, {\color{cvnum}0}, {\color{cvnum}0}, {\color{cvnum}0}, {\color{cvnum}0}))\\[1pt]
+    {\color{cvdim}\# (806353406, 125828880, 142606064, 1025, 0)}};
+
+  % ---------------------------------------------------------- top left: Gold / GPS
+  \draw[panel] (0.3,7.35) rectangle (3.75,10.35);
+  \foreach \i in {0,...,9} {
+    \fill[cvfn!70] (0.55+\i*0.3,9.55) rectangle (0.8+\i*0.3,9.8);
+  }
+  \draw[cvok, line width=0.5pt, -{Stealth[length=1.2mm]}] (3.4,9.68) -- (3.6,9.68);
+  \draw[cvok, line width=0.5pt, -{Stealth[length=1.2mm]}] (1.27,9.8) to[out=90, in=90] (0.67,9.8);
+  \draw[cvok, line width=0.5pt] (3.35,9.8) to[out=90, in=0] (2.0,10.08) -- (1.27,10.08);
+  % three-valued spectrum
+  \draw[cvdim, line width=0.3pt] (0.55,7.75) -- (3.55,7.75);
+  \foreach \x/\h in {0.95/0.55, 1.55/0.95, 2.15/0.6} \fill[cvok] (\x-0.13,7.75) rectangle (\x+0.13,7.75+\h);
+  \fill[cvbad] (3.05-0.06,7.75) rectangle (3.05+0.06,9.2);
+  \node[cvcap, font=\sffamily\tiny, text=cvdim] at (0.95,7.6) {$-65$};
+  \node[cvcap, font=\sffamily\tiny, text=cvdim] at (1.55,7.6) {$-1$};
+  \node[cvcap, font=\sffamily\tiny, text=cvdim] at (2.15,7.6) {$63$};
+  \node[cvcap, font=\sffamily\tiny, text=cvdim] at (3.05,7.6) {$1023$};
+  \node[cvcap] at (2.02,7.15) {Gold sequences (GPS)};
+
+  % ---------------------------------------------------------- top right: pair distribution
+  \draw[panel] (11.75,7.35) rectangle (15.2,10.35);
+  \foreach \i/\x/\y in {0/13.1/9.2, 1/13.75/9.65, 2/14.4/9.25, 3/14.2/8.55, 4/13.4/8.5,
+                         5/12.4/9.6, 6/14.95/9.75, 7/12.6/8.0, 8/13.9/10.15}
+    \coordinate (atm\i) at (\x,\y);
+  \foreach \a/\b in {0/1,1/2,2/3,3/4,4/0,0/5,2/6,4/7,1/8}
+    \draw[cvdim, line width=0.5pt] (atm\a) -- (atm\b);
+  \foreach \i/\c in {0/cvfn, 1/cvbad, 2/cvok, 3/cvnum, 4/cvkw, 5/cvok, 6/cvkw, 7/cvfn, 8/cvnum}
+    \shade[ball color=\c] (atm\i) circle (0.17);
+  \draw[cvok, line width=0.7pt] plot[smooth] coordinates {(12.05,7.62) (12.5,7.65) (12.85,7.95) (13.1,8.25) (13.35,7.9) (13.7,7.75) (14.1,7.85) (14.5,7.7) (14.95,7.68)};
+  \node[cvcap] at (13.47,7.15) {Pair distribution};
+
+  % ---------------------------------------------------------- bottom left: line of sight
+  \draw[panel] (0.3,0.35) rectangle (3.75,3.35);
+  \fill[cvok!35!cvpanel] (0.45,0.65) -- (0.75,1.3) -- (1.1,1.05) -- (1.5,1.85) -- (1.85,1.4) -- (2.25,2.25)
+     -- (2.6,1.5) -- (3.0,1.8) -- (3.6,1.15) -- (3.6,0.65) -- cycle;
+  \draw[cvok, line width=0.5pt] (0.45,0.65) -- (0.75,1.3) -- (1.1,1.05) -- (1.5,1.85) -- (1.85,1.4) -- (2.25,2.25)
+     -- (2.6,1.5) -- (3.0,1.8) -- (3.6,1.15);
+  \draw[cvtext, line width=0.6pt] (0.75,1.3) -- (0.75,1.8);
+  \fill[cvtext] (0.75,1.8) circle (0.05);
+  \draw[cvok, line width=0.6pt, dashed] (0.75,1.8) -- (1.5,1.85);
+  \fill[cvok] (1.5,1.85) circle (0.05);
+  \draw[cvbad, line width=0.6pt, dashed] (0.75,1.8) -- (3.0,1.8);
+  \fill[cvbad] (3.0,1.8) circle (0.05);
+  \draw[cvbad, line width=0.6pt] (2.18,2.0) -- (2.32,2.14) (2.18,2.14) -- (2.32,2.0);
+  \node[cvcap] at (2.02,0.15) {Line of sight};
+
+  % ---------------------------------------------------------- bottom right: floorplan
+  \draw[panel] (11.75,0.35) rectangle (15.2,3.35);
+  \foreach \x/\y/\w/\h/\c in {12.05/0.65/1.0/0.9/cvfn, 13.05/0.65/0.75/1.35/cvkw, 13.8/0.65/1.1/0.6/cvnum,
+                               12.05/1.55/0.55/1.45/cvok, 12.6/1.55/0.45/0.7/cvbad, 13.8/1.25/0.6/0.9/cvfn,
+                               14.4/1.25/0.5/0.95/cvok, 12.6/2.25/1.2/0.75/cvnum, 13.8/2.15/1.1/0.85/cvkw,
+                               13.05/2.0/0.75/0.25/cvdim}
+    { \fill[\c, fill opacity=0.75] (\x,\y) rectangle (\x+\w,\y+\h);
+      \draw[cvbg, line width=0.4pt] (\x,\y) rectangle (\x+\w,\y+\h); }
+  \draw[cvtext, line width=0.3pt, dashed] (12.05,0.65) rectangle (14.9,3.0);
+  \node[cvcap] at (13.47,0.15) {VLSI floorplanning};
+\end{tikzpicture}

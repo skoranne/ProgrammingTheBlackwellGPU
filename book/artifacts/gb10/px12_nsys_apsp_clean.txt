@@ -1,0 +1,80 @@
+WARNING: CPU IP/backtrace sampling not supported, disabling.
+Try the 'nsys status --environment' command to learn more.
+
+WARNING: CPU context switch tracing not supported, disabling.
+Try the 'nsys status --environment' command to learn more.
+
+RESULT kernel=apsp variant=gpu threads=0 n=2048 seconds=0.062844 work=8.589935e+09 unit=updates check=4.318427960000e+08
+apsp: n=2048 reachable pairs=4194304 mean distance=102.959
+Collecting data...
+Generating '/tmp/nsys-report-0793.qdstrm'
+[1/8] ... (progress bar removed)
+[2/8] ... (progress bar removed)
+SKIPPED: /tmp/nsys_apsp.sqlite does not contain NV Tools Extension (NVTX) data.
+[3/8] Executing 'nvtx_sum' stats report
+[4/8] Executing 'osrt_sum' stats report
+
+ Time (%)  Total Time (ns)  Num Calls    Avg (ns)     Med (ns)    Min (ns)   Max (ns)             Name
+ --------  ---------------  ---------  ------------  -----------  --------  -----------  ----------------------
+     70.5      426,961,344         13  32,843,180.3  8,504,128.0     2,672  125,503,760  poll
+     26.6      161,261,360        430     375,026.4     10,720.0     1,056    6,719,312  ioctl
+      1.9       11,298,672         18     627,704.0    546,864.0    18,992    1,089,328  mlock
+      0.5        2,858,336          8     357,292.0    365,552.0   137,008      515,568  sem_timedwait
+      0.3        1,719,792         22      78,172.4      6,872.0     2,608      546,704  mmap64
+      0.0          265,952         24      11,081.3      7,720.0     1,072       63,936  mmap
+      0.0          176,512         38       4,645.1      3,848.0     1,072       15,136  open64
+      0.0          167,168         25       6,686.7      2,752.0     1,024       32,192  fopen
+      0.0          156,768          1     156,768.0    156,768.0   156,768      156,768  pthread_cond_wait
+      0.0          146,880          2      73,440.0     73,440.0    52,096       94,784  pthread_create
+      0.0           49,904          3      16,634.7     20,096.0     2,560       27,248  fgets
+      0.0           34,880         14       2,491.4      2,648.0     1,088        3,808  read
+      0.0           28,448         13       2,188.3      1,472.0     1,008        5,552  fclose
+      0.0           25,920          6       4,320.0      4,440.0     2,864        5,600  write
+      0.0           24,320          3       8,106.7      7,264.0     5,344       11,712  pipe2
+      0.0           24,304         11       2,209.5      1,328.0     1,008        5,744  close
+      0.0           22,288          4       5,572.0      5,992.0     1,536        8,768  open
+      0.0           20,416          2      10,208.0     10,208.0     7,376       13,040  fread
+      0.0           14,976          2       7,488.0      7,488.0     3,632       11,344  socket
+      0.0           12,400          1      12,400.0     12,400.0    12,400       12,400  connect
+      0.0            7,984          6       1,330.7      1,280.0     1,120        1,600  fcntl
+      0.0            4,496          2       2,248.0      2,248.0     1,600        2,896  fwrite
+      0.0            3,584          1       3,584.0      3,584.0     3,584        3,584  pthread_cond_broadcast
+      0.0            2,688          1       2,688.0      2,688.0     2,688        2,688  bind
+      0.0            2,352          1       2,352.0      2,352.0     2,352        2,352  fflush
+
+[5/8] Executing 'cuda_api_sum' stats report
+
+ Time (%)  Total Time (ns)  Num Calls    Avg (ns)       Med (ns)      Min (ns)     Max (ns)             Name
+ --------  ---------------  ---------  -------------  -------------  -----------  -----------  ----------------------
+     48.5      177,704,448          1  177,704,448.0  177,704,448.0  177,704,448  177,704,448  cudaMalloc
+     26.1       95,871,856          6   15,978,642.7   15,830,480.0      285,008   32,134,832  cudaMemcpy
+     25.3       92,876,864      6,144       15,116.7        2,368.0        1,824      120,256  cudaLaunchKernel
+      0.1          225,008      6,144           36.6           32.0            0          496  cuKernelGetName
+      0.0           38,544          1       38,544.0       38,544.0       38,544       38,544  cuLibraryLoadData
+      0.0            8,032          3        2,677.3        1,520.0          880        5,632  cudaDeviceSynchronize
+      0.0              704          1          704.0          704.0          704          704  cuModuleGetLoadingMode
+      0.0              288          1          288.0          288.0          288          288  cuLibraryGetKernel
+
+[6/8] Executing 'cuda_gpu_kern_sum' stats report
+
+ Time (%)  Total Time (ns)  Instances  Avg (ns)  Med (ns)  Min (ns)  Max (ns)           Name
+ --------  ---------------  ---------  --------  --------  --------  --------  -----------------------
+    100.0      174,579,584      6,144  28,414.6  27,424.0    25,888   189,184  fw_k(float *, int, int)
+
+[7/8] Executing 'cuda_gpu_mem_time_sum' stats report
+
+ Time (%)  Total Time (ns)  Count  Avg (ns)   Med (ns)   Min (ns)  Max (ns)           Operation
+ --------  ---------------  -----  ---------  ---------  --------  --------  ----------------------------
+     50.3        1,034,912      3  344,970.7  284,192.0   278,400   472,320  [CUDA memcpy Host-to-Device]
+     49.7        1,024,320      3  341,440.0  277,792.0   277,600   468,928  [CUDA memcpy Device-to-Host]
+
+[8/8] Executing 'cuda_gpu_mem_size_sum' stats report
+
+ Total (MB)  Count  Avg (MB)  Med (MB)  Min (MB)  Max (MB)           Operation
+ ----------  -----  --------  --------  --------  --------  ----------------------------
+     50.332      3    16.777    16.777    16.777    16.777  [CUDA memcpy Device-to-Host]
+     50.332      3    16.777    16.777    16.777    16.777  [CUDA memcpy Host-to-Device]
+
+Generated:
+	/tmp/nsys_apsp.nsys-rep
+	/tmp/nsys_apsp.sqlite

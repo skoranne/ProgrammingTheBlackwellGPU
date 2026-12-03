@@ -1,0 +1,52 @@
+Function : _Z9collatz_kPtj
+.headerflags @"EF_CUDA_SM62 EF_CUDA_PTX_SM(EF_CUDA_SM62)"
+/*0008*/           MOV R1, c[0x0][0x20] ;
+/*0010*/           S2R R0, SR_CTAID.X ;
+/*0018*/           S2R R2, SR_TID.X ;
+/*0028*/           XMAD.MRG R3, R0, c[0x0] [0x8].H1, RZ ;
+/*0030*/           XMAD R2, R0, c[0x0] [0x8], R2 ;
+/*0038*/           XMAD.PSL.CBCC R0, R0.H1, R3.H1, R2 ;
+/*0048*/           ISETP.NE.AND P0, PT, R0, RZ, PT ;
+/*0050*/           ISETP.GE.U32.OR P0, PT, R0, c[0x0][0x148], !P0 ;
+/*0058*/       @P0 EXIT ;
+/*0068*/ {         ISETP.NE.AND P0, PT, R0, 0x1, PT ;
+/*0070*/           SSY 0x1d8 }
+/*0078*/ {         XMAD.PSL.CLO R4, R4.H1, 0x1, RZ ;
+/*0088*/      @!P0 SYNC }
+/*0090*/ {         MOV R2, RZ ;
+/*0098*/           SSY 0x1c0 }
+/*00a8*/           MOV R5, R0 ;
+/*00b0*/           MOV R6, RZ ;
+/*00b8*/           LOP32I.AND R8, R5.reuse, 0x1 ;
+/*00c8*/           XMAD R3, R5, 0x3, RZ ;
+/*00d0*/           MOV32I R4, 0x3 ;
+/*00d8*/           MOV32I R7, 0x3 ;
+/*00e8*/           IADD32I R2, R2, 0x1 ;
+/*00f0*/           IADD32I RZ.CC, R8, -0x1 ;
+/*00f8*/           XMAD.CHI R9, R5.H1.reuse, 0x3, R3.reuse ;
+/*0108*/           XMAD R4, R5.reuse, R4.H1, RZ ;
+/*0110*/           XMAD R7, R5.H1.reuse, R7.H1, RZ ;
+/*0118*/           XMAD R8, R6, 0x3, RZ ;
+/*0128*/           XMAD.PSL R3, R5.H1, 0x3, R3 ;
+/*0130*/           ISETP.NE.U32.X.AND P0, PT, RZ, RZ, PT ;
+/*0138*/           IADD3.RS R4, R9, R4, R7 ;
+/*0148*/           XMAD.PSL R7, R6.H1, 0x3, R8 ;
+/*0150*/           IADD32I R3.CC, R3, 0x1 ;
+/*0158*/           IADD R4, R4, R7 ;
+/*0168*/       @P0 SHF.R.U64 R3, R5, 0x1, R6 ;
+/*0170*/           IADD.X R4, RZ, R4 ;
+/*0178*/       @P0 SHR.U32 R4, R6, 0x1 ;
+/*0188*/           IADD32I RZ.CC, R3, -0x1 ;
+/*0190*/           MOV R5, R3 ;
+/*0198*/           MOV R6, R4 ;
+/*01a8*/           ISETP.NE.X.AND P0, PT, R4, RZ, PT ;
+/*01b0*/       @P0 BRA 0xb8 ;
+/*01b8*/           SYNC ;
+/*01c8*/ {         XMAD.PSL.CLO R4, R4.H1, 0x1, R2 ;
+/*01d0*/           SYNC }
+/*01d8*/           LEA R2.CC, R0.reuse, c[0x0][0x140], 0x1 ;
+/*01e8*/           LEA.HI.X R3, R0, c[0x0][0x144], RZ, 0x1 ;
+/*01f0*/           STG.E.U16 [R2], R4 ;
+/*01f8*/           NOP ;
+/*0208*/           NOP ;
+/*0210*/           EXIT ;

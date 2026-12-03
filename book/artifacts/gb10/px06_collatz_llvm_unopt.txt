@@ -1,0 +1,141 @@
+; PTX CompilerJob of MethodInstance for collatz_kernel!(::CuDeviceVector{UInt16, 1}, ::Int64) for sm_121a
+; Function Attrs: norecurse
+define ptx_kernel void @_Z15collatz_kernel_13CuDeviceArrayI6UInt16Li1ELi1EE5Int64({ ptr addrspace(1), i64, [1 x i64], i64 } %"len::CuDeviceArray", i64 signext %"n::Int64") local_unnamed_addr #4 {
+conversion:
+  %0 = alloca { ptr addrspace(1), i64, [1 x i64], i64 }, align 8
+  store { ptr addrspace(1), i64, [1 x i64], i64 } %"len::CuDeviceArray", ptr %0, align 8
+  br label %top
+
+top:                                              ; preds = %conversion
+  %pgcstack = call ptr @julia.get_pgcstack()
+  %"jl_global#2845" = load ptr, ptr @_Z15collatz_kernel_13CuDeviceArrayI6UInt16Li1ELi1EE5Int64_jl_global_b4c9f52b3f244b78, align 8
+  %"jl_global#2846" = load ptr, ptr @_Z15collatz_kernel_13CuDeviceArrayI6UInt16Li1ELi1EE5Int64_jl_global_ef7679269d67cf27, align 8
+  %1 = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x()
+  %2 = add i32 %1, 1
+  %"jl_global#2848" = load ptr, ptr @_Z15collatz_kernel_13CuDeviceArrayI6UInt16Li1ELi1EE5Int64_jl_global_b6ea584ad8070242, align 8
+  %"jl_global#28461" = load ptr, ptr @_Z15collatz_kernel_13CuDeviceArrayI6UInt16Li1ELi1EE5Int64_jl_global_ef7679269d67cf27, align 8
+  %3 = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.y()
+  %"jl_global#2850" = load ptr, ptr @_Z15collatz_kernel_13CuDeviceArrayI6UInt16Li1ELi1EE5Int64_jl_global_ed95fa280cca3add, align 8
+  %"jl_global#28462" = load ptr, ptr @_Z15collatz_kernel_13CuDeviceArrayI6UInt16Li1ELi1EE5Int64_jl_global_ef7679269d67cf27, align 8
+  %4 = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.z()
+  %5 = sext i32 %2 to i64
+  %6 = sub i64 %5, 1
+  %"jl_global#2852" = load ptr, ptr @_Z15collatz_kernel_13CuDeviceArrayI6UInt16Li1ELi1EE5Int64_jl_global_812207bf878e6156, align 8
+  %"jl_global#28463" = load ptr, ptr @_Z15collatz_kernel_13CuDeviceArrayI6UInt16Li1ELi1EE5Int64_jl_global_ef7679269d67cf27, align 8
+  %7 = call i32 @llvm.nvvm.read.ptx.sreg.ntid.x()
+  %"jl_global#2854" = load ptr, ptr @_Z15collatz_kernel_13CuDeviceArrayI6UInt16Li1ELi1EE5Int64_jl_global_7ff181e1fc8c812e, align 8
+  %"jl_global#28464" = load ptr, ptr @_Z15collatz_kernel_13CuDeviceArrayI6UInt16Li1ELi1EE5Int64_jl_global_ef7679269d67cf27, align 8
+  %8 = call i32 @llvm.nvvm.read.ptx.sreg.ntid.y()
+  %"jl_global#2856" = load ptr, ptr @_Z15collatz_kernel_13CuDeviceArrayI6UInt16Li1ELi1EE5Int64_jl_global_668007e7d29b467f, align 8
+  %"jl_global#28465" = load ptr, ptr @_Z15collatz_kernel_13CuDeviceArrayI6UInt16Li1ELi1EE5Int64_jl_global_ef7679269d67cf27, align 8
+  %9 = call i32 @llvm.nvvm.read.ptx.sreg.ntid.z()
+  %10 = sext i32 %7 to i64
+  %11 = mul i64 %6, %10
+  %"jl_global#2858" = load ptr, ptr @_Z15collatz_kernel_13CuDeviceArrayI6UInt16Li1ELi1EE5Int64_jl_global_6c2575a0d21bc72, align 8
+  %"jl_global#28466" = load ptr, ptr @_Z15collatz_kernel_13CuDeviceArrayI6UInt16Li1ELi1EE5Int64_jl_global_ef7679269d67cf27, align 8
+  %12 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x()
+  %13 = add i32 %12, 1
+  %"jl_global#2860" = load ptr, ptr @_Z15collatz_kernel_13CuDeviceArrayI6UInt16Li1ELi1EE5Int64_jl_global_f9a6a6904f1da5b8, align 8
+  %"jl_global#28467" = load ptr, ptr @_Z15collatz_kernel_13CuDeviceArrayI6UInt16Li1ELi1EE5Int64_jl_global_ef7679269d67cf27, align 8
+  %14 = call i32 @llvm.nvvm.read.ptx.sreg.tid.y()
+  %"jl_global#2862" = load ptr, ptr @_Z15collatz_kernel_13CuDeviceArrayI6UInt16Li1ELi1EE5Int64_jl_global_7c887b2ee06bac9b, align 8
+  %"jl_global#28468" = load ptr, ptr @_Z15collatz_kernel_13CuDeviceArrayI6UInt16Li1ELi1EE5Int64_jl_global_ef7679269d67cf27, align 8
+  %15 = call i32 @llvm.nvvm.read.ptx.sreg.tid.z()
+  %16 = sext i32 %13 to i64
+  %17 = add i64 %11, %16
+  %18 = sub i64 %17, 1
+  %19 = icmp sle i64 1, %18
+  %20 = xor i1 %19, true
+  br i1 %20, label %L32, label %L30
+
+L30:                                              ; preds = %top
+  %21 = icmp slt i64 %18, %"n::Int64"
+  %22 = zext i1 %21 to i8
+  br label %L33
+
+L32:                                              ; preds = %top
+  br label %L33
+
+L33:                                              ; preds = %L32, %L30
+  %value_phi = phi i8 [ %22, %L30 ], [ 0, %L32 ]
+  %23 = trunc i8 %value_phi to i1
+  %24 = xor i1 %23, true
+  br i1 %24, label %L82, label %L35
+
+L35:                                              ; preds = %L33
+  %25 = lshr i64 %18, 63
+  %26 = select i1 false, i64 0, i64 %25
+  %27 = trunc i64 %26 to i8
+  %28 = icmp eq i8 %27, 1
+  %29 = xor i1 %28, true
+  br i1 %29, label %L41, label %L39
+
+L39:                                              ; preds = %L35
+  %"jl_sym#convert#2865" = load ptr, ptr @_Z15collatz_kernel_13CuDeviceArrayI6UInt16Li1ELi1EE5Int64_jl_sym_convert_b58d1eb69d647766, align 8
+  call fastcc void @julia_throw_inexacterror_2877(ptr %"jl_sym#convert#2865", i64 signext %18) #7
+  unreachable
+
+L41:                                              ; preds = %L35
+  br label %L42
+
+L42:                                              ; preds = %L41
+  br label %L44
+
+L44:                                              ; preds = %L42
+  br label %L45
+
+L45:                                              ; preds = %L44
+  br label %L46
+
+L46:                                              ; preds = %L61, %L45
+  %value_phi9 = phi i32 [ 0, %L45 ], [ %43, %L61 ]
+  %value_phi10 = phi i64 [ %18, %L45 ], [ %value_phi11, %L61 ]
+  %30 = icmp eq i64 %value_phi10, 1
+  %31 = and i1 true, %30
+  %32 = xor i1 %31, true
+  %33 = xor i1 %32, true
+  br i1 %33, label %L64, label %L52
+
+L52:                                              ; preds = %L46
+  %34 = and i64 %value_phi10, 1
+  %35 = icmp eq i64 %34, 0
+  %36 = and i1 true, %35
+  %37 = xor i1 %36, true
+  %38 = xor i1 %37, true
+  br i1 %38, label %L60, label %L57
+
+L57:                                              ; preds = %L52
+  %39 = mul i64 3, %value_phi10
+  %40 = add i64 %39, 1
+  br label %L61
+
+L60:                                              ; preds = %L52
+  %41 = lshr i64 %value_phi10, 1
+  %42 = select i1 false, i64 0, i64 %41
+  br label %L61
+
+L61:                                              ; preds = %L60, %L57
+  %value_phi11 = phi i64 [ %40, %L57 ], [ %42, %L60 ]
+  %43 = add i32 %value_phi9, 1
+  br label %L46
+
+L64:                                              ; preds = %L46
+  %44 = trunc i32 %value_phi9 to i16
+  %45 = add i64 %18, 1
+  br label %L76
+
+L76:                                              ; preds = %L64
+  %46 = sub i64 %45, 1
+  %"jl_global#2866" = load ptr, ptr @_Z15collatz_kernel_13CuDeviceArrayI6UInt16Li1ELi1EE5Int64_jl_global_9ab7425e81654dc, align 8
+  %"jl_global#284612" = load ptr, ptr @_Z15collatz_kernel_13CuDeviceArrayI6UInt16Li1ELi1EE5Int64_jl_global_ef7679269d67cf27, align 8
+  %"len::CuDeviceArray.unbox" = load ptr addrspace(1), ptr %0, align 8
+  %47 = getelementptr inbounds i16, ptr addrspace(1) %"len::CuDeviceArray.unbox", i64 %46
+  store i16 %44, ptr addrspace(1) %47, align 2
+  br label %L81
+
+L81:                                              ; preds = %L76
+  br label %L82
+
+L82:                                              ; preds = %L81, %L33
+  ret void
+}

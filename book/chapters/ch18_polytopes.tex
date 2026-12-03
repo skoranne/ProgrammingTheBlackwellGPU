@@ -1,0 +1,307 @@
+\chapter{Polytope Enumeration}
+\label{ch:polytopes}
+
+This chapter looks at a combinatorial search: the enumeration of simple
+convex polytopes of a given dimension by repeatedly cutting vertices off
+known ones. Unlike the other case studies it is built on dynamic data
+structures, and only parts of it suit a GPU. We describe the algorithm, say
+which parts move to the device and in what form, and which stay on the
+host. \emph{No polytope kernel was written or measured for this book}; the
+evidence that the proposed formulation performs is the exhaustive
+enumeration measured in Chapter~\ref{ch:basic}, which has the same
+structure.
+
+\begin{cellnote}
+In the original, the enumeration ran on the PPE as generic C++
+(\code{std::vector}, \code{std::set}, recursion). The SPEs were used as
+checkers: each newly generated polytope was encoded as a block of unsigned
+integers, a free SPE was notified through its mailbox, fetched the block by
+DMA, ran the property tests (connectivity, Euler--Poincar\'e,
+Dehn--Sommerville, sub-graph diameter) and signalled 0 or 1 back.
+\begin{itemize}\setlength{\itemsep}{0pt}
+\item \emph{The PPE} becomes \emph{the host CPU}; the irregular part of the
+  algorithm stays there.
+\item \emph{One mailbox message per polytope} becomes \emph{one array
+  element per polytope}: candidates are collected into a batch and checked
+  by one kernel launch, one thread per candidate.
+\item \emph{Round-robin over six SPEs} becomes \emph{a grid of threads};
+  there is no scheduling code.
+\item \emph{The 0/1 reply in the outbound mailbox} becomes \emph{a result
+  array} copied back once per batch.
+\end{itemize}
+\end{cellnote}
+
+\section{What is a polytope?}
+
+A convex polyhedron in $\mathbb{R}^d$ is the intersection of finitely many
+half-spaces, the solution set of a system $Ax\le b$. If it is bounded it is
+a convex polytope, and a $d$-polytope when it has dimension $d$. A face is
+the intersection of the polytope with a supporting hyperplane; faces of
+dimension 0, 1, $d-2$ and $d-1$ are called vertices, edges, ridges and
+facets. The numbers of faces of each dimension form the $f$-vector
+$(f_0,f_1,\dots,f_{d-1})$. The faces ordered by inclusion form the face
+lattice, and two polytopes are combinatorially equivalent when their face
+lattices are isomorphic.
+
+A polytope is \emph{simple} when every vertex lies on exactly $d$ facets,
+or equivalently has exactly $d$ neighbors in the graph of vertices and
+edges. A simple polytope is determined up to combinatorial equivalence by
+that graph, which is why the algorithm below can work on graphs and
+incidence tables and never needs coordinates.
+
+Familiar examples in $d=3$: the simplex (tetrahedron) with $f$-vector
+$(4,6,4)$, the triangular prism $(6,9,5)$ and the cube $(8,12,6)$. All
+satisfy Euler's relation $f_0-f_1+f_2=2$, the $d=3$ case of the
+Euler--Poincar\'e formula, which serves as a cheap correctness test for
+anything the enumeration produces.
+
+Open questions motivate the enumeration. How many combinatorial types of
+simple $d$-polytopes with $n$ facets are there? How large can the diameter
+of the graph be? The original chapter searched catalogs of polytopes for
+counterexamples to the Hirsch conjecture, the bound $n-d$ on that diameter.
+(The conjecture has since been refuted by Santos, with a construction in
+dimension 43, far beyond the reach of enumeration.) Catalogs remain useful
+for testing conjectured inequalities on $f$-vectors.
+
+\section{The cutting algorithm}
+
+The enumeration starts from the $d$-simplex and applies one operation: cut
+a set $C$ of vertices off the polytope with a hyperplane. Combinatorially,
+\begin{enumerate}\setlength{\itemsep}{0pt}
+\item the vertices of $C$ and the edges inside $C$ disappear;
+\item every edge that leaves $C$ is shortened and gets a new end vertex on
+  the hyperplane;
+\item the new vertices are joined into a new facet, and the faces that the
+  hyperplane crossed are updated, bottom to top through the face lattice.
+\end{enumerate}
+Cutting one vertex off the tetrahedron gives the prism
+(Figure~\ref{ch18:fig:cut}); cutting an edge (two adjacent vertices) off
+the tetrahedron gives a prism as well (six vertices, five facets), and
+cutting a vertical edge of the prism gives the cube. Each cut adds one
+facet, so the original generated its catalog of polytopes with $n$ facets
+by $n-d-1$ cuts from the simplex.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[v/.style={circle, fill=black!80, inner sep=1.6pt},
+                    nv/.style={circle, fill=gpudark, inner sep=1.8pt}]
+  % simplex graph
+  \begin{scope}
+    \node[v, label={[note]above:0}] (a0) at (0,1.9) {};
+    \node[v, label={[note]below left:1}] (a1) at (-1.5,-0.6) {};
+    \node[v, label={[note]below right:2}] (a2) at (1.5,-0.6) {};
+    \node[v, label={[note]below:3}] (a3) at (0,0.25) {};
+    \draw[thick] (a1) -- (a2) -- (a3) -- (a1);
+    \draw[thick] (a0) -- (a1) (a0) -- (a2) (a0) -- (a3);
+    \draw[accent, thick, dashed] (-1.2,1.2) -- (1.2,1.2);
+    \node[note, text=accent, anchor=west] at (1.25,1.2) {cut $C=\{0\}$};
+    \node[note] at (0,-1.3) {simplex, $f=(4,6,4)$};
+  \end{scope}
+  \draw[flow] (2.9,0.5) -- (4.0,0.5);
+  % prism graph
+  \begin{scope}[shift={(6.4,0)}]
+    \node[v, label={[note]below left:1}] (b1) at (-1.5,-0.6) {};
+    \node[v, label={[note]below right:2}] (b2) at (1.5,-0.6) {};
+    \node[v, label={[note]below:3}] (b3) at (0,0.25) {};
+    \node[nv, label={[note]left:4}] (b4) at (-0.55,1.25) {};
+    \node[nv, label={[note]right:5}] (b5) at (0.55,1.25) {};
+    \node[nv, label={[note]above:6}] (b6) at (0,1.75) {};
+    \draw[thick] (b1) -- (b2) -- (b3) -- (b1);
+    \draw[thick] (b4) -- (b1) (b5) -- (b2) (b6) -- (b3);
+    \draw[gpudark, very thick] (b4) -- (b5) -- (b6) -- (b4);
+    \node[note] at (0,-1.3) {prism, $f=(6,9,5)$};
+  \end{scope}
+  % search space
+  \begin{scope}[shift={(9.4,-0.9)}]
+    \foreach \i in {0,...,7} {
+      \pgfmathparse{(\i==1 || \i==3 || \i==4) ? "gpu" : "devc"}
+      \edef\col{\pgfmathresult}
+      \draw[black!60, fill=\col] (0.42*\i,2.2) rectangle (0.42*\i+0.42,2.6);
+    }
+    \node[note, anchor=south] at (1.68,2.65) {$2^{v}$ vertex subsets in chunks};
+    \draw[flow] (1.68,2.15) -- (1.68,1.45);
+    \node[dev] at (1.68,1.05) {1 thread per chunk:\\valid cuts};
+    \draw[flow] (1.68,0.6) -- (1.68,0.0);
+    \node[host] at (1.68,-0.4) {host: canonical form, hash};
+  \end{scope}
+\end{tikzpicture}
+\caption{Left: cutting vertex 0 off the tetrahedron shortens three edges,
+creates vertices 4, 5, 6 and a new triangular facet; the result is the
+prism. Right: the GPU formulation of the search for valid cuts of one
+polytope. The subsets of its vertices are scanned in chunks, one thread per
+chunk; survivors return to the host.}
+\label{ch18:fig:cut}
+\end{figure}
+
+Not every vertex set is a valid cut. A hyperplane can separate $C$ from the
+rest only if $C$ induces a connected subgraph, the remaining vertices are
+still connected, and no facet lies entirely inside $C$ (a facet that
+vanished would lower the facet count instead of raising it). The original
+tests exactly these conditions in its \code{isValidCut}.
+
+The search for cuts is recursive. It grows a set $F$ one neighbor at a
+time, and prunes by symmetry: the automorphisms of the polytope that fix
+$F$ partition the remaining vertices into orbits, and only the smallest
+vertex of each orbit is tried. Every polytope that results from a valid cut
+is reduced to a canonical form and looked up in a hash table of the
+polytopes seen so far, so that each combinatorial type is expanded once.
+
+The data structures match this description: the polytope is a vector of
+columns, one per face dimension, each a vector of index tuples into the
+column below; the set of known polytopes is a \code{std::set} of strings.
+
+\section{What moves to the GPU}
+
+Seen from the GPU, the algorithm has three kinds of work.
+
+\paragraph{The cut search over one polytope: moves, as a chunked
+enumeration.} For a polytope with $v$ vertices, the candidate cuts are
+subsets of the vertex set, at most $2^v$ of them, and each is a $v$-bit
+mask. If the graph is stored as one neighbor mask per vertex and the facets
+as one vertex mask per facet, the three validity conditions are a few
+dozen word operations: two flood fills over masks and one subset test per
+facet. That makes the recursion unnecessary. The search becomes a flat
+loop over all masks, and a flat loop over an index range is the pattern of
+the merit-factor search of Chapter~\ref{ch:basic}, whose core we repeat:
+
+\lstinputlisting[style=cuda, linerange={24-34,37-40}]{\benchsrc/merit.cpp}
+
+The range is divided into chunks of 1024 consecutive values, a thread
+handles one chunk and writes one word of result, and the host reduces the
+per-chunk results. For polytopes, \code{energy} is replaced by the validity
+test and the per-chunk result by a count of valid cuts plus, in a second
+pass, the valid masks themselves written at offsets that a prefix sum of
+the counts supplies. The validity test would read as follows. This is a
+sketch to fix ideas; it is not part of the measured suite.
+
+\begin{lstlisting}[style=cuda]
+// nb[u]: neighbor mask of vertex u;  facet[f]: vertex mask of facet f
+HD static inline int ctz64(uint64_t m) {            // m != 0
+#ifdef __CUDA_ARCH__
+  return __ffsll((long long)m) - 1;
+#else
+  return __builtin_ctzll(m);
+#endif
+}
+HD static inline bool connected(uint64_t S, const uint64_t *nb) {
+  if (!S) return false;
+  uint64_t seen = S & (~S + 1), front = seen;       // lowest vertex of S
+  while (front) {                                   // flood fill inside S
+    uint64_t next = 0;
+    for (uint64_t m = front; m; m &= m - 1) next |= nb[ctz64(m)];
+    front = next & S & ~seen;
+    seen |= front;
+  }
+  return seen == S;
+}
+HD static inline bool valid_cut(uint64_t C, uint64_t all, const uint64_t *nb,
+                                const uint64_t *facet, int nf) {
+  if (!connected(C, nb) || !connected(all & ~C, nb)) return false;
+  for (int f = 0; f < nf; f++)
+    if ((facet[f] & ~C) == 0) return false;         // a facet inside the cut
+  return true;
+}
+\end{lstlisting}
+
+The flat scan gives up the orbit pruning: it visits masks that the
+recursion would never generate, and it returns several cuts that are
+equivalent under a symmetry of the polytope. The host removes the
+duplicates when it canonicalizes the results. Whether brute force over
+$2^v$ masks beats a pruned recursion depends on $v$. The catalogs printed
+in the original list polytopes with up to 20 vertices; $2^{20}$ masks is a
+small problem by the standard of the next section. For $v$ beyond about 40
+the flat scan is hopeless and a GPU version would have to enumerate
+connected sets directly, which we have not designed.
+
+\paragraph{The property checks: move, as a batch.} The original sent each
+new polytope to an SPE for testing. The tests work on small fixed-size
+integer data: connectivity and diameter are breadth-first searches on a
+graph of a few dozen vertices, which with neighbor masks are the flood fill
+shown above run from every vertex; Euler--Poincar\'e and Dehn--Sommerville
+are linear relations on the $f$-vector. One GPU thread per polytope can do
+all of them. What must change is the granularity. On the Cell, a mailbox
+message per polytope was cheap. A kernel launch followed by
+synchronization costs 4.9\,$\mu$s on the \GB\ and 135\,$\mu$s on the \TX\
+(Chapter~\ref{ch:transfer}), far more than the checks themselves for one
+small graph, so the host must collect thousands of candidates in a
+fixed-record array and check them with one launch.
+
+\paragraph{Lattice update, canonical form, hash table: stay on the host.}
+Applying a cut rewrites the face lattice with insertions and deletions at
+every level; canonical labeling is a backtracking search whose depth and
+branching depend on the symmetry of the instance; the catalog is a growing
+set of variable-length keys. None of this is impossible on a GPU, but none
+of it is the regular, bounded, independent work that the device does well:
+allocation inside a kernel (device-side \code{malloc} and \code{new})
+exists but is slow and serializes the threads that use it, recursion depth
+is limited,
+and threads of a warp that take different paths through a backtracking
+search run one after the other. The host CPU is the right place for it, as
+the PPE was.
+
+\paragraph{Large integers: stay on the host.} The original also analyzed
+the catalogs: it built the $f$-vector polynomial of a 6-dimensional
+polytope with $f=(74,222,295,220,91,18)$, derived its $h$-vector, and ran
+integer-relation searches for new inequalities. The $f$- and $h$-vectors
+fit in 64 bits; the integer-relation searches do not, because the
+intermediate values of the lattice reduction grow far beyond the size of
+the input, and they need exact arithmetic beyond 64 bits. CUDA has no multi-precision integers; they
+can be built from arrays of limbs, but the analysis runs once per catalog
+and gains nothing from a device.
+
+The resulting division of labor is a pipeline. The host takes a polytope
+from the queue and uploads its masks; the device scans the cuts; the host
+applies each surviving cut, canonicalizes, and puts unseen results in a
+batch; the device checks the batch; the host stores the survivors and
+queues them for expansion.
+
+\section{Experimental evidence}
+
+The original reported catalogs for $d=3$ to 6 and the enumeration of all
+$(4,8)$ polytopes in minutes; it gave no kernel timings that we could set
+against a GPU, and we did not port the enumeration. We therefore make only
+one quantitative statement, about the pattern.
+
+\begin{measured}[Measured: the enumeration pattern, not polytopes]
+The merit-factor kernel of Chapter~\ref{ch:basic} scans all binary
+sequences of length $L$ with one symmetry removed, $2^{L-1}$ candidates, in
+chunks of 1024, and evaluates $L-1$ popcount-based terms for each.
+\begin{itemize}\setlength{\itemsep}{0pt}
+\item $L=27$: $2^{26}$ candidates in 2.81\,ms on the \GB\ GPU; 138\,ms on
+  its 20 CPU threads; 125\,ms on the \TX\ GPU.
+\item $L=35$: $2^{34}$ candidates in 0.877\,s on the \GB\ GPU; 38.5\,s on
+  20 CPU threads, a factor of 44.0 (Table~\ref{tab:scale}).
+\end{itemize}
+\end{measured}
+
+At $L=35$ the device evaluates $2^{34}/0.877\,\text{s} =
+1.96\times10^{10}$ candidates per second, each costing 34 shift, mask and
+popcount steps. A cut-validity test is a different function, with loops
+whose length depends on the data, so its rate will differ, and we do not
+predict it. What the measurement does establish is that the scaffolding
+carries no hidden cost: an index range of $10^{10}$ elements split into
+chunks, one thread per chunk, a per-chunk result reduced on the host, runs
+at a rate set by the per-candidate work alone, and returns the same answer
+on every device (the check values of \code{merit} agree on all
+configurations).
+
+\section{Future work}
+
+Three pieces are needed to turn this chapter into a measured case study:
+the mask-based validity kernel with its two-pass compaction, the batched
+property checker, and a host-side canonical form (the original's, or a
+graph-canonization library). The original's own list of future work, an
+incremental update that extends a cut $\{0,1\}$ to $\{0,1,2\}$ by tilting
+the hyperplane, would make the cut search cheaper on the host and for that
+reason competes with the brute-force scan; which wins is an experiment.
+
+\section{Conclusion}
+
+Polytope enumeration is the case study that fits the GPU least, and we
+include it for that reason. Its regular core, the scan of candidate cuts
+and the checking of results, has the structure of the exhaustive searches
+that the \GB\ runs at $10^{10}$ candidates per second. The remainder,
+dynamic lattices, canonical forms and exact arithmetic, belongs to the
+host. The Cell version drew the same line between PPE and SPE; the
+difference is that work must now cross it in batches of thousands rather
+than one mailbox message at a time.

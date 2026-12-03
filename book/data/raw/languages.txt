@@ -1,0 +1,24 @@
+# ISO-language and Julia versions of kernels (src/Chapter12), measured 2026-11-23
+# GB10: nvfortran / nvc++ 26.1, Julia 1.13.4 + CUDA.jl (CUDACore 6.5.1, CUDA 13.4 runtime)
+gb10 nvfortran -stdpar=gpu        f_pi      n=2^29  0.032985 s
+gb10 nvfortran -stdpar=gpu        f_triad   n=2^25  0.004957 s
+gb10 nvfortran -stdpar=gpu        f_matmul  n=1536  0.115834 s   (not offloaded: same as multicore)
+gb10 nvfortran -stdpar=gpu +cutensorex  f_matmul  n=1536  0.117417 s   (still host speed)
+gb10 nvfortran -stdpar=multicore  f_pi      n=2^29  0.034318 s
+gb10 nvfortran -stdpar=multicore  f_triad   n=2^25  0.008088 s
+gb10 nvfortran -stdpar=multicore  f_matmul  n=1536  0.118816 s
+gb10 nvc++ -stdpar=gpu            cxx_pi    n=2^29  0.033157 s
+gb10 nvc++ -stdpar=gpu            cxx_triad n=2^25  0.004969 s
+gb10 nvc++ -stdpar=multicore      cxx_pi    n=2^29  0.042044 s
+gb10 nvc++ -stdpar=multicore      cxx_triad n=2^25  0.006473 s
+gb10 gfortran 13.3                iso_kernels.f90 rejected: DO CONCURRENT ... REDUCE not supported
+gb10 CUDA.jl                      jl_pi           n=2^26  0.003922 s
+gb10 CUDA.jl                      jl_triad        n=2^24  0.001781 s
+gb10 CUDA.jl                      jl_triad_kernel n=2^24  0.001764 s
+gb10 CUDA.jl (CUBLAS mul!)        jl_matmul       n=1536  0.000597 s
+# for comparison, CUDA C++ on the GB10: pi 2^29 0.037108 s, triad 2^25 0.003371 s, cuBLAS sgemm 1536 0.000433 s
+#                 20 OpenMP threads (g++ 13.3): pi 2^29 0.044249 s, triad 2^25 0.007122 s
+# Jetson TX2: Julia 1.8.5 + CUDA.jl 3.13.1 on the system CUDA 10.2 toolkit (no cuBLAS in that install: jl_matmul not run)
+tx2  CUDA.jl 3.13.1               jl_pi           n=2^26  0.054322 s
+tx2  CUDA.jl 3.13.1               jl_triad        n=2^24  0.009966 s
+tx2  CUDA.jl 3.13.1               jl_triad_kernel n=2^24  0.009308 s

@@ -1,0 +1,1605 @@
+\chapter{From Source to Device Code: The nvcc Pipeline}\label{ch:nvcc}
+
+Every GPU program of this book was built with one command of the form
+\code{nvcc -O3 -std=c++11 -x cu pi.cpp -o pi\_gpu}. This chapter opens that
+command. It follows one source file through the thirteen processes that
+\code{nvcc} starts, shows what each of them reads and writes, takes apart the
+host-side code that a kernel launch turns into, and looks into the finished
+executable to see which device code it carries. The second half is a
+measurement: \code{nvcc}~13.0 on the \GB{} does not compile for the \GB{}
+unless it is told to, so the driver has to finish the compilation when the
+program runs, and we measure what that costs at the first launch and what it
+costs afterwards.
+
+\begin{cellnote}
+A Cell program was built by two compilers that knew nothing of each other.
+\code{spu-gcc} (or \code{spuxlc}) compiled the SPU source to a complete SPU
+ELF executable; \code{ppu-embedspu} wrapped that file into a PPE object as a
+read-only data symbol; \code{ppu-gcc} compiled the PPE source and linked
+everything, and at run time \code{spe\_program\_load} copied the embedded
+image into the local store of an SPE. The image was final machine code: there
+was one SPU instruction set, so nothing was left to decide at run time and
+there was no just-in-time compiler. \code{nvcc} keeps the outline, a device
+image embedded as data in the host executable and handed to a runtime that
+loads it, and changes three things. One source file holds both sides, so a
+front end has to split it. The call from the host to the device is generated
+by the compiler instead of being written by hand around a mailbox. And
+because there are many GPU instruction sets, the embedded image may hold
+several versions of the machine code and, next to them, a portable assembly
+text (PTX) that the driver compiles on the machine where the program runs.
+\end{cellnote}
+
+\section{One command, thirteen processes}
+
+\code{nvcc} is a compiler driver in the sense in which \code{gcc} is one: it
+compiles nothing itself. It parses its options, decides which tools to run,
+and runs them with temporary files in \code{/tmp}. The option \code{-dryrun}
+prints the commands instead of executing them. We ran
+\begin{lstlisting}[style=shell]
+cd ~/blackwell_bench
+/usr/local/cuda/bin/nvcc -O3 -std=c++11 -x cu -dryrun pi.cpp -o /tmp/x
+\end{lstlisting}
+on the \GB{} (CUDA~13.0, \code{nvcc} 13.0.88) and saved the output, 31 lines,
+as \code{\artgb/px03\_nvcc\_dryrun.txt}. The option \code{-x cu} tells
+\code{nvcc} to treat the file as CUDA source although its name ends in
+\code{.cpp}; the suite uses that extension so that the same file can be given
+to \code{g++} for the CPU variant.
+
+The first eighteen lines are settings, not commands:
+
+\lstinputlisting[style=asm, firstline=8, lastline=18]{\artgb/px03_nvcc_dryrun.txt}
+
+\noindent They tell us where things are. \code{targets/sbsa-linux} is the
+directory of headers and libraries for 64-bit Arm servers (SBSA is Arm's
+Server Base System Architecture; on an x86 machine the directory is
+\code{targets/x86\_64-linux}). \code{CICC\_PATH} points to
+\code{nvvm/bin}, where the device compiler \code{cicc} lives, and
+\code{NVVMIR\_LIBRARY\_DIR} to \code{nvvm/libdevice}, the library of device
+math functions (Section~\ref{sec:px03-nvvm}). The include path ends in
+\code{include/cccl}, the CUDA C++ Core Libraries (Thrust, CUB, libcudacxx).
+
+The remaining thirteen lines are the pipeline. Cut to their first 96
+characters (file \code{px03\_nvcc\_dryrun\_short.txt}, made with
+\code{cut -c1-96}; the number in front is the line of the full file) they
+read:
+
+\lstinputlisting[style=asm]{\artgb/px03_nvcc_dryrun_short.txt}
+
+\noindent Figure~\ref{fig:px03-pipeline} draws them as a graph. There are two
+paths. The \emph{host path} (top) turns the source into an ordinary object
+file for the CPU; the \emph{device path} (bottom) turns the same source into
+machine code for the GPU. They meet in one place: the device code, wrapped as
+a C array, is \code{\#include}d into the host translation unit before the
+host compiler sees it. A second, short device path at the right links device
+code across object files and is nearly empty for a single-file program.
+
+\begin{figure}[tbp]\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[font=\scriptsize, node distance=6mm and 7mm,
+  file/.style={mem, minimum height=5mm, inner sep=2.5pt, font=\ttfamily\tiny},
+  tool/.style={host, minimum width=17mm}, dtool/.style={dev, minimum width=17mm}]
+  % source
+  \node[file] (src) at (0,0) {pi.cpp};
+  % host path
+  \node[tool] (pp4) at (2.4,1.5) {gcc -E\\(19)};
+  \node[file] (ii4) at (4.6,1.5) {.cpp4.ii};
+  \node[tool] (fe) at (6.9,1.5) {cudafe++\\(20)};
+  \node[file, align=center] (cf) at (9.5,1.5) {.cudafe1.cpp\\.cudafe1.stub.c};
+  \node[tool] (cc) at (12.7,1.5) {gcc -c\\(26)};
+  \node[file] (o) at (14.7,1.5) {pi.o};
+  % device path
+  \node[tool] (pp1) at (2.4,-1.5) {gcc -E\\(21)};
+  \node[file] (ii1) at (4.6,-1.5) {.cpp1.ii};
+  \node[dtool] (cicc) at (6.9,-1.5) {cicc\\(22)};
+  \node[file] (ptx) at (8.9,-1.5) {.ptx};
+  \node[dtool] (ptxas) at (10.7,-1.5) {ptxas\\(23)};
+  \node[file] (cubin) at (12.9,-1.5) {.sm\_75.cubin};
+  \node[dtool] (fat) at (10.7,0) {fatbinary\\(24)};
+  \node[file] (fbc) at (12.7,0) {.fatbin.c};
+  % link
+  \node[dtool] (nvl) at (16.8,0.3) {nvlink\\(27)};
+  \node[dtool] (fat2) at (16.8,-1.0) {fatbinary\\(28)};
+  \node[tool] (ls) at (16.8,-2.3) {gcc -c\\link.stub (30)};
+  \node[tool] (ld) at (19.6,1.5) {g++\\link (31)};
+  \node[file] (exe) at (19.6,-0.4) {/tmp/x};
+  \node[box, fill=white, align=center] (lib) at (19.6,3.0) {libcudart\_static.a\\libcudadevrt.a};
+  \draw[flow] (src) |- (pp4); \draw[flow] (pp4) -- (ii4); \draw[flow] (ii4) -- (fe);
+  \draw[flow] (fe) -- (cf); \draw[flow] (cf) -- (cc); \draw[flow] (cc) -- (o);
+  \draw[flow] (src) |- (pp1); \draw[flow] (pp1) -- (ii1); \draw[flow] (ii1) -- (cicc);
+  \draw[flow] (cicc) -- (ptx); \draw[flow] (ptx) -- (ptxas); \draw[flow] (ptxas) -- (cubin);
+  \draw[flow] (ptx) |- (fat); \draw[flow] (cubin.north) -- ++(0,0.45) -| (fat.south);
+  \draw[flow] (fat) -- (fbc);
+  \draw[flow, dashed] (fbc) -- node[right, note, pos=0.4] {\#include} (cc);
+  \draw[flow] (o) -- (ld); \draw[flow] (o) |- (nvl);
+  \draw[flow] (nvl) -- (fat2); \draw[flow] (fat2) -- (ls);
+  \draw[flow] (ls.east) -- ++(0.5,0) |- ([yshift=-2mm]ld.west);
+  \draw[flow] (lib) -- (ld); \draw[flow] (ld) -- (exe);
+  \node[note, anchor=west] at (0.9,2.3) {host preprocessing: \code{\_\_CUDA\_ARCH\_\_} undefined};
+  \node[note, anchor=west] at (0.9,-2.4) {device path: \code{-D\_\_CUDA\_ARCH\_\_=750}};
+  \node[note] at (16.8,-3.1) {device link};
+\end{tikzpicture}}
+\caption{The processes started by \code{nvcc -x cu pi.cpp} on the \GB{}.
+Numbers are line numbers of the \code{-dryrun} output. Blue boxes run on the
+host and produce host code; green boxes produce or pack device code; yellow
+boxes are files. The two \code{rm} commands (lines 25 and 29) are left out.}
+\label{fig:px03-pipeline}
+\end{figure}
+
+\section{The stages, one by one}\label{sec:px03-stages}
+
+\subsection{Two preprocessor passes}
+
+The source is preprocessed twice by the host compiler (lines 19 and 21),
+because the two paths must be allowed to see different text.
+
+\lstinputlisting[style=asm, firstline=19, lastline=19]{\artgb/px03_nvcc_dryrun.txt}
+
+\noindent This is the pass for the host path. \code{gcc -E -x c++} stops
+after preprocessing. The macros \code{\_\_CUDACC\_\_} and \code{\_\_NVCC\_\_}
+announce the compiler; \code{bench.h} of the suite tests the first one to
+decide whether \code{HD} means \code{\_\_host\_\_ \_\_device\_\_} or nothing,
+and \code{pi.cpp} tests it to choose between the kernel launch and the OpenMP
+loop. The option \code{-include "cuda\_runtime.h"} is why a file given to
+\code{nvcc} can use \code{cudaMalloc} without including anything.
+\code{\_\_CUDA\_ARCH\_LIST\_\_=750} lists the device targets of this
+compilation (750 stands for compute capability 7.5), but
+\code{\_\_CUDA\_ARCH\_\_} itself is \emph{not} defined: host code is not
+compiled for a GPU. The output is \code{pi.cpp4.ii}. (The later host compile
+of the generated \code{.cudafe1.cpp}, line~26 of the dry run, is passed
+\code{-D\_\_CUDA\_ARCH\_\_=750}; by then the user's source has been
+preprocessed, and the macro reaches only the headers that the generated file
+includes.)
+
+\lstinputlisting[style=asm, firstline=21, lastline=21]{\artgb/px03_nvcc_dryrun.txt}
+
+\noindent The pass for the device path has the same options plus
+\code{-D\_\_CUDA\_ARCH\_\_=750} and
+\code{-DCUDA\_DOUBLE\_MATH\_FUNCTIONS}. A source may therefore write
+\code{\#if \_\_CUDA\_ARCH\_\_ >= 800} inside a device function to use a
+feature of newer hardware, and \code{\#ifdef \_\_CUDA\_ARCH\_\_} to tell
+device compilation from host compilation of a \code{\_\_host\_\_
+\_\_device\_\_} function. When several targets are requested this pass and
+everything after it on the device path is repeated per target. The output is
+\code{pi.cpp1.ii}. For the small program of Section~\ref{sec:px03-stub} the
+two preprocessed files had 24,102 and 27,190 lines (a count that was not
+preserved): nearly all of it is
+\code{cuda\_runtime.h} and the C++ standard headers.
+
+\subsection{cudafe++: the host side of the split}
+
+\lstinputlisting[style=asm, firstline=20, lastline=20]{\artgb/px03_nvcc_dryrun.txt}
+
+\noindent \code{cudafe++} is the CUDA front end, a C++ parser (it is built on
+the commercial EDG front end, which is why it has to be told
+\code{--gnu\_version=130300} to imitate \code{g++}~13.3). It reads the host
+view of the source and writes it out again as plain C++ that \code{g++} can
+compile, in \code{pi.cudafe1.cpp}. In doing so it does three things:
+\begin{enumerate}
+\item it removes the CUDA syntax: every launch
+  \code{k<<<grid, block>>>(args)} is rewritten into two ordinary calls;
+\item it replaces the body of every \code{\_\_global\_\_} function by a call
+  of a generated \emph{stub}; the body we wrote stays in the file but is
+  wrapped in \code{\#if 0}, so the host compiler never sees it;
+\item it writes the stubs and the registration code into
+  \code{pi.cudafe1.stub.c}, and a \emph{module identifier}, a string made of
+  a hash and the file name, into \code{pi.module\_id}.
+\end{enumerate}
+Section~\ref{sec:px03-stub} reads these files. The flag
+\code{--static-host-stub} asks for stubs that are private to the object
+file, and \code{--allow\_managed} enables the \code{\_\_managed\_\_} storage
+class.
+
+In older toolkits \code{cudafe++} also wrote the device view of the source
+(a file \code{.cudafe1.gpu}) for a separate device compiler. In CUDA~13 the
+device compiler parses the preprocessed source itself, as the next line
+shows; a \code{.gpu} file is still written when intermediate files are
+kept, by \code{cicc}, as a by-product.
+
+\subsection{cicc: from C++ to PTX}
+
+\lstinputlisting[style=asm, firstline=22, lastline=22]{\artgb/px03_nvcc_dryrun.txt}
+
+\noindent \code{cicc} is the device compiler. It reads the device view
+\code{pi.cpp1.ii} and writes \code{pi.ptx}. Inside it are the same C++ front
+end, a code generator that produces \emph{NVVM IR}, an optimizer, and a back
+end that emits PTX; NVVM IR is NVIDIA's dialect of the intermediate
+representation of LLVM, and the optimizer and back end are LLVM's
+(Section~\ref{sec:px03-nvvm} and Chapter~\ref{ch:llvm}). The options worth
+knowing are:
+\begin{description}
+\item[\code{-arch compute\_75}] the \emph{virtual architecture}: the set of
+  PTX features the output may use. Section~\ref{sec:px03-arch} explains the
+  term.
+\item[\code{-ftz=0}] do not flush denormal single-precision numbers to zero.
+\item[\code{-prec\_div=1 -prec\_sqrt=1}] single-precision division and
+  square root are correctly rounded as IEEE~754 requires.
+\item[\code{-fmad=1}] a multiplication followed by an addition may be
+  contracted into one fused multiply-add. This is the one default that
+  changes results with respect to a CPU compiled without contraction, and it
+  is the source of the \code{fma} instructions in our PTX listings.
+\item[\code{-tused}, \code{--no-version-ident}] bookkeeping: keep functions
+  that are marked as used; do not emit an identification string.
+\end{description}
+The first three floating-point options are what \code{nvcc --use\_fast\_math}
+changes (to \code{-ftz=1 -prec\_div=0 -prec\_sqrt=0}). They are recorded in
+the executable, as the \code{fatbinary} line below shows, because the driver
+needs them if it compiles the PTX again.
+
+Note what is \emph{not} on the line: an optimization level. The \code{-O3}
+that we gave to \code{nvcc} appears on the three \code{gcc} lines and
+nowhere else. Section~\ref{sec:px03-opt} measures this.
+
+\subsection{ptxas: from PTX to machine code}
+
+\lstinputlisting[style=asm, firstline=23, lastline=23]{\artgb/px03_nvcc_dryrun.txt}
+
+\noindent PTX (Parallel Thread Execution) is an assembly language for a
+virtual machine with unlimited registers; Chapter~\ref{ch:ptx} teaches how
+to read it. \code{ptxas} is its optimizing assembler. Despite the name it is
+a compiler back end in its own right: it allocates the virtual registers to
+the registers of one real GPU, selects that GPU's instructions, schedules
+them, and writes an ELF file called a \emph{cubin} (CUDA binary) whose
+\code{.text} sections hold the machine code, known as SASS
+(Chapter~\ref{ch:sass}). \code{-arch=sm\_75} is the \emph{real architecture}:
+the cubin \code{pi.sm\_75.cubin} is for GPUs of compute capability 7.5, the
+Turing generation of 2018.
+
+That is the surprise of this line, and the subject of
+Sections~\ref{sec:px03-arch} to~\ref{sec:px03-steady}: the machine we are
+compiling on has a GPU of compute capability 12.1, and \code{nvcc} by default
+produces code for the oldest architecture the toolkit still supports.
+
+\subsection{fatbinary and the embedded image}
+
+\lstinputlisting[style=asm, firstline=24, lastline=24]{\artgb/px03_nvcc_dryrun.txt}
+
+\noindent \code{fatbinary} packs device code for several targets into one
+container, the \emph{fat binary}. Here it receives two images,
+\code{kind=elf,sm=75} (the cubin) and \code{kind=ptx,sm=75} (the PTX text
+that the cubin was made from), together with the \code{cicc} options. With
+\code{--embedded-fatbin} it writes the container not as a binary file but as
+C source, \code{pi.fatbin.c}: an array of 64-bit words in a section of its
+own. Converting a binary file into a C array is the job of a separate
+tool of the toolkit, \code{bin2c}, which \code{nvcc} no longer needs to
+call but which still ships for users who want to embed a cubin or PTX file
+themselves and load it through the driver API. The temporary binary form is
+deleted by line~25.
+
+\subsection{The host compiler}
+
+\lstinputlisting[style=asm, firstline=26, lastline=26]{\artgb/px03_nvcc_dryrun.txt}
+
+\noindent Now \code{g++} compiles \code{pi.cudafe1.cpp} to \code{pi.o}. This
+is the only place where our \code{-O3} has an effect on generated code. The
+file includes the stub file, which includes \code{pi.fatbin.c}, so the
+resulting object contains the host code of \code{main}, the launch stubs,
+and the fat binary as initialized data.
+
+\subsection{The device link and the final link}
+
+\lstinputlisting[style=asm, firstline=27, lastline=28]{\artgb/px03_nvcc_dryrun.txt}
+
+\noindent Device code can be linked: a kernel in one object file may call a
+device function in another (Section~\ref{sec:px03-sepcomp}).
+\code{nvlink} is the device linker. For a single-file program there is
+nothing to resolve, but \code{nvcc} runs it all the same, over the host
+object and \code{libcudadevrt}, the device runtime library. The result is a
+second cubin, \code{x\_dlink.sm\_75.cubin}, which a second
+\code{fatbinary -link} run turns into a second C file. This explains an
+observation of the next sections: an executable built by \code{nvcc} from
+one source file holds two cubins per target, and the first of them has no
+kernel in it (for \code{pi} it is 1,440 bytes long and has no \code{.text}
+section).
+
+\lstinputlisting[style=asm, firstline=30, lastline=31]{\artgb/px03_nvcc_dryrun.txt}
+
+\noindent Line~30 compiles a fixed source of the toolkit,
+\code{crt/link.stub}, with \code{FATBINFILE} defined as the linked fat
+binary; the object registers that second container at program start.
+Line~31 is the ordinary link: \code{g++} combines the two objects with
+\code{libcudart\_static.a}, the CUDA runtime, and with the system's thread
+and dynamic-loading libraries. Because the runtime is linked statically, the
+executable does not depend on a CUDA shared library at all:
+\code{ldd} listed only \code{libstdc++}, \code{libm}, \code{libgcc\_s} and
+\code{libc} (output not preserved). The runtime in turn opens the driver, \code{libcuda.so.1}, with
+\code{dlopen} when the first CUDA function is called. That is also why our
+\code{pi\_gpu} is 977,608 bytes long for twenty lines of kernel: most of it
+is the static runtime.
+
+\subsection{Where the compile time goes}
+
+\code{nvcc --time <file>} appends one line per stage with the time the stage
+took. We compiled \code{pi.cpp} three times with
+\code{nvcc -O3 -std=c++11 -x cu -time time\_pi.csv pi.cpp -o pi\_t}
+(raw output in \code{\artgb/px03\_time\_pi\_raw.csv}). The \GB{} was in use
+by other jobs at the time (load average about 13 on 20 cores), so we take
+the minimum of the three runs per stage; Table~\ref{tab:px03-time} and
+Fig.~\ref{fig:px03-time} show it.
+
+\begin{table}[tbp]\centering\small
+\caption{Time per stage of \code{nvcc -O3 -std=c++11 -x cu pi.cpp} on the
+\GB{} (CUDA 13.0, \code{g++} 13.3), minimum of three compilations, in
+milliseconds. The last two columns are \code{fplan.cpp}, the largest kernel
+of the suite, for the default target and for \code{-arch=sm\_121} (minimum
+of two).}
+\label{tab:px03-time}
+\begin{tabular}{@{}llrrr@{}}
+\toprule
+line & stage & \code{pi} & \code{fplan} & \code{fplan}, sm\_121\\
+\midrule
+19 & \code{gcc -E}, host view & 59.9 & 63.0 & 45.6\\
+20 & \code{cudafe++} & 144.0 & 151.7 & 151.4\\
+21 & \code{gcc -E}, device view & 47.7 & 47.7 & 48.0\\
+22 & \code{cicc} & 101.4 & 175.2 & 156.8\\
+23 & \code{ptxas} & 13.4 & 54.3 & 63.6\\
+24 & \code{fatbinary} & 1.4 & 2.6 & 2.4\\
+26 & \code{gcc -c}, host code & 125.3 & 130.7 & 131.8\\
+27 & \code{nvlink} & 2.8 & 2.2 & 2.0\\
+28 & \code{fatbinary -link} & 1.1 & 1.5 & 1.6\\
+30 & \code{gcc -c link.stub} & 10.4 & 9.6 & 12.6\\
+31 & \code{g++}, link & 36.9 & 46.5 & 46.7\\
+\midrule
+ & sum & 544.3 & 685.0 & 662.5\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[xbar stacked, width=0.9\textwidth, height=4.4cm, bar width=11pt,
+  ytick={0,1}, yticklabels={\code{pi}, \code{fplan}}, ymin=-0.7, ymax=1.7,
+  xmin=0, xmax=700, xlabel={milliseconds}, xlabel style={font=\footnotesize},
+  xticklabel style={font=\footnotesize}, yticklabel style={font=\footnotesize},
+  xmajorgrids, grid style={gray!25}, ytick style={draw=none},
+  legend style={font=\scriptsize, at={(0.5,1.06)}, anchor=south, legend columns=6,
+    /tikz/every even column/.append style={column sep=2mm}},
+  area legend]
+\addplot[draw=black!60, fill=cpuone] coordinates {(107.6,0) (110.7,1)};
+\addplot[draw=black!60, fill=cpuall] coordinates {(144.0,0) (151.7,1)};
+\addplot[draw=black!60, fill=xeonc!70] coordinates {(125.3,0) (130.7,1)};
+\addplot[draw=black!60, fill=gpu] coordinates {(101.4,0) (175.2,1)};
+\addplot[draw=black!60, fill=gpudark] coordinates {(13.4,0) (54.3,1)};
+\addplot[draw=black!60, fill=memc] coordinates {(52.6,0) (62.4,1)};
+\legend{2$\times$ gcc -E, cudafe++, gcc -c, cicc, ptxas, pack and link}
+\end{axis}
+\end{tikzpicture}
+\caption{Compile time by stage on the \GB{} (Table~\ref{tab:px03-time},
+default target). ``Pack and link'' is the sum of lines 24, 27, 28, 30 and
+31.}
+\label{fig:px03-time}
+\end{figure}
+
+Two things stand out. First, a compilation of \code{pi.cpp} takes about half
+a second, and two thirds of it, 377 of 544~ms, is spent on the host side:
+preprocessing 24,000 lines of headers, parsing them in \code{cudafe++}, and
+parsing them a third time in \code{g++}. The device compiler and the
+assembler together take 115~ms. Second, the device side scales with the
+kernel and the host side does not: for \code{fplan}, whose PTX is 2,508
+lines against 113 for \code{pi}, \code{cicc} takes 175~ms and \code{ptxas}
+54~ms, while the host stages are unchanged. The 54~ms of \code{ptxas} are
+worth remembering: it is the kind of work that the driver has to do at run
+time when the executable carries no machine code for the GPU it finds
+(Section~\ref{sec:px03-jit}).
+
+\section{What a launch becomes}\label{sec:px03-stub}
+
+To see what \code{cudafe++} generates we use the smallest program that
+launches a kernel, \code{\compsrc/px03\_stub.cu}:
+
+\lstinputlisting[style=cuda, firstline=5, lastline=20]{\compsrc/px03_stub.cu}
+
+\noindent and compile it with
+\code{nvcc -O3 -std=c++11 -keep -keep-dir keep px03\_stub.cu -o px03\_stub}.
+The option \code{-keep} leaves all intermediate files in the directory given
+by \code{-keep-dir}: the two \code{.ii} files, \code{px03\_stub.cudafe1.cpp},
+\code{px03\_stub.cudafe1.stub.c} (25 lines), \code{px03\_stub.ptx},
+\code{px03\_stub.sm\_75.cubin}, \code{px03\_stub.fatbin.c}, and the files of
+the device link.
+
+\subsection{The call site}
+
+The end of \code{px03\_stub.cudafe1.cpp} is \code{main} as the host compiler
+will see it (file \code{\artgb/px03\_stub\_cudafe1\_main.txt}: the last 22
+lines with the bare line-number directives removed):
+
+\lstinputlisting[style=cuda, firstline=1, lastline=7]{\artgb/px03_stub_cudafe1_main.txt}
+
+\noindent The launch of the source,
+\code{axpy<<<(n + 255) / 256, 256>>>(2.0f, x, y, n)}, has become the second
+line. The contents of the angle brackets, the \emph{call configuration}, are
+passed to a runtime function, \code{\_\_cudaPushCallConfiguration}, that
+stores them: grid dimensions, block dimensions and, when given, the amount
+of dynamic shared memory and the stream. The two \code{int}s are converted
+to \code{dim3} by its constructor, which is how a scalar becomes a
+three-dimensional grid with the other dimensions equal to one. The function
+returns zero on success, and only then is the third operand of the
+conditional evaluated: a call of \code{axpy} with the arguments of the
+source, in the host program. So after \code{cudafe++} there is a host
+function called \code{axpy}. Its body is not ours.
+
+\subsection{The stub}
+
+The stub file (\code{\artgb/px03\_stub\_cudafe1\_stub.c}, unedited) contains
+that function:
+
+\lstinputlisting[style=cuda, basicstyle=\ttfamily\scriptsize, firstline=8, lastline=24]{\artgb/px03_stub_cudafe1_stub.c}
+
+\noindent Reading from the top: the file includes the runtime's internal
+header and then the fat binary itself (\code{px03\_stub.fatbin.c}), so the
+device code is part of this translation unit. Then come three declarations
+and the function \code{\_\_device\_stub\_\_Z4axpyfPKfPfi}; the name is
+\code{\_\_device\_stub\_} followed by the mangled name of the kernel,
+\code{\_Z4axpyfPKfPfi}, which is also the name of the entry point in the PTX
+and in the cubin. After it, under a line directive that points back to our
+source, is the host function \code{axpy} with our four parameters,
+renamed \code{\_\_cuda\_0} to \code{\_\_cuda\_3}; all it does is call the
+stub.
+
+The stub is six macro calls. Their definitions are in
+\code{crt/host\_runtime.h} of the toolkit (excerpt, lines 93--101 and
+128--144 of the header, in \code{\artgb/px03\_host\_runtime\_excerpt.txt}):
+
+\lstinputlisting[style=cuda, basicstyle=\ttfamily\scriptsize]{\artgb/px03_host_runtime_excerpt.txt}
+
+\noindent \code{\_\_cudaLaunchPrologue(4)} declares an array of four
+pointers, \code{\_\_args\_arr}. Each \code{\_\_cudaSetupArgSimple(par, off)}
+stores the \emph{address} of one parameter of the stub in the next slot; the
+second argument, the byte offset of the parameter in the kernel's parameter
+block (0, 8, 16, 24), is not used by this version of the macro but still
+tells us how the compiler laid the block out. \code{\_\_cudaLaunch} then
+\begin{enumerate}
+\item fetches a handle for the kernel, once, into a \code{static} variable:
+  \code{\_\_cudaGetKernel} is given the address of the host function
+  \code{axpy}, which the registration code (next subsection) associated
+  with the device entry point;
+\item pops the call configuration that the call site pushed, into
+  \code{\_\_gridDim}, \code{\_\_blockDim}, \code{\_\_sharedMem} and
+  \code{\_\_stream};
+\item calls \code{\_\_cudaLaunchKernel\_helper} with the handle, the
+  configuration and the pointer array.
+\end{enumerate}
+The helper stands in for the public function \code{cudaLaunchKernel}, with a
+kernel handle in place of a function pointer. The CUDA~10.2 header on the
+\TX{} (\code{\arttx/px03\_tx2\_host\_runtime\_excerpt.txt}) has the older,
+simpler form:
+
+\lstinputlisting[style=cuda, basicstyle=\ttfamily\scriptsize]{\arttx/px03_tx2_host_runtime_excerpt.txt}
+
+\noindent no handle, and a direct call of \code{cudaLaunchKernel}, where
+\code{fun} is the address of the host function \code{axpy} and serves as the
+key by which the runtime finds the kernel. The CUDA~13 header keeps this
+form too, under \code{\#ifdef \_\_NV\_LEGACY\_LAUNCH}. The stub file that
+CUDA~10.2 generates for the same source
+(\code{\arttx/px03\_tx2\_stub\_cudafe1\_stub.c}) differs from the one above
+only in the visibility attributes and in the second argument of
+\code{\_\_cudaLaunch}.
+
+Figure~\ref{fig:px03-launch} summarizes the path. Three points deserve
+attention.
+
+\begin{figure}[tbp]\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[font=\scriptsize, node distance=5mm and 6mm]
+  \node[host, text width=3.5cm] (cs) {call site in \code{main}\\[1pt]
+    \code{\_\_cudaPushCallConfiguration}\\\code{(grid, block)}};
+  \node[host, text width=2.4cm, right=of cs] (hf) {host function\\\code{axpy(a, x, y, n)}};
+  \node[host, text width=3.3cm, right=of hf] (st) {\code{\_\_device\_stub\_\dots}\\
+    builds \code{\_\_args\_arr},\\pops the configuration};
+  \node[host, text width=2.9cm, right=of st] (rt) {runtime (libcudart)\\\code{cudaLaunchKernel}};
+  \node[dev, text width=2.6cm, right=of rt] (drv) {driver (libcuda)\\copies arguments,\\queues the launch};
+  \draw[flow] (cs) -- (hf); \draw[flow] (hf) -- (st); \draw[flow] (st) -- (rt); \draw[flow] (rt) -- (drv);
+  % argument picture
+  \begin{scope}[yshift=-3.1cm, xshift=1.2cm]
+    \node[anchor=west, note] at (-1.9,1.05) {stack frame of the stub};
+    \foreach \i/\l in {0/{\code{\_\_par0} (float)}, 1/{\code{\_\_par1} (const float*)}, 2/{\code{\_\_par2} (float*)}, 3/{\code{\_\_par3} (int)}} {
+      \node[mem, minimum width=3.6cm, minimum height=5mm, inner sep=1pt] (p\i) at (0,0.5-\i*0.55) {\l};
+    }
+    \node[anchor=west, note] at (4.0,1.05) {\code{\_\_args\_arr}};
+    \foreach \i in {0,1,2,3} {
+      \node[host, minimum width=1.5cm, minimum height=5mm, inner sep=1pt] (a\i) at (4.9,0.5-\i*0.55) {\code{[\i]}};
+      \draw[flow, thin] (a\i.west) -- (p\i.east);
+    }
+    \node[anchor=west, note] at (8.6,1.05) {parameter block of the kernel (32 bytes)};
+    \foreach \i/\l/\o in {0/{\code{.f32 param\_0}}/0, 1/{\code{.u64 param\_1}}/8, 2/{\code{.u64 param\_2}}/16, 3/{\code{.u32 param\_3}}/24} {
+      \node[dev, minimum width=3.0cm, minimum height=5mm, inner sep=1pt] (k\i) at (10.6,0.5-\i*0.55) {\l};
+      \node[note, anchor=west] at (12.2,0.5-\i*0.55) {offset \o};
+      \draw[flow, thin, dashed] (a\i.east) -- (k\i.west);
+    }
+    \node[note] at (6.4,-1.72) {the driver copies each value through its pointer; sizes and offsets come from the cubin};
+  \end{scope}
+\end{tikzpicture}}
+\caption{The host side of a kernel launch (top) and the argument buffer
+(bottom) for \code{axpy(float, const float*, float*, int)}. The offsets are
+the second arguments of \code{\_\_cudaSetupArgSimple} in the stub; the
+parameter types are those of the PTX entry point.}
+\label{fig:px03-launch}
+\end{figure}
+
+\emph{The arguments travel by value, through pointers.} The kernel's
+parameters live in a small block that the driver hands to the device with
+the launch. The host passes an array of addresses; the sizes and offsets of
+the parameters are recorded in the cubin, so the driver can copy the values
+out. The PTX of the kernel declares the same four parameters:
+
+\lstinputlisting[style=asm, firstline=15, lastline=20]{\artgb/px03_stub.ptx}
+
+\noindent A \code{float} (\code{.f32}) at offset 0, two pointers
+(\code{.u64}) at 8 and 16, an \code{int} (\code{.u32}) at 24: the usual C
+layout with natural alignment. This is why a kernel may take any trivially
+copyable struct by value, and why it may not take a reference: only the
+bytes of the arguments reach the device. A pointer argument is copied as a
+number; whether it means anything on the device depends on where it points
+(Section~\ref{sec:px11-memory}).
+
+\emph{The configuration is passed on the side.} Grid, block, shared memory
+and stream do not travel through the argument list of the host function; the
+call site pushes them and the stub pops them.
+
+\emph{The launch itself is cheap and asynchronous.} Everything in the top
+row of Fig.~\ref{fig:px03-launch} is a few function calls on the host:
+on the \GB{} the second launch of a kernel, including the wait for its 32
+threads to finish, takes 7~$\mu$s (Section~\ref{sec:px03-jit}), and Nsight
+Systems reports a median of 3.1~$\mu$s inside \code{cudaLaunchKernel} for
+the 1,012 launches of \code{sort\_gpu} (Chapter~\ref{ch:profiling}). The
+kernel runs later; \code{cudaDeviceSynchronize} waits for it.
+
+\subsection{Registration}
+
+The last lines of the stub file connect the host function to the device
+code. \code{\_\_sti\_\_\_\_cudaRegisterAll} is declared with
+\code{\_\_attribute\_\_((\_\_constructor\_\_))}, so it is called
+before \code{main}. It expands the macro \code{\_\_cudaRegisterBinary}
+(lines 69--72 and 83--84 of the header):
+
+\lstinputlisting[style=cuda, basicstyle=\ttfamily\scriptsize]{\artgb/px03_host_runtime_register.txt}
+
+\noindent \code{\_\_cudaRegisterFatBinary} hands the runtime a pointer to
+\code{\_\_fatDeviceText}, a small descriptor of the fat binary, and returns
+a handle. The callback then registers each kernel with
+\code{\_\_cudaRegisterFunction}: the handle, the address of the host
+function (\code{axpy}), and the name of the device entry point as a string
+(\code{\#fun}, that is \code{"\_Z4axpyfPKfPfi"}).
+\code{\_\_cudaRegisterFatBinaryEnd} closes the list, and \code{atexit}
+arranges for the binary to be unregistered. With this the runtime can go
+from the host function pointer, which is all the stub has, to a fat binary
+and an entry name in it.
+
+Nothing needs to be sent to the GPU at this point; there may not even be a
+context yet. When the device code is loaded is a policy of the runtime,
+which Section~\ref{sec:px03-jit} measures.
+
+The descriptor and the data are in the generated file
+\code{px03\_stub.fatbin.c}, of which
+\code{\artgb/px03\_stub\_fatbin\_c.txt} keeps the first twelve and the last
+eighteen lines:
+
+\lstinputlisting[style=asm]{\artgb/px03_stub_fatbin_c.txt}
+
+\noindent The container is assembly text inside a top-level \code{asm}
+statement: \code{.quad} directives in a section \code{.nv\_fatbin}. The
+first word contains the magic number \code{0xba55ed50}; the second is
+\code{0xec0}, 3,776, and the array that the file declares further down has
+474 words, 3,792 bytes, so this is the length of what follows the 16-byte
+header. In the third row the bytes \code{7f 45 4c 46} (read the word
+\code{0x41010102464c457f} from its low end) are the ELF magic number of the
+embedded cubin, and the following rows, elided in the listing, contain its
+section names, such as \code{.text.\_Z4axpyfPKfPfi}, as ASCII (we read them
+in the full \code{-keep} file, which was not preserved). \code{\_\_fatDeviceText} lives in a
+second section, \code{.nvFatBinSegment}, and holds a magic number, a version
+and the pointer to the data. The layout of the container is not documented;
+tools find the device code of an executable by these two section names.
+
+\section{NVVM IR and libdevice}\label{sec:px03-nvvm}
+
+Between the C++ front end and the PTX back end of \code{cicc} the program
+exists as \emph{NVVM IR}. NVVM IR is LLVM IR with restrictions and
+conventions, laid down in NVIDIA's NVVM IR specification: a fixed target
+triple (\code{nvptx64-nvidia-cuda}) and data layout; address spaces with a
+fixed meaning (0 generic, 1 global, 3 shared, 4 constant, 5 local); a set of
+intrinsic functions named \code{llvm.nvvm.*} for the things PTX has and
+LLVM does not (barriers, atomics, texture access, arithmetic with a chosen
+rounding mode, access to the special registers); and named metadata,
+\code{!nvvm.annotations}, that marks which functions are kernels. Anything
+that produces conforming IR can use NVIDIA's compiler library
+\code{libnvvm.so} to obtain PTX (the toolkit has it in \code{nvvm/lib64});
+\code{cicc} is the C++ client of the same technology. Julia goes a different
+way and uses the NVPTX back end of the open-source LLVM
+(Chapter~\ref{ch:juliajit}).
+
+\subsection{Two NVVMs in one toolkit}
+
+NVVM IR is tied to a version of LLVM, and CUDA~13.0 contains two. The first
+comment block of every PTX file names the one that produced it. For the
+default target:
+
+\lstinputlisting[style=asm, firstline=1, lastline=11]{\artgb/pi_sm75.ptx}
+
+\noindent and for \code{-arch=sm\_121}:
+
+\lstinputlisting[style=asm, firstline=1, lastline=11]{\artgb/pi_sm121.ptx}
+
+\noindent NVVM~7.0.1 is the generation derived from LLVM~7 (2018),
+NVVM~20.0.0 the one derived from LLVM~20 (2025). The toolkit selects by
+target: in our builds every \code{sm\_75} PTX file comes from the older
+compiler and every \code{sm\_121} file from the newer one. The driver
+installs both as well (\code{libnvidia-nvvm70.so.4} and
+\code{libnvidia-nvvm.so.4} in \code{/usr/lib/aarch64-linux-gnu} on the
+\GB{}; the listing was not preserved). For comparison, the PTX made by CUDA~10.2 on the \TX{} begins
+
+\lstinputlisting[style=asm, firstline=4, lastline=11]{\arttx/pi_tx2.ptx}
+
+\noindent a compiler ``based on LLVM 3.4svn''. The three generations compile
+the same twenty lines of \code{pi.cpp}; the consequence for us is that the
+\emph{same source} is optimized by a compiler seven years older when we do
+not pass \code{-arch}, and that the PTX differs by more than its header
+(Section~\ref{sec:px03-ptxcmp}).
+
+We would have liked to show the NVVM IR of a kernel here. \code{nvcc} does
+not offer an option to print it. The closest it comes is link-time
+optimization (\code{-dlto}, Section~\ref{sec:px03-sepcomp}), which stores
+NVVM IR in the object file, but that IR is stored obfuscated:
+\code{cuobjdump} lists it as ``Fatbin nvvm code'' and reports that it cannot
+be read without a key. The LLVM IR listings of this part of the book
+therefore come from compilers that do show it (Chapter~\ref{ch:llvm}).
+
+\subsection{libdevice}
+
+A kernel may call \code{sinf}, \code{pow} or \code{fabs}, and there is no
+C library on the device. The device versions of these functions are
+supplied as NVVM IR in \code{nvvm/libdevice/libdevice.10.bc}, a 464,132-byte
+LLVM bitcode file. The compiler links it into the kernel's module before
+optimization (CUDA~10.2 says so on the \code{cicc} command line,
+\code{-nvvmir-library ".../libdevice.10.bc"}; in CUDA~13 the driver script
+exports \code{NVVMIR\_LIBRARY\_DIR} instead), inlines what is called and
+discards the rest. The math functions are therefore not calls at run time:
+they are compiled into each kernel and optimized together with it.
+
+The bitcode is not obfuscated, and a recent LLVM can disassemble it. We used
+the LLVM~20 that CUDA.jl loads on the \GB{}
+(\code{\compsrc/px03\_libdevice\_dump.jl}): the module has target triple
+\code{nvptx64-nvidia-gpulibs}, 567 functions of which 352 are defined, and
+349 of the 567 have names that begin with \code{\_\_nv\_} (the script counts
+over all functions; its output was not saved):
+\code{\_\_nv\_sinf}, \code{\_\_nv\_floor}, \code{\_\_nv\_clz},
+\code{\_\_nv\_fabsf} and so on. The headers of the toolkit map the C names
+to them. A short and instructive one
+(\code{\artgb/px03\_libdevice\_fabsf.ll}: lines 1, 2, 10 and 247--264 of the
+disassembly) is the absolute value:
+
+\lstinputlisting[style=llvm]{\artgb/px03_libdevice_fabsf.ll}
+
+\noindent The function asks \code{\_\_nvvm\_reflect("\_\_CUDA\_FTZ")}
+whether flush-to-zero is on and calls one of two intrinsics,
+\code{llvm.nvvm.fabs.ftz.f} or \code{llvm.nvvm.fabs.f}.
+\code{\_\_nvvm\_reflect} is not a run-time call. It is a placeholder that a
+pass of the compiler replaces by a constant, here the value of the
+\code{-ftz} option on the \code{cicc} command line; the branch then folds
+away and one intrinsic is left. One library thus serves all settings of the
+floating-point options, and the attribute \code{alwaysinline} in the comment
+line makes sure that the body ends up in the caller.
+\code{\_\_nv\_sinf} begins the same way, with a reflect on
+\code{\_\_CUDA\_FTZ} that selects between two float-to-integer conversions
+in its argument reduction, and is much longer; it too is inlined.
+
+\section{Virtual and real architectures}\label{sec:px03-arch}
+
+The names \code{compute\_75} and \code{sm\_75} on the \code{cicc} and
+\code{ptxas} lines stand for two different things.
+
+A \emph{virtual architecture}, \code{compute\_XY}, is a level of the PTX
+language: which instructions and features the PTX may use. It is the
+contract between the application and whatever will turn the PTX into machine
+code. A \emph{real architecture}, \code{sm\_XY}, is an instruction set of
+actual hardware (SM stands for streaming multiprocessor,
+Chapter~\ref{ch:gpu}), and a cubin is always for exactly one of them. The
+digits are the compute capability of the GPUs that introduced the level:
+\code{sm\_62} is the \TX{}, \code{sm\_75} Turing, \code{sm\_121} the \GB{}.
+\code{nvcc --list-gpu-arch} of CUDA~13.0 prints \code{compute\_75},
+\code{80}, \code{86}, \code{87}, \code{88}, \code{89}, \code{90},
+\code{100}, \code{103}, \code{110}, \code{120} and \code{121}: this toolkit
+cannot produce code for anything older than Turing.
+
+Two compatibility rules follow from the definitions, and they point in
+opposite directions.
+\begin{itemize}
+\item \emph{PTX is forward compatible.} PTX for \code{compute\_75} can be
+  compiled for any real architecture of 7.5 or later, by \code{ptxas} at
+  build time or by the driver at run time. It will not use what newer
+  hardware added.
+\item \emph{Machine code is not.} A cubin is for one real architecture.
+  NVIDIA's documentation promises that a cubin also runs on later minor
+  revisions of the same major revision (with exceptions), and nothing across
+  major revisions.
+\end{itemize}
+Three options of \code{nvcc} choose what is generated.
+\begin{description}
+\item[\code{-arch}] (\code{--gpu-architecture}) names the virtual
+  architecture for \code{cicc}.
+\item[\code{-code}] (\code{--gpu-code}) names what goes into the fat
+  binary: a list of real architectures, for each of which \code{ptxas}
+  makes a cubin, and optionally a virtual one, which embeds the PTX itself.
+\item[\code{-gencode arch=A,code=C}] is one pair of the two, and may be
+  repeated, which makes \code{cicc} run once per virtual architecture.
+\end{description}
+There is a shorthand, and it is what almost everybody uses: \code{-arch}
+with a \emph{real} architecture and no \code{-code}. \code{-arch=sm\_XY}
+then stands for \code{-arch=compute\_XY -code=sm\_XY,compute\_XY}: PTX of
+level XY, a cubin for XY, and the PTX embedded as well. And when no option
+is given at all, \code{nvcc} 13.0 behaves as if we had written
+\code{-arch=sm\_75}. \code{nvcc} 10.2 on the \TX{} behaves as if we had
+written \code{-arch=sm\_30}: its default is likewise the oldest architecture
+it supports, the Kepler generation of 2012, with PTX version 6.5.
+
+\subsection{What the options put into the executable}
+
+We compiled \code{pi.cpp} eight ways and listed the device code of each
+executable with \code{cuobjdump -lelf -lptx}
+(\code{\artgb/px03\_lelf.txt}). The default build prints
+
+\lstinputlisting[style=asm]{\artgb/px03_lelf_default.txt}
+
+\noindent two cubins and one PTX file, all for \code{sm\_75}; the names are
+made up by \code{cuobjdump} from the name of the executable and a running
+number. Table~\ref{tab:px03-gencode} has all eight.
+
+\begin{table}[tbp]\centering\small
+\caption{Device code in the executable of \code{pi.cpp} for eight choices of
+target (\GB{}, CUDA 13.0). ``Fat binary'' is the size of the section
+\code{.nv\_fatbin} in bytes. The cubin counts include the one per target
+that the device link adds. The last column says how the kernel reaches the
+\GB{} (compute capability 12.1).}
+\label{tab:px03-gencode}
+\begin{tabular}{@{}p{5.9cm}lrrl@{}}
+\toprule
+options & cubins & PTX & fat binary & on the \GB{}\\
+\midrule
+(none) & 2 $\times$ sm\_75 & sm\_75 & 11,200 & PTX compiled\\
+\code{-arch=sm\_121} & 2 $\times$ sm\_121 & sm\_121 & 23,360 & cubin\\
+\code{-arch=compute\_75} & none & sm\_75 & 1,112 & PTX compiled\\
+\code{-gencode arch=compute\_75,} \code{code=sm\_121} & 2 $\times$ sm\_121 & none & 22,496 & cubin\\
+\code{-gencode arch=compute\_75,} \code{code=[sm\_75,sm\_121,compute\_75]} & 2 $\times$ (75, 121) & sm\_75 & 33,680 & cubin\\
+\code{-gencode arch=compute\_75,code=sm\_75} \code{-gencode arch=compute\_121,code=sm\_121} & 2 $\times$ (75, 121) & none & 32,840 & cubin\\
+eight \code{-gencode} pairs, \code{sm\_75} to \code{sm\_121} & 2 $\times$ 8 & none & 111,312 & cubin\\
+\code{-arch=all} & 2 $\times$ 12 & sm\_120 & 177,856 & (not run)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The table shows the rules at work. The shorthand embeds PTX; an explicit
+\code{code=sm\_XY} does not, unless a \code{compute\_} name is in the list.
+The fourth row is a combination worth knowing: PTX of the old feature level,
+assembled at build time for the new hardware, and no PTX kept. The PTX is
+stored compressed: a container with nothing but the PTX of \code{pi}, 2,762
+bytes when extracted (\code{\artgb/px03\_extracted\_sizes.txt}), is 1,112
+bytes. A cubin for \code{sm\_121} is more than twice as
+large as one for \code{sm\_75} (20,576 against 8,744 bytes for the cubin
+with the kernel); Section~\ref{sec:px03-inside} looks into both. The first
+seven executables, run on the \GB{}, print the same check value. Their file
+sizes hardly differ (977,608 bytes for the first five, 1,108,696 for the
+eight targets) because the static runtime dominates.
+
+When a program is run, the driver picks from the container
+(Fig.~\ref{fig:px03-select}): a cubin for the real architecture of the GPU
+if there is one; otherwise PTX whose virtual architecture the GPU supports,
+which it compiles; otherwise the launch fails. We provoked the failure by
+building \code{px03\_stub.cu} with
+\code{-gencode arch=compute\_75,code=sm\_75}, a cubin for Turing and no PTX.
+The program compiles, links, starts, creates its context, allocates, and
+then prints (the log of this run was not preserved)
+\begin{lstlisting}[style=text]
+launch: no kernel image is available for execution on the device
+\end{lstlisting}
+The error (\code{cudaErrorNoKernelImageForDevice}) is returned by the
+launch, not by anything earlier, and a program that does not check the
+status of its launches continues with a buffer that no kernel has touched.
+\code{firstlaunch.cpp}, which does not check, reported for such a build a
+first launch of 1~ms and a second of less than a microsecond (not
+preserved).
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\scriptsize, node distance=7mm and 9mm,
+  dec/.style={draw=black!70, diamond, aspect=2.4, fill=white, inner sep=1pt, align=center, font=\scriptsize}]
+  \node[host] (reg) {first use of a kernel\\of a registered fat binary};
+  \node[dec, right=of reg] (q1) {cubin for the\\GPU's \code{sm\_XY}?};
+  \node[dec, below=9mm of q1] (q2) {PTX that the\\GPU supports?};
+  \node[dec, right=12mm of q2] (q3) {in the\\compute cache?};
+  \node[dev, right=14mm of q1] (load) {load the module};
+  \node[dev, right=11mm of q3, text width=2.7cm] (jit) {compile the PTX\\(\code{libnvidia-ptxjitcompiler}),\\store in the cache};
+  \node[box, fill=accent!15, below=7mm of q2] (err) {error: no kernel image\\is available};
+  \draw[flow] (reg) -- (q1);
+  \draw[flow] (q1) -- node[above, note] {yes} (load);
+  \draw[flow] (q1) -- node[right, note] {no} (q2);
+  \draw[flow] (q2) -- node[above, note] {yes} (q3);
+  \draw[flow] (q2) -- node[right, note] {no} (err);
+  \draw[flow] (q3) -- node[above, note] {no} (jit);
+  \draw[flow] (q3.north) -- node[right, note, pos=0.3] {yes} ++(0,5mm) -| ([xshift=-4mm]load.south);
+  \draw[flow] (jit.north) |- (load.east);
+\end{tikzpicture}
+\caption{How the driver chooses device code from a fat binary. The order of
+the tests follows NVIDIA's description of \code{--gpu-code}; the three
+outcomes are the ones we observed on the \GB{}
+(Tables~\ref{tab:px03-gencode} and~\ref{tab:px03-first}).}
+\label{fig:px03-select}
+\end{figure}
+
+\section{Looking inside a binary}\label{sec:px03-inside}
+
+Two tools of the toolkit read device code: \code{cuobjdump}, which works on
+host executables, object files and cubins, and \code{nvdisasm}, which works
+on cubins only and knows more about them.
+
+\begin{description}
+\item[\code{cuobjdump -lelf -lptx file}] lists the cubins and PTX files of
+  the fat binaries in \code{file}, as above.
+\item[\code{cuobjdump -xelf all file}, \code{-xptx all file}] extract them
+  into the current directory under the listed names.
+\item[\code{cuobjdump -ptx file}] prints the embedded PTX. This is how one
+  finds out what an executable was compiled from when the source is not at
+  hand. (\code{nvcc -ptx} is the other way to PTX: it stops the pipeline
+  after \code{cicc}.)
+\item[\code{cuobjdump -sass file}] disassembles the cubins.
+\item[\code{cuobjdump -res-usage file}] prints the resources of each
+  kernel.
+\item[\code{nvdisasm -c file.cubin}] disassembles a cubin without the
+  encoding comments; \code{-cfg} writes the control-flow graph for Graphviz.
+\end{description}
+For the default build of \code{pi.cpp}, \code{cuobjdump -res-usage} prints
+(lines 13--33 of \code{\artgb/px03\_res\_usage\_sm75.txt}):
+
+\lstinputlisting[style=asm, firstline=13, lastline=33]{\artgb/px03_res_usage_sm75.txt}
+
+\noindent The kernel \code{\_Z4pi\_kPdjd} (\code{pi\_k(double*, unsigned,
+double)}) uses 30 registers per thread, no stack, no shared memory, and 376
+bytes of constant bank 0, which holds its parameters and the launch
+geometry. The register count is one of the limits on how many threads of
+this kernel a multiprocessor can hold (Chapter~\ref{ch:exec}). The second
+block describes the embedded PTX: version 9.0, stored compressed, to be
+assembled with no special \code{ptxas} options. The \code{sm\_121} build
+reports the same 30 registers and 920 bytes of constants.
+
+A cubin is an ELF file, and \code{readelf -S} lists its sections. For the
+cubin with the kernel, extracted from the default build, the full output is
+in \code{\artgb/px03\_pi\_sm75\_cubin\_sections.txt}; its 14 sections
+include \code{.symtab}, \code{.debug\_frame}, two notes
+(\code{.note.nv.tkinfo}, \code{.note.nv.cuinfo}), \code{.nv.info} and
+\code{.nv.info.\_Z4pi\_kPdjd}, \code{.nv.callgraph},
+\code{.nv.constant0.\_Z4pi\_kPdjd} of size \code{0x178} and
+\code{.text.\_Z4pi\_kPdjd} of size \code{0x1600}. Each kernel has its own
+\code{.text} section, here 5,632 bytes, its own \code{.nv.info} section with
+attributes of the function for the driver, and a \code{.nv.constant0}
+section of 376 bytes, the number that \code{-res-usage} printed. The header
+of the file (\code{readelf -h}) gives the machine as ``NVIDIA CUDA
+architecture''.
+
+Every instruction of these architectures is 16 bytes long, so 5,632 bytes
+are 352 instructions, and \code{nvdisasm -c} indeed prints 352 instruction
+lines. Its output begins
+(\code{\artgb/px03\_pi\_sm75\_nvdisasm.txt}):
+
+\lstinputlisting[style=asm, firstline=6, lastline=26]{\artgb/px03_pi_sm75_nvdisasm.txt}
+
+\noindent The section information repeats the register count
+(\code{SHI\_REGISTERS=30}); \code{STO\_CUDA\_ENTRY} marks the symbol as a
+kernel, as opposed to a device function. The first instructions read the
+block and thread indices (\code{S2R R0, SR\_CTAID.X}; \code{S2R R3,
+SR\_TID.X}), multiply and add with the block size taken from the constant
+bank (\code{c[0x0][0x0]}), compare with the parameter \code{nchunk} at
+\code{c[0x0][0x168]}, and leave if the thread has no chunk
+(\code{@P0 EXIT}): the first two lines of the kernel's source.
+Chapter~\ref{ch:sass} reads SASS properly; for this chapter the point is
+that the text is there to be read, for any executable, without its source.
+
+The cubin for \code{sm\_121} has a \code{.text} section of \code{0x2e00}
+$=$ 11,776 bytes, 736 instructions, for the same kernel. It also has
+sections that the \code{sm\_75} cubin lacks
+(\code{.nv.capmerc.text.\_Z4pi\_kPdjd}, \code{.nv.merc.rela\dots}; listing
+in \code{\artgb/px03\_pi\_sm121\_cubin\_sections.txt}). We do not know of
+public documentation for them and do not interpret them. More instructions
+do not mean a slower kernel: \code{pi} runs in 37.1~ms with either cubin
+(Section~\ref{sec:px03-steady}).
+
+\section{The first launch: compiling on the user's machine}\label{sec:px03-jit}
+
+We now have the pieces for the central observation of this chapter. The
+binaries of the benchmark suite were built with the suite's
+\code{Makefile}, which passes no \code{-arch}. On the \GB{} each of them
+therefore holds a cubin for \code{sm\_75}, which the GB10 cannot execute,
+and PTX for \code{compute\_75}, which the driver has to compile when the
+program runs. That compilation is a just-in-time (JIT) compilation in the
+plain sense of the word: \code{ptxas}, as a shared library, run by the
+driver inside our process.
+
+The library can be seen arriving. Running the test program with
+\code{LD\_DEBUG=files} makes the dynamic loader report every file it opens;
+the lines that say ``dynamically loaded'' are in
+\code{\artgb/px03\_ld\_debug.txt}:
+
+\lstinputlisting[style=asm]{\artgb/px03_ld_debug.txt}
+
+\noindent The default build (\code{fl\_default}) makes the driver
+\code{libcuda.so.1} load \code{libnvidia-ptxjitcompiler.so.1}, a library
+of driver version 580 (39.7~MB by an \code{ls} whose output was not
+preserved). The build for \code{sm\_121} does
+not load it, and neither does the default build when the compiled code is
+found in the cache described below.
+
+\subsection{The measurement}
+
+\code{\compsrc/firstlaunch.cpp} times four steps separately:
+
+\lstinputlisting[style=cuda, firstline=12, lastline=25]{\compsrc/firstlaunch.cpp}
+
+\noindent \code{cudaFree(0)} does nothing except force the runtime to
+initialize and create a context, so \code{t1 - t0} is the cost of that. The
+kernel is trivial and is launched with one block of 32 threads; what the
+first launch costs beyond the 7~$\mu$s of the second is the cost of getting
+the kernel's code onto the device.
+
+\begin{table}[tbp]\centering\small
+\caption{Start-up of \code{firstlaunch} on the \GB{} (CUDA 13.0, driver
+580) for different contents of the fat binary; ranges are over three runs.
+Rows 1, 2, 5 and 6 are from \code{data/raw/compilers.txt} and
+\code{\artgb/firstlaunch.txt}; rows 3, 4, 7 and 8 are from earlier runs of
+this chapter whose logs were not preserved (\code{CUDA\_CACHE\_DISABLE=1}
+except where the cache is named).}
+\label{tab:px03-first}
+\begin{tabular}{@{}llrr@{}}
+\toprule
+build & condition & context (s) & first launch (ms)\\
+\midrule
+default (\code{sm\_75} cubin + PTX) & cache disabled & 0.185--0.188 & 22.9--23.1\\
+\code{-arch=sm\_121} & & 0.186--0.187 & 0.23--0.30\\
+\code{-arch=compute\_75} (PTX only) & cache disabled & 0.190--0.225 & 23.1--23.7\\
+\code{arch=compute\_75,code=sm\_121} & & 0.184--0.209 & 0.21--0.30\\
+default & cache enabled, first run & 0.186 & 33.4\\
+default & cache enabled, next run & 0.185 & 0.38\\
+default & cache disabled, eager loading & 0.208--0.221 & 0.017--0.018\\
+\code{-arch=sm\_121} & eager loading & 0.186--0.270 & 0.018--0.019\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[xbar, xmode=log, log origin=infty, width=0.76\textwidth, height=6.2cm,
+  bar width=9pt, ytick={0,...,5}, ymin=-0.6, ymax=5.6,
+  yticklabels={{sm\_121 cubin, eager}, {sm\_121 cubin}, {default, cache hit}, {default, no cache}, {PTX only, no cache}, {default, cache fill}},
+  yticklabel style={font=\footnotesize}, xticklabel style={font=\footnotesize},
+  xlabel={first launch on the \GB{}, milliseconds}, xlabel style={font=\footnotesize},
+  xmin=0.005, xmax=300, xmajorgrids, grid style={gray!25}, ytick style={draw=none},
+  nodes near coords, point meta=rawx,
+  every node near coord/.append style={font=\scriptsize, anchor=west}]
+\addplot[bar shift=0pt, draw=black!60, fill=gpu] coordinates {(0.018,0) (0.25,1)};
+\addplot[bar shift=0pt, draw=black!60, fill=memc] coordinates {(0.38,2)};
+\addplot[bar shift=0pt, draw=black!60, fill=accent!55] coordinates {(23.0,3) (23.1,4) (33.4,5)};
+\end{axis}
+\end{tikzpicture}
+\caption{Cost of the first launch of a small kernel on the \GB{}
+(Table~\ref{tab:px03-first}; lowest value of each range, logarithmic
+scale). Red: the driver compiles PTX. Yellow: compiled code read from the
+compute cache. Green: the executable contains a cubin for the GB10.}
+\label{fig:px03-first}
+\end{figure}
+
+Table~\ref{tab:px03-first} and Fig.~\ref{fig:px03-first} give the result.
+\begin{itemize}
+\item With the default build and the cache out of the way, the first launch
+  takes \textbf{23~ms}. With a cubin for the GB10 it takes \textbf{0.25~ms}.
+  The difference, about 22.8~ms, is the driver compiling the kernel
+  from PTX. For scale: the stand-alone \code{ptxas} needed 13~ms for the
+  PTX of \code{pi} and 54~ms for that of \code{fplan}
+  (Table~\ref{tab:px03-time}), in both cases including the start of a
+  process.
+\item It makes no difference whether the useless \code{sm\_75} cubin is
+  present (rows 1 and 3), and none whether the cubin for the GB10 was made
+  from \code{compute\_75} or \code{compute\_121} PTX (rows 2 and 4; rows 3
+  and 4 not preserved).
+\item Creating the context costs 0.185~s in every case and dominates the
+  start-up of a short program whatever we do; the JIT compilation adds 12\,\%
+  to it for one small kernel. For a program with many large kernels the
+  proportion is different, which is why the next two mechanisms exist.
+\end{itemize}
+
+\subsection{The compute cache}
+
+The driver keeps the results of its compilations on disk, in
+\code{\textasciitilde/.nv/ComputeCache}. With the cache enabled (the
+default) the first run of the default build took 33.4~ms for the first
+launch, compilation plus a write to the cache, and the next run 0.38~ms:
+slightly more than the 0.25~ms of a native cubin, and sixty times less than
+compiling. The cache is keyed by the PTX and by what it was compiled for;
+a new driver, a different GPU or a changed kernel leads to a new entry.
+
+To look at an entry we pointed the cache at an empty directory with
+\code{CUDA\_CACHE\_PATH} and ran the default build of \code{firstlaunch}
+twice. The output of these runs and the directory listing were not
+preserved; we report them as noted at the time. The first run reported 23.9~ms for the first launch and the second
+0.40~ms, and the directory then held two files: \code{index} (32 bytes) and
+\code{f/2/e5b85ecf7bbf60} (48,942 bytes), one entry under a hashed name in a
+two-level directory. (The \GB{} was busy during these two runs, and a third
+run took 9.6~ms; we give the numbers as an illustration of the mechanism
+and rely on the first rows of Table~\ref{tab:px03-first} for the timing.)
+The user's real cache on the \GB{} held 315 entries and 1,002~MB at the time
+of writing (also not preserved), most of it written by CUDA.jl and the HPC compilers rather than
+by our small kernels. The variables that control the cache are documented:
+\begin{description}
+\item[\code{CUDA\_CACHE\_DISABLE=1}] no reading and no writing; every run
+  compiles. We use it for all JIT measurements.
+\item[\code{CUDA\_CACHE\_PATH}] the directory.
+\item[\code{CUDA\_CACHE\_MAXSIZE}] its size limit in bytes; old entries are
+  evicted when it is reached.
+\item[\code{CUDA\_FORCE\_PTX\_JIT=1}] ignore embedded cubins and compile the
+  PTX; a test that a binary will work on a GPU newer than any it has code
+  for. \code{CUDA\_DISABLE\_PTX\_JIT=1} is the opposite: use cubins only.
+\end{description}
+The cache makes the JIT cost a property of the first run on a machine, not
+of every run. That is easy to forget when benchmarking: a container image
+started afresh, a home directory on a cluster node that is wiped, or a cache
+that has reached its limit bring the full cost back.
+
+\subsection{Lazy and eager loading}
+
+When the device code is loaded is controlled by
+\code{CUDA\_MODULE\_LOADING}. Recent versions of CUDA default to
+\code{LAZY}: a kernel's code is loaded, and if necessary compiled, when the
+kernel is first launched. That is the behavior measured above, and the
+reason why the cost appears in the ``first launch'' column. With
+\code{CUDA\_MODULE\_LOADING=EAGER} the device code of all registered fat
+binaries is loaded when the context is created. The last two rows of
+Table~\ref{tab:px03-first}, whose logs were not preserved, show the shift: the first launch drops to
+17--18~$\mu$s for both builds, and for the default build the context
+creation grows from 0.185 to 0.208--0.221~s. The work has moved, not
+disappeared (Fig.~\ref{fig:px03-timeline}).
+
+Two details are visible in the numbers. Even with a native cubin, lazy
+loading leaves about 0.23~ms of work for the first launch (0.25~ms against
+18~$\mu$s): loading a module is not free. And the very first launch after
+eager loading is still 2.5 times slower than the second, 18 against
+7~$\mu$s.
+
+For a benchmark the consequence is the habit that Chapter~\ref{ch:optimization}
+states as a rule and that every program of the suite follows: launch each
+kernel once and synchronize before starting the clock. For an interactive
+or real-time program that must not stall at the first use of a kernel, eager
+loading or a warm-up launch at start-up moves the cost to where it does not
+hurt.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\scriptsize, x=0.052cm, y=1cm]
+  % three timelines, time axis in ms, 0..230
+  \foreach \y/\lab in {2.4/{default build, lazy}, 1.2/{default build, eager}, 0/{\code{-arch=sm\_121}, lazy}} {
+    \node[anchor=east, align=right] at (-4,\y) {\lab};
+  }
+  % lazy default
+  \node[host, minimum height=6mm, minimum width=185*0.052cm, inner sep=0pt, anchor=west] at (0,2.4) {context creation, 185 ms};
+  \node[box, fill=accent!45, minimum height=6mm, minimum width=23*0.052cm, inner sep=0pt, anchor=west] (j1) at (185,2.4) {};
+  \node[dev, minimum height=6mm, minimum width=2*0.052cm, inner sep=0pt, anchor=west] at (208,2.4) {};
+  \node[note, anchor=south] at (196.5,2.75) {first launch 23 ms\\(PTX compiled)};
+  \node[note, anchor=west] at (212,2.4) {later launches 7 $\mu$s};
+  % eager default
+  \node[host, minimum height=6mm, minimum width=185*0.052cm, inner sep=0pt, anchor=west] at (0,1.2) {context creation};
+  \node[box, fill=accent!45, minimum height=6mm, minimum width=23*0.052cm, inner sep=0pt, anchor=west] at (185,1.2) {};
+  \node[dev, minimum height=6mm, minimum width=2*0.052cm, inner sep=0pt, anchor=west] at (208,1.2) {};
+  \draw[decorate, decoration={brace, mirror, amplitude=3pt}] (0,0.82) -- node[below=3pt, note] {208--221 ms, PTX compiled inside} (208,0.82);
+  \node[note, anchor=west] at (212,1.2) {first launch 18 $\mu$s};
+  % sm_121
+  \node[host, minimum height=6mm, minimum width=185*0.052cm, inner sep=0pt, anchor=west] at (0,0) {context creation, 186 ms};
+  \node[dev, minimum height=6mm, minimum width=2*0.052cm, inner sep=0pt, anchor=west] at (185,0) {};
+  \node[note, anchor=west] at (189,0) {first launch 0.25 ms (module load)};
+  % axis
+  \draw[-{Stealth[length=2mm]}, black!70] (0,-0.75) -- (240,-0.75) node[right, note] {ms};
+  \foreach \t in {0,50,100,150,200} { \draw[black!70] (\t,-0.75) -- (\t,-0.85) node[below, note] {\t}; }
+\end{tikzpicture}
+\caption{Where the compilation of the embedded PTX happens on the \GB{}:
+at the first launch with lazy module loading (the default), inside context
+creation with \code{CUDA\_MODULE\_LOADING=EAGER}, and not at all when the
+executable holds a cubin for \code{sm\_121}. Drawn to scale from
+Table~\ref{tab:px03-first}.}
+\label{fig:px03-timeline}
+\end{figure}
+
+\section{Steady state: does the target matter?}\label{sec:px03-steady}
+
+The first launch is paid once. The more interesting question is whether a
+kernel that went through the \code{sm\_75} path, old NVVM, old PTX level,
+compiled by the driver, runs slower afterwards than one that was built for
+the GB10. We rebuilt the whole suite with \code{NVFLAGS="-O3 -std=c++11
+-arch=sm\_121"} into \code{bin121/} and ran both sets
+(\code{\artgb/gpu\_sm75\_rerun.txt}, \code{\artgb/gpu\_sm121.txt}).
+Table~\ref{tab:px03-steady} lists the times, together with the first run of
+the default binaries from Chapter~\ref{ch:foundations}
+(\code{data/summary.txt}), which shows how much two runs of the
+\emph{same} binary differ.
+
+\begin{table}[tbp]\centering\small
+\caption{Steady-state kernel times on the \GB{} in milliseconds: default
+build (\code{sm\_75} PTX compiled by the driver), two runs, and the build
+with \code{-arch=sm\_121}. The last column is the change from the second
+default run to the \code{sm\_121} build.}
+\label{tab:px03-steady}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+kernel & default, run 1 & default, run 2 & \code{sm\_121} & change\\
+\midrule
+triad & 3.371 & 3.338 & 3.338 & 0.0\,\%\\
+lower & 1.127 & 1.089 & 1.100 & $+1.0$\,\%\\
+collatz & 6.816 & 6.816 & 6.577 & $-3.5$\,\%\\
+merit & 2.810 & 2.806 & 2.830 & $+0.9$\,\%\\
+sort & 16.133 & 15.336 & 15.425 & $+0.6$\,\%\\
+apsp & 49.926 & 49.807 & 51.877 & $+4.2$\,\%\\
+pi & 37.108 & 37.109 & 37.093 & 0.0\,\%\\
+matmul, naive & 3.787 & 3.784 & 3.929 & $+3.8$\,\%\\
+matmul, tiled & 2.862 & 2.860 & 2.870 & $+0.3$\,\%\\
+matmul, cuBLAS & 0.433 & 0.427 & 0.417 & $-2.3$\,\%\\
+los & 7.222 & 7.183 & 6.986 & $-2.7$\,\%\\
+pdf & 3.266 & 3.265 & 3.301 & $+1.1$\,\%\\
+sar & 2.099 & 2.097 & 2.095 & $-0.1$\,\%\\
+fplan & 25.646 & 25.660 & 22.366 & $-12.8$\,\%\\
+power & 18.544 & 19.173 & 18.207 & $-5.0$\,\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[ybar, width=\textwidth, height=6.4cm, bar width=5pt,
+  symbolic x coords={triad, lower, collatz, merit, sort, apsp, pi, naive, tiled, cublas, los, pdf, sar, fplan, power},
+  xtick=data, xticklabel style={font=\scriptsize, rotate=45, anchor=east},
+  ylabel={change of kernel time (\%)}, ylabel style={font=\footnotesize},
+  yticklabel style={font=\footnotesize}, ymin=-14, ymax=6, ymajorgrids, grid style={gray!25},
+  extra y ticks={0}, extra y tick style={grid style={black!60}},
+  enlarge x limits=0.04,
+  legend style={font=\scriptsize, at={(0.02,0.04)}, anchor=south west, legend columns=1}]
+\addplot[draw=black!60, fill=cpuone] coordinates {(triad,-1.0) (lower,-3.4) (collatz,0.0) (merit,-0.1) (sort,-4.9) (apsp,-0.2) (pi,0.0) (naive,-0.1) (tiled,-0.1) (cublas,-1.4) (los,-0.5) (pdf,0.0) (sar,-0.1) (fplan,0.1) (power,3.4)};
+\addplot[draw=black!60, fill=gpu] coordinates {(triad,0.0) (lower,1.0) (collatz,-3.5) (merit,0.9) (sort,0.6) (apsp,4.2) (pi,0.0) (naive,3.8) (tiled,0.3) (cublas,-2.3) (los,-2.7) (pdf,1.1) (sar,-0.1) (fplan,-12.8) (power,-5.0)};
+\legend{default build: run 2 against run 1 (same binary), \code{-arch=sm\_121} against default (run 2)}
+\end{axis}
+\end{tikzpicture}
+\caption{Change of the steady-state kernel time on the \GB{}
+(Table~\ref{tab:px03-steady}). Blue: the spread between two runs of the
+same default binaries. Green: the effect of building for \code{sm\_121}.
+Negative is faster.}
+\label{fig:px03-steady}
+\end{figure}
+
+The answer is: mostly not. For thirteen of the fifteen rows the
+\code{sm\_121} build is within 4.2\,\% of the default build, in both
+directions. Two runs of the identical default binary differ by up to
+4.9\,\% (\code{sort}; Fig.~\ref{fig:px03-steady}), but the spread belongs
+to each kernel, and for most of them it is below 0.5\,\%. Measured against
+its own spread, the \code{sm\_121} build is slower for \code{apsp}
+($+4.2$\,\% against $-0.2$\,\% between the two default runs) and for the
+naive \code{matmul} ($+3.8$ against $-0.1$\,\%), and faster for
+\code{collatz} ($-3.5$ against 0.0\,\%) and \code{los} ($-2.7$ against
+$-0.5$\,\%). Two runs are too few to settle these; we count \code{apsp} and
+the naive \code{matmul} as possible regressions of the newer compiler. The kernels
+bound by memory bandwidth (\code{triad}, \code{lower}) and the one bound by
+double-precision division (\code{pi}) agree to 1\,\% or better; there is
+nothing in them that a newer compiler could do differently enough to
+matter. Two kernels stand apart.
+\begin{itemize}
+\item \code{fplan} is 12.8\,\% faster when built for \code{sm\_121}
+  (22.4 against 25.7~ms), far outside the run-to-run spread of 0.1\,\% for
+  this kernel. It is the kernel with by far the most code, an entire
+  simulated-annealing move in one function (Chapter~\ref{ch:floorplan}).
+\item \code{power} is 5.0\,\% faster (18.2 against 19.2~ms), but the first
+  run of the default binary measured 18.5~ms, so half of this difference is
+  within the spread. We count it as a small effect at most.
+\end{itemize}
+A caveat belongs here. The two builds of \code{fplan} differ in three ways
+at once: the compiler generation (NVVM~7 or NVVM~20), the PTX feature
+level, and who assembled the machine code (the driver's JIT compiler or
+\code{ptxas} at build time). The build
+\code{-gencode arch=compute\_75,code=sm\_121} of
+Table~\ref{tab:px03-gencode} separates the first two from the third. We
+prepared that experiment, but the GPU of the \GB{} was shared with other
+jobs and then unavailable when we tried to run it, and timings taken under
+those conditions varied by a factor of two; we do not report them, and
+leave the experiment as Exercise~\ref{ex:px03-twobytwo}. What can be shown
+from the files is that the PTX of the two builds is quite different.
+
+\subsection{The PTX of the two builds}\label{sec:px03-ptxcmp}
+
+The headers of the two PTX files of \code{pi} were shown in
+Section~\ref{sec:px03-nvvm}: both say \code{.version 9.0}; they differ in
+the NVVM line and in \code{.target}. The declarations that follow differ in
+small ways. From the \code{sm\_75} file:
+
+\lstinputlisting[style=asm, firstline=15, lastline=24]{\artgb/pi_sm75.ptx}
+
+\noindent and from the \code{sm\_121} file:
+
+\lstinputlisting[style=asm, firstline=15, lastline=24]{\artgb/pi_sm121.ptx}
+
+\noindent The newer compiler annotates the pointer parameter
+(\code{.ptr .align 1}: this 64-bit value is an address, with a known
+alignment of at least one byte) and declares the double-precision registers
+as untyped 64-bit ones (\code{.reg .b64 \%fd}) where the older one wrote
+\code{.reg .f64}. Both use the same numbers of registers: 3 predicates, 10
+of 32 bits, 17 integer and 54 floating-point of 64 bits. Chapter~\ref{ch:ptx}
+explains the declarations; here we only count. Table~\ref{tab:px03-ptxlines}
+has the line counts of the PTX for eight kernels.
+
+\begin{table}[tbp]\centering\small
+\caption{Lines of PTX per source file for the three compilers of the book:
+\code{nvcc} 13.0 default (NVVM 7.0.1, \code{sm\_75}), \code{nvcc} 13.0 with
+\code{-arch=sm\_121} (NVVM 20.0.0), and \code{nvcc} 10.2 default on the \TX{}
+(LLVM 3.4, \code{sm\_30}). Counts of the files in \code{\artgb} and
+\code{\arttx}.}
+\label{tab:px03-ptxlines}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+kernel & \code{sm\_75} & \code{sm\_121} & \code{sm\_30} (\TX)\\
+\midrule
+collatz & 68 & 63 & 69\\
+triad & 68 & 63 & 70\\
+lower & 102 & 98 & 101\\
+pi & 113 & 107 & 169\\
+merit & 211 & 184 & 222\\
+pdf & 219 & 335 & --\\
+matmul (three kernels) & 276 & 748 & --\\
+fplan & 2,508 & 1,910 & --\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+For the small kernels the two compilers of CUDA~13 produce nearly the same
+amount of code; the newer one saves a few lines. For the larger ones they
+make different decisions, and not in one direction: \code{matmul} grows
+from 276 to 748 lines and \code{pdf} from 219 to 335 (the newer compiler
+unrolls their inner loops further), while \code{fplan} shrinks from 2,508
+to 1,910. The measured times follow the line counts only loosely:
+\code{matmul}'s naive kernel is 3.8\,\% slower with almost three times the
+PTX, well outside its run-to-run spread of 0.1\,\%, and \code{fplan} is 12.8\,\% faster with
+24\,\% less. Chapter~\ref{ch:ptx} reads some of these files in detail.
+
+\subsection{Recommendation}
+
+Build for the GPU you have. On the \GB{} that means adding
+\code{-arch=sm\_121} to the \code{nvcc} command line, or
+\code{make gpu NVFLAGS="-O3 -std=c++11 -arch=sm\_121"} for the suite. It
+removes the 23~ms at the first launch, makes the program independent of the
+compute cache, and gives the newer compiler a chance; in our suite it cost
+at most 4.2\,\% (\code{apsp}, possibly a regression) and it gained 13\,\%
+once. For a binary
+that must also run elsewhere, add one \code{-gencode} pair per GPU
+generation that matters and keep one PTX image for the future:
+\begin{lstlisting}[style=shell]
+nvcc -O3 -gencode arch=compute_75,code=[sm_75,compute_75] \
+         -gencode arch=compute_121,code=sm_121  pi.cu -o pi
+\end{lstlisting}
+The numbers of this book outside this chapter were measured with the
+default build, after a warm-up launch; Table~\ref{tab:px03-steady} is the
+evidence that this does not change them materially, except for \code{fplan}.
+
+\section{What -O and -G do to device code}\label{sec:px03-opt}
+
+Section~\ref{sec:px03-stages} noted that \code{-O3} never reaches
+\code{cicc}. To see what does change the device code we generated PTX with
+\code{nvcc <flags> -std=c++11 -x cu -ptx <file> -o out.ptx} for three
+sources and counted lines; ``instruction lines'' are lines that begin with
+white space and a lower-case letter, which leaves out directives, labels
+and comments (Table~\ref{tab:px03-flags}).
+
+\begin{table}[tbp]\centering\small
+\caption{Size of the PTX for different \code{nvcc} options (\GB{}, CUDA
+13.0): lines / instruction lines. The PTX files and counts of this table were
+not preserved. The \code{-O3} count for \code{fplan}, 2,511, differs from
+the 2,508 lines of \code{\artgb/fplan\_sm75.ptx}
+(Table~\ref{tab:px03-ptxlines}); we have not reconciled the two.}
+\label{tab:px03-flags}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+options & \code{pi} & \code{matmul} & \code{fplan}\\
+\midrule
+\code{-O3} & 113 / 76 & 276 / 191 & 2,511 / 2,083\\
+\code{-O0} & 113 / 76 & 276 / 191 & 2,509 / 2,079\\
+\code{-O3 -g} & 113 / 76 & 276 / 191 & 2,518 / 2,088\\
+\code{-O3 -lineinfo} & 147 / 76 & 318 / 191 & 3,147 / 2,081\\
+\code{-O3 -Xcicc -O0} & 119 / 54 & 278 / 184 & 722 / 464\\
+\code{-O3 -G} & 1,332 / 57 & 1,842 / 191 & 3,607 / 490\\
+\code{-O3 -arch=sm\_121} & 107 / 76 & 748 / 674 & 1,910 / 1,738\\
+\code{-O3 -G -arch=sm\_121} & 9,191 / 55 & 9,768 / 186 & 11,899 / 484\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The first two rows confirm the reading of the command lines. For \code{pi}
+and \code{matmul} the PTX made with \code{-O0} is byte for byte the PTX
+made with \code{-O3} (\code{cmp} reports no difference): the option
+\code{-O} of \code{nvcc} is for the host compiler, and device code is
+always optimized. For \code{fplan} the two files differ in a few lines; we
+did not track down why. \code{-g}, host debug information, likewise leaves
+the device code alone, and \code{-lineinfo} only adds \code{.loc} and
+\code{.file} directives that let a profiler attribute time to source lines:
+the instruction counts stay the same.
+
+Device optimization is turned off in two ways. \code{-Xcicc -O0} passes
+\code{-O0} to \code{cicc} directly. For \code{fplan} the PTX shrinks from
+2,083 to 464 instruction lines: what the optimizer adds, by inlining the
+helper functions into the kernel and unrolling its loops, is four fifths of
+the code. \code{-G} is the documented way; it asks for device debugging.
+The dry run shows that it adds \code{-g} to \code{cicc} and
+\code{-g --dont-merge-basicblocks} to \code{ptxas}, and the PTX then has
+about the same number of instructions as with \code{-Xcicc -O0} but many
+more lines, 1,332 for \code{pi}, because the DWARF debug sections are
+written out as data directives. With the newer compiler the debug
+information is larger still (9,191 lines for the 55 instructions of
+\code{pi}). A kernel built with \code{-G} is for the debugger and must not
+be timed.
+
+\section{The Tegra X2: an older pipeline}\label{sec:px03-tx2}
+
+The \TX{} runs CUDA~10.2, three major versions older, and the same
+\code{-dryrun} there (\code{\arttx/px03\_tx2\_nvcc\_dryrun.txt}) shows the
+same tools in a different order:
+
+\lstinputlisting[style=asm]{\arttx/px03_tx2_nvcc_dryrun_short.txt}
+
+\noindent The device path comes first: preprocess with
+\code{\_\_CUDA\_ARCH\_\_=300}, \code{cicc} with \code{-arch compute\_30},
+\code{ptxas -arch=sm\_30}, \code{fatbinary}; then the host path with
+\code{cudafe++} and \code{gcc}; then the same device link and final link.
+The default target is \code{sm\_30}, which the Pascal-generation \TX{}
+(compute capability 6.2) cannot execute either, so the situation is the one
+we found on the \GB{}: an unusable cubin and PTX for the driver to compile.
+The executables there hold one cubin, not two; the device link adds none.
+
+The measurements in \code{data/raw/compilers.txt} for the \TX{} looked as if
+there were no JIT cost at all: a first launch of 0.12~ms after 0.2~s of
+context creation, with the cache disabled. We repeated the test with four
+builds of \code{firstlaunch.cpp} to find out where the compilation is
+(\code{\arttx/px03\_tx2\_firstlaunch.txt}; Table~\ref{tab:px03-tx2} and
+Fig.~\ref{fig:px03-tx2}).
+
+\begin{table}[tbp]\centering\small
+\caption{Start-up of \code{firstlaunch} on the Jetson TX2 (CUDA 10.2),
+three runs each. The first launch took 0.32--0.35~ms in all rows that
+work.}
+\label{tab:px03-tx2}
+\begin{tabular}{@{}llr@{}}
+\toprule
+build & condition & context (s)\\
+\midrule
+default (\code{sm\_30} cubin + PTX) & cache disabled & 0.223--0.227\\
+\code{-arch=compute\_30} (PTX only) & cache disabled & 0.218--0.234\\
+\code{-arch=sm\_62} (\code{sm\_62} cubin + PTX) & cache disabled & 0.072--0.087\\
+default & empty cache, first run & 0.217\\
+default & cache, second and third run & 0.059--0.067\\
+\code{arch=compute\_30,code=sm\_30} (cubin only) & cache disabled & 0.071--0.075 (no image)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[xbar, width=0.74\textwidth, height=5.0cm, bar width=9pt,
+  ytick={0,...,3}, ymin=-0.6, ymax=3.6,
+  yticklabels={{default, cache hit}, {\code{-arch=sm\_62}}, {PTX only, no cache}, {default, no cache}},
+  yticklabel style={font=\footnotesize}, xticklabel style={font=\footnotesize},
+  xlabel={context creation on the \TX{}, milliseconds}, xlabel style={font=\footnotesize},
+  xmin=0, xmax=270, xmajorgrids, grid style={gray!25}, ytick style={draw=none},
+  nodes near coords, point meta=rawx,
+  every node near coord/.append style={font=\scriptsize, anchor=west}]
+\addplot[bar shift=0pt, draw=black!60, fill=memc] coordinates {(59,0)};
+\addplot[bar shift=0pt, draw=black!60, fill=gpu] coordinates {(72,1)};
+\addplot[bar shift=0pt, draw=black!60, fill=accent!55] coordinates {(218,2) (223,3)};
+\end{axis}
+\end{tikzpicture}
+\caption{On the \TX{} the embedded PTX is compiled while the context is
+created (lowest value of each row of Table~\ref{tab:px03-tx2}). Colors as
+in Fig.~\ref{fig:px03-first}.}
+\label{fig:px03-tx2}
+\end{figure}
+
+The compilation is in the context creation. With a cubin for \code{sm\_62},
+or with the compiled code in the cache, creating the context takes
+0.06--0.09~s; when the driver has to compile the PTX it takes 0.22~s. The
+difference, about 0.15~s, is the JIT compilation of the same small kernel
+that cost 23~ms on the \GB{}: the JIT compiler of the \TX{} needs six times
+longer for it than that of the \GB. The two runs differ in more than the CPU:
+CUDA~10.2 against driver 580, and PTX for \code{sm\_30} compiled for
+\code{sm\_62} against PTX for \code{sm\_75} compiled for \code{sm\_121}. CUDA~10.2 predates lazy loading; it
+loads the modules of all registered fat binaries as soon as there is a
+context, which is the behavior that \code{CUDA\_MODULE\_LOADING=EAGER}
+restores on the \GB{} (Fig.~\ref{fig:px03-timeline}). The first launch is
+then free of it in every row. (Our first launches on the \TX{} took
+0.32~ms where the earlier measurement had 0.12~ms; the board was busy with
+other work during our runs, and we draw no conclusion from that
+difference.) The cache entry on the \TX{} is 36,233 bytes.
+
+The last row repeats the failure of Section~\ref{sec:px03-arch}: a binary
+with only an \code{sm\_30} cubin starts quickly and then, as we expect from
+the binary compatibility rules, launches nothing. \code{firstlaunch} does
+not check the launch status, so the log shows only short launch times
+(0.26~ms and 7--10~$\mu$s), not the error.
+
+The suite's results for the \TX{} and for the Quadro K600 in the earlier
+chapters are therefore steady-state results in the same sense as those for
+the \GB{}: compiled by the driver from old-level PTX (\TX{}), or native
+(the K600 is an \code{sm\_30} device, and \code{sm\_30} is what
+\code{nvcc}~10.2 produces). We did not repeat the suite on the \TX{} with
+\code{-arch=sm\_62}.
+
+\section{Separate compilation}\label{sec:px03-sepcomp}
+
+All programs of the book are single files, and for them the device link of
+lines 27--30 has nothing to do. It matters when device code is spread over
+several translation units. \code{\compsrc/px03\_dc\_main.cu} has a kernel
+that calls a device function it only declares:
+
+\lstinputlisting[style=cuda, firstline=6, lastline=10]{\compsrc/px03_dc_main.cu}
+
+\noindent and \code{\compsrc/px03\_dc\_lib.cu} defines it:
+
+\lstinputlisting[style=cuda, firstline=2, lastline=2]{\compsrc/px03_dc_lib.cu}
+
+\noindent In the default \emph{whole-program} mode this does not compile:
+every device function a kernel calls must be visible in its translation
+unit, where it is inlined. The option \code{-dc} (``device compile'',
+short for \code{-c} with \code{--relocatable-device-code=true}) compiles to
+an object file whose fat binary holds a \emph{relocatable} cubin:
+\begin{lstlisting}[style=shell]
+nvcc -O3 -std=c++11 -dc px03_dc_main.cu px03_dc_lib.cu
+nvcc px03_dc_main.o px03_dc_lib.o -o px03_dc
+\end{lstlisting}
+\code{cuobjdump -symbols} on the two objects shows what a linker needs
+(\code{\artgb/px03\_dc\_symbols.txt}):
+
+\lstinputlisting[style=asm]{\artgb/px03_dc_symbols.txt}
+
+\noindent The kernel \code{\_Z5applyPfi} is a global entry
+(\code{STO\_ENTRY}); \code{\_Z4polyf} is undefined (\code{U}) in the first
+object and defined in the second. The second command is the link step.
+\code{nvcc} runs \code{nvlink} over both objects and \code{libcudadevrt};
+\code{nvlink} extracts the relocatable cubins, resolves \code{\_Z4polyf},
+and writes one executable cubin, which goes into the program through
+\code{link.stub}. According to \code{cuobjdump -lelf -lptx}
+(\code{\artgb/px03\_dc\_all\_listing.txt}) the executable holds three
+\code{sm\_75} cubins and two PTX files, \code{px03\_dc.1.sm\_75.ptx} and
+\code{px03\_dc.2.sm\_75.ptx}: the PTX of the relocatable objects is kept.
+Built for the default target, such a program has no cubin for the \GB{} and
+can run there only through the JIT compilation of that PTX. (We did not keep
+the output of a run of this binary.)
+
+The disassembly of the linked cubin
+(\code{\artgb/px03\_dc\_sass.txt}: \code{cuobjdump -sass} with the second
+encoding line of each instruction removed) shows the price of the
+separation:
+
+\lstinputlisting[style=asm, firstline=12, lastline=27]{\artgb/px03_dc_sass.txt}
+\lstinputlisting[style=asm, firstline=33, lastline=38]{\artgb/px03_dc_sass.txt}
+
+\noindent The kernel loads its element (\code{LDG}), puts a return address
+into \code{R20}/\code{R21}, and executes a real \code{CALL}; the function
+computes two fused multiply-adds and returns through \code{R20}. In
+whole-program mode the two \code{FFMA} instructions would sit in the kernel
+between the load and the store. Device calls are not expensive in
+themselves, but a call hides the function from the optimizer of the caller:
+no constant propagation into it, no common subexpressions across it, and
+registers have to be where the calling convention wants them.
+
+Link-time optimization recovers this. With \code{-dlto} at compile and
+link time, the object files carry NVVM IR in place of machine code,
+next to a PTX image compiled with \code{ptxasOptions = -{}-compile-only}
+(lines 1--9 of the same file); \code{cuobjdump -all} on such an object lists (lines 11--18 of
+\code{\artgb/px03\_dc\_lto\_listing.txt})
+
+\lstinputlisting[style=asm, firstline=11, lastline=18]{\artgb/px03_dc_lto_listing.txt}
+
+\noindent an image of kind ``nvvm'' with the \code{cicc} options that the
+link step will need. \code{nvlink} then runs the optimizer and
+\code{ptxas} over the merged IR. For our example the disassembly of the
+\code{-dlto} executable contained a single function, \code{\_Z5applyPfi},
+and no \code{CALL}: \code{poly} had been inlined across the file boundary.
+That disassembly was not preserved; \code{\artgb/px03\_dc\_sass.txt} is the
+build without \code{-dlto}.
+This is the IR that Section~\ref{sec:px03-nvvm} said is stored obfuscated;
+the last line of the artifact file is \code{cuobjdump}'s message to that
+effect.
+
+\section{Summary}
+
+\begin{enumerate}
+\item \code{nvcc} is a driver. For one source file it starts thirteen
+  processes: two preprocessor runs, \code{cudafe++}, \code{cicc},
+  \code{ptxas}, \code{fatbinary}, the host compiler, \code{nvlink},
+  \code{fatbinary} again, the host compiler on \code{link.stub}, the
+  linker, and two \code{rm}. \code{-dryrun} prints them, \code{-keep} keeps
+  their files, \code{--time} times them.
+\item The source is preprocessed twice because the host view (no
+  \code{\_\_CUDA\_ARCH\_\_}) and the device view
+  (\code{\_\_CUDA\_ARCH\_\_=750}) may differ. Of the 544~ms that
+  \code{pi.cpp} takes to compile on the \GB{}, 377~ms are host-side work on
+  24,000 lines of headers; \code{cicc} takes 101~ms and \code{ptxas} 13~ms.
+\item A launch \code{k<<<g, b>>>(args)} becomes
+  \code{\_\_cudaPushCallConfiguration(g, b)} followed by a call of a host
+  function \code{k}, which calls a generated stub. The stub collects the
+  addresses of the arguments in an array and calls
+  \code{cudaLaunchKernel} (through a kernel handle in CUDA~13). Arguments
+  reach the device as a block of bytes laid out like a C struct.
+\item Device code travels as data: a \emph{fat binary} in the section
+  \code{.nv\_fatbin}, registered with the runtime by a constructor that
+  runs before \code{main}. The runtime is linked statically; the driver
+  \code{libcuda.so.1} is opened at run time.
+\item \code{cicc} compiles through NVVM IR, a dialect of LLVM IR. CUDA~13.0
+  has two generations of it: NVVM~7.0.1 for \code{sm\_75} and NVVM~20.0.0
+  for \code{sm\_121}; CUDA~10.2 reports LLVM~3.4. Math functions come from
+  \code{libdevice.10.bc} (352 functions) and are inlined into each kernel.
+  \code{nvcc} does not show NVVM IR, and stores it obfuscated under
+  \code{-dlto}.
+\item \code{compute\_XY} is a level of PTX, \code{sm\_XY} an instruction
+  set. PTX is forward compatible, cubins are not. \code{-arch=sm\_XY}
+  embeds a cubin for XY \emph{and} the PTX; \code{-gencode} pairs embed
+  exactly what they name.
+\item \code{nvcc} targets the oldest architecture it supports unless told
+  otherwise: \code{sm\_75} in CUDA~13.0, \code{sm\_30} in CUDA~10.2. On the
+  \GB{} a default build therefore has no usable machine code, and the
+  driver compiles the embedded PTX: 23~ms at the first launch of a small
+  kernel, against 0.25~ms with \code{-arch=sm\_121} and 0.38~ms when the
+  result is found in \code{\textasciitilde/.nv/ComputeCache}.
+\item Lazy loading (the default on the \GB{}) puts that cost into the first
+  launch; \code{CUDA\_MODULE\_LOADING=EAGER} and CUDA~10.2 on the \TX{} put
+  it into context creation (0.22~s against 0.07~s on the \TX{}).
+\item In steady state the target hardly matters: thirteen of fifteen
+  kernel times on the \GB{} agree within 4.2\,\%. \code{fplan} is
+  12.8\,\% faster when built for \code{sm\_121}, \code{power} perhaps
+  5\,\%; against their own run-to-run spread \code{apsp} ($+4.2$\,\%) and
+  the naive \code{matmul} ($+3.8$\,\%) may be slower.
+\item A binary with a cubin for the wrong architecture and no PTX starts
+  normally and fails at the launch with ``no kernel image is available''.
+  Check the status of launches.
+\item \code{-O} of \code{nvcc} is for the host compiler; device code is
+  always optimized unless \code{-G} (or \code{-Xcicc -O0}) is given.
+  Optimization accounts for four fifths of the PTX of \code{fplan}.
+\item \code{cuobjdump} (\code{-lelf}, \code{-lptx}, \code{-ptx},
+  \code{-sass}, \code{-res-usage}) and \code{nvdisasm} show what is in any
+  executable; a cubin is an ELF file that \code{readelf} can list.
+\item With \code{-dc} and \code{nvlink} device code can be compiled
+  separately; calls across files are then real calls, unless \code{-dlto}
+  is used, and the executable carries no PTX.
+\end{enumerate}
+
+\section{Exercises}
+
+\begin{enumerate}
+\item Run \code{nvcc -O3 -std=c++11 -x cu -dryrun matmul.cpp -o /tmp/x
+  -DUSE\_CUBLAS -lcublas} in \code{\benchsrc}. Which of the thirteen lines
+  change with respect to \code{pi.cpp}, and where does \code{-lcublas}
+  appear? Repeat with
+  \code{-gencode arch=compute\_75,code=sm\_75
+  -gencode arch=compute\_121,code=sm\_121} and count the processes.
+\item Compile \code{\compsrc/px03\_stub.cu} with \code{-keep}. Add a
+  \code{double} parameter between \code{a} and \code{x}, recompile, and
+  predict the offsets in the four (now five) \code{\_\_cudaSetupArgSimple}
+  calls before looking at the stub. Then pass a struct of a \code{char} and
+  a \code{double} by value and look again.
+\item Use \code{cuobjdump -lelf -lptx} and \code{cuobjdump -res-usage} on
+  every binary in \code{bin/}. Which kernel of the suite uses the most
+  registers per thread, and which uses shared memory?
+\item Build \code{firstlaunch.cpp} with and without \code{-arch=sm\_121}
+  and reproduce Table~\ref{tab:px03-first} on your machine, including the
+  rows with \code{CUDA\_MODULE\_LOADING=EAGER}. Then replace its kernel by
+  \code{fplan}'s and measure how the first-launch time grows with the size
+  of the PTX.
+\item\label{ex:px03-twobytwo} Build \code{fplan.cpp} four ways:
+  \code{-arch=compute\_75}, \code{-gencode arch=compute\_75,code=sm\_121},
+  \code{-arch=compute\_121} and
+  \code{-gencode arch=compute\_121,code=sm\_121}. The first and third are
+  compiled by the driver, the second and fourth by \code{ptxas}; the first
+  two come from NVVM~7, the last two from NVVM~20. Run each several times
+  on an otherwise idle GPU and decide which of the two factors explains the
+  12.8\,\% of Table~\ref{tab:px03-steady}.
+\item Point \code{CUDA\_CACHE\_PATH} at an empty directory, run the thirteen
+  default binaries of the suite once, and list the directory. How many
+  entries are there, and how large are they compared with the cubins that
+  \code{cuobjdump -xelf all} extracts from the \code{bin121} binaries?
+\item Disassemble \code{libdevice.10.bc} with
+  \code{\compsrc/px03\_libdevice\_dump.jl} and find \code{\_\_nv\_fmaf} and
+  \code{\_\_nv\_sqrtf}. Which \code{\_\_nvvm\_reflect} strings do they
+  test, and which \code{cicc} options of the dry run do those correspond
+  to?
+\item Split \code{pi.cpp} into a file with \code{chunk\_sum} and a file
+  with the kernel, compile with \code{-dc}, and compare the kernel time
+  with the single-file version; then add \code{-dlto} and compare again.
+\end{enumerate}

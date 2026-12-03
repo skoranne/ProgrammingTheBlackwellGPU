@@ -1,0 +1,79 @@
+== nm px11_names.o (nvfortran 26.1), defined text symbols
+0000000000000040 T c_named
+0000000000000100 T in_module_c
+0000000000000000 T plain_sub_
+0000000000000080 T px11_m_
+00000000000000c0 T px11_m_in_module_
+== the same file compiled by gfortran 13.3
+00000000000000f8 T c_named
+0000000000000000 T in_module_c
+00000000000000dc T plain_sub_
+0000000000000050 T __px11_m_MOD_in_module
+== nm px11_lib.o (nvcc 13.0), defined text symbols
+0000000000000174 T px11_context
+0000000000000240 T px11_new_stream
+00000000000001d0 T px11_pointer_type
+0000000000000404 T px11_scale
+0000000000000490 T px11_scale_f
+00000000000002a0 T px11_sync
+00000000000002a4 T _Z28__device_stub__Z7scale_kPflfPflf
+0000000000000010 T _Z7scale_kPflf
+== nm -C px11_lib.o | grep scale_k
+00000000000002a4 T __device_stub__Z7scale_kPflf(float*, long, float)
+0000000000000010 T scale_k(float*, long, float)
+== undefined runtime entry points: px11_lib.o (CUDA C++)
+                 U cuCtxGetCurrent
+                 U cudaDeviceSynchronize
+                 U __cudaGetKernel
+                 U cudaGetLastError
+                 U __cudaLaunchKernel
+                 U cudaPointerGetAttributes
+                 U __cudaPopCallConfiguration
+                 U __cudaPushCallConfiguration
+                 U __cudaRegisterFatBinary
+                 U __cudaRegisterFatBinaryEnd
+                 U __cudaRegisterFunction
+                 U cudaStreamCreate
+                 U __cudaUnregisterFatBinary
+== undefined runtime entry points: px11_dc.o (nvfortran -stdpar=gpu)
+                 U __pgi_mcudaRegisterFunctionA
+                 U __pgi_uacc_computedone
+                 U __pgi_uacc_computestart2
+                 U __pgi_uacc_dataenterdone
+                 U __pgi_uacc_dataenterstart2
+                 U __pgi_uacc_dataexitdone
+                 U __pgi_uacc_dataexitstart2
+                 U __pgi_uacc_dataoffb2
+                 U __pgi_uacc_dataonb
+                 U __pgi_uacc_enter
+                 U __pgi_uacc_launch
+                 U __pgi_uacc_noversion
+== undefined runtime entry points: px11_dp_sgemm.o (nvc++ -mp=gpu)
+                 U __acc_compiled
+                 U __c_mset4
+                 U cublasCreate_v2
+                 U cublasDestroy_v2
+                 U cublasSgemm_v2
+                 U cudaDeviceSynchronize
+                 U __daz
+                 U __flushz
+                 U __hxRegisterKernels
+                 U __kmpc_fork_call
+                 U __kmpc_fork_teams
+                 U __kmpc_for_static_init_4
+                 U __NV_CUDA_LOC
+                 U __nv_init_env
+                 U __nv_mcudaRegisterAllOmpKernels
+                 U __nvomp_dataoff
+                 U __nvomp_dataon
+                 U __nvomp_dataregionenterdone
+                 U __nvomp_dataregionenterstart
+                 U __nvomp_dataregionexitdone
+                 U __nvomp_dataregionexitstart
+                 U __nvomp_target
+                 U __nvomp_targetenventerdone
+                 U __nvomp_targetenventerstart
+                 U __nvomp_targetenvexitdone
+                 U __nvomp_targetenvexitstart
+                 U omp_get_default_device
+                 U omp_get_mapped_ptr

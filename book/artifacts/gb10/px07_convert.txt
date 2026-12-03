@@ -1,0 +1,38 @@
+---- @macroexpand @cuda threads=256 blocks=cld(m, 256) triad_kernel!(a, b, c, 3.0)
+begin
+    let
+        begin
+            var"##228" = a
+            var"##229" = b
+            var"##230" = c
+            var"##231" = 3.0
+            begin
+                var"##backend#236" = let var"##backend_raw#237" = (CUDACore.LLVMBackend)()
+                        if var"##backend_raw#237" isa CUDACore.AbstractBackend
+                            var"##backend_raw#237"
+                        else
+                            (var"##backend_raw#237").DefaultBackend()
+                        end
+                    end
+                var"##f_var#232" = triad_kernel!
+                var"##kernel#235" = (CUDACore.compile_and_launch)(var"##backend#236", var"##f_var#232", (var"##228", var"##229", var"##230", var"##231"), Val(true), (; $(Expr(:(=), :threads, 256)), $(Expr(:(=), :blocks, :(cld(m, 256))))), (;))
+                var"##kernel#235"
+            end
+        end
+    end
+end
+---- argument conversion
+typeof(a)               = CuArray{Float64, 1, CUDACore.DeviceMemory}
+isbitstype(typeof(a))   = false   sizeof(a) object = 32 bytes
+typeof(cudaconvert(a))  = CuDeviceVector{Float64, 1}
+isbitstype              = true   sizeof(type) = 32 bytes
+fieldnames              = (:ptr, :maxsize, :dims, :len)
+fieldoffsets            = (0, 8, 16, 24)
+len, maxsize            = 16777216, 134217728
+cudaconvert(3.0)        = 3.0 :: Float64
+typeof(kernel object)   = CUDACore.HostKernel{typeof(triad_kernel!), Tuple{CuDeviceVector{Float64, 1}, CuDeviceVector{Float64, 1}, CuDeviceVector{Float64, 1}, Float64}}
+sizeof(KernelState)     = 16 bytes
+same kernel object for Float32 arguments: false
+methods of triad_kernel!: 1   specializations: 2
+   MethodInstance for triad_kernel!(::CuDeviceVector{Float64, 1}, ::CuDeviceVector{Float64, 1}, ::CuDeviceVector{Float64, 1}, ::Float64)
+   MethodInstance for triad_kernel!(::CuDeviceVector{Float32, 1}, ::CuDeviceVector{Float32, 1}, ::CuDeviceVector{Float32, 1}, ::Float32)

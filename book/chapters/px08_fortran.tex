@@ -1,0 +1,287 @@
+\chapter{Fortran on the GPU}\label{ch:fortran}
+
+Fortran was present in GPU computing from the start, but for a long time the
+path was through C: one wrote the kernel in CUDA C, compiled it separately, and
+called it from Fortran through the ISO C binding. Modern Fortran compilers
+remove that detour. The same source can express parallelism with standard
+language constructs, with directives, or with explicit CUDA Fortran kernels, and
+the NVIDIA HPC compiler can target either the GPU or the multicore CPU. This
+chapter describes those paths, the code in \code{src/compilers/} and
+\code{src/Chapter*/} that exercises them, and the checks a programmer should
+make before trusting that a Fortran construct actually ran on the device.
+
+\section{Three ways to write parallel Fortran}
+
+A Fortran program can reach the GPU in three styles.
+
+\begin{description}
+\item[Standard parallelism.] \code{DO CONCURRENT} and array operations state
+  that iterations or element operations are independent. With
+  \code{nvfortran -stdpar=gpu} the compiler maps them to device kernels and
+  places allocatable data in unified memory visible to host and device.
+\item[Directives.] OpenACC (\code{!\$acc ...}) and OpenMP target
+  (\code{!\$omp target ...}) annotate loops and data regions. The programmer
+  controls loop schedule and data movement explicitly.
+\item[CUDA Fortran.] \code{attributes(global)} kernels, device/managed arrays,
+  \code{<<<grid,block>>>} launches, and direct calls to libraries such as
+  cuBLAS give the same explicit model as CUDA C++.
+\end{description}
+
+Figure~\ref{fig:px08-fortran-paths} summarizes the compilation routes used by
+the examples in this repository.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[node distance=6mm and 10mm]
+  \node[host, minimum width=36mm] (src) {Fortran source\\\code{do concurrent}, arrays,\\OpenACC, CUDA Fortran};
+  \node[box, fill=memc, right=14mm of src, minimum width=34mm] (nvf) {\code{nvfortran}\\\code{-stdpar=gpu|multicore}\\\code{-acc=gpu|multicore}\\\code{-cuda -cudalib=cublas}};
+  \node[dev, right=14mm of nvf, yshift=10mm, minimum width=32mm] (gpu) {GPU kernels\\unified or device memory};
+  \node[host, right=14mm of nvf, yshift=-10mm, minimum width=32mm] (cpu) {CPU threads / host code};
+  \draw[flow] (src) -- (nvf);
+  \draw[flow] (nvf) -- (gpu.west);
+  \draw[flow] (nvf) -- (cpu.west);
+\end{tikzpicture}
+\caption{Fortran compilation routes on the \GB{}. The same compiler,
+\code{nvfortran}, selects a GPU or multicore mapping by command-line option;
+CUDA Fortran makes device launches explicit in the source.}
+\label{fig:px08-fortran-paths}
+\end{figure}
+
+\section{Standard parallelism: \code{DO CONCURRENT}}
+
+The portable baseline in \code{src/compilers/px08\_portable.f90} uses only
+Fortran 2008 features. It computes the midpoint rule for $\pi$ and the triad
+kernel. Because it avoids the Fortran 2023 \code{REDUCE} locality clause, it can
+be compiled by \code{gfortran} as well as \code{nvfortran}:
+
+\lstinputlisting[style=fortran, linerange={37-67}]{../src/compilers/px08_portable.f90}
+
+The reduction is written by hand: each \code{DO CONCURRENT} iteration computes
+one chunk sum into \code{part(k)}, and \code{SUM} combines the chunks. This is
+the transformation a compiler performs for a parallel reduction. The triad loop
+is a plain parallel map over array elements.
+
+With \code{nvfortran -stdpar=gpu}, the loops may be offloaded to the GPU; with
+\code{-stdpar=multicore}, they run as threaded CPU loops; with \code{gfortran
+-O3} they run serially unless auto-parallelization is enabled. The same source
+therefore has a clear portability story, but the performance and placement
+depend on the compiler and options.
+
+\section{Fortran 2023 reductions and portability}
+
+\code{src/Chapter12/iso\_kernels.f90} uses the more direct Fortran 2023 form:
+
+\lstinputlisting[style=fortran, linerange={16-24}]{../src/Chapter12/iso_kernels.f90}
+
+The \code{REDUCE(+:s)} locality clause states that \code{s} is accumulated
+across independent iterations. NVIDIA's compiler accepts this form for standard
+parallelism; \code{gfortran} 13.3 on the DGX Spark rejects it. The consequence
+is practical: a codebase that wants both GPU offload and broad compiler
+portability must either avoid recent reduction syntax, guard it with
+preprocessing, or provide a portable fallback like \code{px08\_portable.f90}.
+
+\section{OpenACC directives}
+
+OpenACC keeps the loop structure close to ordinary Fortran but makes the device
+mapping visible. \code{src/compilers/px08\_acc.f90} writes the same $\pi$ and
+triad kernels with \code{!\$acc parallel loop}:
+
+\lstinputlisting[style=fortran, linerange={13-54}]{../src/compilers/px08_acc.f90}
+
+The directive on the reduction names the accumulation variable. The data region
+uses \code{!\$acc data create(...)} and \code{!\$acc update host(a)} to control
+residency and copy-back. Even on the \GB, whose CPU and GPU share the DRAM,
+these clauses are not free in the default memory mode of \code{-acc=gpu}: the
+compiler reports \code{create(a(:),c(:),b(:))} and \code{update self(a(:))}
+(\code{\artgb/px08\_acc.minfo}), and in the one GPU run
+(\code{\artgb/px08\_gpu\_session.txt}) the creation of the three 268\,MB
+arrays took 0.170\,s and the update of one 0.0615\,s (4.4\,GB/s). Built with
+\code{-acc=multicore} both take no measurable time
+(\code{\artgb/px08\_host\_runs.txt}). The memory mode matters for kernels as
+well: the Fortran triad of Chapter~\ref{ch:iso} takes 16.9\,ms with
+\code{-gpu=mem:separate} against 4.9\,ms with \code{mem:managed} or
+\code{mem:unified} (\code{data/raw/compilers.txt}). For \code{-stdpar=gpu} the
+link line of the dry run passes \code{-unifiedmem}
+(\code{\artgb/px08\_dryrun.txt}).
+
+The OpenMP target variant appears in \code{src/compilers/px08\_pytriple.F90}.
+It compiles the Pythagorean-triple counting loop as:
+
+\lstinputlisting[style=fortran, linerange={31-40}]{../src/compilers/px08_pytriple.F90}
+
+This is the same computation as the \code{DO CONCURRENT} and nested
+\code{DO CONCURRENT} forms in the same file. The directive form is more verbose
+but exposes the mapping and reduction explicitly.
+
+\section{CUDA Fortran: explicit kernels and device arrays}
+
+CUDA Fortran puts the GPU programming model directly in Fortran.
+\code{src/\allowbreak compilers/\allowbreak cuda\_fortran.f90} defines a global kernel and launches it
+with the familiar chevron syntax:
+
+\lstinputlisting[style=fortran, linerange={1-62}]{../src/compilers/cuda_fortran.f90}
+
+The kernel is ordinary scalar Fortran with device indexing. Arrays declared
+\code{device} live on the GPU; host arrays are copied by assignment when needed.
+The second half of the program calls cuBLAS \code{cublasSgemm} directly from
+Fortran. This is the explicit path: a kernel launch or a CUDA library call
+puts that work on the GPU. Device arrays alone do not move anything else
+there. In \code{px08\_matmul.F90} below, the build \code{nvfortran -O3 -cuda
+-DDEV} (device arrays, an intrinsic \code{matmul}, no \code{cutensorex})
+still calls the host routine \code{pgf90\_mmul\_real4}
+(\code{\artgb/px08\_matmul\_symbols.txt}) and ends in a segmentation fault
+(\code{\artgb/px08\_gpu\_session.txt}).
+
+The same explicit style is used in
+\code{src/compilers/px08\_rayleigh\_cublas.f90}, which implements a Rayleigh
+iteration with device arrays and cuBLAS calls (\code{cublasDgemv},
+\code{cublasDdot}, \code{cublasDscal}). Its outer loop stays on the host
+while each linear-algebra step is a GPU library call. It is not a GPU success
+on this machine: with $n = 8192$ and 50 iterations it took 1.26--1.29\,s on a
+shared device, against 0.92\,s for the host build with
+\code{-stdpar=multicore} (\code{\artgb/px08\_gpu\_session.txt},
+\code{px08\_host\_runs.txt}).
+
+\section{Array intrinsics and where they run}
+
+Array intrinsics are attractive because they read like mathematics:
+\code{r = matmul(p, q)}, \code{norm2}, \code{dot\_product}, \code{sum}. Their
+performance depends on whether the compiler maps them to a library/device call
+or evaluates them on the host.
+
+\code{src/compilers/px08\_matmul.F90} is a diagnostic for this question. The
+same source can be compiled with different macros to select ordinary, device, or
+managed arrays, and with cuTENSOR support:
+
+\lstinputlisting[style=fortran, linerange={1-60}]{../src/compilers/px08_matmul.F90}
+
+This program is deliberately small. It should be timed, not assumed. For
+$1536 \times 1536$ single-precision matrices (\code{\artgb/px08\_gpu\_session.txt},
+best of 5 products) every build without both \code{-cuda} and
+\code{cutensorex} (\code{-DCT}) takes 0.114 to 0.117\,s, the time of the host
+build with \code{-stdpar=multicore}; their executables call the host routine
+\code{pgf90\_mmul\_real4} (\code{\artgb/px08\_matmul\_symbols.txt}). The
+builds \code{-stdpar=gpu -cuda -cudalib=cutensor,curand -DCT -DSYNC} and
+\code{-cuda -cudalib=cutensor,curand -DCT -DDEV -DSYNC} take 0.513--0.515\,ms
+and 0.419--0.427\,ms, and call \code{\_\_nvf\_defer\_mmul\_44\_2d\_} instead:
+the intrinsic goes to the GPU only with \code{-cuda}, \code{cutensorex}, and
+arrays that the device can address (unified memory under \code{-stdpar=gpu},
+\code{managed} or \code{device}). The second time is that of
+\code{cublasSgemm} called from CUDA Fortran, 0.402\,ms
+(\code{data/raw/compilers.txt}).
+
+Two cautions go with these numbers. Without \code{-DSYNC} the fast build
+printed 0.000520\,s and \code{check= 0.0}: the overloaded
+\code{random\_number} and \code{matmul} return before the device has
+finished, and the timer measures nothing. And the session kept the times of
+the fast builds but not their \code{check=} values, so that those builds
+computed the right product is not verified; the \GB{} stopped accepting CUDA
+contexts at 08:42, before the runs could be repeated. The rule is simple:
+verify intrinsic placement with timing or profiling, and synchronize before
+reading the clock.
+
+For host-side comparison, \code{src/compilers/px08\_sgemm\_host.f90} calls
+BLAS \code{sgemm} directly on the CPU. It provides a useful baseline against
+cuBLAS and intrinsic forms.
+
+\section{Fortran examples in the source tree}
+
+The \code{src/Chapter*} directories contain Fortran programs that are small
+enough to read as complete examples. The programs of \code{src/Chapter1} to
+\code{src/Chapter5} contain no GPU construct; they are Fortran examples for
+the host.
+
+\begin{description}
+\item[\code{src/Chapter1/HelloWorld.f90}] Minimal program; compiler and runtime
+  sanity check.
+\item[\code{src/Chapter1/average.f90}] Reads three integers and prints their
+  sum and average; no arrays.
+\item[\code{src/Chapter1/diagonal.f90}] Diagonal/matrix construction and array
+  indexing.
+\item[\code{src/Chapter1/eig.f90}] Rayleigh iteration for a dominant
+  eigenvalue of a $3 \times 3$ complex matrix using \code{matmul} and
+  \code{dot\_product}, with Gershgorin bounds.
+\item[\code{src/Chapter1/interval.f90}] Interval/range manipulation and array
+  initialization.
+\item[\code{src/Chapter1/pi\_agm.f90}] $\pi$ by the arithmetic--geometric mean;
+  a scalar numerics example contrasting iterative convergence with the
+  parallel midpoint-rule kernels.
+\item[\code{src/Chapter2/calculatepi.f90}] Monte-Carlo estimate of $\pi$ with
+  host OpenMP (\code{!\$omp parallel}).
+\item[\code{src/Chapter2/gen\_pytriple.f90}] Pythagorean triple search with
+  \code{DO CONCURRENT} and \code{pack}/\code{count}; a mask-compression
+  example.
+\item[\code{src/Chapter2/test\_intrinsics.f90}] Exercises Fortran intrinsics and
+  compiler behavior.
+\item[\code{src/Chapter3/disk.f90}] Poisson problem with Dirichlet boundary
+  conditions on a disk; needs HDF5 (\code{use hdf5}) and is built with
+  \code{ifx} according to its header.
+\item[\code{src/Chapter5/hh2d.f90}] Two-dimensional Householder transformations
+  built from \code{norm2}, \code{dot\_product}, and outer products; a dense
+  linear-algebra kernel representative of orthogonal transformations.
+\item[\code{src/Chapter12/iso\_kernels.f90}] Standard Fortran kernels ($\pi$,
+  triad, \code{matmul}) used for the ISO-language comparison in
+  Chapter~\ref{ch:iso}.
+\item[\code{src/compilers/px08\_portable.f90}] Portable Fortran 2008 $\pi$/triad
+  with chunked \code{DO CONCURRENT} and manual reduction; runs with
+  \code{gfortran} or \code{nvfortran -stdpar}.
+\item[\code{src/compilers/px08\_acc.f90}] OpenACC $\pi$/triad with explicit
+  \code{parallel loop}, data region, and \code{update host}.
+\item[\code{src/compilers/cuda\_fortran.f90}] CUDA Fortran global kernel for
+  triad and direct cuBLAS \code{sgemm} call; explicit device arrays and launch.
+\item[\code{src/compilers/px08\_matmul.F90}] Diagnostic for \code{matmul}
+  placement: ordinary/device/managed arrays, optional cuTENSOR, synchronization.
+\item[\code{src/compilers/px08\_rayleigh.F90}] Rayleigh iteration in
+  \code{DO CONCURRENT}/\code{matmul}/cuTENSOR forms; compares intrinsic and
+  explicit parallel mappings.
+\item[\code{src/compilers/px08\_rayleigh\_cublas.f90}] Rayleigh iteration with
+  CUDA Fortran device arrays and cuBLAS calls; keeps control flow on host,
+  linear algebra on GPU.
+\item[\code{src/compilers/px08\_pytriple.F90}] Pythagorean triple counting in
+  \code{DO CONCURRENT}, nested concurrent, and OpenMP target forms.
+\item[\code{src/compilers/px08\_sgemm\_host.f90}] Host BLAS \code{sgemm}
+  baseline for comparison with cuBLAS/intrinsic GPU paths.
+\end{description}
+
+The command lines in the source headers show the intended compiler
+invocations. On GPU machines, the relevant choice is usually among
+\code{gfortran} for a CPU baseline, \code{nvfortran -stdpar=gpu} for standard
+parallelism, \code{nvfortran -acc=gpu} for OpenACC, and \code{nvfortran -cuda}
+for CUDA Fortran.
+
+\section{How Fortran functions on GPU machines}
+
+The execution model depends on the style selected.
+
+\begin{description}
+\item[Standard parallelism on unified memory.] With \code{-stdpar=gpu} on the
+  \GB{}, allocatable arrays are placed in unified memory. The compiler generates
+  kernels for parallel loops and may map some intrinsics to device libraries.
+  The programmer writes normal Fortran; the compiler and runtime decide where
+  data lives and when kernels launch.
+\item[Directive offload.] OpenACC/OpenMP target directives create device
+  regions. Data clauses make transfers explicit. This is important on discrete
+  GPUs and still useful on unified systems for clarity and control.
+\item[CUDA Fortran.] The programmer manages device arrays and launches kernels
+  or calls cuBLAS/cuTENSOR directly. This gives the most control; the
+  placement is predictable for the kernels and library calls, not for the
+  intrinsics between them (the \code{-DDEV} build above).
+\item[CPU fallback / comparison.] The same algorithms can be compiled for CPU
+  execution with \code{gfortran}, \code{nvfortran -stdpar=multicore}, or
+  \code{nvfortran -acc=multicore}. This makes correctness and performance
+  comparisons possible without changing the mathematical source.
+\end{description}
+
+The practical workflow on a GPU machine is: compile a CPU baseline, compile the
+GPU variant, run both with the same input, compare checksums, and profile or
+time the hot kernels. For Fortran, the most common surprise is not a wrong
+answer but a right answer computed on the host.
+
+\section{Summary}
+
+Fortran can reach the GPU through standard \code{DO CONCURRENT} loops, through
+OpenACC/OpenMP directives, or through explicit CUDA Fortran. On the \GB{},
+\code{nvfortran} makes all three available. The examples in \code{src/compilers}
+show the trade-off: \code{px08\_portable.f90} favors portability,
+\code{px08\_acc.f90} makes offload visible, \code{cuda\_fortran.f90} makes
+kernels and library calls explicit, and \code{px08\_matmul.F90} demonstrates why
+array intrinsics must be measured rather than trusted blindly.

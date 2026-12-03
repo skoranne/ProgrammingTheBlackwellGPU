@@ -1,0 +1,195 @@
+; PTX CompilerJob of MethodInstance for sin_kernel!(::CuDeviceVector{Float64, 1}, ::CuDeviceVector{Float64, 1}) for sm_121a
+; Function Attrs: norecurse
+define ptx_kernel void @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_({ ptr addrspace(1), i64, [1 x i64], i64 } %"y::CuDeviceArray", { ptr addrspace(1), i64, [1 x i64], i64 } %"x::CuDeviceArray") local_unnamed_addr #4 {
+conversion:
+  %0 = alloca { ptr addrspace(1), i64, [1 x i64], i64 }, align 8
+  store { ptr addrspace(1), i64, [1 x i64], i64 } %"y::CuDeviceArray", ptr %0, align 8
+  %1 = alloca { ptr addrspace(1), i64, [1 x i64], i64 }, align 8
+  store { ptr addrspace(1), i64, [1 x i64], i64 } %"x::CuDeviceArray", ptr %1, align 8
+  br label %top
+
+top:                                              ; preds = %conversion
+  %pgcstack = call ptr @julia.get_pgcstack()
+  %"jl_global#4111" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_b4c9f52b3f244b78, align 8
+  %"jl_global#4112" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_ef7679269d67cf27, align 8
+  %2 = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x()
+  %3 = add i32 %2, 1
+  %"jl_global#4114" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_b6ea584ad8070242, align 8
+  %"jl_global#41121" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_ef7679269d67cf27, align 8
+  %4 = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.y()
+  %"jl_global#4116" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_ed95fa280cca3add, align 8
+  %"jl_global#41122" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_ef7679269d67cf27, align 8
+  %5 = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.z()
+  %6 = sext i32 %3 to i64
+  %7 = sub i64 %6, 1
+  %"jl_global#4118" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_812207bf878e6156, align 8
+  %"jl_global#41123" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_ef7679269d67cf27, align 8
+  %8 = call i32 @llvm.nvvm.read.ptx.sreg.ntid.x()
+  %"jl_global#4120" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_7ff181e1fc8c812e, align 8
+  %"jl_global#41124" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_ef7679269d67cf27, align 8
+  %9 = call i32 @llvm.nvvm.read.ptx.sreg.ntid.y()
+  %"jl_global#4122" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_668007e7d29b467f, align 8
+  %"jl_global#41125" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_ef7679269d67cf27, align 8
+  %10 = call i32 @llvm.nvvm.read.ptx.sreg.ntid.z()
+  %11 = sext i32 %8 to i64
+  %12 = mul i64 %7, %11
+  %"jl_global#4124" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_6c2575a0d21bc72, align 8
+  %"jl_global#41126" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_ef7679269d67cf27, align 8
+  %13 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x()
+  %14 = add i32 %13, 1
+  %"jl_global#4126" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_f9a6a6904f1da5b8, align 8
+  %"jl_global#41127" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_ef7679269d67cf27, align 8
+  %15 = call i32 @llvm.nvvm.read.ptx.sreg.tid.y()
+  %"jl_global#4128" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_7c887b2ee06bac9b, align 8
+  %"jl_global#41128" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_ef7679269d67cf27, align 8
+  %16 = call i32 @llvm.nvvm.read.ptx.sreg.tid.z()
+  %17 = sext i32 %14 to i64
+  %18 = add i64 %12, %17
+  %"x::CuDeviceArray.len_ptr" = getelementptr inbounds i8, ptr %1, i32 24
+  %"x::CuDeviceArray.len_ptr.unbox" = load i64, ptr %"x::CuDeviceArray.len_ptr", align 8
+  %19 = icmp sle i64 %18, %"x::CuDeviceArray.len_ptr.unbox"
+  %20 = xor i1 %19, true
+  br i1 %20, label %L84, label %L30
+
+L30:                                              ; preds = %top
+  br label %L40
+
+L40:                                              ; preds = %L30
+  %21 = sub i64 %18, 1
+  %"jl_global#4130" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_436f4d759fcf6ccb, align 8
+  %"jl_global#411210" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_ef7679269d67cf27, align 8
+  %"x::CuDeviceArray.unbox" = load ptr addrspace(1), ptr %1, align 8
+  %22 = getelementptr inbounds double, ptr addrspace(1) %"x::CuDeviceArray.unbox", i64 %21
+  %23 = load double, ptr addrspace(1) %22, align 8
+  br label %L45
+
+L45:                                              ; preds = %L40
+  %24 = call double @llvm.nvvm.fabs.d(double %23) #8
+  %25 = fcmp oeq double %24, 0x7FF0000000000000
+  %26 = zext i1 %25 to i32
+  br i1 %25, label %27, label %29
+
+27:                                               ; preds = %L45
+  %28 = call double @llvm.nvvm.mul.rn.d(double %23, double 0.000000e+00) #8
+  br label %45
+
+29:                                               ; preds = %L45
+  %30 = fmul double %23, 0x3FE45F306DC9C883
+  %31 = call i32 @llvm.nvvm.d2i.rn(double %30) #8
+  %32 = sitofp i32 %31 to double
+  %33 = fsub double -0.000000e+00, %32
+  %34 = call double @llvm.nvvm.fma.rn.d(double %33, double 0x3FF921FB54442D18, double %23) #8
+  %35 = fsub double -0.000000e+00, %32
+  %36 = call double @llvm.nvvm.fma.rn.d(double %35, double 0x3C91A62633145C00, double %34) #8
+  %37 = fsub double -0.000000e+00, %32
+  %38 = call double @llvm.nvvm.fma.rn.d(double %37, double 0x397B839A252049C0, double %36) #8
+  %39 = call double @llvm.nvvm.fabs.d(double %23) #8
+  %40 = fcmp oge double %39, 0x41E0000000000000
+  br i1 %40, label %41, label %__internal_trig_reduction_kerneld.exit.i
+
+41:                                               ; preds = %29
+  %42 = call fastcc %struct.trig_reduction_return @__internal_trig_reduction_slowpathd(double %23) #8
+  %43 = extractvalue %struct.trig_reduction_return %42, 0
+  %44 = extractvalue %struct.trig_reduction_return %42, 1
+  br label %__internal_trig_reduction_kerneld.exit.i
+
+__internal_trig_reduction_kerneld.exit.i:         ; preds = %41, %29
+  %t.i1.0.i = phi double [ %43, %41 ], [ %38, %29 ]
+  %q.i.0.i = phi i32 [ %44, %41 ], [ %31, %29 ]
+  %insert41.i = insertvalue %struct.trig_reduction_return undef, double %t.i1.0.i, 0
+  %insert43.i = insertvalue %struct.trig_reduction_return %insert41.i, i32 %q.i.0.i, 1
+  br label %45
+
+45:                                               ; preds = %__internal_trig_reduction_kerneld.exit.i, %27
+  %z.0.i = phi double [ %28, %27 ], [ %t.i1.0.i, %__internal_trig_reduction_kerneld.exit.i ]
+  %i.0.i = phi i32 [ 0, %27 ], [ %q.i.0.i, %__internal_trig_reduction_kerneld.exit.i ]
+  %46 = and i32 %i.0.i, 1
+  %47 = mul nsw i32 8, %46
+  %48 = sext i32 %47 to i64
+  %49 = getelementptr inbounds double, ptr addrspace(1) @__cudart_sin_cos_coeffs, i64 %48
+  %50 = call double @llvm.nvvm.mul.rn.d(double %z.0.i, double %z.0.i) #8
+  %51 = and i32 %i.0.i, 1
+  %52 = icmp ne i32 %51, 0
+  %53 = select i1 %52, double 0xBDA8FF8320FD8164, double 0x3DE5DB65F9785EBA
+  %54 = load double, ptr addrspace(1) %49, align 8
+  %55 = call double @llvm.nvvm.fma.rn.d(double %53, double %50, double %54) #8
+  %56 = getelementptr inbounds double, ptr addrspace(1) %49, i64 1
+  %57 = load double, ptr addrspace(1) %56, align 8
+  %58 = call double @llvm.nvvm.fma.rn.d(double %55, double %50, double %57) #8
+  %59 = getelementptr inbounds double, ptr addrspace(1) %49, i64 2
+  %60 = load double, ptr addrspace(1) %59, align 8
+  %61 = call double @llvm.nvvm.fma.rn.d(double %58, double %50, double %60) #8
+  %62 = getelementptr inbounds double, ptr addrspace(1) %49, i64 3
+  %63 = load double, ptr addrspace(1) %62, align 8
+  %64 = call double @llvm.nvvm.fma.rn.d(double %61, double %50, double %63) #8
+  %65 = getelementptr inbounds double, ptr addrspace(1) %49, i64 4
+  %66 = load double, ptr addrspace(1) %65, align 8
+  %67 = call double @llvm.nvvm.fma.rn.d(double %64, double %50, double %66) #8
+  %68 = getelementptr inbounds double, ptr addrspace(1) %49, i64 5
+  %69 = load double, ptr addrspace(1) %68, align 8
+  %70 = call double @llvm.nvvm.fma.rn.d(double %67, double %50, double %69) #8
+  %71 = call double @llvm.nvvm.fma.rn.d(double %70, double %z.0.i, double %z.0.i) #8
+  %72 = and i32 %i.0.i, 1
+  %73 = icmp ne i32 %72, 0
+  br i1 %73, label %74, label %76
+
+74:                                               ; preds = %45
+  %75 = call double @llvm.nvvm.fma.rn.d(double %70, double %50, double 1.000000e+00) #8
+  br label %76
+
+76:                                               ; preds = %74, %45
+  %.02.i = phi double [ %75, %74 ], [ %71, %45 ]
+  %77 = and i32 %i.0.i, 2
+  %78 = icmp ne i32 %77, 0
+  br i1 %78, label %79, label %__nv_sin.exit
+
+79:                                               ; preds = %76
+  %80 = call double @llvm.nvvm.fma.rn.d(double %.02.i, double -1.000000e+00, double 0.000000e+00) #8
+  br label %__nv_sin.exit
+
+__nv_sin.exit:                                    ; preds = %79, %76
+  %.1.i = phi double [ %80, %79 ], [ %.02.i, %76 ]
+  br label %L56
+
+L56:                                              ; preds = %__nv_sin.exit
+  %81 = sub i64 %18, 1
+  %"jl_global#413012" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_436f4d759fcf6ccb, align 8
+  %"jl_global#411213" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_ef7679269d67cf27, align 8
+  %"x::CuDeviceArray.unbox14" = load ptr addrspace(1), ptr %1, align 8
+  %82 = getelementptr inbounds double, ptr addrspace(1) %"x::CuDeviceArray.unbox14", i64 %81
+  %83 = load double, ptr addrspace(1) %82, align 8
+  br label %L61
+
+L61:                                              ; preds = %L56
+  %84 = fcmp olt double %83, 0.000000e+00
+  %85 = xor i1 %84, true
+  br i1 %85, label %L65, label %L63
+
+L63:                                              ; preds = %L61
+  %"jl_sym#sqrt#4134" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_sym_sqrt_8a6c5402948e7174, align 8
+  call fastcc void @julia_throw_complex_domainerror_4146(ptr %"jl_sym#sqrt#4134", double %83) #9
+  unreachable
+
+L65:                                              ; preds = %L61
+  %86 = call double @llvm.sqrt.f64(double %83)
+  br label %L67
+
+L67:                                              ; preds = %L65
+  %87 = fadd double %.1.i, %86
+  br label %L78
+
+L78:                                              ; preds = %L67
+  %88 = sub i64 %18, 1
+  %"jl_global#4135" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_49816f06a6edf557, align 8
+  %"jl_global#411215" = load ptr, ptr @_Z11sin_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1__jl_global_ef7679269d67cf27, align 8
+  %"y::CuDeviceArray.unbox" = load ptr addrspace(1), ptr %0, align 8
+  %89 = getelementptr inbounds double, ptr addrspace(1) %"y::CuDeviceArray.unbox", i64 %88
+  store double %87, ptr addrspace(1) %89, align 8
+  br label %L83
+
+L83:                                              ; preds = %L78
+  br label %L84
+
+L84:                                              ; preds = %L83, %top
+  ret void
+}

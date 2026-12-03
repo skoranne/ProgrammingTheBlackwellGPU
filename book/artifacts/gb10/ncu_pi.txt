@@ -1,0 +1,99 @@
+pi: 3.141592653589804  error 1.066e-14
+[945035] pi_gpu@127.0.0.1
+  pi_k(double *, unsigned int, double) (256, 1, 1)x(128, 1, 1), Context 1, Stream 7, Device 0, CC 12.1
+    Section: GPU Speed Of Light Throughput
+    ----------------------- ----------- -------------
+    Metric Name             Metric Unit  Metric Value
+    ----------------------- ----------- -------------
+    SM Frequency                    Ghz          2.14
+    Elapsed Cycles                cycle    94,899,535
+    Memory Throughput                 %          0.01
+    Duration                         ms         44.31
+    L1/TEX Cache Throughput           %          0.00
+    L2 Cache Throughput               %          0.01
+    SM Active Cycles              cycle 84,091,528.79
+    Compute (SM) Throughput           %         76.61
+    ----------------------- ----------- -------------
+
+    OPT   Compute is more heavily utilized than Memory: Look at the Compute Workload Analysis section to see what the   
+          compute pipelines are spending their time doing. Also, consider whether any computation is redundant and      
+          could be reduced or moved to look-up tables.                                                                  
+
+    Section: Launch Statistics
+    -------------------------------- --------------- ---------------
+    Metric Name                          Metric Unit    Metric Value
+    -------------------------------- --------------- ---------------
+    Block Size                                                   128
+    Cluster Scheduling Policy                           PolicySpread
+    Cluster Size                                                   0
+    Function Cache Configuration                     CachePreferNone
+    Grid Size                                                    256
+    Preferred Cluster Size                                         0
+    Registers Per Thread             register/thread              30
+    Shared Memory Configuration Size           Kbyte           32.77
+    Driver Shared Memory Per Block       Kbyte/block            1.02
+    Dynamic Shared Memory Per Block       byte/block               0
+    Static Shared Memory Per Block        byte/block               0
+    # SMs                                         SM              48
+    Stack Size                                                 1,024
+    Threads                                   thread          32,768
+    # TPCs                                                        24
+    Enabled TPC IDs                                              all
+    Uses Green Context                                             0
+    Waves Per SM                                                0.44
+    -------------------------------- --------------- ---------------
+
+    Section: Occupancy
+    ------------------------------- ----------- ------------
+    Metric Name                     Metric Unit Metric Value
+    ------------------------------- ----------- ------------
+    Max Active Clusters                 cluster            0
+    Max Cluster Size                      block            8
+    Overall GPU Occupancy                     %            0
+    Cluster Occupancy                         %            0
+    Block Limit Barriers                  block           24
+    Block Limit SM                        block           24
+    Block Limit Registers                 block           16
+    Block Limit Shared Mem                block           32
+    Block Limit Warps                     block           12
+    Theoretical Active Warps per SM        warp           48
+    Theoretical Occupancy                     %          100
+    Achieved Occupancy                        %        41.96
+    Achieved Active Warps Per SM           warp        20.14
+    ------------------------------- ----------- ------------
+
+    OPT   Est. Local Speedup: 58.04%                                                                                    
+          The difference between calculated theoretical (100.0%) and measured achieved occupancy (42.0%) can be the     
+          result of warp scheduling overheads or workload imbalances during the kernel execution. Load imbalances can   
+          occur between warps within a block as well as across blocks of the same kernel. See the CUDA Best Practices   
+          Guide (https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#occupancy) for more details on     
+          optimizing occupancy.                                                                                         
+
+    Section: GPU and Memory Workload Distribution
+    -------------------------- ----------- --------------
+    Metric Name                Metric Unit   Metric Value
+    -------------------------- ----------- --------------
+    Average L1 Active Cycles         cycle  84,091,528.79
+    Total L1 Elapsed Cycles          cycle  4,555,113,132
+    Average L2 Active Cycles         cycle   2,810,601.06
+    Total L2 Elapsed Cycles          cycle  1,368,512,384
+    Average SM Active Cycles         cycle  84,091,528.79
+    Total SM Elapsed Cycles          cycle  4,555,113,132
+    Average SMSP Active Cycles       cycle  84,052,177.73
+    Total SMSP Elapsed Cycles        cycle 18,220,452,528
+    -------------------------- ----------- --------------
+
+    OPT   Est. Speedup: 10.04%                                                                                          
+          One or more SMs have a much higher number of active cycles than the average number of active cycles. Maximum  
+          instance value is 11.32% above the average, while the minimum instance value is 6.36% below the average.      
+    ----- --------------------------------------------------------------------------------------------------------------
+    OPT   Est. Speedup: 10.05%                                                                                          
+          One or more SMSPs have a much higher number of active cycles than the average number of active cycles.        
+          Maximum instance value is 11.35% above the average, while the minimum instance value is 6.32% below the       
+          average.                                                                                                      
+    ----- --------------------------------------------------------------------------------------------------------------
+    OPT   Est. Speedup: 10.04%                                                                                          
+          One or more L1 Slices have a much higher number of active cycles than the average number of active cycles.    
+          Maximum instance value is 11.32% above the average, while the minimum instance value is 6.36% below the       
+          average.                                                                                                      
+

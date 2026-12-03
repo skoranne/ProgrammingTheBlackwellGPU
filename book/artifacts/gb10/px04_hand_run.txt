@@ -1,0 +1,37 @@
+== ptxas -arch=sm_121 -v px04_hand.ptx -o px04_hand.cubin
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function 'triad_default' for 'sm_121'
+ptxas info    : Function properties for triad_default
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 12 registers, used 0 barriers
+ptxas info    : Compile time = 2.141 ms
+ptxas info    : Compiling entry function 'triad_unfused' for 'sm_121'
+ptxas info    : Function properties for triad_unfused
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 12 registers, used 0 barriers
+ptxas info    : Compile time = 1.719 ms
+ptxas info    : Compiling entry function 'triad_fused' for 'sm_121'
+ptxas info    : Function properties for triad_fused
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 12 registers, used 0 barriers
+ptxas info    : Compile time = 1.542 ms
+== ./px04_loadptx px04_hand.ptx   (three runs, compute cache on)
+cuModuleLoadData: 3331 bytes of PTX compiled in 0.066 ms
+host: fused and unfused results differ in 111778 of 1048576 elements
+triad_fused    differs from host fused in       0, from host unfused in  111778 elements
+triad_unfused  differs from host fused in  111778, from host unfused in       0 elements
+triad_default  differs from host fused in       0, from host unfused in  111778 elements
+cuModuleLoadData: 3331 bytes of PTX compiled in 0.130 ms
+host: fused and unfused results differ in 111778 of 1048576 elements
+triad_fused    differs from host fused in       0, from host unfused in  111778 elements
+triad_unfused  differs from host fused in  111778, from host unfused in       0 elements
+triad_default  differs from host fused in       0, from host unfused in  111778 elements
+cuModuleLoadData: 3331 bytes of PTX compiled in 0.075 ms
+host: fused and unfused results differ in 111778 of 1048576 elements
+triad_fused    differs from host fused in       0, from host unfused in  111778 elements
+triad_unfused  differs from host fused in  111778, from host unfused in       0 elements
+triad_default  differs from host fused in       0, from host unfused in  111778 elements
+== CUDA_CACHE_DISABLE=1 ./px04_loadptx px04_hand.ptx   (three runs)
+cuModuleLoadData: 3331 bytes of PTX compiled in 8.883 ms
+cuModuleLoadData: 3331 bytes of PTX compiled in 9.464 ms
+cuModuleLoadData: 3331 bytes of PTX compiled in 8.832 ms

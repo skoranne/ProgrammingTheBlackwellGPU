@@ -1,0 +1,120 @@
+\chapter{C++ on the GPU}\label{ch:cxx}
+
+C++ reaches the GPU through several layers: hand-written CUDA C++ kernels,
+templates and lambdas compiled by \code{nvcc}, standard parallel algorithms
+compiled by \code{nvc++ -stdpar}, and libraries such as Thrust/CCCL. This
+chapter describes the \code{src/compilers/px09\_*.{cu,cpp}} programs and how
+they function on GPU machines.
+
+\section{Kernels as C++ templates}
+
+A CUDA kernel is a normal C++ template instantiated by the compiler for the
+types and callables used at launch. \code{src/compilers/px09\_cxx\_transform.cu}
+generates a transform kernel that applies any device-callable binary operator:
+
+\lstinputlisting[style=cuda, linerange={13-37}]{../src/compilers/px09_cxx_transform.cu}
+
+The same template is instantiated for \code{double} triad functors/lambdas,
+\code{float} SAXPY, and \code{uint32\_t} maximum. The generated PTX/SASS
+specializations can be inspected with \code{nvcc -ptx} or \code{cuobjdump}:
+\code{\artgb/px09\_cxx\_transform.ptx} has five entries, the hand-written
+triad kernel and \code{transform\_k} for \code{Triad}, for the lambda of
+\code{main}, for \code{Saxpy} and for \code{MaxU}. On the GPU, each
+instantiation is ordinary compiled device code; abstraction is resolved at
+compile time, not by runtime dispatch. (We did not compare the PTX of the
+\code{Triad} instantiation with that of the hand-written kernel, nor time
+the program.)
+
+\section{Standard C++ parallel algorithms}
+
+\code{src/compilers/px09\_cxx\_stdpar.cpp} expresses sort, Collatz, and
+merit-factor computations as standard algorithms:
+
+\lstinputlisting[style=cuda, linerange={54-75}]{../src/compilers/px09_cxx_stdpar.cpp}
+\lstinputlisting[style=cuda, linerange={105-124}]{../src/compilers/px09_cxx_stdpar.cpp}
+
+With \code{nvc++ -stdpar=gpu}, \code{std::execution::par} or \code{par\_unseq}
+algorithms may be offloaded to the GPU. The compiler reports all three
+algorithms of the file as ``parallelized on GPU'' (lines 64, 90 and 114;
+\code{\artgb/px09\_cxx\_stdpar\_minfo.txt}), and the entries of the
+executable show how (\code{\artgb/px09\_cxx\_stdpar\_entries.txt}):
+\code{std::sort} on \code{uint32\_t} keys became the CUB radix sort
+(\code{DeviceRadixSortOnesweepKernel} with its histogram, exclusive-sum and
+single-tile kernels), not a comparison sort, and \code{transform\_reduce}
+became \code{DeviceReduceKernel} and \code{DeviceReduceSingleTileKernel}.
+The program measures the sort and the first host access to the sorted keys
+separately, but it was not run on the \GB{} before the GPU became
+unavailable: no timing of it exists.
+
+\code{src/Chapter12/stdpar\_pi.cpp} and \code{px09\_cxx\_limits.cpp} complement
+this: the former is the small $\pi$/triad reference measured in
+Chapter~\ref{ch:iso}, while \code{px09\_cxx\_limits.cpp} tests heap, stack and
+static storage and function pointers under \code{-stdpar=gpu}. \code{nvc++}
+accepts all four cases (\code{\artgb/px09\_cxx\_limits\_minfo.txt}); the
+program was not run, so which of them also work at run time is not
+established.
+
+\section{Thrust / CCCL algorithms}
+
+Thrust provides a C++ STL-like interface over CUDA data structures and
+algorithms. \code{src/compilers/px09\_cxx\_thrust.cu} uses \code{device\_vector},
+\code{sort}, \code{reduce}, \code{transform}, and \code{transform\_reduce}:
+
+\lstinputlisting[style=cuda, linerange={27-43}]{../src/compilers/px09_cxx_thrust.cu}
+
+Thrust runs on the GPU when given device iterators or \code{thrust::device}
+execution policy. It manages kernel launches and temporary storage internally.
+The example also reports the device-to-host copy separately from the sort.
+Like the \code{stdpar} program it was compiled but not run on the \GB, so
+there are no times to compare.
+
+\section{Floating-point semantics and \code{\_\_host\_\_ \_\_device\_\_}}
+
+The same C++ function can be compiled for host and device, and its
+floating-point results may differ. \code{src/compilers/px09\_cxx\_fma.cu}
+evaluates the same \code{axpy1} and \code{dist} (which calls \code{sqrtf})
+on CPU and GPU for $2^{20}$ values and compares bit patterns:
+
+\lstinputlisting[style=cuda, linerange={23-66}]{../src/compilers/px09_cxx_fma.cu}
+
+The \code{-fmad=true/false} and host \code{-ffp-contract} options control
+whether multiply-add is fused. On the \GB{} contraction alone explains every
+difference (file \code{px09\_cxx\_fma.txt} in \code{\artgb}):
+
+\begin{center}\small
+\begin{tabular}{lrr}
+\toprule
+build & \code{a*x+y} differing & \code{dist} differing \\
+\midrule
+\code{nvcc -O3} (default) & 0 & 0 \\
+\code{-fmad=false} & 1,048,576 & 97,211 \\
+\code{-Xcompiler -ffp-contract=off} & 1,048,576 & 97,211 \\
+\code{-fmad=false -Xcompiler -ffp-contract=off} & 0 & 0 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent By default the host compiler (\code{g++} on AArch64) contracts as
+\code{nvcc} does, and host and device agree bit for bit; they differ only
+when exactly one side contracts (with \code{-fmad=false} the host gives
+$1.511631 \times 10^{-17}$ where the device gives 0). The differences of
+\code{dist} come from the contraction of \code{dx*dx+dy*dy+dz*dz}, not from
+\code{sqrtf}. The rule for bitwise agreement is therefore to make both sides
+contract, or neither.
+
+\section{Other C++ compiler probes}
+
+\begin{description}
+\item[\code{px09\_cxx\_std.cu}] C++ standard-library/device compatibility probes.
+\item[\code{px09\_cxx\_neg.cu}] Negative/constraint tests for device code.
+\item[\code{px09\_cxx\_limits.cpp}] \code{-stdpar=gpu} storage and indirect call
+  limitations.
+\end{description}
+
+\section{Summary}
+
+C++ on the GPU is not one model. Templates and lambdas give generic CUDA
+kernels whose abstraction is resolved at compile time; \code{stdpar} gives portability at the cost of compiler
+mapping opacity; Thrust gives productive device algorithms. On GPU machines, all
+three ultimately run as device kernels, but they differ in control over memory,
+launches, and numeric semantics.

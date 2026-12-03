@@ -1,0 +1,99 @@
+relative Frobenius error of C = A B (float64 GEMM of dequantized operands)
+element error of A: ||Q(A) - A||_F / ||A||_F ; quantization along K
+
+== Gaussian: A 1024x1024, B 1024x1024
+  BF16           16.00 bit/elem   elem err(A) 1.659e-03   GEMM rel err 2.347e-03
+  FP16           16.00 bit/elem   elem err(A) 2.076e-04   GEMM rel err 2.937e-04
+  FP8 E4M3        8.00 bit/elem   elem err(A) 2.642e-02   GEMM rel err 3.748e-02
+  FP8 E5M2        8.00 bit/elem   elem err(A) 5.271e-02   GEMM rel err 7.449e-02
+  MXFP8 E4M3      8.25 bit/elem   elem err(A) 2.941e-02   GEMM rel err 4.168e-02
+  MXFP8 ceil      8.25 bit/elem   elem err(A) 2.658e-02   GEMM rel err 3.764e-02
+  MXFP6 E2M3      6.25 bit/elem   elem err(A) 2.841e-02   GEMM rel err 4.022e-02
+  MXFP6 E3M2      6.25 bit/elem   elem err(A) 5.397e-02   GEMM rel err 7.641e-02
+  MXFP4           4.25 bit/elem   elem err(A) 1.149e-01   GEMM rel err 1.624e-01
+  MXFP4 ceil      4.25 bit/elem   elem err(A) 1.154e-01   GEMM rel err 1.629e-01
+  FP4/16/E8M0     4.50 bit/elem   elem err(A) 1.127e-01   GEMM rel err 1.592e-01
+  FP4/32/E4M3     4.25 bit/elem   elem err(A) 1.015e-01   GEMM rel err 1.435e-01
+  NVFP4           4.50 bit/elem   elem err(A) 9.501e-02   GEMM rel err 1.344e-01
+  NVFP4 no s_t    4.50 bit/elem   elem err(A) 9.502e-02   GEMM rel err 1.344e-01
+
+== Uniform (matmul.cpp): A 1024x1024, B 1024x1024
+  BF16           16.00 bit/elem   elem err(A) 1.474e-03   GEMM rel err 2.091e-03
+  FP16           16.00 bit/elem   elem err(A) 1.846e-04   GEMM rel err 2.615e-04
+  FP8 E4M3        8.00 bit/elem   elem err(A) 2.552e-02   GEMM rel err 3.612e-02
+  FP8 E5M2        8.00 bit/elem   elem err(A) 5.099e-02   GEMM rel err 7.239e-02
+  MXFP8 E4M3      8.25 bit/elem   elem err(A) 4.898e-02   GEMM rel err 7.460e-02
+  MXFP8 ceil      8.25 bit/elem   elem err(A) 2.362e-02   GEMM rel err 3.346e-02
+  MXFP6 E2M3      6.25 bit/elem   elem err(A) 2.736e-02   GEMM rel err 3.928e-02
+  MXFP6 E3M2      6.25 bit/elem   elem err(A) 6.089e-02   GEMM rel err 8.967e-02
+  MXFP4           4.25 bit/elem   elem err(A) 1.442e-01   GEMM rel err 2.213e-01
+  MXFP4 ceil      4.25 bit/elem   elem err(A) 9.878e-02   GEMM rel err 1.412e-01
+  FP4/16/E8M0     4.50 bit/elem   elem err(A) 9.874e-02   GEMM rel err 1.411e-01
+  FP4/32/E4M3     4.25 bit/elem   elem err(A) 1.065e-01   GEMM rel err 1.522e-01
+  NVFP4           4.50 bit/elem   elem err(A) 1.015e-01   GEMM rel err 1.451e-01
+  NVFP4 no s_t    4.50 bit/elem   elem err(A) 1.016e-01   GEMM rel err 1.448e-01
+
+== Outlier channels: A 1024x1024, B 1024x1024
+  BF16           16.00 bit/elem   elem err(A) 1.653e-03   GEMM rel err 2.350e-03
+  FP16           16.00 bit/elem   elem err(A) 2.043e-04   GEMM rel err 2.913e-04
+  FP8 E4M3        8.00 bit/elem   elem err(A) 2.652e-02   GEMM rel err 3.738e-02
+  FP8 E5M2        8.00 bit/elem   elem err(A) 5.248e-02   GEMM rel err 7.488e-02
+  MXFP8 E4M3      8.25 bit/elem   elem err(A) 3.846e-02   GEMM rel err 4.864e-02
+  MXFP8 ceil      8.25 bit/elem   elem err(A) 2.613e-02   GEMM rel err 3.711e-02
+  MXFP6 E2M3      6.25 bit/elem   elem err(A) 4.404e-02   GEMM rel err 5.234e-02
+  MXFP6 E3M2      6.25 bit/elem   elem err(A) 5.765e-02   GEMM rel err 7.884e-02
+  MXFP4           4.25 bit/elem   elem err(A) 1.497e-01   GEMM rel err 1.889e-01
+  MXFP4 ceil      4.25 bit/elem   elem err(A) 1.343e-01   GEMM rel err 1.760e-01
+  FP4/16/E8M0     4.50 bit/elem   elem err(A) 1.203e-01   GEMM rel err 1.639e-01
+  FP4/32/E4M3     4.25 bit/elem   elem err(A) 8.706e-02   GEMM rel err 1.336e-01
+  NVFP4           4.50 bit/elem   elem err(A) 6.473e-02   GEMM rel err 1.149e-01
+  NVFP4 no s_t    4.50 bit/elem   elem err(A) 6.477e-02   GEMM rel err 1.145e-01
+
+== Student-t (3): A 1024x1024, B 1024x1024
+  BF16           16.00 bit/elem   elem err(A) 1.663e-03   GEMM rel err 2.352e-03
+  FP16           16.00 bit/elem   elem err(A) 2.049e-04   GEMM rel err 2.917e-04
+  FP8 E4M3        8.00 bit/elem   elem err(A) 2.647e-02   GEMM rel err 3.758e-02
+  FP8 E5M2        8.00 bit/elem   elem err(A) 5.232e-02   GEMM rel err 7.409e-02
+  MXFP8 E4M3      8.25 bit/elem   elem err(A) 3.499e-02   GEMM rel err 4.922e-02
+  MXFP8 ceil      8.25 bit/elem   elem err(A) 2.636e-02   GEMM rel err 3.732e-02
+  MXFP6 E2M3      6.25 bit/elem   elem err(A) 3.433e-02   GEMM rel err 4.866e-02
+  MXFP6 E3M2      6.25 bit/elem   elem err(A) 5.668e-02   GEMM rel err 7.992e-02
+  MXFP4           4.25 bit/elem   elem err(A) 1.426e-01   GEMM rel err 2.007e-01
+  MXFP4 ceil      4.25 bit/elem   elem err(A) 1.500e-01   GEMM rel err 2.125e-01
+  FP4/16/E8M0     4.50 bit/elem   elem err(A) 1.320e-01   GEMM rel err 1.866e-01
+  FP4/32/E4M3     4.25 bit/elem   elem err(A) 1.073e-01   GEMM rel err 1.524e-01
+  NVFP4           4.50 bit/elem   elem err(A) 9.090e-02   GEMM rel err 1.287e-01
+  NVFP4 no s_t    4.50 bit/elem   elem err(A) 9.092e-02   GEMM rel err 1.286e-01
+
+== Gaussian x 1e-4: A 1024x1024, B 1024x1024
+  BF16           16.00 bit/elem   elem err(A) 1.656e-03   GEMM rel err 2.339e-03
+  FP16           16.00 bit/elem   elem err(A) 2.335e-04   GEMM rel err 3.298e-04
+  FP8 E4M3        8.00 bit/elem   elem err(A) 2.646e-02   GEMM rel err 3.741e-02
+  FP8 E5M2        8.00 bit/elem   elem err(A) 5.249e-02   GEMM rel err 7.435e-02
+  MXFP8 E4M3      8.25 bit/elem   elem err(A) 3.121e-02   GEMM rel err 4.432e-02
+  MXFP8 ceil      8.25 bit/elem   elem err(A) 2.647e-02   GEMM rel err 3.733e-02
+  MXFP6 E2M3      6.25 bit/elem   elem err(A) 2.848e-02   GEMM rel err 4.020e-02
+  MXFP6 E3M2      6.25 bit/elem   elem err(A) 5.463e-02   GEMM rel err 7.721e-02
+  MXFP4           4.25 bit/elem   elem err(A) 1.178e-01   GEMM rel err 1.669e-01
+  MXFP4 ceil      4.25 bit/elem   elem err(A) 1.163e-01   GEMM rel err 1.640e-01
+  FP4/16/E8M0     4.50 bit/elem   elem err(A) 1.132e-01   GEMM rel err 1.596e-01
+  FP4/32/E4M3     4.25 bit/elem   elem err(A) 1.016e-01   GEMM rel err 1.436e-01
+  NVFP4           4.50 bit/elem   elem err(A) 9.506e-02   GEMM rel err 1.342e-01
+  NVFP4 no s_t    4.50 bit/elem   elem err(A) 1.000e+00   GEMM rel err 1.000e+00
+
+== SAR matched filter: A 3072x512, B 512x2
+  BF16           16.00 bit/elem   elem err(A) 1.650e-03   GEMM rel err 1.452e-03
+  FP16           16.00 bit/elem   elem err(A) 2.036e-04   GEMM rel err 1.625e-04
+  FP8 E4M3        8.00 bit/elem   elem err(A) 2.622e-02   GEMM rel err 2.111e-02
+  FP8 E5M2        8.00 bit/elem   elem err(A) 5.434e-02   GEMM rel err 4.713e-02
+  MXFP8 E4M3      8.25 bit/elem   elem err(A) 3.025e-02   GEMM rel err 2.367e-02
+  MXFP8 ceil      8.25 bit/elem   elem err(A) 2.617e-02   GEMM rel err 2.123e-02
+  MXFP6 E2M3      6.25 bit/elem   elem err(A) 2.718e-02   GEMM rel err 2.202e-02
+  MXFP6 E3M2      6.25 bit/elem   elem err(A) 5.193e-02   GEMM rel err 4.214e-02
+  MXFP4           4.25 bit/elem   elem err(A) 1.095e-01   GEMM rel err 8.785e-02
+  MXFP4 ceil      4.25 bit/elem   elem err(A) 1.039e-01   GEMM rel err 8.436e-02
+  FP4/16/E8M0     4.50 bit/elem   elem err(A) 1.036e-01   GEMM rel err 8.420e-02
+  FP4/32/E4M3     4.25 bit/elem   elem err(A) 1.086e-01   GEMM rel err 9.135e-02
+  NVFP4           4.50 bit/elem   elem err(A) 1.018e-01   GEMM rel err 8.648e-02
+  NVFP4 no s_t    4.50 bit/elem   elem err(A) 1.029e-01   GEMM rel err 9.389e-02
+

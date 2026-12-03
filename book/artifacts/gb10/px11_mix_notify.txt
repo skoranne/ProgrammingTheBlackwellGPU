@@ -1,0 +1,74 @@
+== default memory model (unified), managed
+launch CUDA kernel  px11_dc.f90 function=dc_axpb line=11 grid=524288 block=128
+launch CUDA kernel  px11_dc.f90 function=dc_axpb line=11 grid=524288 block=128
+after context creation       context=0xfc14531d0000  free=39339.6 MB
+mode=managed pointer=0xfc1220000000 type=3 (0 unregistered, 1 host, 2 device, 3 managed)
+after allocation             context=0xfc14531d0000  free=38315.3 MB
+after the nvcc kernel        context=0xfc14531d0000  free=38315.3 MB
+after the Fortran call       context=0xfc14531d0000  free=38310.9 MB
+after the second nvcc kernel context=0xfc14531d0000  free=38310.8 MB
+first step 0.031281 s, Fortran call 0.038790 s, second Fortran call 0.031975 s, last step 0.020543 s
+RESULT kernel=mix_managed wrong=0 of 67108864  a[5]=16.0 a[n-1]=3070.0
+== default memory model (unified), device
+launch CUDA kernel  px11_dc.f90 function=dc_axpb line=11 grid=524288 block=128
+launch CUDA kernel  px11_dc.f90 function=dc_axpb line=11 grid=524288 block=128
+after context creation       context=0xfe4a60c20000  free=41230.6 MB
+mode=device pointer=0x32ee00000 type=2 (0 unregistered, 1 host, 2 device, 3 managed)
+after allocation             context=0xfe4a60c20000  free=40966.9 MB
+after the nvcc kernel        context=0xfe4a60c20000  free=40962.5 MB
+after the Fortran call       context=0xfe4a60c20000  free=40942.5 MB
+after the second nvcc kernel context=0xfe4a60c20000  free=40942.3 MB
+first step 0.025442 s, Fortran call 0.028786 s, second Fortran call 0.020621 s, last step 0.020577 s
+RESULT kernel=mix_device wrong=0 of 67108864  a[5]=16.0 a[n-1]=3070.0
+== default memory model (unified), host
+launch CUDA kernel  px11_dc.f90 function=dc_axpb line=11 grid=524288 block=128
+launch CUDA kernel  px11_dc.f90 function=dc_axpb line=11 grid=524288 block=128
+after context creation       context=0xe0ff52190000  free=41328.7 MB
+mode=host pointer=0xe0fd34204a40 type=0 (0 unregistered, 1 host, 2 device, 3 managed)
+after allocation             context=0xe0ff52190000  free=41061.3 MB
+after the nvcc kernel        context=0xe0ff52190000  free=41061.3 MB
+after the Fortran call       context=0xe0ff52190000  free=41056.9 MB
+after the second nvcc kernel context=0xe0ff52190000  free=41056.9 MB
+first step 0.024168 s, Fortran call 0.033249 s, second Fortran call 0.021166 s, last step 0.022778 s
+RESULT kernel=mix_host wrong=0 of 67108864  a[5]=16.0 a[n-1]=3070.0
+== -gpu=mem:separate, managed
+launch CUDA kernel  px11_dc.f90 function=dc_axpb line=11 grid=524288 block=128
+launch CUDA kernel  px11_dc.f90 function=dc_axpb line=11 grid=524288 block=128
+after context creation       context=0xff272b170000  free=40835.1 MB
+mode=managed pointer=0xff2500000000 type=3 (0 unregistered, 1 host, 2 device, 3 managed)
+after allocation             context=0xff272b170000  free=40432.2 MB
+after the nvcc kernel        context=0xff272b170000  free=40423.4 MB
+after the Fortran call       context=0xff272b170000  free=40411.3 MB
+after the second nvcc kernel context=0xff272b170000  free=40411.3 MB
+first step 0.027443 s, Fortran call 0.029840 s, second Fortran call 0.020989 s, last step 0.020993 s
+RESULT kernel=mix_managed wrong=0 of 67108864  a[5]=16.0 a[n-1]=3070.0
+== -gpu=mem:separate, device
+upload CUDA data  px11_dc.f90 function=dc_axpb line=11 variable=a(:n) bytes=268435456
+launch CUDA kernel  px11_dc.f90 function=dc_axpb line=11 grid=524288 block=128
+download CUDA data  px11_dc.f90 function=dc_axpb line=13 variable=a(:n) bytes=268435456
+upload CUDA data  px11_dc.f90 function=dc_axpb line=11 variable=a(:n) bytes=268435456
+launch CUDA kernel  px11_dc.f90 function=dc_axpb line=11 grid=524288 block=128
+download CUDA data  px11_dc.f90 function=dc_axpb line=13 variable=a(:n) bytes=268435456
+after context creation       context=0xe8409a440000  free=39760.2 MB
+mode=device pointer=0x32ee00000 type=2 (0 unregistered, 1 host, 2 device, 3 managed)
+after allocation             context=0xe8409a440000  free=39501.7 MB
+after the nvcc kernel        context=0xe8409a440000  free=39502.9 MB
+after the Fortran call       context=0xe8409a440000  free=39196.3 MB
+after the second nvcc kernel context=0xe8409a440000  free=39196.8 MB
+first step 0.031255 s, Fortran call 0.094253 s, second Fortran call 0.069652 s, last step 0.024295 s
+RESULT kernel=mix_device wrong=0 of 67108864  a[5]=16.0 a[n-1]=3070.0
+== -gpu=mem:separate, host
+upload CUDA data  px11_dc.f90 function=dc_axpb line=11 variable=a(:n) bytes=268435456
+launch CUDA kernel  px11_dc.f90 function=dc_axpb line=11 grid=524288 block=128
+download CUDA data  px11_dc.f90 function=dc_axpb line=13 variable=a(:n) bytes=268435456
+upload CUDA data  px11_dc.f90 function=dc_axpb line=11 variable=a(:n) bytes=268435456
+launch CUDA kernel  px11_dc.f90 function=dc_axpb line=11 grid=524288 block=128
+download CUDA data  px11_dc.f90 function=dc_axpb line=13 variable=a(:n) bytes=268435456
+after context creation       context=0xf3619a6c0000  free=40943.1 MB
+mode=host pointer=0xf35f7c804140 type=0 (0 unregistered, 1 host, 2 device, 3 managed)
+after allocation             context=0xf3619a6c0000  free=40556.2 MB
+after the nvcc kernel        context=0xf3619a6c0000  free=40552.3 MB
+after the Fortran call       context=0xf3619a6c0000  free=40279.1 MB
+after the second nvcc kernel context=0xf3619a6c0000  free=40144.1 MB
+first step 0.023444 s, Fortran call 0.051810 s, second Fortran call 0.028849 s, last step 0.023639 s
+RESULT kernel=mix_host wrong=0 of 67108864  a[5]=16.0 a[n-1]=3070.0

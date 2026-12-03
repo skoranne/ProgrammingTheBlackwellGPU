@@ -1,0 +1,40 @@
+CodeInfo(
+1 ─       Core.NewvarNode(:(val))
+│   %2  = Main.:+
+│   %3  = Main.:*
+│   %4  = Main.:-
+│   %5  = Main.blockIdx
+│   %6  =   dynamic (%5)()
+│   %7  =   dynamic Base.getproperty(%6, :x)
+│   %8  =   dynamic (%4)(%7, 1)
+│   %9  = Main.blockDim
+│   %10 =   dynamic (%9)()
+│   %11 =   dynamic Base.getproperty(%10, :x)
+│   %12 =   dynamic (%3)(%8, %11)
+│   %13 = Main.threadIdx
+│   %14 =   dynamic (%13)()
+│   %15 =   dynamic Base.getproperty(%14, :x)
+│         i = (%2)(%12, %15)
+│   %17 = Main.:<=
+│   %18 = i
+│   %19 = Main.length
+│   %20 =   dynamic (%19)(a)
+│   %21 =   dynamic (%17)(%18, %20)
+└──       goto #3 if not %21
+2 ─       nothing
+│   %24 = Main.:+
+│   %25 = i
+│   %26 =   dynamic Base.getindex(b, %25)
+│   %27 = Main.:*
+│   %28 = i
+│   %29 =   dynamic Base.getindex(c, %28)
+│   %30 =   dynamic (%27)(s, %29)
+│   %31 =   dynamic (%24)(%26, %30)
+│   %32 = i
+│           dynamic Base.setindex!(a, %31, %32)
+│         val = %31
+│         nothing
+└──       val
+3 ┄ %37 = Main.nothing
+└──       return %37
+)

@@ -1,0 +1,7 @@
+bin/tools/fort1 iso_kernels.f90 -opt 3 -terse 1 -inform warn -nostatic -x 19 0x400000 -quad -x 15 2 -x 49 0x400004 -x 51 0x20 -x 57 0x4c -x 58 0x10000 -x 124 0x1000 -tp gb10 -x 57 0xfb0000 -x 58 0x78031040 -x 70 0x6c00 -x 47 0x400
+bin/tools/fort2ex iso_kernels.ilm -fn iso_kernels.f90 -opt 3 -terse 1 -inform warn -x 51 0x20 -x 119 0xa10000 -x 122 0x40 -x 123 0x1000 -x 127 4 -x 127 17 -x 119 0x40000000 -x 19 0x400000 -x 28 0x40000 -x 120 0x10000000 -x 70 0x80
+bin/tools/fort2 iso_kernels.ilm -fn iso_kernels.f90 -opt 3 -terse 1 -inform warn -x 51 0x20 -x 119 0xa10000 -x 122 0x40 -x 123 0x1000 -x 127 4 -x 127 17 -x 119 0x40000000 -x 19 0x400000 -x 28 0x40000 -x 120 0x10000000 -x 70 0x8000
+share/llvm/bin/opt '--passes=default<O3>' --fp-contract=fast -funcspec-for-literal-constant -funcspec-max-iters=8 -funcspec-max-codesize-growth=5 -funcspec-min-codesize-savings=9 --slp-vectorize-hor=false --nvhpc-canonicalize-gep=
+share/llvm/bin/llc iso_kernels.llvm -mcpu=native -O3 -aarch64-sve-vector-bits-min=128 --aarch64-sve-vector-bits-max=128 --enable-complex-deinterleaving=false --dwarf-directory=false --fp-contract=fast --non-global-value-max-name-s
+bin/tools/append -noerror iso_kernels.o -name .IPDINFO iso_kernels.cmod -name .IPEINFO iso_kernels.cmdx
+bin/tools/acclnk -nvidia bin/tools/nvdd -cuda13010 -fatexterns fatexterns.bin -cudaroot /opt/nvidia/hpc_sdk/Linux_aarch64/26.1/cuda/13.1 -unifiedmem -computecap=121 -unifiedmem -init=ctxrel -init=managed -init=unified /usr/bin/ld 

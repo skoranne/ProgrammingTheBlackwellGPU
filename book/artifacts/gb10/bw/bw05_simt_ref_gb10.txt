@@ -1,0 +1,32 @@
+# SIMT reference vs cuTile, same process: torch 2.11.0+cu130, cuda.tile 1.2.0, device NVIDIA GB10 cc (12, 1)
+# gpu apps: 3902813, python, 3753 MiB | 3965815, python, 2015 MiB | 4031231, /home/skoranne/.julia/juliaup/julia-1.13.4+0.aarch64.linux.gnu/bin/julia, 678 MiB | 4033883, /home/skoranne/blackwell_bench/x_bw06_gemm/./bw06_gemm, 476 MiB
+RESULT kernel=triad variant=simt_nvrtc n=33554432 seconds=4.610784e-03 work=8.053064e+08 unit=bytes rate=1.7466e+11 check=0
+RESULT kernel=triad variant=cutile_T256 n=33554432 seconds=6.537632e-03 work=8.053064e+08 unit=bytes rate=1.2318e+11 check=0
+RESULT kernel=pi variant=simt_nvrtc n=536870912 seconds=7.476365e-02 work=5.368709e+08 unit=points rate=7.1809e+09 check=3.141592653589793
+RESULT kernel=pi variant=cutile_fp64_T1024_S64 n=536870912 seconds=7.095949e-02 work=5.368709e+08 unit=points rate=7.5659e+09 check=3.141592653589793
+RESULT kernel=matmul variant=simt_tiled16_fp32 n=4096 seconds=1.247530e-01 work=1.374390e+11 unit=flops rate=1.1017e+12 check=0
+RESULT kernel=matmul variant=cutile_fp32_64x64x32 n=4096 seconds=2.365785e-01 work=1.374390e+11 unit=flops rate=5.8094e+11 check=0
+RESULT kernel=matmul variant=cutile_tf32_128x128x32 n=4096 seconds=9.876160e-03 work=1.374390e+11 unit=flops rate=1.3916e+13 check=0
+RESULT kernel=matmul variant=cutile_fp16_128x128x64 n=4096 seconds=4.848160e-03 work=1.374390e+11 unit=flops rate=2.8349e+13 check=0
+RESULT kernel=matmul variant=cublas_fp32 n=4096 seconds=2.410976e-02 work=1.374390e+11 unit=flops rate=5.7006e+12 check=0
+RESULT kernel=matmul variant=cublas_fp16 n=4096 seconds=1.967424e-03 work=1.374390e+11 unit=flops rate=6.9857e+13 check=0
+RESULT kernel=triad variant=simt_nvrtc n=33554432 seconds=4.449184e-03 work=8.053064e+08 unit=bytes rate=1.8100e+11 check=1
+RESULT kernel=triad variant=cutile_T256 n=33554432 seconds=4.509696e-03 work=8.053064e+08 unit=bytes rate=1.7857e+11 check=1
+RESULT kernel=pi variant=simt_nvrtc n=536870912 seconds=4.581424e-02 work=5.368709e+08 unit=points rate=1.1718e+10 check=3.141592653589793
+RESULT kernel=pi variant=cutile_fp64_T1024_S64 n=536870912 seconds=4.212381e-02 work=5.368709e+08 unit=points rate=1.2745e+10 check=3.141592653589793
+RESULT kernel=matmul variant=simt_tiled16_fp32 n=4096 seconds=1.324619e-01 work=1.374390e+11 unit=flops rate=1.0376e+12 check=1
+RESULT kernel=matmul variant=cutile_fp32_64x64x32 n=4096 seconds=1.725071e-01 work=1.374390e+11 unit=flops rate=7.9671e+11 check=1
+RESULT kernel=matmul variant=cutile_tf32_128x128x32 n=4096 seconds=9.898912e-03 work=1.374390e+11 unit=flops rate=1.3884e+13 check=1
+RESULT kernel=matmul variant=cutile_fp16_128x128x64 n=4096 seconds=4.246208e-03 work=1.374390e+11 unit=flops rate=3.2367e+13 check=1
+RESULT kernel=matmul variant=cublas_fp32 n=4096 seconds=1.126691e-02 work=1.374390e+11 unit=flops rate=1.2198e+13 check=1
+RESULT kernel=matmul variant=cublas_fp16 n=4096 seconds=1.616512e-03 work=1.374390e+11 unit=flops rate=8.5022e+13 check=1
+RESULT kernel=triad variant=simt_nvrtc n=33554432 seconds=4.311104e-03 work=8.053064e+08 unit=bytes rate=1.8680e+11 check=2
+RESULT kernel=triad variant=cutile_T256 n=33554432 seconds=4.195296e-03 work=8.053064e+08 unit=bytes rate=1.9195e+11 check=2
+RESULT kernel=pi variant=simt_nvrtc n=536870912 seconds=6.031850e-02 work=5.368709e+08 unit=points rate=8.9006e+09 check=3.141592653589793
+RESULT kernel=pi variant=cutile_fp64_T1024_S64 n=536870912 seconds=4.476819e-02 work=5.368709e+08 unit=points rate=1.1992e+10 check=3.141592653589793
+RESULT kernel=matmul variant=simt_tiled16_fp32 n=4096 seconds=1.683539e-01 work=1.374390e+11 unit=flops rate=8.1637e+11 check=2
+RESULT kernel=matmul variant=cutile_fp32_64x64x32 n=4096 seconds=1.630498e-01 work=1.374390e+11 unit=flops rate=8.4293e+11 check=2
+RESULT kernel=matmul variant=cutile_tf32_128x128x32 n=4096 seconds=1.144291e-02 work=1.374390e+11 unit=flops rate=1.2011e+13 check=2
+RESULT kernel=matmul variant=cutile_fp16_128x128x64 n=4096 seconds=4.379904e-03 work=1.374390e+11 unit=flops rate=3.1379e+13 check=2
+RESULT kernel=matmul variant=cublas_fp32 n=4096 seconds=1.215568e-02 work=1.374390e+11 unit=flops rate=1.1307e+13 check=2
+RESULT kernel=matmul variant=cublas_fp16 n=4096 seconds=1.800416e-03 work=1.374390e+11 unit=flops rate=7.6337e+13 check=2

@@ -1,0 +1,542 @@
+\chapter{One Problem in Four Languages: Gold Sequences}\label{ch:gold}
+
+The previous chapters took the languages one at a time. This chapter takes one
+problem and writes it four times, each time in the idiom its language offers
+for data parallelism: a CUDA C++ kernel, an ISO C++
+\code{std::transform\_reduce}, a Fortran \code{do concurrent} loop with a
+\code{reduce} clause, and a Julia \code{mapreduce}. None of the last three
+names the GPU. The problem is a classical one from radar and satellite
+navigation, the verification of the correlation properties of a family of Gold
+sequences, the spreading codes of GPS. It is large enough to need a GPU
+($10^9$ to $10^{10}$ correlations), its answer is known in advance from a
+theorem, and every implementation must reproduce the same five integers. We
+build each version for the CPUs and the GPUs of the four machines, compare the
+results bit for bit, and then look at what each compiler made of its
+language's parallel construct. Chapter~\ref{ch:profiling} uses the same
+programs for a profiling session.
+
+\begin{cellnote}
+On the \cbe{} the four programs of this chapter could not have existed. Data
+parallelism on the SPEs was expressed only through vendor intrinsics
+(\code{spu\_xor}, \code{spu\_cntb}) inside SPU C code, the loop over the work
+was distributed by hand over six or eight SPE contexts, and the partial counts
+came back by DMA and mailbox. No Fortran, C++ or Julia construct reached an
+SPE. Chapter~10 of the original book searched for low-autocorrelation
+sequences in that way. The search of Chapter~\ref{ch:basic} and the Gold
+verification here are the same kind of computation; the difference is that the
+loop over the work is now a sentence of the language.
+\end{cellnote}
+
+\section{Gold sequences}
+\label{sec:gold-theory}
+
+A \emph{maximal-length sequence} (m-sequence) of degree $n$ is the output of an
+$n$-stage linear feedback shift register whose feedback polynomial is
+primitive. It has period $N = 2^n - 1$, contains $2^{n-1}$ ones, and its
+periodic autocorrelation is two-valued: with $\pm 1$ in place of the bits $0$
+and $1$, $C(k) = \sum_{t=0}^{N-1} (-1)^{a_t \oplus a_{t+k}}$ is $N$ for $k=0$
+and $-1$ for every other shift. Two different m-sequences of the same degree,
+however, can correlate badly with each other.
+
+Robert Gold showed in 1967 that for certain pairs $(u, v)$ of
+m-sequences, called \emph{preferred pairs}, the family
+\[
+  \mathcal{G}(u, v) = \{\, u,\; v,\; u \oplus T^0 v,\; u \oplus T^1 v,\; \ldots,\; u \oplus T^{N-1} v \,\}
+\]
+of $K = N + 2 = 2^n + 1$ sequences, where $T^s$ is the cyclic shift by $s$,
+has three-valued correlations: for any two members $a, b$ and any shift $k$,
+except $a = b$ with $k = 0$,
+\[
+  C_{ab}(k) \in \{\, -1,\; -t(n),\; t(n) - 2 \,\}, \qquad
+  t(n) = \begin{cases} 1 + 2^{(n+1)/2} & n \text{ odd,}\\ 1 + 2^{(n+2)/2} & n \equiv 2 \pmod 4. \end{cases}
+\]
+A preferred pair is obtained by \emph{decimation}: $v_t = u_{qt \bmod N}$ with
+$q = 2^k + 1$ and $\gcd(n, k) = 1$ for odd $n$ or $\gcd(n, k) = 2$ for $n
+\equiv 2 \pmod 4$. For $n = 10$ the GPS coarse/acquisition (C/A) codes are
+such a family: the satellite codes are $G_1 \oplus T^s G_2$ with the two
+10-stage registers of Figure~\ref{fig:gold-lfsr}, and $G_2$ turns out to be
+$G_1$ decimated by $q = 65 = 2^6 + 1$. We checked that identity by
+enumeration before using it.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=7.5mm, y=7.5mm, font=\scriptsize,
+    st/.style={draw=black!70, fill=hostc, minimum width=6.5mm, minimum height=6.5mm, inner sep=0pt},
+    xo/.style={draw=black!70, circle, inner sep=0pt, minimum size=4mm, fill=white}]
+  % G1
+  \node[anchor=east, font=\footnotesize] at (-0.6, 2.5) {$G_1$};
+  \foreach \i in {1,...,10} \node[st] (a\i) at (\i, 2.5) {\i};
+  \foreach \i [evaluate=\i as \j using int(\i+1)] in {1,...,9} \draw[flow] (a\i) -- (a\j);
+  \node[xo] (fa) at (5.5, 4.1) {$+$};
+  \draw[flow] (a3.north) |- (fa.west);
+  \draw[flow] (a10.north) |- (fa.east);
+  \draw[flow] (fa.north) -- ++(0,0.35) -| (0.15, 3.0) |- (a1.west);
+  % G2
+  \node[anchor=east, font=\footnotesize] at (-0.6, -0.5) {$G_2$};
+  \foreach \i in {1,...,10} \node[st, fill=devc] (b\i) at (\i, -0.5) {\i};
+  \foreach \i [evaluate=\i as \j using int(\i+1)] in {1,...,9} \draw[flow] (b\i) -- (b\j);
+  \node[xo] (fb) at (6, -2.3) {$+$};
+  \foreach \i in {2,3,6,8,9,10} \draw[thick, draw=black!50] (b\i.south) -- (\i, -2.3);
+  \draw[thick, draw=black!50] (2, -2.3) -- (fb.west);
+  \draw[thick, draw=black!50] (10, -2.3) -- (fb.east);
+  \draw[flow] (fb.south) -- ++(0,-0.35) -| (0.15, -1.0) |- (b1.west);
+  % phase selector and output
+  \node[xo] (ps) at (12.2, -0.5) {$+$};
+  \draw[flow, accent] (b2.north) to[out=60, in=150] node[pos=0.5, above, accent] {$s_1$} (ps);
+  \draw[flow, accent] (b6.north) to[out=50, in=130] node[pos=0.55, above, accent] {$s_2$} (ps);
+  \node[xo] (out) at (13.6, 1.0) {$+$};
+  \draw[flow] (a10.east) -| (out.north);
+  \draw[flow] (ps.east) -| (out.south);
+  \draw[flow] (out.east) -- ++(0.9,0) node[right, align=left] {C/A chip\\1023 per ms};
+  \node[note, anchor=west] at (11.0, 3.4) {$G_1 = 1 + x^3 + x^{10}$};
+  \node[note, anchor=west] at (11.0, -3.0) {$G_2 = 1 + x^2 + x^3 + x^6 + x^8 + x^9 + x^{10}$};
+  \node[note, accent, anchor=west] at (11.0, -1.7) {PRN 1: $s_1 = 2$, $s_2 = 6$};
+\end{tikzpicture}
+\caption{The GPS C/A code generator. Both registers start at all ones and
+shift once per chip. The XOR of two stages of $G_2$ (the \emph{phase
+selector}, red) is $G_2$ delayed by an amount that depends on the pair of
+stages; each satellite (PRN) has its own pair. Every C/A code is therefore a
+member $G_1 \oplus T^s G_2$ of one Gold family of degree~10.}
+\label{fig:gold-lfsr}
+\end{figure}
+
+\paragraph{A known-answer test.} Every program in this chapter also generates
+the C/A codes of PRN~1 to~10 with the registers of
+Figure~\ref{fig:gold-lfsr} and compares their first ten chips with the octal
+values tabulated in the GPS interface specification (1440, 1620, 1710, 1744,
+1133, 1455, 1131, 1454, 1626, 1504 for PRN 1--10). All runs reported below
+passed it. The test fixes the conventions (initial state, which stage is the
+output, the direction of the shift) independently of the correlation check.
+
+\section{The computation}
+\label{sec:gold-computation}
+
+To verify the theorem by brute force we compute $C_{ab}(k)$ for every ordered
+pair $(a, b)$ of the $K$ sequences and every shift $k$, that is $K^2 N$
+correlations, each a sum over $N$ chips, and count how often each value
+occurs. For $n = 10$ that is $1025^2 \times 1023 = 1.07\times10^{9}$
+correlations of 1023 chips; for $n = 11$, $8.6\times10^9$ correlations of 2047
+chips.
+
+The chips are packed 64 to a 64-bit word, so that one correlation is $W =
+\lceil N/64 \rceil$ exclusive-ors and population counts:
+$C_{ab}(k) = N - 2\,\mathrm{popcount}(a \oplus T^k b)$. The cyclic shift
+$T^k b$ is the only awkward part. We store each sequence twice in a row
+(Figure~\ref{fig:gold-window}); the shifted sequence is then the window of
+$N$ bits that starts at bit $k$, and each of its words is assembled from two
+adjacent stored words with two shifts and an \code{or}.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm, font=\scriptsize]
+  \foreach \i/\lab in {0/{$w_0$}, 1/{$w_1$}, 2/{$\cdots$}, 3/{$w_{W-1}$}} {
+    \node[mem, minimum width=18mm, minimum height=6mm] at (\i*1.9, 0) {\lab};
+  }
+  \foreach \i/\lab in {4/{$w_W$}, 5/{$\cdots$}, 6/{$w_{2W-1}$}, 7/{pad}} {
+    \node[mem, fill=memc!50, minimum width=18mm, minimum height=6mm] at (\i*1.9, 0) {\lab};
+  }
+  \draw[decorate, decoration={brace, amplitude=4pt}] (-0.9, 0.45) -- (6.6, 0.45) node[midway, above=4pt] {$b$: bits $0 \ldots N-1$};
+  \draw[decorate, decoration={brace, amplitude=4pt}] (6.6, 0.45) -- (12.3, 0.45) node[midway, above=4pt] {$b$ again: bits $N \ldots 2N-1$};
+  \fill[gpu, opacity=0.35] (1.3, -0.3) rectangle (8.2, 0.3);
+  \draw[gpudark, thick] (1.3, -0.3) rectangle (8.2, 0.3);
+  \node[gpudark, below] at (4.75, -0.35) {window starting at bit $k$: $T^k b$, $N$ bits};
+  \node[box, fill=white, align=left, anchor=north] at (4.75, -1.05) {%
+    word $w$ of the window: $q = \lfloor k/64 \rfloor + w$, $r = k \bmod 64$\\[1pt]
+    \code{r == 0 ? b[q] : (b[q] >> r) | (b[q+1] << (64-r))}};
+\end{tikzpicture}
+\caption{A doubled sequence and the window that is its cyclic shift by $k$.
+Each sequence occupies $W_2 = \lceil 2N/64 \rceil + 1$ words; the last word
+of every window is masked to the $N - 64(W-1)$ valid bits.}
+\label{fig:gold-window}
+\end{figure}
+
+The core is one function, \code{gold\_pair}, which takes the index of an
+ordered pair and counts the five classes of correlation values (the three
+values of the theorem, the in-phase peak $C = N$, and ``other'', which must
+stay zero). It is written once in C++ and compiled for the host and for the
+device; the Fortran and Julia programs contain the same twenty lines in their
+own syntax.
+
+\lstinputlisting[style=cuda, linerange={53-77}, caption={The core of all
+versions (\code{src/gold/gold.h}). \code{HD} is \code{\_\_host\_\_
+\_\_device\_\_} under \code{nvcc} and empty otherwise.}]{../src/gold/gold.h}
+
+The work is perfectly parallel over the $K^2$ pairs: $1.05\times10^6$ pairs
+for $n = 10$, each doing $N \cdot W = 16{,}368$ word operations, and the
+results are combined by a sum of five integers. This is the pattern that all
+four languages express directly: a map over an index range followed by a
+reduction.
+
+\section{Four programs}
+\label{sec:gold-programs}
+
+\subsection{CUDA C++}
+
+The CUDA version is written the way the earlier chapters wrote kernels: one
+thread per pair, and a reduction that first sums the five counters within each
+warp with \code{\_\_shfl\_down\_sync} and then adds the warp's totals to five
+global counters with one atomic operation each. The same source file, compiled
+by \code{g++ -fopenmp}, is the OpenMP version used for the CPUs; there the
+reduction is an OpenMP \code{reduction} clause.
+
+\lstinputlisting[style=cuda, linerange={26-38}, caption={The kernel
+(\code{src/gold/gold.cpp}).}]{../src/gold/gold.cpp}
+
+The host side copies the packed family to the device once
+($K \cdot W_2 \cdot 8$ bytes, 270~KB for $n=10$), and for each repetition
+clears the counters, launches the kernel and copies five numbers back. The
+third argument of the program splits the launch into several, for a reason we
+come to in Section~\ref{sec:gold-results}.
+
+\subsection{ISO C++}
+
+The ISO C++ version has no kernel. The loop over pairs is a
+\code{std::transform\_reduce} over a \code{std::views::iota} range with the
+\code{par\_unseq} execution policy; the transformation is a lambda that calls
+the same \code{gold\_pair}; the reduction adds \code{Counts} structures.
+
+\lstinputlisting[style=cuda, linerange={33-43}, caption={The whole parallel
+part of \code{src/gold/gold\_stdpar.cpp}.}]{../src/gold/gold_stdpar.cpp}
+
+Compiled with \code{nvc++ -stdpar=gpu}, the call runs on the GPU; with
+\code{-stdpar=multicore}, on the CPU cores. The compiler's report says what it
+did, in one line:
+
+\lstinputlisting[style=text, caption={\code{nvc++ -O3 -std=c++20
+-stdpar=gpu -Minfo=stdpar,accel gold\_stdpar.cpp} on the \GB.}]{artifacts/gb10/gold_stdpar_minfo.txt}
+
+\subsection{Fortran}
+
+The Fortran version is a \code{do concurrent} loop over the pairs with the
+Fortran~2023 \code{reduce} locality specifier. The work of one pair is a
+\code{pure} function, so that the loop body has no side effects the compiler
+needs to prove absent; the array \code{v} that receives the five counts is
+declared \code{local}, one copy per iteration.
+
+\lstinputlisting[style=fortran, linerange={147-150}, caption={The parallel
+loop of \code{src/gold/gold.F90}.}]{../src/gold/gold.F90}
+
+\lstinputlisting[style=fortran, linerange={70-98}, caption={The work of one
+pair, the same twenty lines as \code{gold\_pair}.}]{../src/gold/gold.F90}
+
+The report of \code{nvfortran -stdpar=gpu -Minfo} is more talkative than
+\code{nvc++}'s and worth reading line by line:
+
+\lstinputlisting[style=text, caption={\code{nvfortran -O3 -stdpar=gpu
+-Minfo=stdpar,accel,inline gold.F90} on the \GB.}]{artifacts/gb10/gold_fortran_minfo.txt}
+
+Line~147 is the \code{do concurrent}. The compiler made one GPU kernel of it
+with 128 threads per block, one iteration per thread, and a separate reduction
+for the five counters. It made \code{pair\_counts} a device routine (``acc
+routine seq''), that is, a function each GPU thread calls sequentially. It
+noted that the local array \code{v} lives in per-thread local memory. And it
+decided on its own to make the array of sequences \code{d} available to the
+device (``implicit copy''); under the default memory model of the HPC SDK on
+this machine, that means managed memory, and the profile in
+Chapter~\ref{ch:profiling} shows no copy at all. The two lines ``subprogram not
+inlined -- array reshaping not enabled'' say that \code{pair\_counts} is called,
+not inlined, because its dummy argument \code{d(0:,0:)} is an assumed-shape
+array.
+
+Two practical points arose while writing it. \code{nvfortran} 26.1 rejects a
+\code{block} construct inside \code{do concurrent} (``Unimplemented feature:
+BLOCK construct in the scope of do concurrent''), which is why the loop body
+calls a function and declares its temporary with \code{local}. And
+\code{gfortran}~7.5, 8.5 and 13.3 do not accept \code{reduce}; for them the
+source has a second form, selected with \code{-DNO\_REDUCE}, in which each
+iteration writes its five counts to its own column of an array and the
+\code{sum} intrinsic reduces the array afterwards. Both forms are standard
+Fortran. \code{gfortran} compiles either into a serial loop: with
+\code{-ftree-parallelize-loops=24} its report says it parallelized only inner
+loops of the setup code, and on the Xeon the user time of a run equals its
+wall time (2.56~s and 2.57~s). The \code{gfortran} rows of the result tables
+are therefore one thread.
+
+\subsection{Julia}
+
+In Julia the work of one pair is a method of a callable \code{struct} that
+holds the array of sequences and the parameters:
+
+\lstinputlisting[style=julia, linerange={13-45}, caption={The work of one pair
+in \code{src/gold/gold.jl}.}]{../src/gold/gold.jl}
+
+The whole computation is then \code{mapreduce(g, combine, pairs)}. For the CPU
+we split the pair range into chunks, one \code{mapreduce} per task; for the
+GPU, the array of sequences is a \code{CuArray} and the pair indices are a
+\code{CuArray}, and the same \code{mapreduce} call runs on the device:
+
+\lstinputlisting[style=julia, linerange={128-140}, caption={The GPU run in
+\code{gold.jl}. Only the array types differ from the CPU run.}]{../src/gold/gold.jl}
+
+One line needs explaining. A kernel argument must be a value of a plain bits
+type that can be copied to the device. A \code{GoldPair} holding a
+\code{CuArray} is not; one holding the \code{CuDeviceArray} that
+\code{cudaconvert} returns is. (Libraries do the same through Adapt.jl's
+\code{adapt\_structure}; constructing the device-side value directly avoids
+the extra package.) The \code{CuArray} itself must stay alive while the kernel
+runs, hence the \code{GC.@preserve}. Everything else, from the loop over the
+shifts to the tuple of five counters that is the reduction's value, is
+compiled by Julia's JIT through LLVM to PTX the first time
+\code{mapreduce} is called with these types (Chapter~\ref{ch:juliajit}).
+
+\section{What the compilers generated}
+\label{sec:gold-generated}
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[node distance=4mm and 6mm, font=\scriptsize]
+  \node[host, text width=33mm] (c) {CUDA C++\\\code{\_\_global\_\_ gold\_k}};
+  \node[host, text width=33mm, below=of c] (s) {ISO C++\\\code{transform\_reduce(par\_unseq)}};
+  \node[host, text width=33mm, below=of s] (f) {Fortran\\\code{do concurrent \ldots reduce}};
+  \node[host, text width=33mm, below=of f] (j) {Julia\\\code{mapreduce} on \code{CuArray}};
+  \node[box, fill=white, text width=22mm, right=12mm of c] (cc) {\code{nvcc}\\NVVM $\to$ PTX $\to$ ptxas};
+  \node[box, fill=white, text width=22mm, right=12mm of s] (sc) {\code{nvc++}\\CUB template};
+  \node[box, fill=white, text width=22mm, right=12mm of f] (fc) {\code{nvfortran}\\outlined loop};
+  \node[box, fill=white, text width=22mm, right=12mm of j] (jc) {Julia JIT\\GPUCompiler, LLVM};
+  \node[dev, text width=38mm, right=8mm of cc] (ck) {\code{gold\_k}: 1 kernel\\48 registers, 24 B stack};
+  \node[dev, text width=38mm, right=8mm of sc] (sk) {\code{cub::DeviceReduceKernel}\\+ \code{DeviceReduceSingleTileKernel}\\80 registers, 40 B stack};
+  \node[dev, text width=38mm, right=8mm of fc] (fk) {\code{gold\_147\_gpu}\\+ \code{gold\_147\_gpu\_\_red}\\80 registers, no stack};
+  \node[dev, text width=38mm, right=8mm of jc] (jk) {\code{gpu\_ordered\_kernel\_}\\(KernelAbstractions; two kernels)};
+  \foreach \a/\b/\k in {c/cc/ck, s/sc/sk, f/fc/fk, j/jc/jk} { \draw[flow] (\a) -- (\b); \draw[flow] (\b) -- (\k); }
+  \node[mem, fit=(ck)(jk), inner sep=3mm, fill=none, draw=gpudark, dashed, label={[gpudark]above:GB10: 48 SMs}] {};
+\end{tikzpicture}
+\caption{Four idioms, four compilers, and the kernels they produced on the
+\GB. Register and stack figures are from \code{cuobjdump -res-usage}
+(\code{artifacts/gb10/gold\_res\_usage.txt}); the Julia kernel names are from
+the Nsight Systems trace of Chapter~\ref{ch:profiling}.}
+\label{fig:gold-mapping}
+\end{figure}
+
+Figure~\ref{fig:gold-mapping} lines up what came out of the four compilers.
+Three observations.
+
+\begin{itemize}
+\item \emph{The reduction is the compiler's.} Only the CUDA programmer wrote a
+  reduction (shuffles and atomics). \code{nvc++} instantiated the reduction
+  kernels of CUB, NVIDIA's template library, with our lambda inlined into the
+  first of them; \code{nvfortran} generated a second kernel,
+  \code{gold\_147\_gpu\_\_red}, that combines per-block partial sums; Julia's
+  \code{mapreduce} launches two kernels written with KernelAbstractions.jl
+  (both named \code{gpu\_ordered\_kernel\_} in the trace), a grid-wide partial
+  reduction and a final one, which GPUCompiler specializes for the callable
+  \code{GoldPair} and the five-tuple. In all three
+  cases the generated reduction is a two-pass tree, not atomics.
+\item \emph{Per-thread arrays end up in local memory.} The five counters are
+  an array indexed by a run-time value in the C++ versions and an array
+  \code{v(0:4)} in Fortran. \code{ptxas} placed the C++ array on the thread's
+  stack (24 bytes of local memory in \code{gold\_k}, 40 in the CUB kernel);
+  \code{nvfortran} reports ``local memory used for v''. Julia's version uses
+  five scalar variables and has no such array.
+\item \emph{The generated kernels are bigger.} 78--80 registers in the CUB and
+  Fortran kernels against 48 in ours. The CUB kernel runs 720 blocks of 256
+  threads, so each thread processes about six pairs in a loop and keeps running
+  partial sums in registers; the Fortran kernel, like ours, has one thread per
+  pair (8,209 blocks of 128). Chapter~\ref{ch:profiling} measures what these
+  choices do.
+\end{itemize}
+
+\section{Results}
+\label{sec:gold-results}
+
+\subsection{Correctness}
+
+Table~\ref{tab:gold-counts} gives the counts. They are the same in every run:
+every language, every compiler, every machine, CPU and GPU. ``Runs'' is the
+number of configurations that produced the row, and the aggregation script
+stops if any two differ. Every correlation took one of the three values of the
+theorem, the in-phase peak occurred exactly $K$ times (once per sequence, at
+$k = 0$), and ``other'' is zero. Figure~\ref{fig:gold-spectrum} draws the row
+for $n = 10$, the GPS family.
+
+\begin{table}[tbp]
+\centering\footnotesize\setlength{\tabcolsep}{4pt}
+\caption{Correlation spectra of the Gold families of degree 9, 10 and 11:
+how many of the $K^2 N$ correlations took each value. Identical in every run.}
+\label{tab:gold-counts}
+\input{data/tab_gold_counts.tex}
+\end{table}
+
+\begin{figure}[tbp]
+\centering
+\input{data/fig_gold_spectrum.tex}
+\caption{The three-valued spectrum of the GPS C/A family ($n = 10$, $t = 65$):
+$1.07\times10^9$ correlations, of which $1025$ are the in-phase peaks (red).}
+\label{fig:gold-spectrum}
+\end{figure}
+
+\subsection{Speed}
+
+\begin{table}[tbp]
+\centering\scriptsize\setlength{\tabcolsep}{3pt}
+\caption{Wall time of the correlation spectrum (best of 3 or 5 repetitions,
+excluding generation of the family and, on the GPU, the one-time upload).
+The last column is the rate at the largest $n$ measured.}
+\label{tab:gold-times}
+\input{data/tab_gold_times.tex}
+\end{table}
+
+\begin{figure}[tbp]
+\centering
+\input{data/fig_gold_rates.tex}
+\caption{Correlations per second for the GPS family ($n=10$), every
+configuration measured (logarithmic scale). Green: GPU; blue: CPU.}
+\label{fig:gold-rates}
+\end{figure}
+
+\paragraph{Conditions.} The \GB{} is a shared machine, and during these
+measurements it was busy: two or three PyTorch training processes and a
+language-model server were resident on its GPU (recorded with
+\code{nvidia-smi} before every round, \code{data/raw/gold/gb10\_rounds*.err}),
+and several place-and-route jobs occupied about nine of its CPU cores. GPU time
+is shared between contexts, so a kernel's wall time depends on what the other
+tenants do. We therefore ran the GPU programs repeatedly, interleaved round by
+round (\code{src/gold/gold\_rounds.sh}), and report the fastest run of each.
+Table~\ref{tab:gold-spread} shows how far apart the fastest and slowest runs of
+one program were: a factor of 1.3 to 2.2. Ratios of a factor of two or less
+between GPU programs on the \GB{} are inside that band and should not be read
+as differences between the languages; larger ratios are robust, because their
+order never changed from round to round. The Jetson and the Xeon were idle;
+the MacBook was loaded as in the rest of the book.
+
+\begin{table}[tbp]
+\centering\small
+\caption{Run-to-run spread of the GPU programs on the shared \GB{}, $n = 10$.}
+\label{tab:gold-spread}
+\input{data/tab_gold_spread.tex}
+\end{table}
+
+Table~\ref{tab:gold-times} has all configurations and
+Figure~\ref{fig:gold-rates} the rates for the GPS family. Read by machine:
+
+\begin{itemize}
+\item \emph{\GB{}, idiomatic versions against the CPU.} With $n = 10$ the four
+  idiomatic GPU programs took between 183~ms (ISO C++) and 541~ms (the first
+  CUDA kernel); Fortran and Julia took 430~ms and 421~ms. The fastest CPU
+  version on the twenty cores of the same chip, OpenMP C++, took 1.85~s. Each
+  idiomatic GPU version is thus 3.4 to 10 times faster than the best CPU
+  version; the ISO C++ program, which differs from its multicore build
+  (2.34~s) only in one compiler flag, gains a factor of 12.8 from it.
+\item \emph{The same Julia function on CPU and GPU.} The callable
+  \code{GoldPair} ran in 3.16~s over twenty CPU threads and in 421~ms as a
+  GPU \code{mapreduce}, a factor of 7.5 from changing the array types.
+\item \emph{The tuned kernel.} The third CUDA version
+  (Chapter~\ref{ch:profiling} develops it) took 41.5~ms for $n = 10$ and
+  1.25~s for $n = 11$: 4.4 times faster than the best idiomatic program and 45
+  times faster than the twenty CPU cores at $n=10$.
+\item \emph{Across generations.} The first CUDA kernel took 10.0~s on the
+  Tegra~X2 and 541~ms on the \GB{} (18.5 times); the tuned kernel 697~ms and
+  41.5~ms (16.8 times). Julia's GPU version, compiled by CUDA.jl~3.13 on the
+  Jetson, took 13.7~s there and 421~ms on the \GB{}. On the Quadro K600 the
+  first kernel needed 64~s and the tuned one 5.72~s.
+\item \emph{The CPU idioms.} On the twenty \GB{} cores, OpenMP (1.85~s),
+  \code{nvc++ -stdpar=multicore} (2.34~s), \code{nvfortran
+  -stdpar=multicore} (2.77~s) and Julia tasks (3.16~s) are within a factor of
+  1.7 of each other. The \code{gfortran} build, which did not parallelize the
+  loop, took 16.5~s, about the time of one core.
+\end{itemize}
+
+\paragraph{A watchdog.} The Quadro K600 in the Xeon workstation also drives
+its display. The first run of the CUDA program with $n = 10$, one launch of
+about 36~seconds of work, ended with ``the launch timed out and was
+terminated'': the display driver kills a kernel that holds the GPU for longer
+than a few seconds (the device query reports a run-time limit on kernels for
+such devices). The program's third argument splits the pairs into several
+launches; with 64 launches the run completed (64.0~s). The tuned kernel,
+which needs 5.72~s, completed as a single launch. Neither the Jetson nor the
+\GB{} has the limit.
+
+\section{What maps naturally, and what does not}
+\label{sec:gold-discussion}
+
+The four programs support three conclusions.
+
+\paragraph{The idiom is enough to reach the GPU.} A map over an index range with
+a reduction is something every one of these languages can say in a single
+construct, and with the NVIDIA HPC compilers and CUDA.jl the construct becomes
+a GPU kernel with a compiler-generated reduction. Nothing in the ISO C++,
+Fortran or Julia source refers to the device, and the CPU builds of the same
+sources (\code{-stdpar=multicore}, \code{Array} instead of \code{CuArray})
+produced the same counts.
+
+\paragraph{It is as good as a first CUDA kernel.} The straightforward CUDA
+kernel, written by someone who knows CUDA, was not faster than the idiomatic
+versions; the CUB-based ISO C++ version was the fastest of the five at
+$n = 10$ and $n = 11$ (183~ms and 6.85~s against 541~ms and 16.6~s), and
+Fortran and Julia were at least as fast as the CUDA kernel (430~ms and 421~ms).
+Chapter~\ref{ch:profiling} shows why: our kernel and the Fortran kernel keep
+the load/store unit busy with loads that neighbouring threads cannot share,
+and the generated CUB kernel happens to have better cache locality.
+
+\paragraph{It is not as good as a tuned kernel, and the reason is data layout.}
+The tuned CUDA kernel is 4.4 times faster than the best idiomatic version. It
+gets there by deciding which data neighbouring threads share (one sequence
+$b$ per block, staged in shared memory) and by fixing the number of words at
+compile time so that the sequence $a$ lives in registers. None of the three
+idioms can express shared memory. Part of the benefit, however, can be had in
+any language: what matters most is that neighbouring threads, which run in the
+same warp, read the same $b$. That depends only on how the pair index maps to
+$(a, b)$. Swapping the two in \code{gold\_pair} (the \code{GOLD\_B\_MAJOR}
+option of \code{gold.h}) made the CUDA version 1.5 to 1.7 times faster and the
+ISO C++ version 1.1 to 1.8 times faster, in three interleaved rounds on the
+shared \GB{} (\code{data/raw/gold/gb10\_bmajor.txt}). It does not reach the
+tuned kernel, because the window of $b$ is still read through the cache for
+each shift instead of once into shared memory. A programmer who wants the last
+factor of four writes the kernel; a programmer who wants a correct, portable
+program that is several times faster than the CPU writes the loop.
+
+\paragraph{The compilers still matter more than the languages.} The same
+Fortran source runs serially under \code{gfortran} and in parallel on the GPU
+under \code{nvfortran}; the same C++ source needs \code{nvc++} to reach the
+GPU (with \code{g++} the \code{par\_unseq} policy runs on the CPU, or
+serially without TBB); and Julia's GPU path depends on the CUDA.jl version the
+platform allows (3.13 on the Jetson, a 2022 release, against the current
+version on the \GB{}). Portability of the source is real; portability of the
+performance is a property of the toolchain.
+
+\section{Summary}
+
+\begin{enumerate}
+\item A map over an index range followed by a reduction is expressed directly
+  in all four languages: \code{transform\_reduce} with \code{par\_unseq} in
+  C++, \code{do concurrent} with \code{reduce} in Fortran, \code{mapreduce} in
+  Julia. With the NVIDIA HPC compilers and CUDA.jl each becomes GPU code
+  without a line that names the device.
+\item The four programs and their CPU builds produced identical counts on all
+  machines, and the counts are those Gold's theorem predicts.
+\item The compilers write the reduction themselves (CUB in C++, a second kernel
+  in Fortran, a generic grid reduction in Julia) and choose the launch
+  configuration.
+\item The straightforward CUDA kernel was no faster than the idiomatic versions
+  (541~ms against 183--430~ms for $n=10$ on the \GB); a tuned kernel that
+  stages shared data in shared memory was 4.4 times faster than the best of
+  them, and part of that gain (1.1 to 1.8 times) is available to every language
+  by choosing which index neighbouring threads share.
+\item Portability has limits that are about compilers, not languages:
+  \code{gfortran} accepts \code{do concurrent} but runs it serially and
+  rejects \code{reduce} before version~15; \code{nvfortran} rejects
+  \code{block} inside \code{do concurrent}; the ISO C++ version needs C++20
+  ranges, which the Jetson's \code{g++}~7.5 lacks; and a GPU that drives a
+  display kills a kernel that runs for more than a few seconds.
+\end{enumerate}
+
+\section{Exercises}
+
+\begin{enumerate}
+\item Generate the GPS C/A codes for all 32 PRNs with the phase selectors of
+  the interface specification and confirm that each is a member
+  $G_1 \oplus T^s G_2$ of the family; find $s$ for each PRN.
+\item The theorem allows only three values. Replace the decimation $q = 65$ by
+  $q = 5$ for $n = 10$ and by $q = 7$ for $n = 9$ and run the programs. Which
+  of the resulting families are three-valued?
+\item Change \code{gold\_pair} so that the five counters are scalars, as in the
+  Julia version, and check with \code{cuobjdump -res-usage} that the stack
+  frame of \code{gold\_k} disappears. Measure the effect.
+\item Write the Julia CPU version with \code{Threads.@threads} and a vector of
+  per-thread partial counts instead of tasks; compare the speed.
+\item The correlation of a pair over all shifts is a cyclic convolution of
+  $\pm1$ sequences. Compute it for all shifts at once with cuFFT and compare
+  the cost with the bit-parallel method for $n = 10$ and $n = 11$.
+\item Port the Fortran version to OpenACC (\code{!\$acc parallel loop
+  reduction(+:c0,\ldots)}) and compare the generated kernels and times with
+  \code{do concurrent}.
+\end{enumerate}

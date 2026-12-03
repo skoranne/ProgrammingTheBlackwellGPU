@@ -1,0 +1,1580 @@
+\chapter{Four Languages, One Device: How They Work Together}\label{ch:interop}
+
+The chapters of this part took the compilers one at a time: \code{nvcc}
+(Chapter~\ref{ch:nvcc}), the Julia just-in-time compiler
+(Chapter~\ref{ch:juliajit}), \code{nvfortran} (Chapter~\ref{ch:fortran}),
+\code{nvc++} (Chapter~\ref{ch:cxx}) and the directive compilers
+(Chapter~\ref{ch:openmp}). This chapter puts them into one process. It first
+describes what all of them have in common, the objects of the CUDA driver
+interface, and then shows by experiment on the \GB{} how a Fortran routine, a
+C++ kernel, a Julia kernel, a directive region and a library call share one
+context, one copy of the data and one stream. Every experiment is a small
+program of the repository; we give the build lines that failed as well as the
+ones that worked.
+
+\begin{cellnote}
+On the \cbe{} interoperation between languages was a matter of the PowerPC
+ABI on the PPE side and of nothing at all on the SPE side: an SPU program was
+a separate ELF image, built by the SPU back end of GCC or XLC (C, C++ or
+Fortran), embedded in the PPE executable and started with
+\code{spe\_context\_run}. Two SPU programs written in different languages
+could not call each other; they exchanged effective addresses through
+mailboxes and fetched the data by DMA, so the shared object was an address in
+the PPE's address space plus an agreement about the layout behind it. The GPU
+case has the same shape. Kernels from different compilers are separate
+modules that never call each other; what they share is a context, a device
+address and an agreement about layout. What is new is the number of runtimes
+that sit between the language and the device, and that one of them compiles
+at run time.
+\end{cellnote}
+
+\section{The common substrate}
+\label{sec:px11-substrate}
+
+\subsection{Five objects of the driver interface}
+
+The user-space half of the NVIDIA driver is the shared library
+\code{libcuda.so}. Its functions, prefixed \code{cu}, form the \emph{driver
+API}. Everything a GPU program does on this machine ends in calls of that
+library, whichever language it was written in. Five kinds of object matter for
+this chapter.
+
+\begin{description}
+\item[Context] (\code{CUcontext}). The device's view of one process: an
+address space on the device, the loaded code, the streams, the allocations. It
+plays the role that a process plays for the operating system. All other
+objects belong to a context and are meaningless outside it.
+\item[Module] (\code{CUmodule}). A unit of loaded device code. It is created
+from PTX text, which the driver compiles when it loads it, or from a device
+ELF image that already contains machine code (Chapters~\ref{ch:ptx}
+and~\ref{ch:sass}). A module is to the device what a shared object is to the
+host.
+\item[Function] (\code{CUfunction}). An entry point of a module, found by its
+name. A kernel launch names a function, a grid, a block size, a stream and a
+list of argument values.
+\item[Stream] (\code{CUstream}, in the runtime \code{cudaStream\_t}). A queue
+of work. Operations placed on one stream execute in the order in which they
+were placed; operations on different streams have no order with respect to
+each other.
+\item[Device pointer] (\code{CUdeviceptr}). An unsigned 64-bit integer that
+is an address in the context's address space.
+\end{description}
+
+\noindent None of these objects knows anything about a programming language.
+A module does not record whether its PTX came from \code{nvcc}, from
+\code{nvfortran} or from Julia's LLVM; a device pointer does not record who
+allocated it. This is the reason interoperation works at all, and the rest of
+the chapter is a list of consequences.
+
+\subsection{Which runtime each language uses}
+
+No language of this book calls the driver API from user code. Each has a
+runtime library between the program and \code{libcuda.so}
+(Fig.~\ref{fig:px11-layers}).
+
+\begin{figure}[tbp]\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[font=\footnotesize]
+  % language row
+  \node[host, minimum width=3.0cm, minimum height=10mm] (cxx) at (0,0) {CUDA C++\\\code{nvcc}};
+  \node[host, minimum width=3.0cm, minimum height=10mm] (cf) at (3.4,0) {CUDA Fortran\\\code{nvfortran -cuda}};
+  \node[host, minimum width=3.6cm, minimum height=10mm] (dir) at (7.1,0) {DO CONCURRENT, stdpar,\\OpenACC, OpenMP target};
+  \node[host, minimum width=3.0cm, minimum height=10mm] (jl) at (10.8,0) {Julia\\\code{CUDA.jl}};
+  % runtime row
+  \node[mem, minimum width=3.0cm, minimum height=10mm] (rt) at (0,-2) {\code{libcudart}\\(CUDA runtime)};
+  \node[mem, minimum width=3.0cm, minimum height=10mm] (cfr) at (3.4,-2) {\code{libcudafor}};
+  \node[mem, minimum width=3.6cm, minimum height=10mm] (acc) at (7.1,-2) {\code{libaccdevice},\\\code{libcudadevice}, \code{libnvomp}};
+  \node[mem, minimum width=3.0cm, minimum height=10mm] (gc) at (10.8,-2) {GPUCompiler + LLVM\\(in the Julia process)};
+  % libraries
+  \node[mem, minimum width=2.3cm] (blas) at (-0.35,-3.6) {cuBLAS, \ldots};
+  % driver
+  \node[box, fill=black!8, minimum width=13.9cm, minimum height=9mm] (drv) at (5.4,-5.1)
+     {driver API, \code{libcuda.so}: context $\cdot$ module $\cdot$ function $\cdot$ stream $\cdot$ device pointer};
+  \node[box, fill=black!8, minimum width=13.9cm] (km) at (5.4,-6.3) {kernel modules of the NVIDIA driver};
+  \node[dev, minimum width=13.9cm, minimum height=9mm] (gpu) at (5.4,-7.5) {\GB{} GPU: 48 streaming multiprocessors, memory shared with the CPU};
+  \draw[flow] (cxx) -- (rt); \draw[flow] (cf) -- (cfr); \draw[flow] (dir) -- (acc); \draw[flow] (jl) -- (gc);
+  \draw[flow] (cfr) -- (rt);
+  \draw[flow] (blas.north) -- (blas.north |- rt.south);
+  \draw[flow] (blas.south) -- (blas.south |- drv.north);
+  \draw[flow] ($(rt.south east)+(-0.25,0)$) -- ($(rt.south east)+(-0.25,0)$ |- drv.north);
+  \draw[flow] (acc) -- (acc |- drv.north);
+  \draw[flow] (gc) -- (gc |- drv.north) node[note, pos=0.45, right] {\code{ccall}};
+  \draw[flow] (drv) -- (km); \draw[flow] (km) -- (gpu);
+  \node[note, anchor=west] at (7.25,-3.45) {\code{\_\_pgi\_uacc\_launch},\\\code{\_\_nvomp\_target}};
+  \node[note, anchor=west] at (0.15,-1.0) {\code{\_\_cudaLaunchKernel}};
+  \node[note, anchor=west] at (1.45,-3.45) {\code{cuLaunchKernel},\\\code{cuModuleLoadData}};
+\end{tikzpicture}}
+\caption{The layers between four languages and the device. The runtime
+entry points named on the arrows are undefined symbols of the object files
+of this chapter (listing below) or driver functions. All paths meet in the
+driver API of one process, in one context.}
+\label{fig:px11-layers}
+\end{figure}
+
+\paragraph{CUDA C++.} \code{nvcc} splits a source file into host code and
+device code (Chapter~\ref{ch:nvcc}). The device code is stored in the object
+file as a \emph{fat binary}, a container of PTX and device ELF images; the
+host code calls the \emph{CUDA runtime}, \code{libcudart}, whose functions are
+prefixed \code{cuda}. The runtime creates the context on first use, turns the
+fat binary into a module at the first launch, and maps
+\code{kernel<<<\ldots>>>(\ldots)} to a launch.
+
+\paragraph{The NVIDIA HPC compilers.} \code{nvfortran} and \code{nvc++}
+generate device code for CUDA Fortran, for OpenACC and OpenMP \code{target}
+regions, and for the standard-language forms (DO CONCURRENT, C++ parallel
+algorithms). All of the directive and standard-language forms use one runtime,
+which grew out of the PGI OpenACC runtime and still carries its prefix; CUDA
+Fortran adds \code{libcudafor}.
+
+\paragraph{Julia.} \code{CUDA.jl} has no C runtime of its own. The package
+calls the driver API directly with Julia's foreign-function call: in the
+installed source (\code{CUDACore} 6.5.1, file \code{lib/cudadrv/libcuda.jl})
+every driver function is a one-line wrapper of the form
+\code{@gcsafe\_ccall libcuda.cuModuleLoadDataEx(\ldots)}. Kernels are
+compiled in the Julia process by GPUCompiler and LLVM's NVPTX back end to PTX
+text (Chapter~\ref{ch:juliajit}), loaded with \code{cuModuleLoadDataEx} and
+started with \code{cuLaunchKernel}.
+
+\medskip
+The object files show the division. The following lines are the undefined
+symbols (\code{nm}, type \code{U}) of two objects of this chapter: the C++
+library of Section~\ref{sec:px11-julia} compiled by \code{nvcc}, and the
+Fortran routine of Section~\ref{sec:px11-mix} compiled with
+\code{-stdpar=gpu}.
+
+\lstinputlisting[style=text, firstline=24, lastline=50]{\artgb/px11_nm.txt}
+
+\noindent The \code{nvcc} object registers its fat binary
+(\code{\_\_cudaRegisterFatBinary}), registers each kernel by name
+(\code{\_\_cudaRegisterFunction}) and launches through
+\code{\_\_cudaLaunchKernel}; these are internal entry points of
+\code{libcudart} that only compiler-generated code calls. The single driver
+function in the list, \code{cuCtxGetCurrent}, is there because our source
+calls it. The Fortran object knows nothing of \code{libcudart}: it registers
+its kernel with \code{\_\_pgi\_mcudaRegisterFunctionA}, brackets the loop with
+data-region calls (\code{dataenterstart}, \code{dataonb}, \ldots) and launches
+with \code{\_\_pgi\_uacc\_launch}. That a DO CONCURRENT loop, which contains
+no directive, compiles to OpenACC runtime calls tells how \code{nvfortran}
+implements \code{-stdpar}: as an OpenACC region with implicit data clauses.
+The program of Section~\ref{sec:px11-sgemm}, compiled with \code{-mp=gpu},
+has a third set of names in the same file:
+
+\lstinputlisting[style=text, firstline=66, lastline=73]{\artgb/px11_nm.txt}
+
+\noindent but the OpenACC runtime libraries (\code{libacc*}) of the linked
+programs are the same for DO CONCURRENT (\code{px11\_mix}) and OpenMP
+(\code{px11\_omp\_sgemm}); \code{libcudart} comes from \code{/usr/local/cuda}
+(13.0) for the first and from the SDK (13.1) for the second, and no OpenACC
+binary went through \code{ldd}:
+
+\lstinputlisting[style=text, firstline=1, lastline=16]{\artgb/px11_ldd_short.txt}
+
+\noindent (The file is the output of \code{ldd} reduced to the lines that
+contain \code{cud} or \code{acc}, with the load addresses removed and the
+installation prefix of the HPC SDK abbreviated.) Three things in it are worth
+noting. First, \code{libpx11.so}, built by \code{nvcc}, depends on
+\code{libcuda.so} only: \code{nvcc} links the CUDA runtime statically unless
+told otherwise, so that library carries its own copy of the runtime. Second,
+the programs built by the HPC compilers load \code{libcudart} as well; the
+OpenACC runtime is therefore not independent of the CUDA runtime on this
+installation. How the calls are divided between \code{libcudart} and the
+driver inside \code{libaccdevice} is not documented and we did not trace it.
+Third, there are two CUDA toolkits on the machine, 13.0 under
+\code{/usr/local/cuda} and 13.1 inside the HPC SDK; \code{px11\_mix} uses the
+first because its link line said so, the others use the second. This will
+matter in Section~\ref{sec:px11-mix}.
+
+\section{Sharing the context}
+\label{sec:px11-context}
+
+\subsection{The primary context}
+
+The driver API lets a process create any number of contexts on a device with
+\code{cuCtxCreate}. Contexts are isolated from each other: a device pointer of
+one is not valid in another, and the device switches between them in time
+slices instead of running their kernels together. For this reason every
+runtime of Fig.~\ref{fig:px11-layers} uses, by default, the same special
+context: the \emph{primary context} of the device. There is one primary
+context per device and per process. It is reference-counted
+(\code{cuDevicePrimaryCtxRetain}, \code{cuDevicePrimaryCtxRelease}), created
+by whoever retains it first, and found by everyone who retains it later.
+
+\begin{itemize}
+\item \code{libcudart} retains the primary context at the first runtime call
+that needs a device, and makes it \emph{current} on the calling host thread.
+\item \code{CUDA.jl} does the same explicitly; the call is in the installed
+source (read on the \GB, not copied into the artifacts),
+\code{lib/cudadrv/context.jl}, line 235:
+\code{cuDevicePrimaryCtxRetain(handle\_ref, pctx.dev)}.
+\item The NVIDIA OpenACC and OpenMP runtime initializes the device at the
+first region, or earlier with \code{acc\_init}. If a context is already
+current on the thread it uses that one; we show this below by printing the
+context before and after a Fortran call. What it does when no context is
+current we did not examine, beyond one error message quoted in
+Section~\ref{sec:px11-status}.
+\end{itemize}
+
+\noindent ``Current'' is a per-thread notion. Each host thread has a stack of
+contexts, and driver calls act on the top of that stack. A library that is
+called from a thread on which a context is current, and that uses the CUDA
+runtime, works in that context. This is the whole mechanism by which a C++
+library called from Julia finds Julia's context: \code{CUDA.jl} made the
+primary context current on the thread, and the runtime inside the library
+retains the same primary context.
+
+\subsection{What a context costs}
+
+Creating the context is the most expensive single operation of a small GPU
+program. The program \code{firstlaunch.cpp} of Chapter~\ref{ch:nvcc} measures
+it.
+
+\begin{measured}[Measured on the \GB{}: context creation (\code{\artgb/firstlaunch.txt})]
+Eight runs of \code{firstlaunch}: context creation 0.185 to 0.188\,s. The
+first launch of a kernel adds 23.0\,ms when the driver has to compile the
+embedded sm\_75 PTX, 0.23 to 0.30\,ms when the binary contains sm\_121 code;
+the second launch takes 7 to 8\,\textmu s. Under Nsight Systems the first
+\code{cudaMalloc} of \code{sort\_gpu} took 173.8\,ms, nearly all of it the
+context (\code{data/raw/compilers.txt}).
+\end{measured}
+
+\noindent For a mixed-language process the consequence is pleasant: the 0.19\,s
+are paid once, by whichever runtime comes first, and the others find the
+context ready. The first-launch cost, in contrast, is paid per module, and
+each compiler produces its own modules. A process with an \code{nvcc} kernel
+built for sm\_75 (23\,ms of PTX compilation at first launch), a Fortran kernel
+and a Julia kernel (0.33\,s for the first \code{@cuda} call of a new method on
+the \GB{}, Chapter~\ref{ch:juliajit}) pays each of these separately.
+
+\begin{figure}[tbp]\centering
+\resizebox{0.98\textwidth}{!}{%
+\begin{tikzpicture}[font=\footnotesize]
+  % host process
+  \node[host, minimum width=13.6cm, minimum height=2.3cm] (proc) at (5.25,1.0) {};
+  \node[anchor=north west, font=\footnotesize\bfseries] at (proc.north west) {host process};
+  \node[box, fill=white, minimum width=2.9cm] (h1) at (0.3,0.7) {C++ \code{main}\\(\code{nvcc})};
+  \node[box, fill=white, minimum width=2.9cm] (h2) at (3.6,0.7) {Fortran routine\\(\code{nvfortran})};
+  \node[box, fill=white, minimum width=2.9cm] (h3) at (6.9,0.7) {Julia function\\(\code{CUDA.jl})};
+  \node[box, fill=white, minimum width=2.9cm] (h4) at (10.2,0.7) {cuBLAS};
+  % context
+  \node[dev, minimum width=13.6cm, minimum height=4.5cm] (ctx) at (5.25,-3.3) {};
+  \node[anchor=north west, font=\footnotesize\bfseries] at (ctx.north west) {primary context of device 0};
+  \node[box, fill=white, minimum width=2.9cm] (m1) at (0.3,-2.3) {module\\fat binary of \code{nvcc}};
+  \node[box, fill=white, minimum width=2.9cm] (m2) at (3.6,-2.3) {module\\PTX of \code{nvfortran}};
+  \node[box, fill=white, minimum width=2.9cm] (m3) at (6.9,-2.3) {module\\PTX of Julia's LLVM};
+  \node[box, fill=white, minimum width=2.9cm] (m4) at (10.2,-2.3) {modules\\of the library};
+  \node[mem, minimum width=6.2cm, minimum height=8mm] (buf) at (1.95,-4.7) {device memory: \code{a} at \code{0x340000000}};
+  \node[box, fill=white, minimum width=2.9cm] (s0) at (6.9,-4.7) {stream $S_1$};
+  \node[box, fill=white, minimum width=2.9cm] (s1) at (10.2,-4.7) {stream $S_2$};
+  \foreach \a/\b in {h1/m1, h2/m2, h3/m3, h4/m4} \draw[flow] (\a) -- (\b);
+  \draw[flow, draw=accent] (m1.south) -- (m1.south |- buf.north);
+  \draw[flow, draw=accent] (m2.south) -- (m2.south |- buf.north);
+  \draw[flow, draw=accent] (m3.south) -- ++(0,-0.6) -| ($(buf.north)+(2.6,0)$);
+  \draw[flow, draw=accent] (m4.south) -- ++(0,-0.8) -| ($(buf.north)+(2.9,0)$);
+  \node[note, anchor=west] at (11.3,-0.75) {launches};
+  \node[note, anchor=west] at (7.1,-3.55) {kernels of every module read and write \code{a}};
+\end{tikzpicture}}
+\caption{One process, one context. Each compiler contributes its own modules;
+the device buffer and the streams belong to the context and can be used by
+kernels of any module. The address is the one \code{CUDA.jl} printed in
+Section~\ref{sec:px11-julia}.}
+\label{fig:px11-objects}
+\end{figure}
+
+\section{Sharing memory}
+\label{sec:px11-memory}
+
+\subsection{A device pointer is a number}
+
+With unified virtual addressing, which every 64-bit CUDA platform uses, the
+context's address space and the host process's address space are one range of
+64-bit numbers in which a given address is either a host address, a device
+address, or an address of \emph{managed} memory that is valid on both sides.
+\code{cudaMalloc} returns a \code{void*}; \code{CUDA.jl} wraps the same number
+in the type \code{CuPtr\{T\}}; CUDA Fortran hides it behind the
+\code{device} attribute; OpenACC and OpenMP return it from
+\code{acc\_deviceptr} and \code{omp\_get\_mapped\_ptr}. On the \GB{} the
+device addresses we saw in this chapter are small numbers
+(\code{0x32ee00000}, \code{0x333400000}, \code{0x340000000}), host addresses
+of the same processes are large (\code{0xece959a066c0}), and managed
+addresses are large as well (\code{0xf45ba0000000}). The runtime can tell
+which is which: \code{cudaPointerGetAttributes} returned type 2 (device) for
+buffers allocated by \code{cudaMalloc}, by \code{CUDA.jl} and by CUDA
+Fortran, 3 for \code{cudaMallocManaged} and 0 (unregistered) for
+\code{malloc}.
+
+Passing a device array between languages therefore means passing one 64-bit
+integer by value, plus whatever describes the shape. The buffer is not copied
+and no runtime has to be told. The hazards are those of any raw pointer:
+ownership (the buffer must outlive every user, and only its allocator may
+free it) and the fact that a device pointer must not be dereferenced on the
+host. On the \GB{} the second rule is not softened by the shared DRAM: a
+\code{cudaMalloc} address is not mapped into the host process
+(Chapter~\ref{ch:devmem}).
+
+\subsection{Managed memory as a bridge}\label{sec:px11-managed}
+
+\code{cudaMallocManaged} returns an address that both sides may dereference;
+the driver migrates or maps pages on demand. For interoperation it removes the
+question ``is this a host or a device array'' altogether, which is why the
+NVIDIA standard-language compilers place dynamically allocated data in managed
+or unified memory by default. The price is paid at first use.
+
+\begin{measured}[Measured on the \GB{}: first use of managed memory (\code{data/raw/compilers.txt}, \code{memkinds.cpp})]
+Triad on $2^{25}$ doubles, three arrays of 256\,MB, 768\,MB together. With
+managed arrays initialized on the host, the first kernel that touched them
+took 0.141\,s; with \code{cudaMalloc} and an explicit copy of the two inputs,
+the copy took 0.0091\,s. Afterwards the managed kernel ran in 4.98\,ms against
+3.34\,ms for device memory, and the host read the result in 0.14\,ms where
+the copy from device memory took 51.6\,ms (pageable) or 4.5\,ms (pinned).
+\end{measured}
+
+\noindent Managed memory is thus the easy bridge and not the fast one: 141\,ms
+of first-touch cost and a kernel that is $4.98/3.34 = 1.49$ times slower in
+this test. Section~\ref{sec:px11-mix} shows what it buys.
+
+\subsection{Array descriptors differ}
+
+A device pointer says where the data is. What an \emph{array} is differs in
+every language (Fig.~\ref{fig:px11-descriptors}).
+
+\begin{figure}[tbp]\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[font=\scriptsize,
+   f/.style={draw=black!60, fill=white, minimum width=3.1cm, minimum height=5mm, inner sep=1pt, anchor=north west},
+   t/.style={font=\footnotesize\bfseries, anchor=south west}]
+  % C
+  \node[t] at (0,0.1) {C, C++};
+  \node[f] (c1) at (0,0) {\code{float *a}};
+  \node[f] (c2) at (0,-0.5) {\code{long n} (separate argument)};
+  % Fortran explicit shape
+  \node[t] at (3.7,0.1) {Fortran \code{a(n)}, \code{a(*)}};
+  \node[f] (f1) at (3.7,0) {address of \code{a(1)}};
+  \node[f] (f2) at (3.7,-0.5) {\code{n} (separate argument)};
+  % Fortran assumed shape
+  \node[t] at (7.4,0.1) {Fortran \code{a(:,:)}};
+  \node[f] (d1) at (7.4,0) {base address};
+  \node[f] (d2) at (7.4,-0.5) {element length, type, rank};
+  \node[f] (d3) at (7.4,-1.0) {dim 1: lower bound, extent, stride};
+  \node[f] (d4) at (7.4,-1.5) {dim 2: lower bound, extent, stride};
+  \node[note, anchor=north west, align=left] at (7.4,-2.1) {descriptor (``dope vector'');\\layout is the compiler's own};
+  % Julia host
+  \node[t] at (11.1,0.1) {Julia \code{CuArray\{T,N\}}};
+  \node[f] (j1) at (11.1,0) {\code{data}: reference to buffer};
+  \node[f] (j2) at (11.1,-0.5) {\code{maxsize}};
+  \node[f] (j3) at (11.1,-1.0) {\code{offset}};
+  \node[f] (j4) at (11.1,-1.5) {\code{dims}: $N$ integers};
+  % Julia device
+  \node[t] at (11.1,-3.0) {Julia \code{CuDeviceArray\{T,N,A\}}};
+  \node[f, fill=devc] (k1) at (11.1,-3.1) {\code{ptr}};
+  \node[f, fill=devc] (k2) at (11.1,-3.6) {\code{maxsize}};
+  \node[f, fill=devc] (k3) at (11.1,-4.1) {\code{dims}: $N$ integers};
+  \node[f, fill=devc] (k4) at (11.1,-4.6) {\code{len}};
+  % buffer
+  \node[mem, minimum width=6.8cm, minimum height=7mm, anchor=north west] (buf) at (0,-3.6) {device buffer: $n$ elements, contiguous};
+  \draw[flow] (c1.west) -- ++(-0.35,0) |- (buf.west);
+  \draw[flow] ($(f1.south west)+(0.3,-0.5)$) -- ($(f1.south west)+(0.3,-0.5)$ |- buf.north);
+  \draw[flow] (d1.west) -- ++(-0.25,0) |- ($(buf.east)+(0,0.15)$);
+  \draw[flow] (k1.west) -- ++(-3.0,0) |- ($(buf.east)+(0,-0.15)$);
+  \draw[flow, dashed] (j1.east) -- ++(0.3,0) |- (k1.east);
+  \node[note, anchor=west] at (14.55,-1.6) {converted\\at each\\launch};
+  \node[note, anchor=north west, align=left] at (0,-1.35) {the form \code{bind(C)} gives with an explicit-shape\\or assumed-size dummy: the C convention};
+\end{tikzpicture}}
+\caption{What an ``array argument'' consists of in each language. Only the
+first two forms agree; they are the common denominator used in this chapter.
+The Julia fields are those of \code{CUDACore} 6.5.1 (\code{src/array.jl},
+\code{src/device/array.jl}); the device form is what a Julia kernel receives
+by value.}
+\label{fig:px11-descriptors}
+\end{figure}
+
+\paragraph{C and C++} have no array type that survives a function call: a
+pointer and, by convention, a length in another argument.
+
+\paragraph{Fortran} has two families. An \emph{explicit-shape} or
+\emph{assumed-size} dummy argument (\code{real :: a(n)}, \code{a(*)}) is
+passed as the address of the first element, exactly like the C pointer. An
+\emph{assumed-shape} dummy (\code{a(:)}) is passed as the address of a
+descriptor, traditionally called a dope vector, which holds the base address
+and, for each dimension, lower bound, extent and stride. The layout of the
+descriptor is private to each compiler; the standard defines a portable form,
+\code{CFI\_cdesc\_t} of \code{ISO\_Fortran\_binding.h}, only for
+\code{bind(C)} procedures. An \code{allocatable, device} array of CUDA
+Fortran is a descriptor whose base address is a device address.
+
+\paragraph{Julia.} A \code{CuArray} is a mutable, garbage-collected host
+object. In the installed version it has four fields: a reference-counted
+handle to the buffer, the size in bytes, a byte offset and the dimensions. It
+cannot be passed to a kernel as it is, because a kernel argument must be plain
+bits. At every \code{@cuda} call \code{cudaconvert} turns it into a
+\code{CuDeviceArray}, an immutable structure of a typed device pointer, the
+size, the dimensions and the length, which is passed by value into the kernel
+(Chapter~\ref{ch:juliajit}). \code{pointer(a)} returns the \code{CuPtr\{T\}}
+of the first element.
+
+\medskip
+The practical rule follows from the figure: at a language boundary pass the
+address of the first element and the extents as separate integers. Every
+language of this book can produce and accept that form, and none can accept
+another language's descriptor.
+
+\subsection{Column-major and row-major}
+
+Fortran and Julia store a matrix column by column, C and C++ programs
+conventionally row by row (Fig.~\ref{fig:px11-rowcol}). The buffer is the same
+either way; the two conventions disagree about which element is at offset
+$k$. A row-major $n\times n$ matrix $A$ read by a column-major routine is the
+transpose $A^{T}$.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\footnotesize,
+   c/.style={draw=black!60, minimum width=9mm, minimum height=6mm, inner sep=0pt}]
+  % matrix
+  \node at (-0.1,1.7) {$A=$};
+  \foreach \i/\y in {1/2.0, 2/1.4} \foreach \j/\x in {1/0.8, 2/1.7, 3/2.6}
+     \node[c, fill=white] at (\x,\y) {$a_{\i\j}$};
+  % row-major
+  \node[anchor=west] at (4.85,3.65) {C: \code{a[i*3+j]}, row-major};
+  \foreach \k/\l/\col in {0/{a_{11}}/hostc, 1/{a_{12}}/hostc, 2/{a_{13}}/hostc, 3/{a_{21}}/memc, 4/{a_{22}}/memc, 5/{a_{23}}/memc}
+     \node[c, fill=\col] (r\k) at (5.3+\k*0.9,2.6) {$\l$};
+  % column-major
+  \node[anchor=west] at (4.85,0.0) {Fortran, Julia: \code{a(i,j)}, column-major};
+  \foreach \k/\l/\col in {0/{a_{11}}/hostc, 1/{a_{21}}/memc, 2/{a_{12}}/hostc, 3/{a_{22}}/memc, 4/{a_{13}}/hostc, 5/{a_{23}}/memc}
+     \node[c, fill=\col] (q\k) at (5.3+\k*0.9,1.2) {$\l$};
+  \foreach \k in {0,...,5} \node[note] at (5.3+\k*0.9,1.9) {\k};
+  \node[note, anchor=east] at (4.7,1.9) {offset};
+  \draw[decorate, decoration={brace, amplitude=3pt}] (4.87,2.95) -- (7.53,2.95) node[note, midway, above=3pt] {row 1};
+  \draw[decorate, decoration={brace, amplitude=3pt}] (7.57,2.95) -- (10.23,2.95) node[note, midway, above=3pt] {row 2};
+  \draw[decorate, decoration={brace, amplitude=3pt, mirror}] (4.87,0.85) -- (6.63,0.85) node[note, midway, below=3pt] {column 1};
+  \draw[decorate, decoration={brace, amplitude=3pt, mirror}] (6.67,0.85) -- (8.43,0.85) node[note, midway, below=3pt] {column 2};
+  \draw[decorate, decoration={brace, amplitude=3pt, mirror}] (8.47,0.85) -- (10.23,0.85) node[note, midway, below=3pt] {column 3};
+\end{tikzpicture}
+\caption{The same six numbers under the two storage conventions. A buffer
+written row by row as the $2\times3$ matrix $A$ is, when read column by column
+with leading dimension 3, the $3\times2$ matrix $A^{T}$.}
+\label{fig:px11-rowcol}
+\end{figure}
+
+cuBLAS follows the Fortran BLAS and is column-major, whatever the language of
+the caller. The suite's \code{matmul.cpp} stores its matrices row by row, so
+its cuBLAS call cannot be the obvious one:
+
+\lstinputlisting[style=cuda, firstline=73, lastline=77]{\benchsrc/matmul.cpp}
+
+\noindent The operands are swapped: the call passes \code{dB} where the
+interface expects the first factor and \code{dA} where it expects the second.
+cuBLAS sees the buffers as $A^{T}$ and $B^{T}$ and computes $B^{T}A^{T} =
+(AB)^{T}$ into \code{dC}, which, read row by row by the C++ program, is $AB$.
+The identity costs nothing, and for square matrices the dimension arguments
+do not change. The seemingly natural alternative, operands in their original
+order with \code{CUBLAS\_OP\_T} on both, computes $(A^{T})^{T}(B^{T})^{T} =
+AB$ in column-major storage, which the row-major program then reads as
+$(AB)^{T}$: wrong. The Fortran and Julia programs of the next sections call
+SGEMM without any such care because their arrays already are column-major.
+
+\section{Calling conventions on the host}
+\label{sec:px11-abi}
+
+The device side of interoperation is easy because there is nothing to agree
+on except an address. The host side is the classical problem of calling one
+compiled language from another, and it has three parts: the name the linker
+sees, how arguments are passed, and who provides \code{main} and the runtime
+libraries.
+
+\subsection{Names}
+
+The file \code{px11\_names.f90} defines four procedures: an external
+subroutine, one with \code{bind(C, name="c\_named")}, a module procedure, and
+a module procedure with \code{bind(C)}. We look at the symbols two Fortran
+compilers give them, together with those of the C++ library:
+
+\lstinputlisting[style=text, firstline=1, lastline=23]{\artgb/px11_nm.txt}
+
+\noindent An external Fortran procedure gets a lower-case name with a
+trailing underscore from both compilers (\code{plain\_sub\_}); this is a
+convention, not a standard. A module procedure is mangled differently by each
+compiler: \code{px11\_m\_in\_module\_} by \code{nvfortran},
+\code{\_\_px11\_m\_MOD\_in\_module} by \code{gfortran}. Only
+\code{bind(C)} gives a name that the program controls: \code{c\_named}
+exactly as written in \code{name=}, or the lower-case procedure name
+(\code{in\_module\_c}) when \code{name=} is omitted, and in both cases
+independent of the enclosing module.
+
+On the C++ side the kernel \code{scale\_k(float*, long, float)} has the
+mangled name \code{\_Z7scale\_kPflf}, and \code{nvcc} has generated a second
+host function, \code{\_\_device\_stub\_\_Z7scale\_kPflf}, which packs the
+arguments and calls the runtime; this stub is what \code{scale\_k<<<\ldots>>>}
+calls. Neither can sensibly be called from another language, first because of
+the name and second because a kernel is not launched by calling its host
+symbol. The functions inside \code{extern "C"} have plain names
+(\code{px11\_scale}). The rule for C++ is therefore the usual one, with one
+addition: export an \code{extern "C"} host function that performs the launch,
+never the kernel.
+
+\subsection{Arguments}
+
+Fortran passes every argument by reference unless the dummy has the
+\code{value} attribute. C passes scalars by value. A C prototype and its
+Fortran interface must agree on this argument by argument, and on the types,
+for which \code{iso\_c\_binding} supplies kinds (\code{c\_float},
+\code{c\_long}, \code{c\_int64\_t}) and the type \code{c\_ptr} for
+\code{void*}. The Fortran routine of Section~\ref{sec:px11-mix} shows the
+pattern from the Fortran side:
+
+\lstinputlisting[style=fortran, firstline=4, lastline=14]{\compsrc/px11_dc.f90}
+
+\noindent and its C++ prototype is
+\code{extern "C" void dc\_axpb(float *a, int64\_t n, float s, float t);}.
+\code{n}, \code{s} and \code{t} have \code{value}; \code{a(n)} is an
+explicit-shape array and arrives as the address of its first element.
+
+Julia's \code{ccall}, usually written with the macro \code{@ccall}, states
+the C prototype at the call site: each argument is annotated with its C type
+and the return type follows. There is no header and no checking; a wrong
+annotation is a wrong call. \code{CUDA.jl} adds the argument type
+\code{CuPtr\{T\}}, which accepts a device pointer (or a \code{CuArray}, from
+which it takes the pointer) and refuses a host pointer, and
+\code{PtrOrCuPtr\{T\}} for functions that take either.
+
+\subsection{Who links}
+
+Each compiler driver adds its own runtime libraries and start-up code to the
+link line, and knows nothing of the others'. A mixed program must be linked
+by one driver with the other languages' libraries named by hand. We record in
+Section~\ref{sec:px11-mix} the four attempts it took for C++ with Fortran. For
+Julia the problem does not exist in this form: the foreign code is a shared
+object loaded at run time with its dependencies already resolved.
+
+\section{Experiment (a): one SGEMM, five hosts}
+\label{sec:px11-sgemm}
+
+The cleanest demonstration of the common substrate is a library call. cuBLAS
+is one shared object with one implementation of \code{SGEMM}; whichever
+language calls it, the same kernels run. If the host languages add nothing,
+the times must agree. Three of the four measurements exist already:
+
+\begin{itemize}
+\item CUDA C++, \code{matmul.cpp} of the suite, the call shown above;
+\item CUDA Fortran, \code{cuda\_fortran.f90}:
+\lstinputlisting[style=fortran, firstline=54, lastline=55]{\compsrc/cuda_fortran.f90}
+with \code{p}, \code{q}, \code{r} declared \code{real(4), allocatable,
+device}. The interface comes from the module \code{cublas}, has no handle
+argument, and the compiler passes the device addresses.
+\item Julia, \code{julia\_kernels.jl}:
+\lstinputlisting[style=julia, firstline=38, lastline=39]{\isosrc/julia_kernels.jl}
+\code{mul!} on three \code{CuArray\{Float32,2\}} dispatches to the cuBLAS
+wrapper of \code{CUDA.jl}.
+\end{itemize}
+
+\noindent The fourth host is new: a C++ program whose arrays are ordinary
+\code{std::vector}s mapped to the device by directives. The program
+\code{px11\_dp\_sgemm.cpp} has both an OpenMP and an OpenACC form, selected by
+the compiler option:
+
+\lstinputlisting[style=cuda, firstline=36, lastline=58]{\compsrc/px11_dp_sgemm.cpp}
+
+\noindent The \code{target data} region allocates device memory for the
+three arrays and copies \code{pa} and \code{pb} to it. The device memory
+belongs to the OpenMP runtime, and the program has only host pointers.
+\code{omp\_get\_mapped\_ptr(pa, dev)}, an OpenMP 5.1 routine, returns the
+device address that corresponds to a mapped host address; OpenACC has
+\code{acc\_deviceptr} for the same purpose. The three addresses go to
+\code{cublasSgemm}, with the operands swapped as in \code{matmul.cpp} because
+the vectors are row-major. Both languages also have a directive form of the
+same thing, \code{\#pragma omp target data use\_device\_ptr(pa)} and
+\code{\#pragma acc host\_data use\_device(pa)}, inside which the name
+\code{pa} denotes the device address; we used the function form and did not
+measure the directive form.
+
+After the timing loop the program does one more thing inside the region: a
+directive loop sums the first row of \code{pc} on the device (lines 59 to
+66 of the source). This reads, with a kernel generated by \code{nvc++}, data
+that a cuBLAS kernel wrote, before anything has been copied to the host.
+
+\begin{lstlisting}[style=shell]
+nvc++ -O3 -mp=gpu  -cudalib=cublas px11_dp_sgemm.cpp -o px11_omp_sgemm
+nvc++ -O3 -acc=gpu -cudalib=cublas px11_dp_sgemm.cpp -o px11_acc_sgemm
+\end{lstlisting}
+
+\noindent Both built at the first attempt. \code{-cudalib=cublas} adds the
+include path and the library of the toolkit inside the HPC SDK; without it
+the compiler does not find \code{cublas\_v2.h}, as we found when we compiled
+the file to an object only to list its symbols.
+
+\lstinputlisting[style=text, firstline=8, lastline=14]{\artgb/px11_session_log.txt}
+\lstinputlisting[style=text, firstline=3, lastline=5]{\artgb/px11_sgemm.txt}
+
+\noindent The first excerpt is the terminal output of the first three runs of
+each program. The second, from a later run, shows the rest of the output.
+Host address \code{0xeb51a72005c0} was mapped to device address
+\code{0x333400000}; the sum of row 0 computed on the device by the OpenMP loop
+is $-0.274995$, equal to the sum computed on the host after the region ended
+and the result was copied out; and $C_{00}$ agrees with a reference computed
+on the host in double precision to six digits. The swapped call is therefore
+right, and the directive kernel and the library kernel worked on one copy of
+\code{C}.
+
+\begin{table}[tbp]\centering\small
+\caption{\code{SGEMM}, $n=1536$, single precision, on the \GB{} through
+cuBLAS from five host programs. Best time of the repetitions each program
+makes, device synchronized after the call. The timers differ: CUDA C++ and
+Julia from \code{data/raw/languages.txt} (2026-11-23; host timer, and
+\code{CUDA.@elapsed} for Julia), CUDA Fortran from
+\code{data/raw/compilers.txt}, OpenMP and OpenACC from 2026-11-24 with a
+host timer around \code{cudaDeviceSynchronize}.}
+\label{tab:px11-sgemm}
+\begin{tabular}{@{}llr@{}}
+\toprule
+Host language & how the device arrays reach cuBLAS & ms \\
+\midrule
+CUDA C++ (\code{nvcc}) & \code{cudaMalloc} pointers & 0.433 \\
+CUDA Fortran (\code{nvfortran -cuda}) & \code{device} arrays, module \code{cublas} & 0.402 \\
+Julia (\code{CUDA.jl}) & \code{CuArray}, \code{mul!} & 0.597 \\
+C++ with OpenMP target (\code{nvc++ -mp=gpu}) & \code{omp\_get\_mapped\_ptr} & 0.431 \\
+C++ with OpenACC (\code{nvc++ -acc=gpu}) & \code{acc\_deviceptr} & 0.434 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[xbar, width=0.74\textwidth, height=5.6cm, bar width=9pt,
+  ytick={0,...,4}, ymin=-0.6, ymax=4.6,
+  yticklabels={OpenACC C++, OpenMP C++, Julia \code{mul!}, CUDA Fortran, CUDA C++},
+  yticklabel style={font=\footnotesize}, xticklabel style={font=\footnotesize},
+  xlabel={\code{SGEMM} $n=1536$ on the \GB{}, ms}, xlabel style={font=\footnotesize},
+  xmin=0, xmax=0.72, xmajorgrids, grid style={gray!25}, ytick style={draw=none},
+  nodes near coords, point meta=rawx,
+  every node near coord/.append style={font=\scriptsize, anchor=west,
+    /pgf/number format/.cd, fixed, precision=3, zerofill}]
+\addplot[bar shift=0pt, draw=black!60, fill=gpu] coordinates {(0.434,0) (0.431,1) (0.402,3) (0.433,4)};
+\addplot[bar shift=0pt, draw=black!60, fill=series2!70] coordinates {(0.597,2)};
+\end{axis}
+\end{tikzpicture}
+\caption{Table~\ref{tab:px11-sgemm} as a chart. Four compiled hosts lie
+within 8\,\% of each other; the Julia call is 0.16\,ms longer.}
+\label{fig:px11-sgemm}
+\end{figure}
+
+\begin{measured}[Measured on the \GB{}: the same library call from five hosts]
+OpenMP 0.431\,ms and OpenACC 0.434\,ms (best of three runs of each program,
+which gave 0.431, 0.441, 0.439 and 0.434, 0.445, 0.434), against 0.433\,ms
+from CUDA C++, 0.402\,ms from CUDA Fortran and 0.597\,ms from Julia. At
+$2n^3 = 7.25\cdot10^{9}$ floating-point operations, 0.433\,ms is
+16.7\,TFLOP/s. The two new numbers were taken before the machine became
+heavily loaded (\code{\artgb/px11\_session\_log.txt}); when the load rose, the same binaries reported 3.4 to 6.0\,ms
+(\code{\artgb/px11\_sgemm.txt}), so a best-of-several on a quiet machine is
+the only meaningful figure for a 0.4\,ms operation.
+\end{measured}
+
+The four compiled hosts agree to within the spread of repeated runs: the
+largest difference, Fortran against OpenACC, is 0.032\,ms or 8\,\%, and the
+three runs of one program differ among themselves by 0.010\,ms. The host
+language contributes nothing measurable, as it should when all four pass
+three addresses to the same function. The Julia figure is higher by
+$0.597-0.433 = 0.164$\,ms. We have not separated its causes, and it should
+not be read as a property of the host language: the Julia number comes from
+another day and another timer. Event timing such as \code{CUDA.@elapsed}
+normally gives less than a host timer, not more. One candidate follows from
+the way \code{CUDA.jl} works: \code{mul!} passes through several layers of
+generic dispatch before it reaches the wrapper. The settling measurement,
+Julia's \code{mul!} timed with a host timer around \code{CUDA.synchronize()}
+in the same session as the others, was not made. Such a cost would be fixed per call and vanish for
+a larger matrix; at $n=1536$ the call is so short that 0.16\,ms is 38\,\% of
+it.
+
+\section{Experiment (b): a C++ kernel and a Fortran loop on one array}
+\label{sec:px11-mix}
+
+The second experiment links code from two compilers that both generate
+kernels. The Fortran side is the routine \code{dc\_axpb} shown in
+Section~\ref{sec:px11-abi}: a DO CONCURRENT loop that replaces $a_i$ by
+$s\,a_i+t$, compiled with \code{-stdpar=gpu}. The compiler reports
+
+\lstinputlisting[style=text]{\artgb/px11_dc.minfo}
+
+\noindent The last line is the key to what follows: the array is treated as
+an OpenACC \code{copy} clause would treat it, copied to the device before the
+loop and back after it, \emph{if it is not already present} there.
+
+The C++ side, \code{px11\_mix.cu}, compiled by \code{nvcc}, owns \code{main},
+the array and a kernel of its own:
+
+\lstinputlisting[style=cuda, firstline=16, lastline=21]{\compsrc/px11_mix.cu}
+
+\noindent The program allocates $2^{26}$ floats (256\,MB), zeroes them, and
+then applies four steps to the same pointer \code{a}: the \code{nvcc} kernel
+(afterwards $a_i = i \bmod 1024$), the Fortran routine with $s=2$, $t=1$, the
+Fortran routine again with $s=1$, $t=0$, and the \code{nvcc} kernel again.
+The result must be $3\,(i \bmod 1024)+1$ in every element, which the host
+checks. After each step it prints the current driver context and the free
+device memory:
+
+\lstinputlisting[style=cuda, firstline=31, lastline=37]{\compsrc/px11_mix.cu}
+
+\noindent \code{cuCtxGetCurrent} is a driver function; including
+\code{cuda.h} next to \code{cuda\_runtime.h} is allowed and is the way to
+look under the runtime. The array is allocated in one of three ways chosen on
+the command line: \code{cudaMallocManaged}, \code{cudaMalloc}, or plain
+\code{malloc} (in which case the C++ kernel is replaced by a host loop,
+because we do not hand a host address to a \code{nvcc} kernel).
+
+\subsection{Linking: four attempts}
+
+The two objects compile without trouble:
+
+\begin{lstlisting}[style=shell]
+nvcc -O3 -c px11_mix.cu -o px11_mix.o
+nvfortran -O3 -stdpar=gpu -Minfo=stdpar,accel -c px11_dc.f90
+\end{lstlisting}
+
+\noindent Linking them took four attempts, all recorded in
+\code{\artgb/px11\_mix\_link.txt}; the listing is that file with path
+prefixes removed and the first error list cut to its first and last entry.
+
+\lstinputlisting[style=text]{\artgb/px11_mix_link_short.txt}
+
+\begin{enumerate}
+\item \emph{Link with \code{g++}.} The C++ side is satisfied, but
+\code{px11\_dc.o} needs the OpenACC runtime: eleven undefined
+\code{\_\_pgi\_uacc\_} symbols and the kernel registration function. One
+could name the libraries by hand (\code{libacchost}, \code{libaccdevice},
+\code{libcudadevice}, \code{libnvf}, \ldots, see the \code{ldd} output in
+Section~\ref{sec:px11-substrate}), together with the start-up objects the
+compiler driver adds; it is simpler to let \code{nvfortran} link.
+\item \emph{Link with \code{nvfortran}.} Two errors. The Fortran driver adds
+\code{f90main.o}, which defines \code{main} for a Fortran main program, and
+our C++ object defines \code{main} as well. And the C++ object needs
+\code{libstdc++}, which a Fortran link does not include.
+\item \emph{Add \code{-Mnomain}}, the option that tells \code{nvfortran}
+that the main program is not Fortran. The first error is gone.
+\item \emph{Add \code{-c++libs}}, which adds the C++ runtime libraries. The
+program links. \code{-L/usr/local/cuda/lib64 -lcudart -lcuda} supply the CUDA
+runtime for the \code{nvcc} object and the driver library for
+\code{cuCtxGetCurrent}.
+\end{enumerate}
+
+\subsection{A failure that was not interference}
+
+The first run of the linked program printed the error below. The listing is
+a reproduction made afterwards by \code{px11\_run.sh}, which builds the
+object deliberately with the \code{nvcc} of the HPC SDK:
+
+\lstinputlisting[style=text, firstline=6, lastline=14]{\artgb/px11_mix_nvcc131.txt}
+
+\noindent The Fortran kernel ran (every element became $2\cdot0+1=1$), the
+two launches of the \code{nvcc} kernel failed with ``the provided PTX was
+compiled with an unsupported toolchain'', and 67,043,328 of 67,108,864
+elements were wrong (the remaining 65,536 are those with $i \bmod 1024 = 0$,
+where the expected value is also 1). Without the call of
+\code{cudaGetLastError} that we added after each launch, the only symptom
+would have been the wrong result and a last step of 9\,\textmu s; a launch
+that fails does not stop the program.
+
+It was natural to suspect the Fortran runtime of disturbing the \code{nvcc}
+module. It had not. The same \code{nvcc} object linked with \code{g++} against
+a host-only \code{gfortran} version of the routine failed in the same way,
+with no NVIDIA Fortran runtime in the process (a control run whose output
+was not recorded). The cause was the search path
+of our shell. To have \code{nvfortran} available we had put the HPC SDK's
+\code{compilers/bin} directory first in \code{PATH}, and that directory
+contains an \code{nvcc} too:
+
+\lstinputlisting[style=text, firstline=1, lastline=4]{\artgb/px11_mix_nvcc131.txt}
+
+\noindent The HPC SDK 26.1 brings CUDA 13.1; the machine's driver (580) and
+its system toolkit are CUDA 13.0. An \code{nvcc} 13.1 object built for the
+default target contains PTX that the 13.0 driver must compile at first launch
+(Chapter~\ref{ch:nvcc}), and the driver refuses PTX written by a compiler
+newer than itself. The same source compiled by 13.1 with
+\code{-arch=sm\_121} worked (this run, too, was not recorded), because then the object carries machine code
+for the \GB{} and the driver compiles nothing. With
+\code{/usr/local/cuda/bin} first in \code{PATH} everything worked, and all
+build lines of this chapter assume that order
+(\code{\compsrc/px11\_run.sh}). The lesson for mixed builds is general: two
+toolkits on one machine are normal as soon as the HPC SDK is installed, an
+object file shows nothing obvious about which one made it, and the first
+symptom is a run-time error at the first launch of one kernel.
+
+\subsection{One context, one copy}
+
+With the right \code{nvcc}, in the default memory model of \code{nvfortran
+-stdpar=gpu} and with \code{NVCOMPILER\_ACC\_NOTIFY=3} set so that the
+OpenACC runtime reports every launch and every data transfer, the managed
+case gives (\code{\artgb/px11\_mix\_notify.txt}, which is
+\code{px11\_mix.txt} with the shell trace, the path and some constant fields
+removed):
+
+\lstinputlisting[style=text, firstline=1, lastline=11]{\artgb/px11_mix_notify.txt}
+
+\noindent We read it line by line. The two \code{launch} lines appear first
+only because the runtime writes them to the unbuffered error stream; they
+belong to the two Fortran calls and show the grid \code{nvfortran} chose,
+524,288 blocks of 128 threads for $2^{26}$ iterations. There is no
+\code{upload} and no \code{download} line: the runtime transferred nothing.
+The context printed after each step is the same value,
+\code{0xfc14531d0000}, before the Fortran runtime did anything, after it had
+launched, and after the \code{nvcc} kernel ran again. The pointer type is 3,
+managed. After the allocation, free memory changed by about 4\,MB over the
+four steps; no second 256\,MB buffer appeared. (On the \GB{} ``free device
+memory'' is free system memory and moves with everything else that runs on
+the machine: the drop of 1,024\,MB at our 256\,MB allocation is mostly not
+ours.) All 67,108,864 elements are right.
+
+So the two compilers' kernels ran in one context on one buffer. The same holds
+for the other two allocation modes in the default memory model: with a
+\code{cudaMalloc} pointer (type 2) and even with a \code{malloc} pointer
+(type 0) the file shows two launches, no transfers and a correct result. The
+link command explains why; with \code{-dryrun} the driver shows that
+\code{nvfortran -stdpar=gpu} passes \code{-unifiedmem} and
+\code{-init=unified} to its linker on this machine
+(\code{\artgb/px08\_dryrun.txt}). In the \emph{unified}
+memory model the generated code assumes that every host address is valid on
+the device, which the \GB{} with its shared memory provides, and the runtime
+passes the pointer through untouched. A device pointer passes through just as
+well.
+
+\subsection{With separate memory the picture changes}
+
+Compiled and linked with \code{-gpu=mem:separate}, the Fortran routine
+applies its implicit \code{copy} clause literally:
+
+\lstinputlisting[style=text, firstline=45, lastline=57]{\artgb/px11_mix_notify.txt}
+
+\noindent This is the run with the \code{cudaMalloc} pointer. For each of the
+two calls the runtime reports an upload of 268,435,456 bytes, a launch and a
+download. It has no record of the address \code{0x32ee00000} in its table of
+present data, so it allocates a device buffer of its own, copies ``from the
+host'', runs the kernel on its copy and copies back. The surprising part is
+that this works at all, since the ``host'' address is a device address that
+the host cannot read. Our explanation, which we did not verify inside the
+runtime, is that the copy is made by the CUDA memory copy, which under
+unified addressing determines from the addresses themselves what kind of
+memory each side is; the transfer the runtime calls an upload would then be a
+device-to-device copy. The result is correct, but there are now two copies of
+the data (free memory falls by a further 306\,MB across the first Fortran
+call) and 512\,MB of copying per call.
+
+With a managed pointer and \code{-gpu=mem:separate} the runtime again
+transfers nothing (lines 34 to 44 of the same file): it recognizes managed
+memory and uses it in place. With a \code{malloc} pointer it uploads and
+downloads, this time genuinely.
+
+\begin{table}[tbp]\centering\small
+\caption{C++ \code{main} with an \code{nvcc} kernel calling a Fortran
+DO CONCURRENT routine on $2^{26}$ floats, \GB{}. Transfers as reported by
+\code{NVCOMPILER\_ACC\_NOTIFY}; times of the first and second Fortran call
+from the first runs (\code{\artgb/px11\_session\_log.txt}). All six
+combinations gave the correct result.}
+\label{tab:px11-mix}
+\begin{tabular}{@{}llclrr@{}}
+\toprule
+Memory model & array allocated by & copies & transfers per call & 1st, ms & 2nd, ms \\
+\midrule
+default (unified) & \code{cudaMallocManaged} & 1 & none & 3.82 & 2.17 \\
+default (unified) & \code{cudaMalloc} & 1 & none & 3.73 & 2.27 \\
+default (unified) & \code{malloc} & 1 & none & 4.34 & 2.47 \\
+\code{mem:separate} & \code{cudaMallocManaged} & 1 & none & 3.65 & 2.16 \\
+\code{mem:separate} & \code{cudaMalloc} & 2 & 256\,MB each way & 17.35 & 6.87 \\
+\code{mem:separate} & \code{malloc} & 2 & 256\,MB each way & 25.09 & 14.23 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[ybar, width=0.86\textwidth, height=6.2cm, bar width=9pt,
+  symbolic x coords={um, ud, uh, sm, sd, sh}, xtick=data,
+  xticklabels={{unified\\managed}, {unified\\\code{cudaMalloc}}, {unified\\\code{malloc}},
+     {separate\\managed}, {separate\\\code{cudaMalloc}}, {separate\\\code{malloc}}},
+  xticklabel style={font=\scriptsize, align=center}, ylabel={Fortran call, ms},
+  ylabel style={font=\footnotesize}, yticklabel style={font=\footnotesize},
+  ymin=0, ymax=31, ymajorgrids, grid style={gray!25}, enlarge x limits=0.11,
+  legend style={font=\scriptsize, at={(0.02,0.97)}, anchor=north west},
+  nodes near coords, every node near coord/.append style={font=\tiny, rotate=90, anchor=west}]
+\addplot[draw=black!60, fill=cpuone] coordinates {(um,3.82) (ud,3.73) (uh,4.34) (sm,3.65) (sd,17.35) (sh,25.09)};
+\addplot[draw=black!60, fill=gpu] coordinates {(um,2.17) (ud,2.27) (uh,2.47) (sm,2.16) (sd,6.87) (sh,14.23)};
+\legend{first call, second call}
+\end{axis}
+\end{tikzpicture}
+\caption{Time of the Fortran call in Table~\ref{tab:px11-mix}. Where the
+runtime uses the caller's buffer the second call costs what the kernel costs;
+where it makes its own copy, the copies dominate.}
+\label{fig:px11-mix}
+\end{figure}
+
+\begin{measured}[Measured on the \GB{}: two compilers' kernels on one array]
+In the four combinations without transfers the second Fortran call takes 2.16
+to 2.47\,ms and the \code{nvcc} kernel on the same array 2.14 to 2.23\,ms:
+each compiler's kernel streams 256\,MB in and out at the same rate, and the
+call across the language boundary adds nothing visible. The first Fortran
+call is 1.5 to 1.9\,ms longer (module load and first launch). With
+\code{mem:separate} and a pointer the runtime does not know, the second call
+takes 6.87\,ms (device pointer) or 14.23\,ms (\code{malloc} pointer). In the
+host case of the unified model the Fortran kernel worked directly on
+\code{malloc} memory at 2.47\,ms, while the host loop that replaced the
+\code{nvcc} kernel took 19 to 21\,ms on one CPU thread. These are single runs
+on a machine that other jobs were using; the scripted repetition
+(\code{\artgb/px11\_mix.txt}) ran under heavy load and shows 20 to 95\,ms for
+the same steps, with the same transfers and the same correct results.
+\end{measured}
+
+The conclusion for practice: between \code{nvcc} code and NVIDIA
+standard-language or OpenACC code, managed memory is the allocation that was
+used in place under both memory models. A raw device pointer was used in
+place only in the unified model; elsewhere it must be announced to the
+OpenACC runtime, for which the API has \code{acc\_map\_data(host, device,
+bytes)}. We did not test \code{acc\_map\_data}.
+
+\section{Experiment (c): Julia and a C++ kernel on one CuArray}
+\label{sec:px11-julia}
+
+\subsection{The library}
+
+\code{px11\_lib.cu} is a CUDA C++ file with one kernel and a C interface:
+
+\lstinputlisting[style=cuda, firstline=8, lastline=32]{\compsrc/px11_lib.cu}
+
+\noindent \code{px11\_scale} is the function a foreign caller uses: device
+address, length, factor, and a stream as an untyped pointer. It launches and
+returns the error state of the launch without waiting. \code{px11\_context}
+and \code{px11\_pointer\_type} exist to let the caller see what the CUDA
+runtime inside the library sees.
+
+\begin{lstlisting}[style=shell]
+nvcc -O3 -arch=sm_121 -shared -Xcompiler -fPIC px11_lib.cu -o libpx11.so -lcuda
+\end{lstlisting}
+
+\noindent \code{-shared} and \code{-Xcompiler -fPIC} make a shared object;
+\code{-lcuda} is needed only for \code{cuCtxGetCurrent}. We compile for
+sm\_121 so that the library contains machine code and its first launch does
+not wait for the driver's PTX compiler.
+
+\subsection{The Julia side}
+
+\lstinputlisting[style=julia, firstline=6, lastline=27]{\compsrc/px11_ccall.jl}
+
+\noindent Line by line: \code{a} is a \code{CuArray} of $2^{20}$ floats whose
+buffer \code{CUDA.jl} allocated from its memory pool; \code{pointer(a)} is its
+device address as a \code{CuPtr\{Float32\}}. \code{CUDA.context().handle} is
+the raw \code{CUcontext} that Julia holds, and the first \code{@ccall} asks
+the library for the context current on this thread. \code{addone!} is an
+ordinary Julia kernel. \code{c\_kernel} is the foreign call: the annotation
+\code{dp::CuPtr\{Cfloat\}} passes the device address as a 64-bit integer,
+\code{n::Clong} and \code{s::Cfloat} pass by value, and the stream is a
+\code{Ptr\{Cvoid\}}. One detail of the installed version cost us a run. There
+is no conversion from a \code{CuContext} or \code{CuStream} to
+\code{Ptr\{Cvoid\}}; the conversions that exist target the typed handles
+\code{CUcontext} and \code{CUstream}, and our first version stopped with a
+\code{MethodError} in \code{unsafe\_convert}. We take the field \code{handle}
+and convert that.
+
+\lstinputlisting[style=text, firstline=1, lastline=4]{\artgb/px11_ccall.txt}
+
+\noindent The context Julia holds and the context the C++ runtime finds are
+the same pointer. The buffer allocated by \code{CUDA.jl} is, to the CUDA
+runtime in the library, a device allocation (type 2) like any other. Nothing
+was configured to make this so. \code{CUDA.jl} retained the primary context
+and made it current on the thread; the runtime linked statically into
+\code{libpx11.so} initialized itself at its first call, asked the driver for
+the primary context of the device, and received the same one.
+
+\subsection{Order of execution}
+
+Whether the two kernels operate on the same buffer \emph{in a defined order}
+is a separate question, and it is a question about streams.
+\code{CUDA.jl} launches on a stream of its own, one per Julia task, not on
+the default stream. The test function alternates the two kernels twenty times
+without waiting:
+
+\lstinputlisting[style=julia, firstline=29, lastline=50]{\compsrc/px11_ccall.jl}
+
+\noindent Starting from zero, $x \leftarrow 2(x+1)$ applied twenty times
+gives $2^{21}-2 = 2{,}097{,}150$, exactly representable in single precision,
+and a different order of the forty kernels gives a different number. The
+C++ kernel is launched on three different streams in turn: Julia's own stream,
+whose handle we pass down; the null pointer, which the CUDA runtime takes as
+its default stream; and a stream the library creates with
+\code{cudaStreamCreate}.
+
+\lstinputlisting[style=text, firstline=5, lastline=13]{\artgb/px11_ccall.txt}
+
+\begin{measured}[Measured on the \GB{}: a Julia kernel and a C++ kernel alternating on one buffer]
+On Julia's stream: correct in 3 of 3 runs. On the default (null) stream:
+correct in 3 of 3 runs. On a stream created by the library: correct in 2 of
+3 runs; the failing run returned 1,048,575 in every element instead of
+2,097,150 (\code{\artgb/px11\_ccall.txt}, line 13).
+\end{measured}
+
+\noindent The first result is the guarantee of a stream: one queue, executed
+in order, whoever fills it. The second is a documented property of the
+runtime's \emph{legacy default stream}: it synchronizes with every other
+blocking stream of the context, so work on it waits for all earlier work and
+all later work waits for it. \code{CUDA.jl} creates its streams with default
+flags (\code{STREAM\_DEFAULT} in \code{lib/cudadrv/stream.jl}), that is, as
+blocking streams, so the null stream serializes against them. The third case
+has no such protection: two unrelated streams, no ordering, and a wrong
+result in one run of three. That all elements were wrong by the same amount
+shows that whole kernels were reordered, which is what one expects when each
+kernel is short.
+
+The practical rule is the first case. A library that is to be called from
+Julia should take the stream as an argument and launch on it, and the Julia
+side passes \code{CUDA.stream().handle}. Then \code{CUDA.synchronize()}, which
+waits for the task's stream, also waits for the library's kernels.
+
+\subsection{Cost of the call}
+
+The script finally compares the cost of launching through the two paths, with
+10,000 launches of a one-block kernel followed by one wait.
+
+\begin{measured}[Measured on the \GB{}: launch through \code{ccall} against a Julia launch]
+Per launch, best of five batches of 10,000: 5.48\,\textmu s through
+\code{@ccall} into \code{libpx11.so} and 5.69\,\textmu s for a compiled Julia
+kernel object, in the scripted run under load
+(\code{\artgb/px11\_ccall.txt}). The first execution of the script, on a
+quieter machine and with one batch, gave 1.80 and 1.92\,\textmu s. The Julia
+pipeline measurements of Chapter~\ref{ch:juliajit} have 2.01\,\textmu s for
+the launch of a compiled kernel object.
+\end{measured}
+
+\noindent In both runs the two paths are within 7\,\% of each other, with
+the foreign call slightly ahead. A \code{ccall} is a direct call of a C
+function compiled into the Julia code, without marshalling, and it shows: the
+route Julia $\rightarrow$ C++ $\rightarrow$ \code{libcudart} $\rightarrow$
+driver costs the same as Julia $\rightarrow$ driver. The absolute level
+depends on the load of the machine, and the lower pair should be repeated on
+an idle one.
+
+\section{Experiment (d): host threads and streams}
+\label{sec:px11-threads}
+
+So far one host thread drove the device. A process with an OpenMP runtime has
+many host threads, and the question is whether they can feed the device in
+parallel. The driver API is thread-safe, the primary context is shared by all
+threads of the process, and each thread may launch on a stream of its own.
+\code{px11\_threads.cu} measures what that is worth for the launch path
+itself. The kernel does as little as possible, one increment by the first
+thread of a single block of 32:
+
+\lstinputlisting[style=cuda, firstline=13, lastline=15]{\compsrc/px11_threads.cu}
+
+\noindent There are twenty streams and twenty counters. In mode \code{st} one
+host thread launches $L=20{,}000$ kernels on each of $T$ streams, round-robin;
+in mode \code{mt}, $T$ OpenMP threads each launch $L$ kernels on their own
+stream:
+
+\lstinputlisting[style=cuda, firstline=43, lastline=56]{\compsrc/px11_threads.cu}
+
+\noindent The number of launches, $T\cdot L$, the streams and the device work
+are the same in both modes; only the number of host threads that call
+\code{cudaLaunchKernel} differs (Fig.~\ref{fig:px11-timeline}). The program
+records the time until all launch calls have returned (``submit'') and the
+time until the device has finished, and checks that every counter equals $L$,
+which also verifies that launches within one stream did not overlap.
+
+\begin{lstlisting}[style=shell]
+nvcc -O3 -arch=sm_121 -Xcompiler -fopenmp px11_threads.cu -o px11_threads -lgomp
+\end{lstlisting}
+
+\begin{figure}[tbp]\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[font=\scriptsize,
+   k/.style={draw=black!60, minimum height=4mm, inner sep=0pt}]
+  % st mode
+  \node[font=\footnotesize\bfseries, anchor=west] at (-1.9,2.6) {\code{st}: one host thread, $T=3$ streams};
+  \node[anchor=east] at (0,1.9) {host thread 0};
+  \foreach \i/\c in {0/hostc, 1/memc, 2/cpuall!45, 3/hostc, 4/memc, 5/cpuall!45, 6/hostc, 7/memc, 8/cpuall!45}
+     \node[k, fill=\c, minimum width=5mm] at (0.4+\i*0.6,1.9) {};
+  \foreach \s/\y/\c in {1/1.2/hostc, 2/0.7/memc, 3/0.2/cpuall!45} {
+     \node[anchor=east] at (0,\y) {stream \s};
+     \foreach \i in {0,1,2} \node[k, fill=\c, minimum width=5mm] at (0.4+\s*0.6+\i*1.8,\y) {};
+  }
+  \draw[flow] (-1.8,-0.3) -- (6.6,-0.3) node[note, anchor=north east] {time};
+  % mt mode
+  \node[font=\footnotesize\bfseries, anchor=west] at (7.3,2.6) {\code{mt}: $T=3$ host threads, one stream each};
+  \foreach \s/\y/\c in {0/1.9/hostc, 1/1.5/memc, 2/1.1/cpuall!45} {
+     \node[anchor=east] at (9.2,\y) {host thread \s};
+     \foreach \i in {0,1,2} \node[k, fill=\c, minimum width=5mm] at (9.6+\s*0.6+\i*1.8,\y) {};
+  }
+  \node[anchor=east] at (9.2,0.45) {launch path};
+  \node[k, fill=accent!15, minimum width=5.4cm] at (12.0,0.45) {one launch at a time (inferred)};
+  \draw[flow] (7.4,-0.3) -- (15.4,-0.3) node[note, anchor=north east] {time};
+\end{tikzpicture}}
+\caption{The two modes of \code{px11\_threads}. Left: one thread fills $T$
+streams in turn. Right: $T$ threads fill one stream each; the measurement is
+consistent with their launch calls being admitted one at a time, which makes
+the right-hand side no faster than the left.}
+\label{fig:px11-timeline}
+\end{figure}
+
+\lstinputlisting[style=text, firstline=47, lastline=59]{\artgb/px11_session_log.txt}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.8\textwidth, height=6.6cm, xmode=log, log basis x=2,
+  xtick={1,2,4,10,20}, xticklabels={1,2,4,10,20}, xlabel={host threads or streams $T$},
+  ylabel={launches per second (thousands)}, xlabel style={font=\footnotesize},
+  ylabel style={font=\footnotesize}, tick label style={font=\footnotesize},
+  ymin=0, ymax=650, ymajorgrids, xmajorgrids, grid style={gray!25},
+  legend style={font=\scriptsize, at={(0.5,1.03)}, anchor=south, legend columns=2},
+  legend cell align=left]
+\addplot[series1, thick, mark=*] coordinates {(1,421) (2,302) (4,290) (10,417) (20,469)};
+\addplot[series3, thick, mark=square*] coordinates {(1,368) (2,312) (4,266) (10,222) (20,345)};
+\addplot[series1, thick, dashed, mark=o] coordinates {(1,117) (2,227) (4,219) (10,355) (20,422)};
+\addplot[series3, thick, dashed, mark=square] coordinates {(1,122) (2,202) (4,218) (10,302) (20,571)};
+\addplot[series1, thick, dotted, mark=triangle*] coordinates {(1,219) (2,147) (4,208) (10,366) (20,385)};
+\addplot[series3, thick, dotted, mark=triangle] coordinates {(1,168) (2,139) (4,311) (10,287) (20,250)};
+\addplot[black!45, domain=1:1.5, samples=2, forget plot] {421*x};
+\legend{\code{st} first run, \code{mt} first run, \code{st} scripted run, \code{mt} scripted run,
+  \code{st} pinned run, \code{mt} pinned run}
+\end{axis}
+\end{tikzpicture}
+\caption{Launch throughput on the \GB{} against the number of host threads,
+three executions of \code{px11\_threads} (\code{\artgb/px11\_session\_log.txt},
+\code{px11\_threads\_short.txt}). The short gray line at the left has the
+slope of ideal scaling from the first \code{st} point. All three executions
+shared the machine with other jobs.}
+\label{fig:px11-threads}
+\end{figure}
+
+\begin{table}[tbp]\centering\small
+\caption{\code{px11\_threads}, first execution on the \GB{}: 20,000 launches
+per stream, best of three repetitions, default thread placement. The source
+listed in the text is the later version (best of five, error checks), which
+was compiled but not run.}
+\label{tab:px11-threads}
+\begin{tabular}{@{}rrrrrrr@{}}
+\toprule
+ & \multicolumn{3}{c}{one host thread (\code{st})} & \multicolumn{3}{c}{$T$ host threads (\code{mt})} \\
+\cmidrule(lr){2-4}\cmidrule(l){5-7}
+$T$ & total s & launches/s & \textmu s/launch & total s & launches/s & \textmu s/launch \\
+\midrule
+1  & 0.047 & 421,490 & 2.27 & 0.054 & 368,262 & 2.57 \\
+2  & 0.132 & 302,482 & 3.18 & 0.128 & 312,249 & 3.08 \\
+4  & 0.276 & 290,019 & 3.31 & 0.300 & 266,248 & 3.54 \\
+10 & 0.479 & 417,236 & 2.34 & 0.903 & 221,603 & 4.45 \\
+20 & 0.852 & 469,240 & 2.13 & 1.160 & 344,693 & 2.87 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{measured}[Measured on the \GB{}, under load: launches from $T$ host threads]
+In the first execution one thread launched 421,490 kernels per second on one
+stream, 2.27\,\textmu s each. Ten threads on ten streams achieved 221,603
+per second and twenty threads 344,693, against 417,236 and 469,240 for a
+single thread serving the same streams. In the scripted execution
+(\code{\artgb/px11\_threads\_short.txt}; best of five repetitions, machine
+more heavily loaded) the figures lie between 116,690 and 571,253 per second,
+and with the threads pinned, the ten X925 cores first, between 139,128 and
+384,533. Every counter was correct in every run. The spread between
+executions is as large as any difference between the modes, so no single
+number of this experiment should be quoted without that caveat.
+\end{measured}
+
+What the three executions agree on is the absence of scaling. Twenty threads
+did not deliver twenty times, or even twice, the launches of one thread in
+any execution: the best multi-thread figure, 571,253 per second, is 1.36
+times the best single-thread, single-stream figure, and in the first execution
+every \code{mt} row from $T=4$ upward is below the \code{st} row beside it.
+The cost per launch in the \code{mt} rows, total thread time divided by
+launches, rises with $T$: in the first execution ten threads spent 0.889\,s
+each on 20,000 launches, 44\,\textmu s of waiting per launch against
+2.3\,\textmu s for a single thread. This is the behavior one expects if the
+launch path, in the runtime or the driver, admits one launch at a time per
+context, so that additional threads wait for each other
+(Fig.~\ref{fig:px11-timeline}). That such a lock exists is an inference from
+these numbers; we have not found it stated for this driver version and did
+not profile it. Nsight Systems reported a median of 3.12\,\textmu s and
+2.37\,\textmu s per \code{cudaLaunchKernel} for single-threaded suite
+programs (Chapter~\ref{ch:profiling}), the same magnitude as our
+single-thread rows.
+
+The conclusion does not depend on the unsettled details. Host threads are
+useful for preparing work, and each can own a stream so that its kernels are
+ordered independently of the others'; in these measurements they did not
+multiply the rate at which kernels can be started. On the \GB{} that rate was
+a few hundred thousand per second for the whole process. A program that needs
+more must put more work into each launch.
+
+\section{Experiment (e): Fortran calling the C++ kernel}
+\label{sec:px11-f2c}
+
+The library of experiment (c), linked statically, serves a CUDA Fortran
+program. The
+Fortran side declares the C functions in an interface block:
+
+\lstinputlisting[style=fortran, firstline=9, lastline=24]{\compsrc/px11_f2c.f90}
+
+\noindent The dummy argument \code{a} has the attribute \code{device}. This
+is a CUDA Fortran extension to the interoperable interface, and it is what
+makes the call possible: the compiler checks that the actual argument is a
+device array and passes its device address where C expects \code{float*}.
+The two interfaces show both argument conventions. \code{px11\_scale\_f}
+takes \code{n} and \code{s} by reference, as Fortran does by default, and the
+C side has pointer parameters for them; \code{px11\_scale} takes them by
+value and the interface says so with \code{value}. The stream is a
+\code{type(c\_ptr)}, and \code{c\_null\_ptr} stands for the default stream.
+
+\lstinputlisting[style=fortran, firstline=56, lastline=60]{\compsrc/px11_f2c.f90}
+
+\noindent The main program applies the C++ kernel, then a CUDA Fortran kernel
+of its own (\code{addone\_k}, launched with the chevron syntax), then the C++
+kernel again, all on the default stream, synchronizes once and copies the
+array to the host by assignment.
+
+\lstinputlisting[style=text]{\artgb/px11_f2c.txt}
+
+\noindent The first link failed for a reason we had met already: the library
+object calls \code{cuCtxGetCurrent}, and \code{nvfortran -cuda} links the
+CUDA runtime but not the driver library. With \code{-lcuda} the program links
+and prints that the C++ runtime classifies the Fortran \code{device} array as
+device memory and that all $2^{24}$ elements are $((1\cdot3)+1)\cdot0.5 = 2$.
+Here both sides use one copy of \code{libcudart}, the shared one of the HPC
+SDK (last block of \code{\artgb/px11\_ldd\_short.txt}), and both launch on
+its default stream, so the order is guaranteed without passing a stream. We
+did not time this program.
+
+\section{Kernels from different compilers in one process}
+\label{sec:px11-coexist}
+
+\subsection{Modules do not interfere}
+
+The experiments had, in one context, a fat binary of \code{nvcc} next to a
+module of \code{nvfortran} (b), next to PTX from Julia's LLVM (c), next to a
+CUDA Fortran module (e), and cuBLAS's own modules next to OpenMP and OpenACC
+modules (a). In no case did one affect the others. This is by construction: a
+module is a closed unit, kernels are found by name within their module, and
+two modules may both define a kernel called \code{scale\_k} without conflict,
+just as two shared objects may have equal static names. There is no linking
+between modules at load time. The one failure that looked like interference,
+in Section~\ref{sec:px11-mix}, was a toolkit newer than the driver.
+
+What modules of different origin cannot do is call each other. A Julia kernel
+cannot call a \code{\_\_device\_\_} function compiled by \code{nvcc}, and an
+OpenACC region cannot call a Julia function. Device-side linking exists (the
+driver API has a linker, \code{cuLinkAddData}, and \code{nvcc} can emit
+relocatable device code), but none of the high-level paths of this chapter
+exposes it across languages, and we did not try it. Interoperation in this
+chapter is therefore always at the granularity of a kernel: launch, then
+launch.
+
+\subsection{One stream serializes them}
+
+Since a stream is a driver object, kernels from different compilers can be
+put on the same one, and then they execute in order. Experiment (c) showed
+this for Julia and C++. The same works between OpenACC and a library. An
+OpenACC \code{async(q)} clause puts a region on the activity queue $q$, which
+the NVIDIA runtime implements as a CUDA stream, and
+\code{acc\_get\_cuda\_stream(q)} returns that stream. The program
+\code{px11\_acc\_stream.cpp} alternates an asynchronous OpenACC loop and a
+cuBLAS call twenty times, with the same recurrence as before:
+
+\lstinputlisting[style=cuda, firstline=27, lastline=39]{\compsrc/px11_acc_stream.cpp}
+
+\noindent \code{cublasSetStream} directs the library's kernels to a stream
+of our choice: queue 1's stream, or another one
+(\code{nvc++ -O3 -acc=gpu -cudalib=cublas}; built at the first attempt).
+The output, with the shell trace removed, begins with a shared-stream run
+and ends with the five separate-stream runs:
+
+\lstinputlisting[style=text, firstline=1, lastline=2]{\artgb/px11_acc_stream_short.txt}
+\lstinputlisting[style=text, firstline=11, lastline=20]{\artgb/px11_acc_stream_short.txt}
+
+\begin{measured}[Measured on the \GB{}: OpenACC and cuBLAS kernels on one stream and on two]
+With cuBLAS on the stream of OpenACC queue 1: correct in 5 of 5 runs. With
+cuBLAS on a separate stream: wrong in 3 of 5 runs (2,621,436, 3,145,724 and
+2,130,168 instead of 2,097,150), correct in 2 (\code{\artgb/px11\_acc\_stream.txt}).
+\end{measured}
+
+\noindent The wrong values are larger than the right one, which happens when
+a doubling is delayed past a later increment. The dependence on size is
+instructive and dangerous: when each kernel occupies the device for
+milliseconds, work on two streams happened to run in submission order and a
+missing dependency went unnoticed; when the kernels are short it shows
+(Fig.~\ref{fig:px11-serial}).
+
+\begin{figure}[tbp]\centering
+\resizebox{0.95\textwidth}{!}{%
+\begin{tikzpicture}[font=\scriptsize,
+   k/.style={draw=black!60, minimum height=5mm, minimum width=11mm, inner sep=0pt}]
+  \node[font=\footnotesize\bfseries, anchor=west] at (-2.4,1.4) {shared stream};
+  \node[anchor=east] at (0,0.7) {stream of queue 1};
+  \foreach \i/\c/\l in {0/hostc/{$+1$}, 1/memc/{$\times2$}, 2/hostc/{$+1$}, 3/memc/{$\times2$}, 4/hostc/{$+1$}, 5/memc/{$\times2$}}
+     \node[k, fill=\c] at (0.7+\i*1.2,0.7) {\l};
+  \node[note, anchor=west, align=left] at (7.8,0.7) {order = order of submission};
+  \node[font=\footnotesize\bfseries, anchor=west] at (-2.4,-0.3) {separate streams};
+  \node[anchor=east] at (0,-1.0) {stream of queue 1};
+  \node[anchor=east] at (0,-1.7) {other stream};
+  \foreach \i in {0,1,2} \node[k, fill=hostc] (p\i) at (0.7+\i*2.4,-1.0) {$+1$};
+  \node[k, fill=memc] (m0) at (1.9,-1.7) {$\times2$};
+  \node[k, fill=memc] (m1) at (5.3,-1.7) {$\times2$};
+  \node[k, fill=memc] (m2) at (6.5,-1.7) {$\times2$};
+  \draw[accent, thick, <->] (p2.south) -- (m1.north);
+  \node[note, anchor=west, align=left] at (7.8,-1.35) {no order between the rows:\\a $\times2$ may run after the\\$+1$ submitted behind it};
+  \draw[flow] (-2.3,-2.3) -- (7.4,-2.3) node[note, anchor=north east] {time};
+  \node[box, fill=hostc, minimum height=4mm, minimum width=6mm, inner sep=1pt] at (0.4,-3.0) {};
+  \node[anchor=west] at (0.8,-3.0) {kernel generated by \code{nvc++ -acc}};
+  \node[box, fill=memc, minimum height=4mm, minimum width=6mm, inner sep=1pt] at (5.0,-3.0) {};
+  \node[anchor=west] at (5.4,-3.0) {kernel of cuBLAS};
+\end{tikzpicture}}
+\caption{Kernels of two origins on one stream and on two streams. Only the
+first arrangement fixes the order.}
+\label{fig:px11-serial}
+\end{figure}
+
+\subsection{Synchronization across runtimes}
+
+Each runtime has its own way of waiting, and they do not wait for the same
+set of work (Table~\ref{tab:px11-sync}).
+
+\begin{table}[tbp]\centering\small
+\caption{What the waiting operations of each runtime wait for, according to
+the documentation of each runtime.}
+\label{tab:px11-sync}
+\begin{tabular}{@{}p{4.6cm}p{9.0cm}@{}}
+\toprule
+Operation & waits for \\
+\midrule
+\code{cudaDeviceSynchronize()} & all work of the context, on every stream, whoever submitted it \\
+\code{cudaStreamSynchronize(s)} & the work on stream \code{s} \\
+\code{CUDA.synchronize()} & the work on the calling Julia task's stream \\
+\code{CUDA.device\_synchronize()} & all work of the context \\
+\code{\#pragma acc wait}, \code{acc wait(q)} & all OpenACC queues, or queue \code{q}; a region without \code{async} is complete when it returns \\
+OpenMP \code{target} without \code{nowait} & the region itself: it is complete when the construct ends \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\noindent Three rules cover the mixed case.
+
+\begin{enumerate}
+\item Synchronous regions need nothing. A DO CONCURRENT loop, an OpenACC
+region without \code{async} and an OpenMP \code{target} region without
+\code{nowait} have finished when control returns. In experiment (b) the C++
+code launched its kernel immediately after the Fortran call without any wait
+and the result was right.
+\item A raw CUDA launch is asynchronous. Before a synchronous region of
+another runtime reads its output, either wait
+(\code{cudaDeviceSynchronize}), or launch on a stream that the other runtime
+will order against. In experiment (b) we waited explicitly after each
+\code{nvcc} launch. Whether the Fortran region would have been ordered after
+an unfinished kernel on the default stream without that wait we did not test.
+\item \code{cudaDeviceSynchronize} is the common denominator. It waits for
+everything in the context regardless of origin, and is the safe choice at a
+language boundary when the streams are not shared. \code{CUDA.synchronize()}
+is narrower and does \emph{not} wait for a foreign library's own stream; this
+is why \code{alternate!} in experiment (c) calls both it and the library's
+\code{px11\_sync}.
+\end{enumerate}
+
+\section{Who can call whom}
+\label{sec:px11-matrix}
+
+Table~\ref{tab:px11-matrix} collects the pairs. ``Measured here'' means a
+program of this chapter did it on the \GB{}; ``not tried'' means the
+mechanism exists according to the languages' documentation but no program of
+the book exercises it.
+
+\begin{table}[tbp]\centering\footnotesize
+\caption{Calling one language from another and sharing a device array, with
+the status of each pair in this book.}
+\label{tab:px11-matrix}
+\begin{tabular}{@{}p{2.6cm}p{4.2cm}p{4.4cm}p{1.9cm}@{}}
+\toprule
+Caller $\rightarrow$ callee & host call & device array & status \\
+\midrule
+C++ (\code{nvcc}) $\rightarrow$ Fortran DO CONCURRENT & \code{extern "C"} prototype, \code{bind(C)} routine; link with \code{nvfortran -Mnomain -c++libs} &
+  managed pointer (both memory models) or any pointer (unified model) as \code{a(n)} & measured here (b) \\
+\addlinespace
+CUDA Fortran $\rightarrow$ C++ kernel & interface block with \code{bind(C)}; link with \code{-c++libs} &
+  \code{device} dummy argument receives the device address & measured here (e) \\
+\addlinespace
+Julia $\rightarrow$ C++ kernel & \code{@ccall} into a shared object built with \code{nvcc -shared} &
+  \code{pointer(a)} as \code{CuPtr\{T\}}; stream handle as \code{Ptr\{Cvoid\}} & measured here (c) \\
+\addlinespace
+OpenMP or OpenACC C++ $\rightarrow$ CUDA library & ordinary C++ call &
+  \code{omp\_get\_mapped\_ptr}, \code{acc\_deviceptr} & measured here (a) \\
+\addlinespace
+OpenACC $\rightarrow$ CUDA library on one stream & ordinary C++ call &
+  \code{acc\_get\_cuda\_stream}, \code{cublasSetStream} & measured here \\
+\addlinespace
+CUDA Fortran, Julia $\rightarrow$ cuBLAS & module \code{cublas}; \code{mul!} & \code{device} array; \code{CuArray} & measured (Ch.~\ref{ch:openmp}, \ref{ch:iso}) \\
+\midrule
+C++ (\code{nvcc}) $\rightarrow$ OpenACC or OpenMP C++ & C++ call between objects of \code{nvcc} and \code{nvc++} &
+  managed memory, or \code{acc\_map\_data} for a \code{cudaMalloc} pointer & not tried \\
+\addlinespace
+Julia $\rightarrow$ Fortran & \code{@ccall} into a shared object built by \code{nvfortran} &
+  \code{CuPtr} to a \code{bind(C)} routine with explicit-shape dummy & not tried \\
+\addlinespace
+C++ or Fortran $\rightarrow$ Julia & embedding (\code{jl\_init}, \code{jl\_call}) or a \code{@cfunction} pointer handed to C &
+  wrap a foreign device pointer with \code{unsafe\_wrap(CuArray, ptr, dims)} & not tried \\
+\addlinespace
+any $\rightarrow$ any, device function called inside a kernel & device-side linking & none & not tried \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Status of the experiments}
+\label{sec:px11-status}
+
+All programs of this chapter were built and run on the \GB{} on the day of
+writing. During the work the machine was shared with the experiments of other
+chapters, and from 08:42 on that day no process could create a CUDA context
+on it any more. (A DO CONCURRENT program then stopped with ``\code{call to
+cuCtxCreate returned error 999}'', a message that is not preserved in the
+artifacts, which incidentally names a driver call the
+OpenACC runtime makes when it finds no context.) Nothing could be repeated
+after that time. Table~\ref{tab:px11-status} gives the state of each result.
+
+\begin{table}[tbp]\centering\small
+\caption{What was run, and what should be repeated on an idle \GB{}
+(\code{\compsrc/px11\_run.sh} rebuilds and runs everything).}
+\label{tab:px11-status}
+\begin{tabular}{@{}p{3.5cm}p{5.2cm}p{4.9cm}@{}}
+\toprule
+Experiment & obtained & to repeat \\
+\midrule
+(a) SGEMM from OpenMP and OpenACC & correctness; times from three runs at low load & nothing essential \\
+\addlinespace
+(b) C++ with Fortran & link record, context, transfers, correctness in six modes; times from single runs & the times, as best of several \\
+\addlinespace
+(c) Julia with C++ & context, pointer type, ordering on three streams; launch cost in two runs & launch cost on an idle machine \\
+\addlinespace
+(d) threads and streams & three executions under load & the whole sweep, default and pinned. The final source adds error checks; it was compiled but could not be run again \\
+\addlinespace
+(e) Fortran with C++ & link record, correctness & nothing \\
+\addlinespace
+OpenACC and cuBLAS streams & 5 + 5 runs at $n = 2^{20}$ & other sizes \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Recommendations}
+\label{sec:px11-recommend}
+
+\begin{enumerate}
+\item \textbf{Draw the boundary at the kernel launch.} Export from each
+language a host function that takes a device address, extents, and a stream,
+and launches. Do not try to share device functions.
+\item \textbf{Pass the first element and the extents.} Use explicit-shape or
+assumed-size dummies with \code{bind(C)} in Fortran, \code{extern "C"} in
+C++, \code{CuPtr\{T\}} in Julia. Keep descriptors (assumed-shape arrays,
+\code{CuArray} objects, \code{std::vector}) on their own side.
+\item \textbf{Decide once who owns each buffer.} The allocator frees. A
+\code{CuArray} whose pointer was given to C must be kept alive by Julia for as
+long as C uses it; a buffer that Julia wraps with \code{unsafe\_wrap} is not
+Julia's to free.
+\item \textbf{Use managed memory at boundaries with the NVIDIA
+standard-language and directive compilers} unless the first-touch cost
+matters. It was used in place under both memory models in experiment (b).
+With a raw device pointer, check with \code{NVCOMPILER\_ACC\_NOTIFY=3} that no
+\code{upload} line appears.
+\item \textbf{Fix the storage order in the interface.} State whether a matrix
+argument is column-major. When a row-major program calls a column-major
+library, swap or transpose once, in one place, with a comment, as
+\code{matmul.cpp} does.
+\item \textbf{Share the stream or synchronize the device.} Pass the stream
+across the boundary (\code{CUDA.stream().handle},
+\code{acc\_get\_cuda\_stream}, \code{cublasSetStream}); otherwise call
+\code{cudaDeviceSynchronize} before the other side reads. Do not rely on two
+streams happening to run in order: in our tests they did for large kernels
+and did not for small ones.
+\item \textbf{Check every launch.} A failed launch is silent. Call
+\code{cudaGetLastError} after launches in library code and return the code to
+the caller.
+\item \textbf{Use one toolkit.} Put one \code{nvcc} first in \code{PATH} and
+keep it not newer than the driver, or compile for the exact device
+(\code{-arch=sm\_121}) so that no PTX has to be compiled at run time. Check
+with \code{ldd} which \code{libcudart} each program loads.
+\item \textbf{Let the Fortran driver link} a C++/Fortran program:
+\code{nvfortran -Mnomain -c++libs}, plus the same \code{-stdpar}, \code{-acc},
+\code{-mp} or \code{-cuda} options that compiled the objects, plus
+\code{-lcuda} if any object calls the driver API.
+\item \textbf{Do not use host threads to launch faster.} Give each thread a
+stream if its work is independent, and expect the total launch rate of the
+process to stay where one thread put it.
+\end{enumerate}
+
+\section{Summary}
+
+\begin{enumerate}
+\item Every language of this book reaches the device through the same driver
+objects: context, module, function, stream, device pointer. The runtimes
+differ (\code{libcudart}; the NVIDIA OpenACC/OpenMP runtime; \code{CUDA.jl}
+calling \code{libcuda} directly), the objects do not, and the object files
+show it in their undefined symbols.
+\item All runtimes use the primary context. In our programs a C++ runtime
+called from Julia, and a Fortran runtime called from C++, worked in the same
+context pointer as their caller. The context costs 0.185\,s on the \GB{} and
+is paid once per process; first-launch costs are paid once per module.
+\item A device pointer is a 64-bit number valid throughout the context. A
+\code{CuArray}, a CUDA Fortran \code{device} array and an OpenMP-mapped
+\code{std::vector} were all passed to foreign kernels by that number alone,
+without copying.
+\item \code{SGEMM} at $n=1536$ through cuBLAS took 0.433\,ms from CUDA C++,
+0.402\,ms from CUDA Fortran, 0.431\,ms from OpenMP C++, 0.434\,ms from
+OpenACC C++ and 0.597\,ms from Julia: the compiled hosts are
+indistinguishable, and Julia adds 0.16\,ms per call.
+\item A row-major caller of a column-major library swaps the operands of a
+product: $B^{T}A^{T}=(AB)^{T}$.
+\item An \code{nvcc} kernel and a DO CONCURRENT loop of \code{nvfortran} ran
+alternately on one 256\,MB array in one context. In the unified memory model
+no data moved for managed, device or host pointers; with
+\code{-gpu=mem:separate} only managed memory was used in place, and other
+pointers cost a second buffer and 512\,MB of copies per call (second call
+6.9 to 14.2\,ms instead of 2.2\,ms).
+\item Linking C++ with Fortran needed \code{-Mnomain} and \code{-c++libs};
+objects that call the driver API need \code{-lcuda}. An \code{nvcc} from a
+newer toolkit than the driver produced kernels that failed at launch with an
+error visible only through \code{cudaGetLastError}.
+\item Kernels of different origin on one stream ran in order in all runs; on
+two unrelated streams the result was wrong in 3 of 5 runs (OpenACC with
+cuBLAS) and in 1 of 3 (Julia with C++). The runtime's default stream ordered
+against Julia's stream in 3 of 3 runs, as the documented behavior of the
+legacy default stream predicts.
+\item A \code{ccall} from Julia into a CUDA C++ library launched a kernel as
+cheaply as Julia's own launch (5.48 against 5.69\,\textmu s under load, 1.80
+against 1.92\,\textmu s on a quieter machine).
+\item Launching from up to 20 host threads on 20 streams did not raise the
+launch rate above a few hundred thousand per second in any of three
+executions; the measurements were made under load and should be repeated,
+but none shows scaling.
+\end{enumerate}
+
+\section{Exercises}
+
+\begin{enumerate}
+\item Rewrite the device-pointer part of \code{px11\_dp\_sgemm.cpp} with
+\code{\#pragma omp target data use\_device\_ptr} and with \code{\#pragma acc
+host\_data use\_device}. Verify the row sum and compare the time with
+Table~\ref{tab:px11-sgemm}.
+\item In \code{px11\_dp\_sgemm.cpp} replace the swapped call by one with
+\code{CUBLAS\_OP\_T} on both operands and the operands in natural order. Run
+it, compare \code{C[0][0]} and the row sum with the values the program
+prints now, and explain the result with Fig.~\ref{fig:px11-rowcol}.
+\item Build \code{px11\_mix} with \code{-gpu=mem:separate} and add a call of
+\code{acc\_map\_data} for the \code{cudaMalloc} pointer before the first
+Fortran call (and \code{acc\_unmap\_data} at the end). Use
+\code{NVCOMPILER\_ACC\_NOTIFY=3} to see whether the uploads disappear.
+\item Remove the two \code{cudaDeviceSynchronize} calls after the
+\code{nvcc} launches in \code{px11\_mix.cu} and run the program fifty times
+in each allocation mode. Record how often the result is wrong and relate it
+to rule 2 of Section~\ref{sec:px11-coexist}.
+\item Write a \code{bind(C)} Fortran routine with a DO CONCURRENT loop, build
+it into a shared object with \code{nvfortran -stdpar=gpu -shared -fPIC}, and
+call it from Julia with \code{@ccall}, passing \code{pointer(a)} of a
+\code{CuArray}. Print the context on both sides as \code{px11\_ccall.jl}
+does. This is one of the ``not tried'' rows of Table~\ref{tab:px11-matrix}.
+\item Run \code{px11\_threads} on an idle \GB{} with the default placement
+and with the placement of \code{px11\_run.sh}, three times each. Plot the six
+curves as in Fig.~\ref{fig:px11-threads} and decide whether the difference
+between \code{st} and \code{mt} at $T=10$ is reproducible.
+\item Change the kernel of \code{px11\_threads.cu} so that each launch works
+on a private array of $2^{16}$ floats instead of one counter. At which array
+size does the device, rather than the launch path, limit the throughput, and
+does \code{mt} gain over \code{st} from that point on?
+\item In \code{px11\_ccall.jl} create a Julia stream with the non-blocking
+flag and make it the task's stream. Repeat the null-stream case of
+\code{alternate!} and explain the change with the definition of the legacy
+default stream.
+\end{enumerate}

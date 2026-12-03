@@ -1,0 +1,234 @@
+\chapter{Concluding Remarks}
+\label{ch:conclusion}
+
+We close with what the conversion of a book about the \cbe{} into a book about
+a GPU has shown: which ideas carried over, what the measurements on four
+machines say, how far GPUs moved between the \TX{} and the \GB, and what
+remains to be done.
+
+\begin{cellnote}
+The original closed with three thoughts: progress came in small steps from
+Collatz counts to case studies; prototypes were written in Common Lisp before
+any SPU code; and a list of topics was left for later. The small steps are the
+same here, down to the Collatz kernel. The role of the high-level prototype is
+taken by the rule that every kernel is one source file compiled for the host
+and for the device, so that the host program is the reference for the device
+program. The list of things left undone is at the end of this chapter.
+\end{cellnote}
+
+\section{Progress in small steps}
+
+Part~I described the machine: the CPU cores as the control plane
+(Chapter~\ref{ch:cpu}), the streaming multiprocessors that replace the SPEs
+(Chapter~\ref{ch:gpu}), the memory that both share (Chapter~\ref{ch:memory})
+and the transfers between them (Chapter~\ref{ch:transfer}). Part~II followed
+a program through the compilers, from PTX and SASS to the Julia, Fortran and
+C++ routes, and ended with profiling (Chapter~\ref{ch:profiling}). Part~III
+built the programming model from a lower-case converter up to graph
+algorithms, linear algebra and the ISO-language routes. Part~IV applied it to
+the case studies of the original book.
+
+Much of the Cell's programming model survives. The division into a control
+processor and data processors is the division into host and device. The
+discipline the SPU's local store imposed (know where every byte is, move data
+in blocks, keep the inner loop free of pointers) is what a GPU kernel needs.
+The SIMD habit of replacing branches with selects is the habit that keeps the
+threads of a warp together. What did not survive is the hand work: there are
+no SIMD intrinsics in this book, no mailbox protocols, no DMA lists, no manual
+double buffering. The thirteen kernels are short functions in ordinary C++
+that are compiled twice.
+
+\section{What the measurements say}
+
+Table~\ref{tab:allms} in Appendix~\ref{app:machines} holds every time, and
+Figure~\ref{fig:gb10speedup} the speed-up of the \GB's GPU over the other
+devices. The lessons we take from them are these.
+
+\emph{The device is a memory machine first.} The triad of
+Chapter~\ref{ch:memory} moves 239\,GB/s on the \GB's GPU (247\,GB/s on the
+6.4\,GB arrays of Table~\ref{tab:scale}), against 113\,GB/s for its 20 CPU
+threads on the same memory. The triad gains this factor of about two and no
+more; the lower-case conversion gains 4.9 (119 against 24.1\,GB/s), because
+the CPU version does not reach the memory's bandwidth.
+
+\emph{Libraries are an order of magnitude ahead of simple kernels.} Our
+one-thread-per-element matrix product reaches 1.9\,TFLOP/s, the tiled version
+2.5, and cuBLAS 16.7\,TFLOP/s at $n = 1536$ and 19.8 at $n = 8192$
+(Chapters~\ref{ch:libraries}, \ref{ch:math} and~\ref{ch:optimization}).
+
+\emph{The GPU does not always win.} Three kernels show it. The midpoint rule
+for $\pi$ is double-precision division: 37.1\,ms on the GPU against 44.2\,ms
+on 20 CPU threads, and at $2^{34}$ points the CPU is ahead (0.92\,s against
+1.05\,s). The bitonic network sorts $2^{22}$ keys 3.4 times faster than the CPU
+merge sort, but its $n \log^2 n$ work catches up: at $2^{26}$ keys it needs
+761\,ms against 688\,ms. And the branchy annealing of
+Chapter~\ref{ch:floorplan} gains a factor of 3.1 over the CPU cores, where the
+register-only merit search gains 49.
+
+\emph{Launches have a price.} A launch with synchronization costs 4.9\,$\mu$s
+on the \GB{} and 135\,$\mu$s on the \TX; queued without waiting, 1.9 and
+14\,$\mu$s. At the measured sizes this is a small share of the kernels
+organized as many launches: the 253 queued passes of the sorting network cost
+about 0.5\,ms of its 16.1\,ms (3\,\%), the 2048 pivots of Floyd--Warshall
+about 4\,ms of 49.9\,ms (8\,\%); the sort loses at $2^{26}$ keys to its
+$n \log^2 n$ work, not to its launches. The price decides where the work per
+launch is small, as in gate simulation with its many narrow levels
+(Chapter~\ref{ch:vlsi}), and it is the reason small problems belong on the
+CPU.
+
+\emph{CPU results need as much care as GPU results.} Floyd--Warshall on
+$n = 2048$ took 1.66\,s on one \GB{} thread and 1.54\,s on twenty, but
+0.18\,s on ten threads bound to the Cortex-X925 cores (an earlier run of
+0.12\,s was not archived). The dual-socket
+Xeon scaled 18-fold on the same code, which is consistent with the 16\,MB
+matrix fitting its third-level caches. A
+barrier per pivot on a machine with two kinds of cores, and a working set at
+the edge of the cache, decide more than the core count
+(Chapter~\ref{ch:graphs}).
+
+\emph{The answers agree.} Each kernel prints a check value. Over eleven
+device configurations (four CPUs with one and all threads, three GPUs) eleven
+of the thirteen kernels agree in every digit, and the two that sum
+single-precision products in different orders, \code{matmul} and \code{sar},
+agree to $10^{-8}$ and $10^{-10}$. One disagreement during development was a
+real bug: an OpenMP reduction on a variable captured by reference lost
+updates when built with g++~7.5 on the \TX{} (Chapter~\ref{ch:los}; we did
+not inspect the generated code for the cause). Without the check it would have
+been a slightly wrong number in a table.
+
+\section{From the \TX{} to the \GB}
+
+The \TX{} of 2017 has 256 CUDA cores in two multiprocessors and runs CUDA
+10.2; the \GB{} has 6{,}144 cores in 48 multiprocessors and runs CUDA 13. The
+same source files, unchanged, were compiled for both. Table~\ref{tab:ch24gen}
+and Figure~\ref{fig:ch24gen} give the ratio of the times.
+
+\begin{table}[tbp]
+\centering\small
+\caption{The same CUDA programs on the two GPUs (times from
+Table~\ref{tab:allms}). The CPU columns compare all usable threads of each
+machine: 4 Cortex-A57 on the \TX{} (its two Denver cores are isolated) and 20
+on the \GB.}
+\label{tab:ch24gen}
+\begin{tabular}{lrrrrrr}
+\toprule
+ & \multicolumn{3}{c}{GPU} & \multicolumn{3}{c}{CPU, all threads} \\
+Kernel & \TX{} (ms) & \GB{} (ms) & ratio & \TX{} (ms) & \GB{} (ms) & ratio \\
+\midrule
+triad   &   24.1 &  3.37 &   7.1 &    92.3 &   7.12 &  13.0 \\
+lower   &   27.6 &  1.13 &  24.5 &   296   &   5.57 &  53.2 \\
+collatz &  445   &  6.82 &  65.3 &  3745   & 139    &  26.9 \\
+merit   &  125   &  2.81 &  44.7 &  2117   & 138    &  15.3 \\
+sort    &  242   & 16.1  &  15.0 &   274   &  55.1  &   5.0 \\
+apsp    & 2411   & 49.9  &  48.3 & 10586   & 1543   &   6.9 \\
+pi      &  742   & 37.1  &  20.0 &  2322   &  44.2  &  52.5 \\
+matmul  &  381   &  3.79 & 100.6 &  1649   &  63.5  &  26.0 \\
+los     &  298   &  7.22 &  41.2 &  5363   & 199    &  27.0 \\
+pdf     &  401   &  3.27 & 122.8 &  5846   &  52.4  & 111.5 \\
+sar     &  277   &  2.10 & 132.1 &   824   &  59.0  &  14.0 \\
+fplan   &  449   & 25.6  &  17.5 &  1529   &  80.7  &  18.9 \\
+power   &  271   & 18.5  &  14.6 &  2116   & 121    &  17.5 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[ybar, ymode=log, log origin=infty, width=0.92\textwidth, height=6.2cm,
+  bar width=6pt, symbolic x coords={triad,lower,collatz,merit,sort,apsp,pi,matmul,los,pdf,sar,fplan,power},
+  xtick=data, xticklabel style={font=\footnotesize, rotate=40, anchor=east},
+  ylabel={\TX{} time / \GB{} time}, ylabel style={font=\footnotesize},
+  yticklabel style={font=\footnotesize}, ymajorgrids, grid style={gray!25},
+  ymin=1, ymax=300, enlarge x limits=0.06,
+  legend style={font=\scriptsize, at={(0.5,1.03)}, anchor=south, legend columns=3}]
+\addplot[draw=black!60, fill=gpu] coordinates {(triad,7.1) (lower,24.5) (collatz,65.3)
+  (merit,44.7) (sort,15.0) (apsp,48.3) (pi,20.0) (matmul,100.6) (los,41.2) (pdf,122.8)
+  (sar,132.1) (fplan,17.5) (power,14.6)};
+\addlegendentry{GPU against GPU}
+\addplot[draw=black!60, fill=cpuall] coordinates {(triad,13.0) (lower,53.2) (collatz,26.9)
+  (merit,15.3) (sort,5.0) (apsp,6.9) (pi,52.5) (matmul,26.0) (los,27.0) (pdf,111.5)
+  (sar,14.0) (fplan,18.9) (power,17.5)};
+\addlegendentry{CPU against CPU, all threads}
+\addplot[draw=accent, very thick, dashed, sharp plot, line legend, bar shift=0pt, update limits=false] coordinates {(triad,24) (power,24)};
+\addlegendentry{ratio of CUDA core counts (24)}
+\end{axis}
+\end{tikzpicture}
+\caption{Ratio of the \TX{} time to the \GB{} time for each kernel, GPU
+against GPU and CPU against CPU (values of Table~\ref{tab:ch24gen}).}
+\label{fig:ch24gen}
+\end{figure}
+
+The core count grew by $6144/256 = 24$. The GPU ratios range from 7 to 132,
+with a geometric mean of 35. The triad is at the bottom: it is a ratio of
+memory systems (239 against 33.5\,GB/s), not of cores. The arithmetic kernels
+with regular control flow (\code{matmul}, \code{pdf}, \code{sar}) exceed 100,
+four to five times the growth in cores; the cores became faster as well as
+more numerous. The kernels with a thread-private array or with divergent branches
+(\code{fplan}, \code{power}, \code{sort}) stay below the core ratio. cuBLAS
+gained a factor of 32 (13.9\,ms to 0.43\,ms), less than our own naive kernel,
+which says that the library was already close to the \TX's limit while our
+kernel was not.
+
+The CPUs moved almost as far. Twenty threads of the \GB{} against four of the
+\TX{} is a factor of 5 in threads, and the measured ratios are 5 to 112. One
+consequence is that the GPU's advantage over its own host is not larger on the
+new machine than on the old one for every kernel: for the midpoint rule the
+\TX's GPU is 3.1 times faster than its four CPU threads, and the \GB's GPU 1.2
+times faster than its twenty.
+
+The oldest GPU we ran, the Quadro K600 of 2013 in the Xeon workstation,
+compiled and ran the same sources as well. It is slower than the 24 Xeon
+threads of its host on every kernel of Table~\ref{tab:allms}, and it is in the
+tables as a reminder that ``a GPU'' is not a performance class.
+
+\section{Future work}
+
+The following were planned or suggested by the original book and are not in
+this one.
+\begin{enumerate}
+\item \emph{Kernels not written.} Polytope enumeration
+(Chapter~\ref{ch:polytopes}), a placement kernel and a global router
+(Chapter~\ref{ch:placement}), the microword search of Chapter~\ref{ch:vlsi},
+and the geometric primitives of Chapter~\ref{ch:geometry} are described but
+not measured by this book's suite.
+\item \emph{SAR with the fast Fourier transform.} Chapter~\ref{ch:sar}
+compresses in the time domain. The production method is a frequency-domain
+matched filter with cuFFT, followed by azimuth compression; neither was run.
+\item \emph{Profiling.} Chapter~\ref{ch:profiling} profiles the kernels
+with \code{ncu} and \code{nsys} at their standard sizes, and some
+explanations in the case studies rest on those profiles. The large runs of
+Table~\ref{tab:scale} were not profiled, so the explanations of their rates
+(local memory beyond the L2 for the floorplanner and the power kernel) are
+still arguments from the code and the timings.
+\item \emph{Energy.} We measured time only. The \GB{} reports the power drawn
+by its GPU, the \TX{} has \code{tegrastats}; work per joule on the two
+machines, and against the Xeon, is an open column in every table.
+\item \emph{Clean CPU baselines.} The MacBook was heavily loaded during its
+runs. The per-kernel tables use the single-thread runs on an A725 core of the
+\GB; the runs pinned to an X925 core are only in
+Table~\ref{tab:appA-x925}. No
+CPU kernel uses a tuned library; in particular the CPU matrix product is a
+plain loop nest and not a BLAS.
+\item \emph{ISO-language coverage.} Chapter~\ref{ch:iso} ports three kernels
+to Fortran, C++ and Julia. The \code{MATMUL} intrinsic did not run on the
+device in our builds, and we did not find out why.
+\item \emph{Topics the original also deferred.} Signal and image processing,
+compression, encryption, binary decision diagrams and linear programming are
+as open here as they were there.
+\end{enumerate}
+
+\section{Conclusions}
+
+The \cbe{} asked the programmer to think about data movement, vector width and
+branch-free code, and rewarded that thought with an order of magnitude. The GPU
+asks for the same thought and automates most of the labor. On the \GB{} the
+reward, measured against twenty modern CPU cores on the same memory, ranges
+from none to a factor of about fifty for simple kernels, and well beyond that
+with the vendor's libraries. The value of measuring on four machines was less
+in the large factors than in the small ones: they mark where the model of the
+device used in this book stops being sufficient.
+
+The sources of all kernels, the raw results and the scripts that turn them
+into the figures and tables of this book are in the repository described in
+Appendix~\ref{app:reproduce}.

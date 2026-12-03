@@ -1,0 +1,27 @@
++ g++ px11_mix.o px11_dc.o -L/usr/local/cuda/lib64 -lcudart -lcuda -o try1
+/usr/bin/ld: px11_dc.o: in function `dc_axpb':
+/home/skoranne/blackwell_bench/x_px11_interop/px11_dc.f90:13:(.text+0x48): undefined reference to `__pgi_uacc_enter'
+/usr/bin/ld: /home/skoranne/blackwell_bench/x_px11_interop/px11_dc.f90:11:(.text+0xa8): undefined reference to `__pgi_uacc_dataenterstart2'
+/usr/bin/ld: /home/skoranne/blackwell_bench/x_px11_interop/px11_dc.f90:11:(.text+0x104): undefined reference to `__pgi_uacc_dataonb'
+/usr/bin/ld: /home/skoranne/blackwell_bench/x_px11_interop/px11_dc.f90:11:(.text+0x118): undefined reference to `__pgi_uacc_dataenterdone'
+/usr/bin/ld: /home/skoranne/blackwell_bench/x_px11_interop/px11_dc.f90:11:(.text+0x14c): undefined reference to `__pgi_uacc_computestart2'
+/usr/bin/ld: /home/skoranne/blackwell_bench/x_px11_interop/px11_dc.f90:11:(.text+0x190): undefined reference to `__pgi_uacc_launch'
+/usr/bin/ld: /home/skoranne/blackwell_bench/x_px11_interop/px11_dc.f90:13:(.text+0x1a4): undefined reference to `__pgi_uacc_computedone'
+/usr/bin/ld: /home/skoranne/blackwell_bench/x_px11_interop/px11_dc.f90:13:(.text+0x1d8): undefined reference to `__pgi_uacc_dataexitstart2'
+/usr/bin/ld: /home/skoranne/blackwell_bench/x_px11_interop/px11_dc.f90:13:(.text+0x224): undefined reference to `__pgi_uacc_dataoffb2'
+/usr/bin/ld: /home/skoranne/blackwell_bench/x_px11_interop/px11_dc.f90:13:(.text+0x238): undefined reference to `__pgi_uacc_dataexitdone'
+/usr/bin/ld: /home/skoranne/blackwell_bench/x_px11_interop/px11_dc.f90:13:(.text+0x240): undefined reference to `__pgi_uacc_noversion'
+/usr/bin/ld: px11_dc.o: in function `..acc_cuda_funcreg_constructor_1':
+nvfortran4Mf4dO6P_5RM2.ll:(.text+0x29c): undefined reference to `__pgi_mcudaRegisterFunctionA'
+collect2: error: ld returned 1 exit status
++ nvfortran -stdpar=gpu px11_mix.o px11_dc.o -L/usr/local/cuda/lib64 -lcudart -lcuda -o try2
+/usr/bin/ld: px11_mix.o: in function `main':
+tmpxft_000f814c_00000000-6_px11_mix.cudafe1.cpp:(.text.startup+0x0): multiple definition of `main'; /opt/nvidia/hpc_sdk/Linux_aarch64/26.1/compilers/lib/f90main.o:nvc3x8reLHJNfWoC.ll:(.text+0x0): first defined here
+/usr/bin/ld: px11_mix.o: undefined reference to symbol '__cxa_guard_acquire@@CXXABI_1.3'
+/usr/bin/ld: /lib/aarch64-linux-gnu/libstdc++.so.6: error adding symbols: DSO missing from command line
+pgacclnk: child process exit status 1: /usr/bin/ld
++ nvfortran -stdpar=gpu -Mnomain px11_mix.o px11_dc.o -L/usr/local/cuda/lib64 -lcudart -lcuda -o try3
+/usr/bin/ld: px11_mix.o: undefined reference to symbol '__cxa_guard_acquire@@CXXABI_1.3'
+/usr/bin/ld: /lib/aarch64-linux-gnu/libstdc++.so.6: error adding symbols: DSO missing from command line
+pgacclnk: child process exit status 1: /usr/bin/ld
++ nvfortran -stdpar=gpu -Mnomain px11_mix.o px11_dc.o -c++libs -L/usr/local/cuda/lib64 -lcudart -lcuda -o px11_mix

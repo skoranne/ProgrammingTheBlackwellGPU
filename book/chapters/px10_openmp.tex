@@ -1,0 +1,162 @@
+\chapter{OpenMP and OpenACC}\label{ch:openmp}
+
+OpenMP target directives and OpenACC express GPU parallelism as annotations on
+ordinary C, C++, or Fortran loops. The compiler generates device code and, when
+requested, manages data movement. On the \GB, whose CPU and GPU share the
+DRAM, the data clauses still describe what the program intends to keep
+resident, and in the default memory mode they still allocate and copy
+(Section~\ref{sec:px10-data}). This chapter describes the directive-based
+programs in \code{src/compilers/} and how they function on GPU machines.
+
+\section{Two directive models}
+
+Both models start from a serial loop nest and add information:
+
+\begin{description}
+\item[OpenMP target.] \code{\#pragma omp target teams distribute parallel for}
+  maps loop iterations to teams (GPU blocks) and parallel threads. Data
+  mappings use \code{map(to:...)}, \code{map(from:...)}, \code{map(alloc:...)},
+  and persistent regions use \code{target data} or \code{enter/exit data}.
+\item[OpenACC.] \code{\#pragma acc parallel loop} or \code{\#pragma acc kernels}
+  describes parallelism; \code{gang}, \code{worker}, \code{vector}, and
+  \code{seq} control mapping. Data regions use \code{copyin/copyout/create}
+  and \code{present}.
+\end{description}
+
+With NVIDIA compilers, \code{nvc++ -mp=gpu} or \code{-acc=gpu} generates GPU
+code; \code{-mp=multicore} or \code{-acc=multicore} generates CPU threaded code.
+The \code{-Minfo=mp} or \code{-Minfo=accel} flags report how loops were mapped.
+
+The only GPU measurements of directive code on the \GB{} are those of the
+basic programs \code{omp\_target.cpp} and \code{acc\_kernels.cpp}
+(\code{data/raw/compilers.txt}, 2026-11-24), in seconds:
+
+\begin{center}\small
+\begin{tabular}{lrrrr}
+\toprule
+build & $\pi$, $2^{29}$ & triad, $2^{25}$ & naive matmul 1536 & map of 768\,MB \\
+\midrule
+\code{nvc++ -mp=gpu} & 0.0522 & 0.003334 & 0.00664 & 0.0379 \\
+\code{nvc++ -acc=gpu} & 0.0330 & 0.003348 & 0.1062 & 0.0376 \\
+\code{nvc++ -mp=multicore} (20 threads) & 0.0314 & 0.008127 & 0.851 & -- \\
+\code{g++ -fopenmp} (runs on the host) & 0.0373 & 0.007509 & 0.372 & -- \\
+CUDA C++ & 0.0371 & 0.003371 & 0.00379 & -- \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The OpenMP $\pi$ is 1.58 times slower than the OpenACC one, and the
+OpenACC matrix product 16 times slower than the OpenMP one. \code{g++} has
+no offload compiler installed on the \GB: its target regions run on the
+host and still give the right answer. The other programs of this chapter
+(\code{px10\_omp\_pi}, \code{px10\_omp\_mem}, \code{px10\_omp\_matmul},
+\code{px10\_acc\_matmul}, \code{px10\_sched}) were compiled, and their
+\code{-Minfo} reports kept, but they were not run before the GPU of the
+\GB{} became unavailable at 08:42 on 2026-11-24; no timing of them exists.
+
+\section{OpenMP target kernels}
+
+\code{src/compilers/omp\_target.cpp} contains the triad, $\pi$, and matrix
+examples in OpenMP target form. \code{src/compilers/px10\_omp\_kernels.cpp}
+places the OpenMP and OpenACC directives in the same source and selects one by
+compiler flags. It implements the Collatz and merit-factor kernels from the
+benchmark suite:
+
+\lstinputlisting[style=cuda, linerange={18-69,78-96}]{../src/compilers/px10_omp_kernels.cpp}
+
+The \code{declare target}/\code{routine seq} annotations make helper functions
+callable from device code. The same C++ source can therefore be built as OpenMP
+target, OpenACC, or host OpenMP code, which is useful for correctness checks.
+
+\section{Controlling teams and loop mapping}
+
+\code{src/compilers/px10\_omp\_pi.cpp} measures how team count and loop form
+affect the $\pi$ reduction. It runs the default mapping, explicit
+\code{num\_teams}, \code{teams loop}, 32-bit loop counters, and a fixed
+\code{num\_teams/thread\_limit} configuration:
+
+\lstinputlisting[style=cuda, linerange={21-75}]{../src/compilers/px10_omp_pi.cpp}
+
+This program is meant as a performance diagnostic: on a GPU, too few teams
+underfill the device; whether many teams add overhead is what it would show.
+The \code{teams loop} construct leaves more mapping freedom to the compiler.
+
+\section{Data movement and unified memory}\label{sec:px10-data}
+
+\code{src/compilers/px10\_omp\_mem.cpp} separates allocation, host-to-device
+update, kernel execution, device-to-host update, and deletion for the triad:
+
+\lstinputlisting[style=cuda, linerange={24-53}]{../src/compilers/px10_omp_mem.cpp}
+
+On discrete GPUs, these costs are explicit PCIe/NVLink transfers. On the
+\GB{} the default \code{-mp=gpu} build keeps separate device memory, carved
+from the same DRAM: the map clauses allocate and copy. Entering a data region
+that maps 768\,MB took 0.0379\,s in \code{omp\_target.cpp} (about
+20\,GB/s), and in Fortran the triad takes 16.9\,ms with
+\code{-gpu=mem:separate} against 4.9\,ms in managed or unified mode
+(\code{data/raw/compilers.txt}). Only \code{-gpu=mem:unified} gives unified
+behaviour. The program also compares
+structured \code{target data} regions with implicit mapping on a \code{target}
+construct.
+
+\section{Matrix product mappings}
+
+The naive matrix product is sensitive to loop mapping. \code{src/compilers/px10\_omp\_matmul.cpp}
+compares 32-bit subscripts, 64-bit subscripts, and an inner \code{simd}
+directive:
+
+\lstinputlisting[style=cuda, linerange={10-42}]{../src/compilers/px10_omp_matmul.cpp}
+
+\code{src/compilers/px10\_acc\_matmul.cpp} performs the analogous experiment in
+OpenACC, varying \code{seq}, \code{gang vector}, vector length, and
+\code{kernels} versus \code{parallel}:
+
+\lstinputlisting[style=cuda, linerange={15-45}]{../src/compilers/px10_acc_matmul.cpp}
+
+The result should be read with compiler feedback. A directive that looks
+parallel may still serialize a loop or choose an inefficient mapping, and
+\code{-Minfo} shows it (\code{\artgb/px10\_acc\_matmul.minfo}). For the
+plain \code{parallel loop} (\code{mm\_auto}) the compiler puts one gang on
+each $(i,j)$ (\code{gang collapse(2)}) and runs the $k$ loop as
+\code{vector(128)} with an implicit reduction, a 128-lane reduction for
+every element of the result; this is the mapping of the 0.106\,s OpenACC
+matrix product in the table above. With \code{kernels} it reports ``Loop
+carried dependence of pc-> prevents parallelization'' and runs the $i$ loop
+\code{seq}: pointer aliasing serializes the outer loop. The variants with
+\code{gang, vector(128)} or \code{vector(256) collapse(2)} and a \code{seq}
+$k$ loop get the mapping of the CUDA kernel.
+
+\section{Host scheduling and overhead}
+
+Not all OpenMP code targets the GPU. \code{src/compilers/px10\_sched.cpp}
+measures CPU-side \code{schedule(runtime)} behavior for the Collatz loop and
+the cost of fork/join and barriers:
+
+\lstinputlisting[style=cuda, linerange={20-56}]{../src/compilers/px10_sched.cpp}
+
+This matters when deciding whether to offload: a small loop with heavy fork/join
+or mapping overhead may run faster on CPU threads than through a target region.
+
+\section{Programs in \code{src/compilers}}
+
+\begin{description}
+\item[\code{omp\_target.cpp}] Basic OpenMP target triad/$\pi$/matmul examples.
+\item[\code{acc\_kernels.cpp}] OpenACC counterparts for the same kernel shapes.
+\item[\code{px10\_omp\_kernels.cpp}] Collatz and merit with both OpenMP and
+  OpenACC directives in one source.
+\item[\code{px10\_omp\_pi.cpp}] Team-count and loop-form sweep for $\pi$.
+\item[\code{px10\_omp\_mem.cpp}] Map/alloc/update/delete cost breakdown.
+\item[\code{px10\_omp\_matmul.cpp}] OpenMP matmul subscript/SIMD variants.
+\item[\code{px10\_acc\_matmul.cpp}] OpenACC matmul mapping variants.
+\item[\code{px10\_sched.cpp}] Host OpenMP schedule imbalance and fork/barrier
+  overhead.
+\end{description}
+
+\section{Summary}
+
+OpenMP target and OpenACC let the same C/C++/Fortran loop structure run on CPU
+threads or GPU devices. On GPU machines, they function by compiling annotated
+loops into kernels, mapping iterations to teams/gangs/vectors, and honoring data
+clauses or unified-memory behavior. The compiler report and measured timings are
+part of the source's meaning: the directive asserts parallelism, but the mapping
+determines performance.

@@ -1,0 +1,121 @@
+\chapter{CuTile Phase 0 and Track A: CPU Reference Run and Planned GPU Runs}
+\label{app:cutile-phase0-trackA}
+
+Everything measured in this appendix ran on the CPU, and no GPU was involved.
+On 25 November 2026 we ran the NumPy (float32) reference of the Track A
+Kaporin low-rank mapping, two timed iterations on a $256\times192$ matrix,
+and its unit test, on the MacBook Pro of Appendix~\ref{app:machines}
+(Core i9-9880H, macOS 26.5.1, Python 3.9.13). That machine has no CUDA:
+the environment check below finds no \code{nvcc}, \code{ncu},
+\code{nvidia-smi}, Triton or \code{cuda.tile}, and PyTorch reports
+\code{cuda\_available: false}. No CuTile, Triton, WMMA or SIMT kernel was
+compiled or executed, and the 3.3\,ms below is a NumPy timing on a laptop,
+not comparable with any other number in this book. The GPU part of the
+appendix is a plan: the code of the Phase 0 benchmark harness and the
+commands meant for the \GB, which have not been run. Raw logs are kept in
+\code{book/data/raw/cutile\_phase0\_trackA/} and implementation files in
+\code{src/cutile\_phase0\_trackA/}.
+
+\section{Scope implemented}
+
+Phase 0 implements the 5-way GEMM comparison harness structure:
+cuBLAS/\code{torch.matmul}, Triton, CuTile, handwritten WMMA CUDA, and raw SIMT
+CUDA. Track A implements a CuTile-oriented fused low-rank mapping for Kaporin
+block low-rank approximation, with a CPU/NumPy reference used for correctness.
+
+\begin{lstlisting}[style=text]
+src/cutile_phase0_trackA/
+  README.md
+  requirements.txt
+  Makefile
+  bench/harness.py
+  baselines/cublas_gemm.py
+  baselines/triton_gemm.py
+  baselines/wmma_gemm.cu
+  baselines/raw_simt_gemm.cu
+  cutile/gemm_cutile.py
+  cutile/kaporin_lowrank_cutile.py
+  kernels/kaporin_reference.py
+  kernels/metrics.py
+  scripts/check_env.py
+  scripts/run_phase0_gemm.py
+  scripts/run_trackA_kaporin.py
+  tests/test_kaporin_reference.py
+  results/trackA_ref_smoke.json
+\end{lstlisting}
+
+\section{Environment transcript}
+
+The development environment used for authoring and reference validation did not
+provide CUDA 13.1/CuTile tools. The environment check transcript is preserved
+below.
+
+\lstinputlisting[style=text,basicstyle=\ttfamily\scriptsize]{data/raw/cutile_phase0_trackA/check_env.json}
+
+\section{Track A reference correctness and runtime}
+
+The Track A reference smoke run executes the NumPy reference implementation of
+block low-rank approximation with fused residual-sketch/projection math. The
+reported runtime and correctness metrics are recorded in the log and JSON files.
+
+Command:
+\begin{lstlisting}[style=shell]
+KMP_DUPLICATE_LIB_OK=TRUE PYTHONPATH=src/cutile_phase0_trackA \
+python3 src/cutile_phase0_trackA/scripts/run_trackA_kaporin.py \
+  --m 256 --n 192 --rank 32 --block-rank 16 --true-rank 16 \
+  --warmup 1 --iters 2 --out results/trackA_ref_smoke.json
+\end{lstlisting}
+
+Recorded output:
+\lstinputlisting[style=text,basicstyle=\ttfamily\scriptsize]{data/raw/cutile_phase0_trackA/trackA_ref_smoke.log}
+
+Observed reference result (from the recorded run; full values in the
+listing above): median 3.297\,ms, mean 3.297\,ms, min 3.083\,ms, max
+3.511\,ms, relative Frobenius error $5.88\times 10^{-8}$, orthogonality
+$\|Q^TQ-I\|_F=4.09\times 10^{-12}$, \code{passed=true}.
+
+This is weak evidence of correctness. The input has exact rank 16
+(\code{--true-rank 16}) and the approximation rank is 32, so recovery to
+float32 round-off is what any correct projection gives; the unit test below
+also uses an input of exact rank (a $128\times96$ matrix of rank 16, in
+float64). A full-rank or noisy input would test the algorithm.
+
+\section{Reference unit test transcript}
+
+\begin{lstlisting}[style=shell]
+KMP_DUPLICATE_LIB_OK=TRUE PYTHONPATH=src/cutile_phase0_trackA \
+python3 src/cutile_phase0_trackA/tests/test_kaporin_reference.py
+\end{lstlisting}
+
+\lstinputlisting[style=text,basicstyle=\ttfamily\scriptsize]{data/raw/cutile_phase0_trackA/test_kaporin_reference.log}
+
+\section{Target-machine commands for GPU execution}
+
+The following commands are the intended execution path on a GB10/CUDA 13.1+
+machine with \code{cuda.tile}, \code{tileiras}, PyTorch CUDA, Triton, and Nsight
+Compute installed. Their outputs should be appended to
+\code{book/data/raw/cutile\_phase0\_trackA/} when run. None has been run. The
+GPU code is unverified: its source says that the decorator and launch names may
+have to be adjusted to the installed \code{cuda.tile} version. The \GB's
+driver reports CUDA~13.0 (\code{sysinfo/spark/NVIDIA\_SMI\_2026\_11\_23.txt};
+the CUDA~13.1 runtime of the device query runs on it), and whether
+\code{cuda.tile} runs on that driver has not been checked.
+
+\begin{lstlisting}[style=shell]
+python scripts/check_env.py
+python scripts/run_phase0_gemm.py --dtype bf16 --sizes "4096;8192" \
+  --warmup 10 --iters 50 --out results/phase0.json
+make ARCH=sm_121
+python scripts/run_trackA_kaporin.py --mode cutile --dtype bf16 \
+  --m 8192 --n 8192 --rank 128 --block-rank 64 --out results/trackA.json
+\end{lstlisting}
+
+\section{Notes on CuTile mapping}
+
+The Track A CuTile kernel keeps the residual $E=A-U_{b-1}V_{b-1}^T$ out of global
+memory by fusing the sketch as $Y=A\Omega - U_{b-1}(V_{b-1}^T\Omega)$, with the
+small matrix $C_{b-1}=V_{b-1}^T\Omega$ precomputed before the tiled MMA pass.
+On \code{sm\_121}/GB10, tile hints default to 64x64x32-class blocks with
+conservative occupancy and CTA-cluster settings; on \code{sm\_100}, larger
+128x64x64 tiles (two CTAs per cluster, occupancy 1) are selected. All GPU performance claims must be backed
+by target-machine logs and Nsight Compute/tileiras remark evidence.

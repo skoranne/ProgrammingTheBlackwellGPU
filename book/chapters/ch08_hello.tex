@@ -1,0 +1,381 @@
+\chapter{Hello World}
+\label{ch:hello}
+
+This chapter writes the first complete GPU program of the book, a converter of
+text to lower case, and takes it apart: the kernel, the launch and its grid,
+the host program around it, how it is timed, and how its result is reported.
+The second half introduces the means of synchronization that CUDA offers,
+which the later chapters use.
+
+\begin{cellnote}
+The first Cell program was also a lower-case converter: the PPE created an
+SPE context with \code{libspe2}, loaded the SPU program into it, started it
+from a \code{pthread}, and the SPU fetched the text by DMA, converted sixteen
+characters at a time with SIMD compares and selects, and wrote it back.
+Here the context is created implicitly by the first CUDA call, the program
+image travels inside the executable, \code{cudaMemcpy} replaces the DMA
+\code{get} and \code{put}, and a kernel launch replaces
+\code{spe\_context\_run}. The mailbox with which the SPU reported completion
+becomes \code{cudaDeviceSynchronize}; the SPE's atomic-update facility and
+the mutex of the synchronization library become \code{atomicAdd} and
+\code{\_\_syncthreads}.
+\end{cellnote}
+
+\section{A first kernel}
+
+The task is to replace every upper-case ASCII letter in a buffer by its
+lower-case form and to leave all other bytes alone. For one byte:
+
+\lstinputlisting[style=cuda, linerange={4-6}]{\benchsrc/lower.cpp}
+
+\noindent The subtraction maps \code{'A'}\ldots\code{'Z'} to 0\ldots25 and,
+being unsigned, every other byte to something larger, so a single comparison
+selects the letters; setting bit 5 turns an upper-case letter into the
+lower-case one. There is no data-dependent branch in the generated device
+code: the SASS for compute capability 12.1 selects with \code{SEL} and has
+no branch (\code{artifacts/gb10/px05\_sass\_lower\_sm121.sass},
+Chapter~\ref{ch:sass}). We did not inspect the host code. The \code{HD} prefix makes this an ordinary inline function
+for the host compiler and a \code{\_\_host\_\_ \_\_device\_\_} function for
+\code{nvcc} (Chapter~\ref{ch:environment}).
+
+The kernel applies it to the buffer:
+
+\lstinputlisting[style=cuda, linerange={8-15}]{\benchsrc/lower.cpp}
+
+\noindent \code{\_\_global\_\_} marks a function that runs on the device and
+is called from the host. It returns \code{void}; results leave through
+memory. The body is executed once by every thread of the launch, and the first
+line is where a thread finds out who it is.
+
+\section{Grid, block and thread}
+
+A launch has the form
+\begin{lstlisting}[style=cuda]
+lower_k<<<grid, bs>>>(d, n);
+\end{lstlisting}
+and creates \code{grid} blocks of \code{bs} threads each. Inside the kernel
+\code{blockIdx.x} is the number of the thread's block, \code{blockDim.x} the
+block size and \code{threadIdx.x} the thread's number within its block, so
+\begin{equation}
+  t = \code{blockIdx.x}\cdot\code{blockDim.x} + \code{threadIdx.x}
+\end{equation}
+is a global thread number from 0 to $\code{grid}\cdot\code{bs}-1$
+(Fig.~\ref{ch08:fig:grid}). In \code{lower\_k} thread $t$ owns the eight bytes
+starting at $8t$. Grids and blocks may also be two- or three-dimensional,
+which \code{apsp}, \code{matmul} and \code{los} use to index matrices.
+
+\begin{figure}[tbp]\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[font=\scriptsize]
+  % blocks
+  \foreach \b/\x in {0/0, 1/4.1, 2/9.4} {
+    \node[dev, minimum width=3.7cm, minimum height=1.5cm] (B\b) at (\x,0) {};
+  }
+  \node[anchor=north] at (B0.north) {block 0};
+  \node[anchor=north] at (B1.north) {block 1};
+  \node[anchor=north] at (B2.north) {block \code{grid}$-1$};
+  \node at (6.75,0) {$\cdots$};
+  \foreach \b/\x in {0/0, 1/4.1, 2/9.4} {
+    \foreach \t/\l in {0/0, 1/1, 2/2} {
+      \node[draw=black!60, fill=gpu!55, minimum width=7mm, minimum height=5mm, inner sep=0pt] (T\b\t) at (\x-1.3+\t*0.8,-0.2) {\l};
+    }
+    \node at (\x+0.95,-0.2) {$\cdot\!\cdot$};
+    \node[draw=black!60, fill=gpu!55, minimum width=7mm, minimum height=5mm, inner sep=0pt] at (\x+1.45,-0.2) {255};
+  }
+  % buffer
+  \node[mem, minimum width=12.9cm, minimum height=6mm] (buf) at (4.7,-2.4) {};
+  \node[anchor=east] at (buf.west) {\code{p}};
+  \foreach \i/\l in {0/{0..7}, 1/{8..15}, 2/{16..23}} {
+    \node[draw=black!60, fill=white, minimum width=11mm, minimum height=4.5mm, inner sep=0pt] (b\i) at (-1.1+\i*1.15,-2.4) {\l};
+  }
+  \node[draw=black!60, fill=white, minimum width=15mm, minimum height=4.5mm, inner sep=0pt] (b3) at (3.4,-2.4) {2048..2055};
+  \node at (2.25,-2.4) {$\cdots$};
+  \node at (7.2,-2.4) {$\cdots$};
+  \draw[flow] (T00.south) -- (b0.north);
+  \draw[flow] (T01.south) -- (b1.north);
+  \draw[flow] (T02.south) -- (b2.north);
+  \draw[flow] (T10.south) -- (b3.north);
+  \node[note, anchor=west] at (4.6,-1.45) {thread $t = 256\cdot\code{blockIdx.x} + \code{threadIdx.x}$ converts bytes $8t \ldots 8t+7$};
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}] (-1.85,0.95) -- (-1.85,-0.75);
+  \node[note, anchor=east] at (-2.05,0.1) {\code{bs}=256\\threads};
+\end{tikzpicture}}
+\caption{A one-dimensional grid of blocks of 256 threads, and the bytes each
+thread of \code{lower\_k} owns. For $2^{27}$ bytes the grid has 65\,536
+blocks, about 16.8 million threads.}
+\label{ch08:fig:grid}
+\end{figure}
+
+Two choices in this small kernel deserve a remark.
+
+\paragraph{Eight bytes per thread.} One thread per byte would work, but the
+memory system moves data in larger units than a byte, and 134 million threads
+that each do one compare is mostly bookkeeping. Eight bytes per thread give
+a warp of 32 threads a contiguous run of 256 bytes. The compiler does not
+turn them into one 64-bit access, however: the SASS has eight single-byte
+loads (\code{LDG.E.U8}) and eight single-byte stores per thread, so each
+warp-wide load touches a 256-byte span of which it uses 32 bytes, and the L1
+cache serves the other seven loads (L1 hit rate 93.7\% in Nsight Compute).
+Loading one \code{uint64\_t} and converting it in registers would make the
+access explicit. The SPU version handled 16 bytes per instruction for a
+similar reason.
+
+\paragraph{The bounds test.} The grid is computed as
+$\lceil (n/8)/256 \rceil$ blocks, so the last block may contain threads whose
+bytes lie beyond the buffer. The test \code{if (i + 8 <= n)} stops them. A
+buffer whose length is not a multiple of eight would leave a tail unconverted;
+the suite only uses powers of two, and a general program would finish the tail
+on the host.
+
+The block size is a tuning parameter with a broad optimum. The device limits
+it to 1024 threads; we use 128 or 256 for one-dimensional kernels and
+$16\times16$ or $32\times8$ for two-dimensional ones, and did not tune it per
+device.
+
+\section{The host program}
+
+The host side of a CUDA program does five things: allocate device memory, copy
+input to the device, launch, wait, and copy the result back. With the wrappers
+of \code{bench.h} the GPU driver of \code{lower} is
+
+\lstinputlisting[style=cuda, linerange={27-43}]{\benchsrc/lower.cpp}
+
+\noindent and the CPU driver, selected when \code{\_\_CUDACC\_\_} is not
+defined, is
+
+\lstinputlisting[style=cuda, linerange={45-53}]{\benchsrc/lower.cpp}
+
+The first launch (line 6 of the GPU driver) is a warm-up and is not timed.
+The first call into the CUDA runtime creates the context, and the first launch
+of a kernel loads its code; both are one-time costs of tens to hundreds of
+milliseconds that belong to program start-up, not to the kernel. Before each
+timed run the buffer is restored, on the device by a fresh copy and on the
+host by \code{memcpy}, so that every run converts the same text.
+
+There is no explicit context, no program handle and no thread: where
+\code{libspe2} required \code{spe\_context\_create}, \code{spe\_program\_load}
+and a \code{pthread} per SPE, the CUDA runtime keeps one context per process
+and device and creates it on demand.
+
+\section{Measuring time}
+
+All times in this book are wall-clock times from \code{std::chrono}:
+
+\lstinputlisting[style=cuda, linerange={45-48}]{\benchsrc/bench.h}
+
+\noindent The Cell book read the PowerPC time base register and the SPU
+decrementer; \code{steady\_clock} is the portable equivalent, with a
+resolution well under a microsecond on all four machines.
+
+What needs care is \emph{when} to read the clock. A kernel launch is
+asynchronous. It places the kernel in the device's queue and returns to the
+host, typically before the kernel has started (Fig.~\ref{ch08:fig:async}). A
+program that reads the clock immediately after the launch measures the cost of
+queuing. The driver therefore calls \code{cudaDeviceSynchronize}, wrapped as
+\code{dev\_sync}, which blocks until the queue is empty, and reads the clock
+after that. A \code{cudaMemcpy} from the device has the same effect, because
+it must wait for the kernels that produce the data; drivers that need their
+result on the host anyway, such as \code{collatz} and \code{pi}, time the
+launch together with the copy and need no separate synchronization.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\scriptsize, x=1cm, y=1cm]
+  \node[anchor=east] at (-0.2,1.2) {host};
+  \node[anchor=east] at (-0.2,0) {device};
+  \draw[black!40] (0,1.2) -- (12.2,1.2);
+  \draw[black!40] (0,0) -- (12.2,0);
+  \node[host, minimum width=1.3cm] (t0) at (0.9,1.2) {\code{now()}};
+  \node[host, minimum width=1.3cm] (la) at (2.7,1.2) {launch};
+  \node[host, minimum width=4.6cm, pattern=north east lines, pattern color=black!25] (sy) at (6.1,1.2) {\code{cudaDeviceSynchronize()} blocks};
+  \node[host, minimum width=1.3cm] (t1) at (9.6,1.2) {\code{now()}};
+  \node[dev, minimum width=5.2cm] (k) at (5.9,0) {kernel runs on all blocks};
+  \draw[flow] (la.south) -- ++(0,-0.35) -| ([xshift=2mm]k.north west);
+  \draw[flow] ([xshift=-2mm]k.north east) -- ++(0,0.35) -| ([xshift=1.6cm]sy.south);
+  \draw[accent, thick, dashed] (3.55,1.75) -- (3.55,0.75);
+  \node[note, text=accent, anchor=south] at (3.55,1.75) {launch returns here:\\reading the clock now is wrong};
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}] (0.9,-0.6) -- (9.6,-0.6) node[midway, below=4pt, note] {measured interval};
+\end{tikzpicture}
+\caption{A kernel launch returns before the kernel has run. The host must
+synchronize before it reads the clock or the result.}
+\label{ch08:fig:async}
+\end{figure}
+
+A single timing is easily disturbed, so each driver repeats the measurement
+and keeps the minimum. The suite's helper for this is \code{best\_of}:
+
+\lstinputlisting[style=cuda, linerange={70-80}]{\benchsrc/bench.h}
+
+\noindent The minimum, not the mean, is the right statistic for a
+deterministic kernel: disturbances only ever add time.
+
+\subsection{What a launch costs}
+
+The price of the asynchronous queue can be measured with a kernel that does
+nothing. The \code{triad} program launches an empty kernel 2000 times, once
+synchronizing after every launch and once only at the end:
+
+\lstinputlisting[style=cuda, linerange={43-53}]{\benchsrc/triad.cpp}
+
+\begin{measured}
+\centering
+\begin{tabular}{lrrr}
+\toprule
+Time per empty launch & Quadro K600 & \TX{} & \GB{} \\
+\midrule
+launch and synchronize & 9.6\,$\mu$s & 135\,$\mu$s & 4.9\,$\mu$s \\
+launch, synchronize once at the end & 4.1\,$\mu$s & 14.3\,$\mu$s & 1.9\,$\mu$s \\
+\bottomrule
+\end{tabular}
+
+\smallskip\raggedright
+(2000 launches took 19.1, 269.8 and 9.8\,ms synchronized and 8.1, 28.6 and
+3.9\,ms queued.) The K600 sits in a Xeon server; the \TX{} drives its GPU with
+a Cortex-A57 and a much older driver stack, and a synchronizing launch there
+costs 27 times what it costs on the \GB{}.
+\end{measured}
+
+These numbers set a floor under every kernel. On the \GB{} the bitonic sort of
+Chapter~\ref{ch:basic} issues 253 launches, about 0.5\,ms of queuing in a
+16\,ms sort; Floyd--Warshall issues 2048, about 4\,ms of 50\,ms. On the \TX{}
+the same 2048 queued launches cost about 29\,ms, which is small against the
+2.4\,s the kernel takes there. A program that synchronized after each launch
+on the \TX{} would pay 0.28\,s for them.
+
+\section{Reporting}
+
+Every program ends by calling \code{report}:
+
+\lstinputlisting[style=cuda, linerange={82-96}]{\benchsrc/bench.h}
+
+\noindent A run of \code{bin/lower\_gpu} on the \GB{} printed
+\begin{lstlisting}[style=text]
+RESULT kernel=lower variant=gpu threads=0 n=134217728 seconds=0.001127
+       work=1.342177e+08 unit=bytes check=1.154695200000e+07
+\end{lstlisting}
+(on one line). \code{work} is the amount of work in the unit named by
+\code{unit}, so \code{work/seconds} is a rate that can be compared between
+machines and problem sizes. \code{threads} is the OpenMP thread count, or 0
+for a GPU run. \code{check} is a number computed from the result on the host,
+here the sum of every 1021st byte of the converted buffer. It is identical,
+$1.1546952\times10^{7}$, in all eleven runs of \code{lower} on the four
+machines, which is the evidence that they did the same job.
+
+\section{Results}
+
+\benchfig{lower}{Lower-case conversion of $2^{27}$ bytes on all devices
+(gigabytes of text per second, logarithmic scale).}
+
+\benchtab{lower}{Lower-case conversion of $2^{27}$ bytes. The last column
+compares each configuration with one CPU thread of the same machine.}
+
+Figure~\ref{fig:lower} and Table~\ref{tab:lower} show the measurements. The
+kernel is as simple as a kernel can be, and the result is a measurement of
+memory more than of arithmetic.
+
+On the \GB{} the GPU converts 119\,GB of text per second. Each byte is read
+and written, so the memory traffic is twice that, about 238\,GB/s, the same
+figure as the triad of Chapter~\ref{ch:memory} (239\,GB/s). The kernel is
+memory-bound: the GPU cannot convert text faster than it can move it. At
+$2^{30}$ bytes the rate is 122\,GB/s (8.82\,ms), against 44.8\,ms for the 20
+CPU threads (Table~\ref{tab:scale}).
+
+The CPUs are not memory-bound in the same way. One thread of the \GB{}
+converts 1.33\,GB/s and one Xeon thread 0.32\,GB/s, far below what their
+memory delivers; twenty threads on the \GB{} reach 24.1\,GB/s. The \TX{} GPU,
+at 4.86\,GB/s, is ten times faster than its four Cortex-A57 cores
+(0.45\,GB/s), and the K600 (3.2\,GB/s) is slower than the 24 threads of the
+Xeon it sits in (5.4\,GB/s). Between the two integrated GPUs of this book,
+the \GB{} is 24 times faster than the \TX{} on this kernel.
+
+These are kernel times. The input was already on the device and the output
+stayed there; Chapter~\ref{ch:foundations} estimated that copying the buffer
+both ways would cost about four times the kernel on the \GB{}. Hello World
+is a fair picture of the GPU's speed and an unfair picture of an application
+that would do nothing else on the device.
+
+\section{Synchronization}
+
+The lower-case kernel needs no coordination between threads, because every
+thread writes only bytes that no other thread touches. Most kernels of the
+book are built to have this property. When threads must combine results, CUDA
+offers far less than a CPU thread library, and what it offers is cheap.
+
+\subsection{Atomic operations}
+
+There are no mutexes on the device. The primitive for shared updates is the
+atomic read-modify-write on one memory word: \code{atomicAdd},
+\code{atomicMin}, \code{atomicMax}, \code{atomicAnd}, \code{atomicOr},
+\code{atomicExch} and the compare-and-swap \code{atomicCAS}. This is the
+direct successor of the Cell's atomic update facility (its
+\code{getllar}/\code{putllc} lock-line reservation), with the retry loop
+hidden inside the instruction.
+
+The line-of-sight kernel of Chapter~\ref{ch:los} counts visible cells this
+way. Each thread tests one target cell and adds its outcome to a counter that
+belongs to its block:
+
+\lstinputlisting[style=cuda, linerange={46-55}]{\benchsrc/los.cpp}
+
+\noindent One counter per block, not one for the whole grid, keeps contention
+local: only the 256 threads of one block ever compete for a word. The host
+sums the per-block counters after copying them back. Because the additions are
+of integers, the order in which threads arrive does not affect the result;
+with floating-point values an atomic accumulation would give a sum that varies
+from run to run in its last bits.
+
+\subsection{Barriers within a block}
+
+The threads of one block can share \code{\_\_shared\_\_} memory (48\,KB per
+block on all three of our GPUs without opt-in) and can wait for each other with
+\code{\_\_syncthreads()}, a barrier across the block. There is no barrier
+across blocks inside a kernel; the end of the kernel is that barrier, and the
+host provides it by launching the next one. The pair-distribution kernel of
+Chapter~\ref{ch:pdf} uses both mechanisms:
+
+\lstinputlisting[style=cuda, linerange={16-26}]{\benchsrc/pdf.cpp}
+
+\noindent The block clears a private histogram in shared memory, and the first
+barrier guarantees that the clearing is complete before any thread counts.
+The threads then count with atomic additions on shared memory, the second
+barrier guarantees that counting has finished, and the threads add the block's
+histogram to the global one. A barrier may not sit inside a conditional that
+some threads of the block skip, which is why the test \code{if (i < n)}
+encloses only the counting loop and not the barriers.
+
+Table~\ref{ch08:tab:sync} summarizes the correspondence with the Cell and with
+host threads.
+
+\begin{table}[tbp]\centering\small
+\caption{Synchronization facilities.}
+\label{ch08:tab:sync}
+\begin{tabular}{p{0.27\textwidth}p{0.31\textwidth}p{0.31\textwidth}}
+\toprule
+Cell (PPE and SPE) & Host (OpenMP) & Device (CUDA) \\
+\midrule
+atomic update, \code{atomic\_add} & \code{omp atomic}, \code{std::atomic} & \code{atomicAdd}, \code{atomicCAS}, \ldots \\
+mutex, spin lock & \code{omp critical}, locks & none; restructure, or atomics \\
+condition variable, mailbox, signal & implicit barrier, \code{omp barrier} & \code{\_\_syncthreads()} in a block \\
+\code{spe\_context\_run} returns, \code{pthread\_join} & end of parallel region & \code{cudaDeviceSynchronize()} \\
+completion variable & task wait & blocking \code{cudaMemcpy}, events \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Between host and device}
+
+The host synchronizes with the device in three ways, in increasing order of
+subtlety: \code{cudaDeviceSynchronize} waits for everything; a blocking copy
+waits for what was queued before it; and streams and events, which let several
+queues run side by side and let the host wait for one of them, give finer
+control. The programs of this book use only the first two. With launch costs
+of a few microseconds and one device, a single queue was enough for every
+kernel we wrote.
+
+\section{Conclusion}
+
+A CUDA program is a host program that allocates, copies, launches and waits,
+around a function that every thread executes on its own index. The first one
+we wrote converts 119\,GB of text per second on the \GB{} and already shows the
+two facts that recur in the rest of the book: simple kernels run at the speed
+of memory, and the work around the kernel decides whether that speed reaches
+the application. The next chapter looks at the libraries that come with the
+toolkit, where much of that work has already been done.

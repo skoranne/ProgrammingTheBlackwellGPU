@@ -1,0 +1,45 @@
+=== alloc
+InvalidIRError: compiling MethodInstance for alloc_kernel!(::CuDeviceVector{Float64, 1}, ::Int64) resulted in invalid LLVM IR
+Reason: unsupported calls into the Julia runtime from the same code (julia.get_pgcstack)
+in functions with several callers
+Reason: unsupported use of a constant that is not isbits, a Symbol or a type (of type Memory{Float64})
+Stacktrace:
+ [1] memoryref
+   @ ./boot.jl:594
+ [2] Array
+   @ ./boot.jl:649
+ [3] Array
+   @ ./boot.jl:661
+ [4] zeros
+   @ ./array.jl:626
+ [5] zeros
+=== dynamic
+InvalidIRError: compiling MethodInstance for dynamic_kernel!(::CuDeviceVector{Float64, 1}, ::Int64) resulted in invalid LLVM IR
+Reason: unsupported dynamic function invocation
+Julia code (likely): the callee(::Float64), with the callee::Any
+Stacktrace:
+ [1] dynamic_kernel!
+   @ ~/blackwell_bench/x_px06_llvm_ir/px06_unsupported.jl:16
+Reason: unsupported dynamic function invocation (call to convert)
+Julia code (likely): convert(::Type{Float64}, ::Any)
+Stacktrace:
+ [1] setindex!
+   @ ~/.julia/packages/CUDACore/gfTex/src/device/array.jl:204
+ [2] dynamic_kernel!
+   @ ~/blackwell_bench/x_px06_llvm_ir/px06_unsupported.jl:16
+Reason: unsupported use of a constant that is not isbits, a Symbol or a type (of type Vector{Any})
+=== try
+InvalidIRError: compiling MethodInstance for try_kernel!(::CuDeviceVector{Float64, 1}) resulted in invalid LLVM IR
+Reason: unsupported calls into the Julia runtime from the same code (julia.get_pgcstack)
+in functions with several callers
+Reason: unsupported call to the Julia runtime (call to __sigsetjmp)
+Stacktrace:
+ [1] try_kernel!
+   @ ~/blackwell_bench/x_px06_llvm_ir/px06_unsupported.jl:22
+Reason: unsupported calls into the Julia runtime from the same code (ijl_excstack_state, ijl_enter_handler, ijl_pop_handler)
+Stacktrace:
+ [1] try_kernel!
+   @ ~/blackwell_bench/x_px06_llvm_ir/px06_unsupported.jl:22
+Reason: unsupported call to an unknown function (call to ijl_pop_handler_noexcept)
+Stacktrace:
+ [1] try_kernel!

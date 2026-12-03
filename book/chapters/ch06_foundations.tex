@@ -1,0 +1,551 @@
+\chapter{Foundations for Program Development on the GPU}
+\label{ch:foundations}
+
+This chapter collects the theory that the rest of the book leans on: how
+speed-up is defined and bounded (Amdahl, Gustafson), what the complexity
+class NC says about which problems parallelize at all, how the thread model
+of a CPU (POSIX threads, OpenMP) differs from the data-parallel model of
+CUDA, the several levels of parallelism that our four machines offer, and how
+data should be laid out for them. It closes with a list of things that went
+wrong while the programs of this book were written.
+
+\begin{cellnote}
+The Cell chapter introduced \emph{control-flow} and \emph{data-parallel}
+parallelism and favored the second: an SPE program was one procedure applied to
+many data packets (SPMD), with SIMD instructions inside. A CUDA kernel is the
+same idea carried further. One function is run by thousands of threads, each on
+its own index. The PPE with its \code{pthread}s becomes the host CPU with
+OpenMP; the 128-bit SPU vector becomes the 32-thread warp; alignment to the
+16-byte quadword and the 128-byte DMA boundary becomes the question of
+structure-of-arrays layout and coalesced memory access; double buffering of DMA
+becomes the overlap of asynchronous kernel launches with host work.
+\end{cellnote}
+
+\section{Theory of parallel programming}
+
+Parallel programs fall into two families. In \emph{control-flow} parallelism
+independent threads of control run different code and coordinate through
+locks or messages. In \emph{data-parallel} programs a single procedure is
+applied to every element of a large collection. The first family is general
+but fragile; the second is restricted but scales to very large numbers of
+processors because the amount of parallelism grows with the data. Every kernel
+in this book is data-parallel, on the CPU as much as on the GPU: the OpenMP
+versions are one \code{parallel for} loop, and the CUDA versions are one
+function executed for every index of a grid.
+
+We measure a parallel program by its speed-up and efficiency on $n$
+processors,
+\begin{equation}
+  S_n = \frac{T_1}{T_n}, \qquad E_n = \frac{S_n}{n},
+\end{equation}
+where $T_1$ is the run time on one processor and $T_n$ the run time on $n$.
+Linear speed-up, $S_n = n$, is the usual upper limit, but it is not a law:
+when splitting the data makes each part fit a cache that the whole did not
+fit, $S_n$ can exceed $n$.
+
+\subsection{Amdahl's law}
+
+Let a fraction $\beta$ of the single-processor run time be serial. Then
+\begin{equation}
+  T_n = \beta T_1 + \frac{(1-\beta)T_1}{n}, \qquad
+  S_n = \frac{1}{\beta + (1-\beta)/n} \le \frac{1}{\beta} .
+  \label{ch06:eq:amdahl}
+\end{equation}
+Figure~\ref{ch06:fig:amdahl} plots Eq.~\ref{ch06:eq:amdahl}. A program that is
+$5\,\%$ serial cannot run more than 20 times faster however many processors it
+is given, which matters a great deal when the ``processors'' are the 6144 CUDA
+cores of the \GB{}.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[xmode=log, ymode=log, log basis x=2, log basis y=2,
+  width=0.62\textwidth, height=6cm, xlabel={processors $n$},
+  ylabel={speed-up $S_n$}, label style={font=\footnotesize},
+  tick label style={font=\footnotesize}, grid=major, grid style={gray!25},
+  xmin=1, xmax=8192, ymin=1, ymax=8192, domain=1:8192, samples=40,
+  legend style={font=\scriptsize}, legend pos=north west]
+\addplot[black!40, dashed] {x}; \addlegendentry{$\beta=0$}
+\addplot[thick, series4] {1/(0.001+0.999/x)}; \addlegendentry{$\beta=0.001$}
+\addplot[thick, series1] {1/(0.01+0.99/x)}; \addlegendentry{$\beta=0.01$}
+\addplot[thick, series2] {1/(0.05+0.95/x)}; \addlegendentry{$\beta=0.05$}
+\addplot[thick, series3] {1/(0.25+0.75/x)}; \addlegendentry{$\beta=0.25$}
+\end{axis}
+\end{tikzpicture}
+\caption{Amdahl's law for several serial fractions $\beta$. With thousands of
+processors the serial fraction, not the processor count, sets the speed-up.}
+\label{ch06:fig:amdahl}
+\end{figure}
+
+On a GPU the serial fraction is rarely a serial algorithm. It is the work the
+host must do around the kernel: allocating device memory, copying data in and
+out, and launching. The lower-case converter of Chapter~\ref{ch:hello} is a
+measured example. On the \GB{} the kernel converts $2^{27}$ bytes in
+1.13\,ms. A host-to-device copy on the same machine runs at 58.9\,GB/s
+(Chapter~\ref{ch:transfer}), so moving the 134\,MB buffer to the device and
+back would cost about $2\times 0.134/58.9\,\mathrm{s} \approx 4.6$\,ms, four
+times the kernel itself. The 20 CPU threads of the same machine need 5.57\,ms
+for the whole job with no copy at all. The kernel is 4.9 times faster than the
+CPU; the round trip, by this estimate from two separately measured rates, is
+not faster at all. The remedy is the one Amdahl's law suggests: keep data on
+the device across many kernels, so that the copy is paid once.
+
+\subsection{Gustafson's law}
+
+Amdahl's law fixes the problem size. In practice a faster machine is given a
+larger problem, and in data-parallel programs the parallel part grows with the
+data while the serial part does not. Normalize the run time on $n$ processors
+to 1, with serial part $\beta$ and parallel part $1-\beta$. One processor
+would need $\beta + (1-\beta)n$, so
+\begin{equation}
+  S_n = \beta + (1-\beta)\,n = n - \beta\,(n-1),
+\end{equation}
+which grows without bound in $n$. This is the regime of the GPU. Our standard
+problem sizes were chosen so that one Cortex-A57 core of the \TX{} finishes in
+seconds; on the \GB{} GPU most of them then run for a few milliseconds, where
+launch cost and timer resolution are visible. Table~\ref{tab:scale} in
+Appendix~\ref{app:machines} repeats the kernels with 8 to 256 times more work
+(for line of sight the terrain stays at $2048^2$ and only the work grows).
+The triad, for example, moves from 239\,GB/s at $2^{25}$ elements to 247\,GB/s
+at $2^{28}$, and the cuBLAS matrix product from 16.7 to 19.8\,TFLOP/s when $n$
+grows from 1536 to 8192.
+
+\section{The class NC}
+
+Complexity theory gives a coarse answer to the question of which problems can
+be parallelized at all. The model is the Boolean circuit: a directed acyclic
+graph of gates with bounded fan-in, whose \emph{size} (number of gates)
+corresponds to total work and whose \emph{depth} (longest path) corresponds to
+parallel time (Fig.~\ref{ch06:fig:tree}). The class NC contains the problems
+solvable by circuits of polynomial size and polylogarithmic depth,
+$O(\log^k n)$. Addition, multiplication, sorting, matrix product, prefix sums
+and connectivity are all in NC. Problems that are P-complete, such as
+evaluating a general circuit or linear programming, are believed not to be:
+they appear to be inherently sequential.
+
+Two kernels of this book show the two sides. The bitonic sorting network of
+Chapter~\ref{ch:basic} has depth $\frac{1}{2}\log_2 n\,(\log_2 n + 1)$, which
+is 253 for $n=2^{22}$, and we run it literally as a circuit: one kernel launch
+per level, 253 launches in all. Its work, $O(n\log^2 n)$, is larger than that
+of the best serial sort; trading extra work for small depth is typical of NC
+algorithms. On the other side, one chain of the floorplan annealer of
+Chapter~\ref{ch:floorplan} is a long sequence of moves in which each decision
+depends on the previous state. We do not parallelize the chain. We run 2048
+independent chains instead, which changes the algorithm (many short searches
+instead of one long one) but not its sequential core.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1cm, y=0.62cm]
+  \foreach \i in {0,...,7} {
+    \node[mem, minimum width=6mm, minimum height=5mm, inner sep=1pt] (a\i) at (\i*0.9,3) {\scriptsize $x_\i$};
+  }
+  \foreach \i/\l/\r in {0/0/1,1/2/3,2/4/5,3/6/7} {
+    \node[dev, circle, inner sep=1.5pt, minimum height=0pt] (b\i) at (\i*1.8+0.45,1.6) {$+$};
+    \draw[flow] (a\l) -- (b\i); \draw[flow] (a\r) -- (b\i);
+  }
+  \foreach \i/\l/\r in {0/0/1,1/2/3} {
+    \node[dev, circle, inner sep=1.5pt, minimum height=0pt] (c\i) at (\i*3.6+1.35,0.2) {$+$};
+    \draw[flow] (b\l) -- (c\i); \draw[flow] (b\r) -- (c\i);
+  }
+  \node[dev, circle, inner sep=1.5pt, minimum height=0pt] (d) at (3.15,-1.2) {$+$};
+  \draw[flow] (c0) -- (d); \draw[flow] (c1) -- (d);
+  \draw[decorate, decoration={brace, amplitude=4pt}] (7.0,2.1) -- (7.0,-1.6)
+    node[midway, right=5pt, note, align=left] {depth $\log_2 n$:\\ parallel time};
+  \node[note, anchor=west] at (7.1,3) {size $n-1$: work};
+\end{tikzpicture}
+\caption{A sum as a reduction tree, in the style of a Boolean circuit. Work is
+the number of nodes, parallel time is the depth. Reductions on a GPU, and
+\code{reduction} clauses in OpenMP, have this shape.}
+\label{ch06:fig:tree}
+\end{figure}
+
+\section{Threads on the host: pthreads and OpenMP}
+
+The CPU side of all four machines is a shared-memory multiprocessor, and its
+native programming interface is the POSIX thread. A thread is created with
+\code{pthread\_create}, given a function and one pointer argument, and joined
+with \code{pthread\_join}; shared data is protected with mutexes and condition
+variables. The interface is small and explicit, and everything else is built
+on it. On the Cell it was unavoidable, because each SPE context had to be run
+from its own PPE thread.
+
+\begin{lstlisting}[style=cuda]
+#include <pthread.h>
+struct Range { const float *x; long lo, hi; double sum; };
+
+static void *partial_sum(void *arg) {         // one thread, one range
+  Range *r = (Range *)arg;
+  double s = 0;
+  for (long i = r->lo; i < r->hi; i++) s += r->x[i];
+  r->sum = s;                                  // private slot: no lock
+  return nullptr;
+}
+
+double sum(const float *x, long n, int T) {
+  pthread_t th[64]; Range r[64]; double s = 0;
+  for (int t = 0; t < T; t++) {
+    r[t] = Range{x, n * t / T, n * (t + 1) / T, 0};
+    pthread_create(&th[t], nullptr, partial_sum, &r[t]);
+  }
+  for (int t = 0; t < T; t++) { pthread_join(th[t], nullptr); s += r[t].sum; }
+  return s;
+}
+\end{lstlisting}
+
+We do not use \code{pthread}s directly in this book. OpenMP expresses the
+same fork--join structure with one directive, and the compiler generates the
+thread functions, the argument blocks and the join:
+
+\begin{lstlisting}[style=cuda]
+double s = 0;
+#pragma omp parallel for reduction(+ : s) schedule(static)
+for (long i = 0; i < n; i++) s += x[i];
+\end{lstlisting}
+
+The clauses that appear in our sources are few. \code{schedule(static)}
+divides the iterations into one contiguous block per thread and is right when
+all iterations cost the same (\code{pi}, \code{merit}, \code{sar}).
+\code{schedule(dynamic, k)} hands out chunks of $k$ iterations on demand and is
+right when they do not (\code{collatz}, \code{los}, \code{pdf}, \code{fplan}).
+\code{reduction} gives each thread a private accumulator and combines them at
+the end. \code{omp simd} asks for vectorization of an inner loop. The thread
+count comes from \code{OMP\_NUM\_THREADS}, and our run scripts set
+\code{OMP\_PROC\_BIND=spread}.
+
+\section{Data-parallel threads on the device}
+
+CUDA turns the loop inside out. The programmer writes only the loop
+\emph{body}, as a function marked \code{\_\_global\_\_}, and launches it over a
+\emph{grid} of \emph{blocks} of \emph{threads}. Each thread learns its position
+from the built-in variables \code{blockIdx} and \code{threadIdx} and computes
+which element is its own. There is no loop, no schedule clause, and no join
+other than waiting for the whole grid.
+
+Table~\ref{ch06:tab:models} sets the two models side by side. The differences
+that shape programs most are the cost of a thread and the cost of a conditional
+branch. A CPU thread is expensive to create and has a full out-of-order core
+to itself, so we create a few and give each a large piece of work. A GPU
+thread costs almost nothing, so one per array element is normal, but threads
+execute in warps of 32 that share one program counter: when the threads of a
+warp take different branches, the warp runs both sides in turn with some
+threads masked off. A kernel whose threads run loops of very different length,
+like \code{collatz}, spends part of each warp waiting.
+
+\begin{table}[tbp]\centering\small
+\caption{The host thread model and the CUDA model as used in this book.}
+\label{ch06:tab:models}
+\begin{tabular}{p{0.21\textwidth}p{0.34\textwidth}p{0.36\textwidth}}
+\toprule
+ & OpenMP on the host & CUDA on the device \\
+\midrule
+Unit of work & loop iterations, in chunks & one thread per index \\
+Number of threads & 4 to 48 on our machines & up to $2^{31}{-}1$ blocks of up to 1024 \\
+Private storage & stack, megabytes & registers, a small local stack \\
+Shared, fast & caches, by accident of layout & \code{\_\_shared\_\_} memory, 48\,KB per block without opt-in \\
+Vector unit & SIMD register, 128 to 256 bits & warp of 32 threads \\
+Reduction & \code{reduction} clause & partial results, then host or atomics \\
+Mutual exclusion & \code{critical}, locks, atomics & \code{atomicAdd} and relatives only \\
+Barrier & implicit after \code{omp for} & \code{\_\_syncthreads()} within a block \\
+Scheduling & \code{static} or \code{dynamic} & none: all threads are launched \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The suite hides the difference where it can. Each kernel has a core function
+marked \code{HD} (host and device) that processes one index or one chunk, and
+two thin drivers around it. The integration kernel shows the pattern in full:
+
+\lstinputlisting[style=cuda, linerange={6-24}]{\benchsrc/pi.cpp}
+
+\noindent and the two drivers are
+
+\lstinputlisting[style=cuda, linerange={32-48}]{\benchsrc/pi.cpp}
+
+\noindent The OpenMP loop and the CUDA grid enumerate the same chunks and call
+the same function, so the two programs must print the same result. For
+\code{pi} the check values of all eleven device configurations are identical.
+
+\section{Multi-level parallelism}
+
+The Cell had parallelism at three levels: SIMD inside an SPU, eight SPEs, and
+two hardware threads on the PPE. Our machines have two levels on the host and
+three more on the device (Fig.~\ref{ch06:fig:levels}).
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\footnotesize]
+  % host
+  \node[host, minimum width=5.6cm, minimum height=4.6cm] (H) at (0,0) {};
+  \node[anchor=north] at (H.north) {\textbf{Host}};
+  \foreach \i in {0,1,2} {
+    \node[box, fill=white, minimum width=1.5cm, minimum height=2.5cm] (c\i) at (-1.8+\i*1.8,-0.1) {};
+    \node[anchor=north, font=\scriptsize] at (c\i.north) {core};
+    \foreach \j in {0,...,3} {
+      \node[draw=black!60, fill=cpuone, minimum width=2.6mm, minimum height=6mm, inner sep=0pt] at (-2.25+\i*1.8+\j*0.3,-0.1) {};
+    }
+    \node[note] at (-1.8+\i*1.8,-0.95) {SIMD};
+  }
+  \node[note] at (0,-1.9) {threads $\times$ SIMD width};
+  % device
+  \node[dev, minimum width=6.6cm, minimum height=4.6cm] (D) at (7.3,0) {};
+  \node[anchor=north] at (D.north) {\textbf{Device}};
+  \foreach \b in {0,1} {
+    \node[box, fill=white, minimum width=2.9cm, minimum height=2.5cm] (b\b) at (5.7+\b*3.2,-0.1) {};
+    \node[anchor=north, font=\scriptsize] at (b\b.north) {block};
+    \foreach \w in {0,1,2} {
+      \foreach \t in {0,...,7} {
+        \node[draw=black!60, fill=gpu!60, minimum width=2.4mm, minimum height=2.4mm, inner sep=0pt]
+          at (4.72+\b*3.2+\t*0.28,0.4-\w*0.42) {};
+      }
+    }
+    \node[note] at (5.7+\b*3.2,-1.0) {warps of 32 threads};
+  }
+  \node[note] at (7.3,-1.9) {grid $\times$ block $\times$ thread};
+  \draw[flow] (H.east) -- node[above, note] {launch} (D.west);
+\end{tikzpicture}
+\caption{Levels of parallelism. On the host: cores, and SIMD lanes within a
+core. On the device: a grid of blocks, warps within a block, threads within a
+warp.}
+\label{ch06:fig:levels}
+\end{figure}
+
+\paragraph{SIMD within a core.} The Core~i9 and the Xeon have 256-bit AVX2
+with fused multiply-add; the Cortex-A57 has 128-bit NEON; the Cortex-X925 and
+A725 of the \GB{} add SVE2 (Chapter~\ref{ch:cpu}). We write no intrinsics. The
+inner loops of \code{triad}, \code{matmul}, \code{apsp} and \code{sar} are
+plain C++ that the compilers vectorize at \code{-O3 -march=native}, helped by
+\code{\#pragma omp simd}.
+
+\paragraph{Cores.} Four isolated Cortex-A57 on the \TX{}, eight on the
+MacBook, 24 on the two Xeons (48 hardware threads), and 20 on the \GB{}, where
+the cores are not alike: ten Cortex-X925 with a maximum clock of 3.9\,GHz and
+ten Cortex-A725 at 2.8\,GHz.
+
+\paragraph{Device threads.} The device query reports 2 multiprocessors of 128
+CUDA cores for the \TX{} (256 cores) and 48 of 128 for the \GB{} (6144 cores),
+with at most 2048 and 1536 resident threads per multiprocessor.
+
+\subsection{Measured thread scaling}
+
+Figures~\ref{fig:scalingmerit}, \ref{fig:scalingfplan} and
+\ref{fig:scalingmatmul} show the speed-up over one thread of three kernels on
+the four hosts. The first two are compute-bound and touch almost no memory;
+the third streams two matrices.
+
+\begin{figure}[tbp]\centering
+\input{data/fig_scaling_merit.tex}
+\caption{Thread scaling of the merit-factor search (\code{merit}, $L=27$):
+integer popcounts on data held in registers.}
+\label{fig:scalingmerit}
+\end{figure}
+
+\begin{figure}[tbp]\centering
+\input{data/fig_scaling_fplan.tex}
+\caption{Thread scaling of floorplan annealing (\code{fplan}, 2048 chains of
+2000 moves): branch-heavy integer code, dynamic schedule.}
+\label{fig:scalingfplan}
+\end{figure}
+
+\begin{figure}[tbp]\centering
+\input{data/fig_scaling_matmul.tex}
+\caption{Thread scaling of the matrix product (\code{matmul}, $n=1536$,
+single precision): vectorized inner loop reading 9\,MB matrices.}
+\label{fig:scalingmatmul}
+\end{figure}
+
+\begin{measured}
+\emph{Compute-bound kernels scale with the cores.} On the Xeon \code{merit}
+goes from 2.168\,s to 0.1033\,s on 24 threads ($21.0\times$) and gains only a
+further $7\,\%$ from the second hardware thread of each core (0.0968\,s on
+48). On the \TX{} it goes from 7.057\,s to 2.117\,s on four threads
+($3.33\times$).
+
+\smallskip\emph{Heterogeneous cores distort the baseline.} On the \GB{} \code{fplan}
+takes 1.791\,s on one thread, 0.343\,s on four and 0.0807\,s on twenty: ratios
+of $5.2$ and $22.2$, both above the thread count. The reason is
+placement. With \code{OMP\_PROC\_BIND=spread} a single thread stays on CPU~0,
+which on this machine is one of the slower Cortex-A725 cores, while the
+four-thread run already includes Cortex-X925 cores. Pinning confirms it:
+\code{taskset -c 0} reproduces the 1.791\,s, and \code{taskset -c 5} (an
+X925 core) gives 1.102\,s. Every ``1 thread'' entry for the \GB{} in this
+book is therefore an A725 time; Table~\ref{tab:appA-x925} gives the X925
+times next to them. The practical
+point is that ``speed-up over one thread'' on a big--little processor depends
+on \emph{which} one thread.
+
+\smallskip\emph{Static schedules on unequal cores stop early.} \code{matmul}
+on the \GB{} reaches $3.5\times$ on 4 threads and only $7.5\times$ on 20
+(0.476\,s to 0.0635\,s), both relative to the A725 baseline just
+described; relative to one X925 thread (0.3295\,s) the 20-thread speed-up is
+5.2. A static schedule gives the ten A725 cores the same share of rows as
+the X925 cores, and they finish last (Chapter~\ref{ch:math}). On the \TX{}
+four threads give $2.19\times$. The Xeon, with two sockets and
+30\,MB of L3 cache in each, reaches $19.2\times$ on 24 threads. The MacBook
+curves were measured while other jobs were running on that machine and are
+lower bounds.
+\end{measured}
+
+\section{Alignment and data layout}
+
+On the Cell, alignment was a correctness issue: SIMD loads needed 16-byte
+alignment and DMA transfers wanted 128-byte alignment, enforced with compiler
+attributes. On today's hosts unaligned vector loads are legal and cheap, and
+\code{cudaMalloc} returns suitably aligned device memory, so alignment
+attributes have disappeared from our sources. What remains is the layout
+question behind them.
+
+An \emph{array of structures} (AoS) stores the fields of one object together;
+a \emph{structure of arrays} (SoA) stores each field in its own array
+(Fig.~\ref{ch06:fig:layout}). For data-parallel code SoA is the default. A
+SIMD loop over one field then reads consecutive memory, and the 32 threads of a
+warp that read elements $i, i+1, \ldots, i+31$ of one array touch one or two
+cache lines, which the device serves as a single \emph{coalesced} access. With
+AoS the same warp strides through memory by the size of the structure and
+drags the unused fields along.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\scriptsize,
+  cell/.style={draw=black!60, minimum width=6mm, minimum height=5mm, inner sep=0pt}]
+  \node[anchor=east] at (-0.5,1.2) {AoS};
+  \foreach \i in {0,...,3} {
+    \node[cell, fill=cpuone] at (\i*1.95,1.2) {$x_\i$};
+    \node[cell, fill=memc] at (\i*1.95+0.6,1.2) {$y_\i$};
+    \node[cell, fill=devc] at (\i*1.95+1.2,1.2) {$z_\i$};
+  }
+  \node[anchor=east] at (-0.5,0) {SoA};
+  \foreach \i in {0,...,3} {
+    \node[cell, fill=cpuone] at (\i*0.6,0) {$x_\i$};
+    \node[cell, fill=memc] at (\i*0.6+2.7,0) {$y_\i$};
+    \node[cell, fill=devc] at (\i*0.6+5.4,0) {$z_\i$};
+  }
+  \draw[accent, thick, rounded corners=1pt] (-0.35,-0.33) rectangle (2.15,0.33);
+  \node[note, text=accent] at (0.9,-0.6) {one field: contiguous};
+  \foreach \i in {0,...,3} \draw[accent, thick, rounded corners=1pt] (\i*1.95-0.33,0.9) rectangle (\i*1.95+0.33,1.5);
+  \node[note, text=accent] at (3.5,1.8) {one field: stride of three};
+\end{tikzpicture}
+\caption{Array of structures and structure of arrays. The frames mark what a
+group of neighboring threads reads when it needs only the $x$ field.}
+\label{ch06:fig:layout}
+\end{figure}
+
+The suite is not dogmatic about it. \code{pdf} stores atom positions as
+interleaved $x,y,z$ triples and \code{sar} stores complex samples as
+interleaved real and imaginary parts, because every thread uses all the fields
+of each element it reads; there is nothing to leave behind. The matrices of
+\code{matmul} and \code{apsp} are flat row-major arrays indexed as
+\code{i*n+j}, never arrays of row pointers.
+
+Sizes of types still matter for memory traffic. \code{collatz} stores
+sequence lengths as \code{uint16\_t} (the longest below $2^{24}$ has 704
+steps), which halves the result copy compared with 32-bit counts, and
+\code{los} keeps the terrain in \code{uint16\_t} and compares heights by
+integer cross-multiplication, which also makes the CPU and GPU answers
+identical bit for bit.
+
+\section{Strategies for identifying parallelism}
+
+The kernels of the following chapters were parallelized with a small number of
+recurring moves.
+
+\begin{enumerate}
+\item \emph{Find the independent index.} A loop whose iterations do not write
+what other iterations read becomes a grid directly: start values in
+\code{collatz}, target cells in \code{los}, output samples in \code{sar},
+elements of $C$ in \code{matmul}.
+\item \emph{Chunk when one element is too little work.} \code{pi} and
+\code{merit} give each thread $2^{14}$ points or 1024 sequences and write one
+partial result per thread. The array of partial results is small, and the host
+finishes the reduction.
+\item \emph{Replicate what cannot be split.} A sequential search is run many
+times with different random seeds (\code{fplan}); a sequential simulation is
+run on many input words (\code{power}).
+\item \emph{Launch once per dependent step.} When step $k$ needs the result of
+step $k-1$ but each step is internally parallel, the host loops over $k$ and
+launches a kernel each time: 2048 launches for \code{apsp}, 253 for
+\code{sort}. This is affordable because a queued launch costs about
+2\,$\mu$s on the \GB{} (Chapter~\ref{ch:hello}).
+\item \emph{Privatize, then merge.} Shared accumulators are replaced by one
+per thread (OpenMP \code{reduction}, a local histogram in \code{pdf}) or one
+per block (the \code{\_\_shared\_\_} histogram of the \code{pdf} kernel) and
+merged at the end.
+\item \emph{Make the arithmetic exact when possible.} Integer formulations
+remove any doubt about whether two builds disagree because of a bug or because
+of floating-point contraction.
+\end{enumerate}
+
+\section{Things to watch out for}
+
+The following problems were all met while writing the code for this book.
+
+\begin{enumerate}
+\item \textbf{A reduction on a captured variable.} The CPU driver of
+\code{los} first read
+\begin{lstlisting}[style=cuda]
+t = best_of(2, [&] {              // lambda capturing vis, work by reference
+  vis = work = 0;
+  for (int k = 0; k < K; k++) {
+#pragma omp parallel for schedule(dynamic, 8) reduction(+ : vis, work)
+    for (int ty = 0; ty < n; ty++) ...
+\end{lstlisting}
+With g++~7.5 on the \TX{} the four-thread run reported
+$2.0947\times10^9$ steps where every other run, including one thread on the
+same machine, reported $2.2663\times10^9$: updates were being lost. Clang~21,
+g++~8.5 and g++~13.3 produced the right answer from the same source. Making
+the reduction variables locals of the lambda removed the problem:
+\lstinputlisting[style=cuda, linerange={110-124}]{\benchsrc/los.cpp}
+We found it only because every program prints a check value and the
+aggregation script compares them across all devices.
+
+\item \textbf{Barriers in a hot loop.} The Floyd--Warshall driver has an
+implicit barrier after each of its 2048 pivots, and each pivot is less than a
+millisecond of work. On the \GB{} this loop takes 1.661\,s on one thread and
+1.543\,s on twenty, while ten threads bound to the Cortex-X925 cores take
+0.178\,s. On the Xeon the same code scales $18.1\times$ on 24 threads, and on
+the \TX{} it does not scale at all (10.65\,s and 10.59\,s). When every thread
+must arrive before any may continue, the slowest or most disturbed core sets
+the pace; Chapter~\ref{ch:graphs} looks at the memory side of the same result.
+
+\item \textbf{Forgetting that launches are asynchronous.} A kernel launch
+returns at once. Reading the clock after the launch without
+\code{cudaDeviceSynchronize} (or a blocking copy) times the enqueue, not the
+kernel.
+
+\item \textbf{Out-of-range threads.} The grid is rounded up to whole blocks,
+so some threads have an index beyond the data. Every kernel begins with a
+bounds test such as \code{if (i < n)}.
+
+\item \textbf{Index arithmetic in 32 bits.} \code{blockIdx.x * blockDim.x} is
+an \code{unsigned int} product. For large arrays it must be widened first, as
+in \code{(size\_t)blockIdx.x * blockDim.x} in \code{triad} and \code{lower}.
+
+\item \textbf{Different floating-point code.} \code{nvcc} and the host
+compilers do not fuse the same multiply--add pairs, libraries add in their
+own order, and builds for different hosts generate different code. Our
+floating-point kernels agree to a relative $1.2\times10^{-8}$
+(\code{matmul}) and $4.2\times10^{-10}$ (\code{sar}) across devices, not
+bit for bit. Neither spread comes from contraction in our own kernels: in
+\code{matmul} only cuBLAS on the \GB{} differs (its summation order), in
+\code{sar} only the CPU build on the \GB{}. Conversely, \code{nvcc} does
+contract $1+x\cdot x$ in \code{pi} into \code{fma.rn.f64}, and
+\code{-fmad=false} gives the identical result for that input. Any
+comparison must allow for differences of this kind.
+
+\item \textbf{Library functions that differ between machines.} Input data is
+generated with the integer mixer \code{mix64} of \code{bench.h}, never with
+\code{rand}, so that all machines see the same bits.
+
+\item \textbf{Old toolchains.} CUDA~10.2 accepts C++14 at most and warns that
+\code{sm\_30} is deprecated; the suite is written in C++11 for that reason.
+
+\item \textbf{A loaded machine.} The MacBook ran other jobs during its
+measurements (load average about 40). Best-of-$N$ timing reduces the damage
+but does not remove it.
+\end{enumerate}
+
+\section{Conclusion}
+
+Amdahl's law tells us to count the host work around a kernel, Gustafson's to
+grow the problem with the machine, and NC which algorithms are worth the
+attempt. The programming model that follows from them is uniform across this
+book: one function per index, shared by an OpenMP loop on the host and a CUDA
+grid on the device, with data in flat arrays and a check value printed by
+every run. The next chapter sets up the tools to build such programs on the
+four machines.

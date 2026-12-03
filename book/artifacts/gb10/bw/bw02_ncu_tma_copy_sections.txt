@@ -1,0 +1,242 @@
+==PROF== Connected to process 3951867 (/home/skoranne/blackwell_bench/x_bw02_data_movement/tma_copy)
+==PROF== Profiling "copy_tile_ld": 0%....50%....100% - 10 passes
+==PROF== Profiling "copy_tile_tma": 0%....50%....100% - 10 passes
+==PROF== Profiling "copy_tile_tma": 0%....50%....100% - 10 passes
+==PROF== Profiling "copy_tile_tma": 0%....50%....100% - 10 passes
+==PROF== Profiling "transpose_tma": 0%....50%....100% - 10 passes
+==PROF== Profiling "transpose_tma": 0%....50%....100% - 10 passes
+device NVIDIA GB10 cc 12.1 SMs 48  N=4096 (64 MiB per matrix) reps=0
+copy_vec4 (reference)        1000000015047466219876688855040.000 ms      0.0 GB/s  ok
+copy_tile_ld 32x32           1000000015047466219876688855040.000 ms      0.0 GB/s  ok
+copy_tile_cpasync 32x32      1000000015047466219876688855040.000 ms      0.0 GB/s  ok
+copy_tile_tma 32x32          1000000015047466219876688855040.000 ms      0.0 GB/s  ok
+copy_tile_tma 32x128         1000000015047466219876688855040.000 ms      0.0 GB/s  ok
+copy_tile_tma 64x64          1000000015047466219876688855040.000 ms      0.0 GB/s  ok
+transpose_ld (pad 33)        1000000015047466219876688855040.000 ms      0.0 GB/s  ok
+transpose_cpasync (pad 33)   1000000015047466219876688855040.000 ms      0.0 GB/s  ok
+transpose_tma no swizzle     1000000015047466219876688855040.000 ms      0.0 GB/s  ok
+transpose_tma swizzle 128B   1000000015047466219876688855040.000 ms      0.0 GB/s  ok
+==PROF== Disconnected from process 3951867
+[3951867] tma_copy@127.0.0.1
+  copy_tile_ld(const float *, float *, int) (128, 128, 1)x(32, 8, 1), Context 1, Stream 7, Device 0, CC 12.1
+    Section: GPU Speed Of Light Throughput
+    ----------------------- ----------- ------------
+    Metric Name             Metric Unit Metric Value
+    ----------------------- ----------- ------------
+    SM Frequency                    Ghz         2.13
+    Elapsed Cycles                cycle    1,536,553
+    Memory Throughput                 %        11.81
+    Duration                         us       720.93
+    L1/TEX Cache Throughput           %         7.11
+    L2 Cache Throughput               %        11.81
+    SM Active Cycles              cycle 1,400,378.77
+    Compute (SM) Throughput           %         3.55
+    ----------------------- ----------- ------------
+
+    OPT   This workload exhibits low compute throughput and memory bandwidth utilization relative to the peak           
+          performance of this device. Achieved compute throughput and/or memory bandwidth below 60.0% of peak           
+          typically indicate latency issues. Look at Scheduler Statistics and Warp State Statistics for potential       
+          reasons.                                                                                                      
+
+    Section: Memory Workload Analysis
+    -------------------------------------- ----------- ------------
+    Metric Name                            Metric Unit Metric Value
+    -------------------------------------- ----------- ------------
+    Local Memory Spilling Requests                                0
+    Local Memory Spilling Request Overhead           %      no data
+    Mem Busy                                         %         9.43
+    Max Bandwidth                                    %        11.81
+    L1/TEX Hit Rate                                  %            0
+    L2 Persisting Size                           Mbyte         4.72
+    L2 Compression Success Rate                      %            0
+    L2 Compression Ratio                                          0
+    L2 Compression Input Sectors                sector            0
+    L2 Hit Rate                                      %         0.04
+    Mem Pipes Busy                                   %         3.55
+    -------------------------------------- ----------- ------------
+
+  void copy_tile_tma<32, 32>(CUtensorMap_st, CUtensorMap_st) (128, 128, 1)x(32, 1, 1), Context 1, Stream 7, Device 0, CC 12.1
+    Section: GPU Speed Of Light Throughput
+    ----------------------- ----------- ------------
+    Metric Name             Metric Unit Metric Value
+    ----------------------- ----------- ------------
+    SM Frequency                    Ghz         2.13
+    Elapsed Cycles                cycle    1,484,820
+    Memory Throughput                 %        12.23
+    Duration                         us       696.51
+    L1/TEX Cache Throughput           %         7.36
+    L2 Cache Throughput               %        12.23
+    SM Active Cycles              cycle 1,579,079.96
+    Compute (SM) Throughput           %        18.47
+    ----------------------- ----------- ------------
+
+    OPT   This workload exhibits low compute throughput and memory bandwidth utilization relative to the peak           
+          performance of this device. Achieved compute throughput and/or memory bandwidth below 60.0% of peak           
+          typically indicate latency issues. Look at Scheduler Statistics and Warp State Statistics for potential       
+          reasons.                                                                                                      
+
+    Section: Memory Workload Analysis
+    -------------------------------------- ----------- ------------
+    Metric Name                            Metric Unit Metric Value
+    -------------------------------------- ----------- ------------
+    Local Memory Spilling Requests                                0
+    Local Memory Spilling Request Overhead           %      no data
+    Mem Busy                                         %         9.76
+    Max Bandwidth                                    %        12.23
+    L1/TEX Hit Rate                                  %            0
+    L2 Persisting Size                           Mbyte         4.72
+    L2 Compression Success Rate                      %            0
+    L2 Compression Ratio                                          0
+    L2 Compression Input Sectors                sector            0
+    L2 Hit Rate                                      %         0.05
+    Mem Pipes Busy                                   %        18.47
+    -------------------------------------- ----------- ------------
+
+  void copy_tile_tma<32, 128>(CUtensorMap_st, CUtensorMap_st) (32, 128, 1)x(32, 1, 1), Context 1, Stream 7, Device 0, CC 12.1
+    Section: GPU Speed Of Light Throughput
+    ----------------------- ----------- ------------
+    Metric Name             Metric Unit Metric Value
+    ----------------------- ----------- ------------
+    SM Frequency                    Ghz         2.13
+    Elapsed Cycles                cycle    1,260,093
+    Memory Throughput                 %        13.24
+    Duration                         us       590.40
+    L1/TEX Cache Throughput           %         7.93
+    L2 Cache Throughput               %        13.24
+    SM Active Cycles              cycle 1,438,124.40
+    Compute (SM) Throughput           %         8.60
+    ----------------------- ----------- ------------
+
+    OPT   This workload exhibits low compute throughput and memory bandwidth utilization relative to the peak           
+          performance of this device. Achieved compute throughput and/or memory bandwidth below 60.0% of peak           
+          typically indicate latency issues. Look at Scheduler Statistics and Warp State Statistics for potential       
+          reasons.                                                                                                      
+
+    Section: Memory Workload Analysis
+    -------------------------------------- ----------- ------------
+    Metric Name                            Metric Unit Metric Value
+    -------------------------------------- ----------- ------------
+    Local Memory Spilling Requests                                0
+    Local Memory Spilling Request Overhead           %      no data
+    Mem Busy                                         %        11.53
+    Max Bandwidth                                    %        13.24
+    L1/TEX Hit Rate                                  %            0
+    L2 Persisting Size                           Mbyte         4.72
+    L2 Compression Success Rate                      %            0
+    L2 Compression Ratio                                          0
+    L2 Compression Input Sectors                sector            0
+    L2 Hit Rate                                      %         0.04
+    Mem Pipes Busy                                   %         8.60
+    -------------------------------------- ----------- ------------
+
+  void copy_tile_tma<64, 64>(CUtensorMap_st, CUtensorMap_st) (64, 64, 1)x(32, 1, 1), Context 1, Stream 7, Device 0, CC 12.1
+    Section: GPU Speed Of Light Throughput
+    ----------------------- ----------- ------------
+    Metric Name             Metric Unit Metric Value
+    ----------------------- ----------- ------------
+    SM Frequency                    Ghz         2.14
+    Elapsed Cycles                cycle    1,328,053
+    Memory Throughput                 %        12.70
+    Duration                         us       620.86
+    L1/TEX Cache Throughput           %         7.63
+    L2 Cache Throughput               %        12.70
+    SM Active Cycles              cycle 1,340,078.27
+    Compute (SM) Throughput           %         8.89
+    ----------------------- ----------- ------------
+
+    OPT   This workload exhibits low compute throughput and memory bandwidth utilization relative to the peak           
+          performance of this device. Achieved compute throughput and/or memory bandwidth below 60.0% of peak           
+          typically indicate latency issues. Look at Scheduler Statistics and Warp State Statistics for potential       
+          reasons.                                                                                                      
+
+    Section: Memory Workload Analysis
+    -------------------------------------- ----------- ------------
+    Metric Name                            Metric Unit Metric Value
+    -------------------------------------- ----------- ------------
+    Local Memory Spilling Requests                                0
+    Local Memory Spilling Request Overhead           %      no data
+    Mem Busy                                         %        10.95
+    Max Bandwidth                                    %        12.70
+    L1/TEX Hit Rate                                  %            0
+    L2 Persisting Size                           Mbyte         4.72
+    L2 Compression Success Rate                      %            0
+    L2 Compression Ratio                                          0
+    L2 Compression Input Sectors                sector            0
+    L2 Hit Rate                                      %         0.04
+    Mem Pipes Busy                                   %         8.89
+    -------------------------------------- ----------- ------------
+
+  void transpose_tma<0>(CUtensorMap_st, CUtensorMap_st) (128, 128, 1)x(32, 8, 1), Context 1, Stream 7, Device 0, CC 12.1
+    Section: GPU Speed Of Light Throughput
+    ----------------------- ----------- ------------
+    Metric Name             Metric Unit Metric Value
+    ----------------------- ----------- ------------
+    SM Frequency                    Ghz         2.14
+    Elapsed Cycles                cycle    1,408,173
+    Memory Throughput                 %        28.21
+    Duration                         us       658.53
+    L1/TEX Cache Throughput           %        27.82
+    L2 Cache Throughput               %        12.91
+    SM Active Cycles              cycle 1,428,001.06
+    Compute (SM) Throughput           %        47.27
+    ----------------------- ----------- ------------
+
+    OPT   This workload exhibits low compute throughput and memory bandwidth utilization relative to the peak           
+          performance of this device. Achieved compute throughput and/or memory bandwidth below 60.0% of peak           
+          typically indicate latency issues. Look at Scheduler Statistics and Warp State Statistics for potential       
+          reasons.                                                                                                      
+
+    Section: Memory Workload Analysis
+    -------------------------------------- ----------- ------------
+    Metric Name                            Metric Unit Metric Value
+    -------------------------------------- ----------- ------------
+    Local Memory Spilling Requests                                0
+    Local Memory Spilling Request Overhead           %      no data
+    Mem Busy                                         %        28.21
+    Max Bandwidth                                    %        12.91
+    L1/TEX Hit Rate                                  %            0
+    L2 Persisting Size                           Mbyte         4.72
+    L2 Compression Success Rate                      %            0
+    L2 Compression Ratio                                          0
+    L2 Compression Input Sectors                sector            0
+    L2 Hit Rate                                      %         0.04
+    Mem Pipes Busy                                   %        47.27
+    -------------------------------------- ----------- ------------
+
+  void transpose_tma<1>(CUtensorMap_st, CUtensorMap_st) (128, 128, 1)x(32, 8, 1), Context 1, Stream 7, Device 0, CC 12.1
+    Section: GPU Speed Of Light Throughput
+    ----------------------- ----------- ------------
+    Metric Name             Metric Unit Metric Value
+    ----------------------- ----------- ------------
+    SM Frequency                    Ghz         2.13
+    Elapsed Cycles                cycle    1,582,396
+    Memory Throughput                 %        11.45
+    Duration                         us       742.27
+    L1/TEX Cache Throughput           %         6.90
+    L2 Cache Throughput               %        11.45
+    SM Active Cycles              cycle 1,446,233.67
+    Compute (SM) Throughput           %        45.74
+    ----------------------- ----------- ------------
+
+    OPT   This workload exhibits low compute throughput and memory bandwidth utilization relative to the peak           
+          performance of this device. Achieved compute throughput and/or memory bandwidth below 60.0% of peak           
+          typically indicate latency issues. Look at Scheduler Statistics and Warp State Statistics for potential       
+          reasons.                                                                                                      
+
+    Section: Memory Workload Analysis
+    -------------------------------------- ----------- ------------
+    Metric Name                            Metric Unit Metric Value
+    -------------------------------------- ----------- ------------
+    Local Memory Spilling Requests                                0
+    Local Memory Spilling Request Overhead           %      no data
+    Mem Busy                                         %         9.16
+    Max Bandwidth                                    %        11.45
+    L1/TEX Hit Rate                                  %            0
+    L2 Persisting Size                           Mbyte         4.72
+    L2 Compression Success Rate                      %            0
+    L2 Compression Ratio                                          0
+    L2 Compression Input Sectors                sector            0
+    L2 Hit Rate                                      %         0.04
+    Mem Pipes Busy                                   %        45.74
+    -------------------------------------- ----------- ------------
+

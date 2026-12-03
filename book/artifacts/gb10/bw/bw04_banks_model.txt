@@ -1,0 +1,11 @@
+transpose, 32x8 threads, warp = 32 lanes tx with fixed r (r = 3 shown)
+  row-major (32,32):(32,1)           store  1  load 32
+  padded (32,32):(33,1)              store  1  load  1
+  Swizzle<5,0,5> o (32,32):(32,1)    store  1  load  1
+matmul.cpp mm_tiled, 16x16 threads, warp w = lanes (tx, ty) with ty = 2w + lane // 16
+  sa[ty][tx] = ... (store)       1
+  ... = sa[ty][k]  (scalar load) 1
+  ... = sb[k][tx]                1
+gold_opt.cu v2: window word q of b, the same for every lane
+  ... = sb[q]                    1
+  staging sb[w] = D[j*W2 + w], lanes w = 0..31 1

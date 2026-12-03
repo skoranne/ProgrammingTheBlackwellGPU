@@ -1,0 +1,47 @@
+# nsys_sort.sqlite: 1012 launches; times in microseconds from the first cudaLaunchKernel
+# API duration: mean 4.11 median 3.12 min 2.24 max 72.96
+# kernel duration: mean 56.27 median 49.12 min 30.66 max 169.89
+# API calls shorter than 5 us: 840, 5-20 us: 167, longer than 20 us: 5
+# sum of API durations below 5 us: 2619.3 us; of the others: 1543.2 us
+# repetition 0: launches 0..252  host loop 1213.7 us (first call to last return)  device busy 14297.7 us (first kernel start to last kernel end)  kernel time 13766.3 us  API time 1110.3 us  longest queue (launch return to kernel start) 13068.5 us
+# repetition 1: launches 253..505  host loop 1086.3 us (first call to last return)  device busy 15225.3 us (first kernel start to last kernel end)  kernel time 14695.1 us  API time 981.1 us  longest queue (launch return to kernel start) 14062.0 us
+# repetition 2: launches 506..758  host loop 1105.6 us (first call to last return)  device busy 15157.0 us (first kernel start to last kernel end)  kernel time 14608.3 us  API time 1019.4 us  longest queue (launch return to kernel start) 13973.8 us
+# repetition 3: launches 759..1011  host loop 1155.8 us (first call to last return)  device busy 14408.4 us (first kernel start to last kernel end)  kernel time 13875.9 us  API time 1051.7 us  longest queue (launch return to kernel start) 13162.1 us
+# first 12 launches of the last repetition
+# idx   api_start    api_end    api_us  kern_start   kern_end  kern_us  queue_us
+  759    46673.02   46675.47      2.45    46672.58   46767.52    94.94     -2.90
+  760    46675.66   46677.98      2.32    46769.63   46868.80    99.17     91.65
+  761    46678.21   46683.82      5.62    46871.07   46961.41    90.34    187.25
+  762    46684.02   46686.99      2.98    46964.16   47046.21    82.05    277.17
+  763    46687.18   46693.79      6.61    47047.20   47131.14    83.94    353.41
+  764    46694.00   46697.84      3.84    47132.13   47210.98    78.85    434.29
+  765    46698.06   46701.26      3.20    47213.06   47292.06    79.01    511.79
+  766    46701.47   46706.42      4.94    47293.31   47372.22    78.91    586.90
+  767    46706.61   46713.30      6.69    47374.05   47457.41    83.36    660.75
+  768    46715.47   46725.92     10.45    47459.94   47536.96    77.02    734.02
+  769    46726.72   46733.71      6.99    47538.91   47616.19    77.28    805.20
+  770    46733.90   46741.33      7.42    47618.72   47695.81    77.09    877.39
+# 12 launches from the middle of the last repetition
+# idx   api_start    api_end    api_us  kern_start   kern_end  kern_us  queue_us
+  885    47396.64   47400.99      4.35    54633.31   54669.79    36.48   7232.32
+  886    47401.23   47403.87      2.64    54672.19   54710.02    37.82   7268.32
+  887    47404.13   47406.85      2.72    54713.18   54753.60    40.42   7306.34
+  888    47407.10   47410.29      3.18    54756.06   54803.58    47.52   7345.78
+  889    47410.64   47413.22      2.58    54806.37   54865.38    59.01   7393.15
+  890    47413.42   47416.66      3.23    54867.68   54932.99    65.31   7451.02
+  891    47416.86   47419.71      2.85    54934.24   55008.99    74.75   7514.53
+  892    47419.92   47422.70      2.78    55010.21   55085.44    75.23   7587.50
+  893    47423.01   47426.50      3.49    55087.97   55165.54    77.57   7661.47
+  894    47426.74   47429.22      2.48    55166.82   55244.00    77.18   7737.60
+  895    47429.41   47431.95      2.54    55245.54   55285.02    39.49   7813.58
+  896    47432.16   47435.02      2.86    55286.50   55318.66    32.16   7851.47
+# queue depth (launched, not yet finished) at every 1/8 of the last repetition
+# launch   759  t=46673.0 us  depth 0  api 2.45 us
+# launch   790  t=46955.0 us  depth 29  api 9.66 us
+# launch   822  t=47135.5 us  depth 58  api 2.42 us
+# launch   853  t=47277.7 us  depth 88  api 3.82 us
+# launch   885  t=47396.6 us  depth 118  api 4.35 us
+# launch   917  t=47511.3 us  depth 149  api 4.02 us
+# launch   948  t=47610.1 us  depth 179  api 2.94 us
+# launch   980  t=47714.1 us  depth 209  api 3.92 us
+# launch  1011  t=47826.0 us  depth 239  api 2.83 us

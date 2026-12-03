@@ -1,0 +1,1875 @@
+% bw04_cute.tex : CuTe layouts and their algebra
+\chapter{CuTe: Layouts as an Algebra}\label{ch:cute}
+
+% ---- local macros and styles (prefixed bw) -------------------------------
+\input{chapters/bw04_cute_data}
+\colorlet{bwfill0}{white}
+\colorlet{bwfill1}{memc}
+\colorlet{bwfill2}{devc}
+\colorlet{bwfill3}{cpuone}
+\colorlet{bwfill4}{series2!25}
+\colorlet{bwfill5}{series3!25}
+\colorlet{bwfill6}{gpu!35}
+\colorlet{bwfill7}{accent!18}
+\colorlet{bwfill8}{hostc}
+% \bwgrid{cols}{cell size}{list of value/class}: row 0 at the top
+\providecommand{\bwgrid}[3]{%
+  \foreach \bwv/\bwc [count=\bwk from 0] in #3 {%
+    \pgfmathtruncatemacro\bwr{(\bwk+0.5)/#1}%
+    \pgfmathtruncatemacro\bwq{\bwk-\bwr*#1}%
+    \node[draw=black!45, fill=bwfill\bwc, minimum width=#2, minimum height=#2,
+      inner sep=0pt, anchor=north west, font=\tiny] at (\bwq*#2, -\bwr*#2) {\bwv};}}
+% \bwidx{rows}{cols}{cell size}: row and column numbers around a grid
+\providecommand{\bwidx}[3]{%
+  \foreach \bwi in {1,...,#1} {\pgfmathtruncatemacro\bwj{\bwi-1}%
+    \node[font=\tiny, text=black!55, anchor=east] at (0, {-(\bwi-0.5)*#3}) {\bwj};}
+  \foreach \bwi in {1,...,#2} {\pgfmathtruncatemacro\bwj{\bwi-1}%
+    \node[font=\tiny, text=black!55, anchor=south] at ({(\bwi-0.5)*#3}, 0) {\bwj};}}
+% \bwtv{cols}{width}{height}{list of T/V/class}: thread-value grids
+\providecommand{\bwtv}[4]{%
+  \foreach \bwt/\bwv/\bwc [count=\bwk from 0] in #4 {%
+    \pgfmathtruncatemacro\bwr{(\bwk+0.5)/#1}%
+    \pgfmathtruncatemacro\bwq{\bwk-\bwr*#1}%
+    \node[draw=black!45, fill=bwfill\bwc, minimum width=#2, minimum height=#3,
+      inner sep=0pt, anchor=north west, font=\tiny, align=center]
+      at (\bwq*#2, -\bwr*#3) {T\bwt\,V\bwv};}}
+% \bwmorph{name}{x}{domain entries}{codomain entries}{map}: a tuple morphism,
+% first entry at the bottom (the convention of Carlisle et al.)
+\providecommand{\bwmorph}[5]{%
+  \foreach \bws [count=\bwi] in {#3}
+    \node[draw=black!60, fill=hostc, minimum width=7mm, minimum height=4.6mm,
+      inner sep=1pt, font=\scriptsize] (#1d\bwi) at (#2, \bwi*0.55) {\bws};
+  \foreach \bws [count=\bwi] in {#4}
+    \node[draw=black!60, fill=memc, minimum width=7mm, minimum height=4.6mm,
+      inner sep=1pt, font=\scriptsize] (#1c\bwi) at (#2+1.7, \bwi*0.55) {\bws};
+  \foreach \bwa [count=\bwi] in {#5}
+    \ifnum\bwa>0 \draw[-{Stealth[length=1.6mm]}, thick, black!70] (#1d\bwi.east) -- (#1c\bwa.west);\fi}
+
+Every GPU kernel that touches a matrix contains index arithmetic: the row a
+thread owns, the address of element $(i,k)$ of a tile, the bank a shared-memory
+word falls into, the registers in which a tensor-core instruction expects its
+operands. In the tiled matrix multiplication of the book
+(\code{src/bench/matmul.cpp}) this arithmetic is written out by hand in four
+lines, and it is easy to get right. In a kernel for the Blackwell tensor cores
+it is not: the hardware prescribes which of the 32 threads of a warp holds
+which element of a $16\times 8$ accumulator, the copy engines want tiles in
+particular shared-memory arrangements, and the kernel has to connect these
+prescribed arrangements without a single wrong index. CuTe, the layout
+library at the core of CUTLASS~3 and~4 and of the Python CuTe DSL, treats all
+of these mappings as one kind of object, the \emph{layout}, and gives a small
+set of operations on layouts that combine them correctly. This chapter
+explains layouts and their algebra from Cris Cecka's paper \emph{CuTe Layout
+Representation and Algebra}, adds the categorical view of Carlisle, Shah,
+Stern and VanKoughnett (Colfax Research, \emph{Categorical Foundations for
+CuTe Layouts}), checks every worked example with a small implementation of
+our own against CUTLASS's Python and C++ versions, and finally expresses two
+kernels of this book, the tiled matrix multiplication and the shared-memory
+staging of the Gold-sequence kernel, as CuTe layouts.
+
+The tensor-core instructions whose operand layouts appear in this chapter are
+the subject of Chapter~\ref{ch:bwtensor}; the copy hardware (TMA) and its
+shared-memory swizzles of Chapter~\ref{ch:bwdata}; the tile-level languages
+that hide layouts from the programmer of Chapter~\ref{ch:tile}; and complete
+GEMM kernels of Chapter~\ref{ch:bwgemm}.
+
+\begin{cellnote}
+On the Cell Broadband Engine every transfer between main memory and the 256~KB
+local store of an SPE was a DMA command that named an address and a length; a
+single command moved at most 16~KB, and a scattered transfer was a
+\emph{DMA list} of such elements, built by the programmer. The SPE's 128-bit
+SIMD unit read only aligned 16-byte quantities, so a programmer who wanted
+four floats of a matrix column had to arrange the data so that they were
+adjacent, or reassemble them with shuffles. Both chores are questions about a
+layout: which addresses a logical block occupies (the DMA list), and which
+logical elements are contiguous in memory (the vector). On the Cell the
+answers were computed by hand for every kernel. CuTe makes them computable:
+the elements of a DMA list are what a layout enumerates, and the largest
+vector two layouts have in common is a one-line consequence of the
+right inverse (Section~\ref{bw04_sec:inverse}).
+\end{cellnote}
+
+% =========================================================================
+\section{The problem: three mappings in every kernel}\label{bw04_sec:problem}
+
+Consider the inner part of \code{mm\_tiled} in \code{src/bench/matmul.cpp}:
+
+\begin{lstlisting}[style=cuda]
+  int tx = threadIdx.x, ty = threadIdx.y;
+  int j = blockIdx.x * TS + tx, i = blockIdx.y * TS + ty;
+  ...
+    sa[ty][tx] = A[(size_t)i * n + t * TS + tx];
+    sb[ty][tx] = B[(size_t)(t * TS + ty) * n + j];
+\end{lstlisting}
+
+Three different functions are tangled in these expressions
+(Figure~\ref{bw04_fig:mappings}). The first maps a \emph{logical coordinate}
+of a tile, an element $(r,c)$ of a $16\times16$ block, to a memory offset:
+\code{i*n + t*TS + tx} for the block in global memory, \code{16*ty + tx} for
+the array \code{sa}. The second maps a \emph{thread} to the logical
+coordinates it handles: thread $(\code{tx},\code{ty})$ owns element
+$(\code{ty},\code{tx})$ of each tile. The third, which this kernel does not
+need, maps a thread and a \emph{value index} $v$ to a coordinate when a thread
+handles several elements, as every tensor-core instruction requires. A
+kernel is correct when these functions agree, and fast when the composite
+``thread to address'' function has the right properties: consecutive threads
+at consecutive addresses for global memory, distinct banks for shared memory,
+the instruction's prescribed pattern for registers.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm]
+  \node[host, text width=2.9cm, minimum height=1.5cm] (tv) at (0,0)
+    {(thread $t$, value $v$)\\[2pt]\scriptsize $t=\code{tx}+16\,\code{ty}$,\ $v=0$};
+  \node[dev, text width=2.9cm, minimum height=1.5cm] (crd) at (5.6,0)
+    {logical coordinate $(r,c)$\\[2pt]\scriptsize element of a $16\times16$ tile};
+  \node[mem, text width=2.9cm, minimum height=1.5cm] (off) at (11.2,0)
+    {memory offset\\[2pt]\scriptsize \code{sa}: $16r+c$\quad gmem: $nr+c$};
+  \draw[flow] (tv) -- node[above, note]{TV layout} node[below, note]{$(t,v)\mapsto(r,c)$} (crd);
+  \draw[flow] (crd) -- node[above, note]{data layout} node[below, note]{$(r,c)\mapsto$ offset} (off);
+  \draw[flow, accent] (tv.south) .. controls +(0,-1.5) and +(0,-1.5) .. node[below, note, text=accent]
+    {composition: what each thread reads and writes, $(t,v)\mapsto$ offset} (off.south);
+  \node[note, align=left, anchor=north west] at (-1.7,1.6)
+    {\code{mm\_tiled}: $(\code{tx},\code{ty})\mapsto(\code{ty},\code{tx})$};
+  \node[note, align=left, anchor=north east] at (12.9,1.6)
+    {\code{sa[ty][tx]}, \code{A[i*n + t*TS + tx]}};
+\end{tikzpicture}
+\caption{The three mappings of a GPU kernel. CuTe represents each arrow as a
+layout and the curved arrow as the composition of the two layouts it
+bypasses.}
+\label{bw04_fig:mappings}
+\end{figure}
+
+Cecka's paper starts from an observation about loops. A loop in canonical
+form (index from 0 to a constant, step 1) that accesses \code{A[d0*i0 + d1*i1
++ ...]} is completely described by its bounds $(N_0,N_1,\dots)$, the
+\emph{shape}, and its multipliers $(d_0,d_1,\dots)$, the \emph{stride}. The
+pair \emph{shape:stride} is therefore a description of a loop nest, and
+transformations of loop nests (splitting, reordering, tiling, vectorizing) are
+transformations of shape:stride pairs. CuTe goes one step further: the
+transformations are themselves shape:stride pairs, applied by functional
+composition. The rest of the chapter makes this precise.
+
+% =========================================================================
+\section{Shapes, strides and layouts}\label{bw04_sec:layouts}
+
+\subsection{Hierarchical tuples}
+
+A \emph{tuple} is a finite ordered list. A \emph{hierarchical tuple}
+(HTuple) is either a single integer or a tuple of hierarchical tuples, so
+$31$, $(16,32)$, $(2,(4,1),7)$ and $((4,6),(3,(2,2),8))$ are all HTuples.
+Three quantities describe the structure of an HTuple $X$:
+\begin{itemize}
+\item the \emph{rank}, the number of top-level elements (1 for an integer);
+\item the \emph{depth}, the nesting level ($0$ for an integer,
+  $1+\max\operatorname{depth}(X_i)$ for a tuple);
+\item the \emph{profile}, the bracket structure with the values removed.
+\end{itemize}
+Two HTuples are \emph{congruent} if they have the same profile: $(4,(2,4))$
+and $(7,(3,2))$ are congruent, $(4,8)$ and $(4,(2,4))$ are not. One HTuple
+\emph{weakly coarsens} another when it can be obtained by replacing subtrees
+by integers: $30 \lesssim (a,b) \lesssim (v,(0,\alpha))$. Weak congruence is
+what allows an algorithm written for a matrix (rank~2) to accept a tensor whose
+row mode is itself a pair of modes.
+
+\subsection{Shapes and coordinates}
+
+A \emph{shape} is an HTuple of positive integers; its \emph{size} $|S|$ is the
+product of all its integers. A shape can be indexed by several coordinate
+systems at once. The shape $((2,3),2)$ of size~12 accepts
+\begin{itemize}
+\item an \emph{integral coordinate} $i\in\{0,\dots,11\}$,
+\item a rank-2 coordinate $(m,n)$ with $m<6$, $n<2$,
+\item its \emph{natural coordinate} $((a,b),n)$ with $a<2$, $b<3$, $n<2$,
+  which has the same profile as the shape.
+\end{itemize}
+The three are tied together by the \emph{colexicographic} order, in which the
+leftmost index runs fastest (column-major order, generalized). For a flat
+shape $(S_0,\dots,S_{r-1})$ the conversions are
+\begin{align}
+\operatorname{idx2crd}(i) &= \Bigl(i \bmod S_0,\ \Bigl\lfloor \frac{i}{S_0}\Bigr\rfloor \bmod S_1,\ \dots,\
+   \Bigl\lfloor \frac{i}{S_0\cdots S_{r-2}}\Bigr\rfloor\Bigr),\\
+\operatorname{crd2idx}(c) &= c_0 + c_1 S_0 + c_2 S_0 S_1 + \dots + c_{r-1} S_0\cdots S_{r-2},
+\end{align}
+applied recursively inside nested modes. The last coordinate is not reduced
+modulo its extent, so idx2crd is defined for every integer, and an index
+beyond the size simply gives an out-of-bounds coordinate in the last mode.
+Figure~\ref{bw04_fig:coords} lists all twelve coordinates of $((2,3),2)$ in
+the three systems.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \foreach \i/\a/\b [count=\k from 0] in \bwdCoords {
+    \pgfmathtruncatemacro\r{(\k+0.5)/2}
+    \pgfmathtruncatemacro\q{\k-\r*2}
+    \pgfmathtruncatemacro\fl{\q==0 ? 1 : 2}
+    \node[draw=black!45, fill=bwfill\fl, minimum width=3.6cm, minimum height=6.5mm,
+      anchor=north west, font=\scriptsize, inner sep=1pt] at (\q*3.6, -\r*0.65)
+      {$i=\i$\quad $\a$\quad $\b$};
+  }
+  \node[note, anchor=south] at (1.8,0.05) {column $n=0$};
+  \node[note, anchor=south] at (5.4,0.05) {column $n=1$};
+  \foreach \m in {0,...,5}
+    \node[note, anchor=east] at (-0.05,{-(\m+0.5)*0.65}) {$m=\m$};
+\end{tikzpicture}
+\caption{The coordinate sets of the shape $((2,3),2)$: each cell gives the
+integral coordinate $i$, the rank-2 coordinate $(m,n)$ and the natural
+coordinate $((a,b),n)$ of the same element. All three enumerate the elements
+in colexicographic order (generated by \code{bw04\_figdata.py}).}
+\label{bw04_fig:coords}
+\end{figure}
+
+\subsection{Strides and the layout function}
+
+A \emph{stride} $D$ is an HTuple congruent to the shape. A \emph{layout} is
+the pair $L = S{:}D$; it is the function
+\begin{equation}
+L(c) \;=\; \operatorname{inner}(\tilde c, D) \;=\; \sum_k \tilde c_k\, D_k,
+\end{equation}
+where $\tilde c$ is the natural coordinate of $c$ (obtained by idx2crd) and
+the sum runs over all leaves. Cecka writes this as the functional composition
+$L = D\circ S$: the shape converts any compatible coordinate to the natural
+one, and the stride turns the natural coordinate into an offset. For
+example, with $L=((2,2),(4,2)){:}((1,8),(2,16))$,
+\[
+L(22) = L(2,5) = L\bigl((0,1),(1,1)\bigr) = 0\cdot1+1\cdot8+1\cdot2+1\cdot16 = 26,
+\]
+the same element named by its integral, rank-2 and natural coordinate. Figure~\ref{bw04_fig:tree} shows the
+evaluation as a walk down the tree of the shape. The
+quantities that recur in the rest of the chapter are:
+
+\begin{center}\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+quantity & definition & $((2,2),(4,2)){:}((1,8),(2,16))$\\
+\midrule
+size $|L|$ & size of the shape (number of coordinates) & 32\\
+cosize & $L(|L|-1)+1$, one past the largest offset & 32\\
+rank & rank of the shape & 2\\
+depth & depth of the shape & 2\\
+mode $L_i$ & sub-layout $S_i{:}D_i$ & $L_0=(2,2){:}(1,8)$\\
+image & the set of offsets $\{L(i)\}$ & $\{0,\dots,31\}$\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,
+    nd/.style={draw=black!60, rounded corners=2pt, fill=hostc, font=\scriptsize, inner sep=3pt, minimum height=6mm},
+    lf/.style={draw=black!60, fill=memc, font=\scriptsize, inner sep=3pt, minimum width=1.5cm, align=center},
+    ev/.style={font=\tiny, text=accent, fill=white, inner sep=1pt}]
+  \node[nd] (root) at (0,0) {$((2,2),(4,2))$};
+  \node[nd] (m0) at (-3.2,-1.3) {mode 0: $(2,2)$};
+  \node[nd] (m1) at (3.2,-1.3) {mode 1: $(4,2)$};
+  \draw[black!60] (root) -- node[ev, left, pos=0.4]{$22 \bmod 4 = 2$} (m0);
+  \draw[black!60] (root) -- node[ev, right, pos=0.4]{$\lfloor 22/4\rfloor = 5$} (m1);
+  \node[lf] (a) at (-4.6,-2.9) {size 2\\ stride 1};
+  \node[lf] (b) at (-1.8,-2.9) {size 2\\ stride 8};
+  \node[lf] (c) at (1.8,-2.9) {size 4\\ stride 2};
+  \node[lf] (d) at (4.6,-2.9) {size 2\\ stride 16};
+  \draw[black!60] (m0) -- node[ev, left]{$2\bmod2=0$} (a);
+  \draw[black!60] (m0) -- node[ev, right]{$\lfloor2/2\rfloor=1$} (b);
+  \draw[black!60] (m1) -- node[ev, left]{$5\bmod4=1$} (c);
+  \draw[black!60] (m1) -- node[ev, right]{$\lfloor5/4\rfloor=1$} (d);
+  \foreach \n/\v in {a/{$0\cdot1$}, b/{$1\cdot8$}, c/{$1\cdot2$}, d/{$1\cdot16$}}
+    \node[font=\scriptsize, text=accent, anchor=north] at ([yshift=-1mm]\n.south) {\v};
+  \node[font=\scriptsize, anchor=north, align=center] at (0,-4.15)
+    {$L(22) = 0 + 8 + 2 + 16 = 26$:\\ the coordinate is split down the tree (idx2crd),\\ the leaves are weighted by their strides (inner product).};
+\end{tikzpicture}
+\caption{A hierarchical layout as a tree, $((2,2),(4,2)){:}((1,8),(2,16))$.
+Inner nodes are modes, leaves carry a size and a stride. Evaluating the
+integral coordinate 22 divides it down the tree in colexicographic order and
+sums the stride-weighted leaf coordinates.}
+\label{bw04_fig:tree}
+\end{figure}
+
+The \emph{codomain} is where the values may lie (usually all integers); the
+\emph{image} is where they do lie. A layout whose image is exactly
+$\{0,\dots,|L|-1\}$ is \emph{compact}: it is a bijection, a permutation of the
+storage. Figure~\ref{bw04_fig:six} shows six layouts of the same $4\times 8$
+shape, the examples of Cecka's Figure~3. The first three are the flat
+layouts every BLAS user knows. The fourth and fifth need hierarchy: the
+interleaved layout $(4,(4,2)){:}(4,(1,16))$ stores $4\times4$ row-major blocks
+one after the other, which no single stride per mode can express. The last
+has zero strides: several coordinates map to the same offset, which is how
+CuTe expresses a broadcast. The colexicographic convention is the one the
+column-major languages of this book use: a Fortran array \code{real :: a(m,n)}
+or a Julia \code{Matrix\{Float32\}} of size $(m,n)$ is the layout
+$(m,n){:}(1,m)$, and Julia's \code{CartesianIndices} and \code{LinearIndices}
+are idx2crd and crd2idx for flat shapes (Chapters~\ref{ch:fortran}
+and~\ref{ch:juliajit}). A C array \code{float a[m][n]} is $(m,n){:}(n,1)$,
+which is why the row-major tiles of \code{matmul.cpp} appear below with the
+stride~1 in the second mode.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+  \def\cs{4.6mm}
+  \foreach \nm/\lab/\x/\y in {ColMajor/{(a) column-major $(4,8){:}(1,4)$}/0/0,
+      RowMajor/{(b) row-major $(4,8){:}(8,1)$}/5.0/0,
+      Padded/{(c) padded $(4,8){:}(1,5)$}/10.0/0,
+      Interleave/{(d) interleaved $(4,(4,2)){:}(4,(1,16))$}/0/-3.0,
+      Mixed/{(e) $((2,2),(4,2)){:}((1,8),(2,16))$}/5.0/-3.0,
+      Broadcast/{(f) $((2,2),(2,4)){:}((0,2),(0,4))$}/10.0/-3.0} {
+    \begin{scope}[shift={(\x,\y)}]
+      \expandafter\let\expandafter\bwcur\csname bwd\nm\endcsname\bwgrid{8}{\cs}{\bwcur}
+      \node[font=\scriptsize, anchor=north] at (4*\cs, -4*\cs-0.5mm) {\lab};
+    \end{scope}
+  }
+\end{tikzpicture}
+\caption{Six layouts of shape $(4,8)$, drawn as $4\times8$ grids in which cell
+$(m,n)$ holds the offset $L(m,n)$. Shaded: offsets $0$--$7$, to show the
+order in which memory is filled. Values computed by
+\code{bw04\_cute\_layout.py} (Cecka, Figure~3).}
+\label{bw04_fig:six}
+\end{figure}
+
+\subsection{Strides that are not integers}
+
+The inner product needs only addition and multiplication by integers, so a
+stride may be taken from any set with those two operations (Cecka calls such
+a set an \emph{integer semimodule}). Two choices matter in practice. With
+the unit vectors $e_0=(1,0)$ and $e_1=(0,1)$ as strides, the layout
+$(4,8){:}(e_0,e_1)$ maps every coordinate to itself: it is the
+\emph{identity layout}, and a tensor built on it yields coordinates instead of
+data. CUTLASS uses such coordinate tensors for bounds checks and for the TMA
+unit, whose instructions take tensor coordinates rather than addresses
+(Chapter~\ref{ch:bwdata}). With addition replaced by bitwise exclusive or,
+the layout computes XOR patterns; these are the swizzles of
+Section~\ref{bw04_sec:swizzle}. In the linear-algebra reading of Cecka's
+Section~2.4.4, a layout is a matrix-vector product $D\tilde c$ in the natural
+coordinates, with a $1\times n$ integer matrix for ordinary strides, an
+$m\times n$ integer matrix for coordinate strides and a matrix over
+$\mathbb{F}_2$ for XOR strides; it is nonlinear in the integral coordinate only
+because idx2crd is.
+
+\subsection{Tensors: an engine and a layout}
+
+A \emph{tensor} is a layout bound to an \emph{accessor} (in CuTe C++ an
+\emph{engine}): anything that can be offset and dereferenced, such as a
+pointer into global or shared memory, an array of registers, or a counting
+iterator. Evaluating a tensor at a coordinate evaluates the layout, offsets
+the accessor and dereferences: $T(c) = e[L(c)]$. Fixing part of a coordinate
+\emph{slices} the tensor: the fixed part is evaluated and folded into the
+accessor, the free part remains a layout. Figure~\ref{bw04_fig:slice} shows
+two slices of a $6\times12$ tensor with a three-level layout. The second
+slice keeps every second column of the right half of three rows, a pattern
+that range-based slicing (\code{A[0:3, 6:12:2]} in NumPy notation) can
+express here but that, for other layouts, has no range form; CuTe therefore
+slices only along mode boundaries and leaves reshaping to composition.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+  \def\cs{6.6mm}
+  \bwgrid{12}{\cs}{\bwdSliceAll}
+  \bwidx{6}{12}{\cs}
+  \node[note, anchor=north west, align=left] at (0,-6*\cs-1mm)
+    {$A = \{0\}\circ((3,2),((2,3),2)){:}((4,1),((2,15),100))$.\\
+     Yellow: $A(2,\_) = \{8\}\circ((2,3),2){:}((2,15),100)$.\\
+     Green: $A((\_,0),((0,\_),1)) = \{100\}\circ(3,3){:}(4,15)$.};
+\end{tikzpicture}
+\caption{Slicing a tensor along logical sub-boundaries (after Cecka,
+Figure~5). The sliced coordinates are evaluated into the accessor offset
+$\{a\}$; the remaining modes form the layout of the sub-tensor. Blue cells
+belong to both slices.}
+\label{bw04_fig:slice}
+\end{figure}
+
+Because the layout carries all of the structure, an algorithm written once
+works for all layouts. Cecka's generic \code{copy} is a single loop
+\code{for i in range(size(dst)): dst[i] = src[i]}; with source and destination
+layouts $(8,3){:}(1,8)$ and $(8,3){:}(3,1)$ it transposes, with $7{:}0$ as
+source it broadcasts, with $(2,3,2){:}(42,1,128)$ it gathers. Likewise a
+four-loop reference GEMM, \code{C(m,n) += A(m,k) * B(n,k)}, covers all four
+BLAS transpose variants, the BLIS generalized strides and, by folding modes,
+tensor contractions and convolutions. Cecka reports that CUTLASS~2 contained
+about 300 separately written layout classes in 87 files (about 55\,000 lines),
+which the core of CuTe (about 3\,000 lines) subsumes.
+
+% =========================================================================
+\section{Coalesce}\label{bw04_sec:coalesce}
+
+Different layouts can be the same function on the integral coordinates.
+\emph{Coalescing} returns the shortest flat layout that agrees with $L$ on
+$0,\dots,|L|-1$. It walks the flattened modes and applies two rules: a mode of
+size~1 is dropped (it never contributes), and two neighbouring modes
+$s_0{:}d_0$ and $s_1{:}d_1$ are merged into $(s_0 s_1){:}d_0$ when
+$d_1 = s_0 d_0$, that is, when the second mode continues exactly where the
+first ends. Examples from Cecka's Section~3.2:
+\[
+(2,(1,6)){:}(1,(6,2)) \;\to\; 12{:}1,\qquad
+((4,3),5){:}((15,1),3) \;\to\; (4,15){:}(15,1).
+\]
+Coalescing loses the rank and the hierarchy. When they matter, it is applied
+\emph{by mode}: coalescing each top-level mode separately keeps the rank,
+$\operatorname{coalesce}((2,(1,6)){:}(1,(6,2)),\langle*,*\rangle) = (2,6){:}(1,2)$.
+Figure~\ref{bw04_fig:coalesce} shows the second example: the $12\times5$ grid
+of the original layout (whose row mode is $(4,3)$) and the $4\times 15$ grid
+of the coalesced layout contain the same offsets in the same colexicographic
+order. A coalesced layout is what a compiler wants to see before it decides
+whether a copy can use wide loads: $(4,15){:}(15,1)$ says plainly that runs of
+15 contiguous elements exist.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+  \def\cs{4.4mm}
+  \begin{scope}
+    \bwgrid{5}{\cs}{\bwdCoalB}
+    \bwidx{12}{5}{\cs}
+    \node[font=\scriptsize, anchor=north] at (2.5*\cs,-12*\cs-0.5mm) {$((4,3),5){:}((15,1),3)$};
+  \end{scope}
+  \begin{scope}[shift={(3.4,-1.1)}]
+    \bwgrid{15}{\cs}{\bwdCoalBc}
+    \bwidx{4}{15}{\cs}
+    \node[font=\scriptsize, anchor=north] at (7.5*\cs,-4*\cs-0.5mm) {coalesced: $(4,15){:}(15,1)$};
+  \end{scope}
+  \begin{scope}[shift={(3.4,-3.7)}]
+    \bwgrid{6}{\cs}{\bwdCoalA}
+    \node[font=\scriptsize, anchor=north west, align=left] at (6*\cs+2mm,0)
+      {$(2,(1,6)){:}(1,(6,2))$ as a $2\times6$ grid:\\ the offsets $0..11$ in column order,\\ so it coalesces to $12{:}1$};
+  \end{scope}
+  \draw[flow] (2.4,-1.6) -- (3.3,-1.6);
+\end{tikzpicture}
+\caption{Coalescing. Left: the layout $((4,3),5){:}((15,1),3)$ of shape
+$12\times5$; reading its cells in column order gives $0,15,30,45,1,16,\dots$
+Right: the coalesced layout $(4,15){:}(15,1)$ visits the same offsets in the
+same order with two flat modes. Bottom: a layout that coalesces to a single
+contiguous mode.}
+\label{bw04_fig:coalesce}
+\end{figure}
+
+% =========================================================================
+\section{Composition}\label{bw04_sec:composition}
+
+Composition is the central operation. Given layouts $A$ and $B$, the
+composition $R = A\circ B$ is a layout with
+\begin{equation}
+R(c) = A(B(c)) \quad\text{for every coordinate } c \text{ of } B,
+\end{equation}
+whose shape is compatible with (equal to, or a refinement of) the shape of
+$B$. $B$ determines the domain, $A$ the codomain. When $B$ produces integers
+(the usual case), it is read as a list of integral coordinates \emph{into}
+$A$: $B$ selects and orders elements of $A$ and gives them a new shape. That
+single idea covers reshaping (a $B$ that is compact and changes the shape),
+tiling (a $B$ that selects a block), partitioning among threads (a $B$ indexed
+by thread and value) and transposition (a $B$ that permutes).
+
+\subsection{Computing a composition}
+
+Composition distributes over the modes of $B$: if $B=(B_0,B_1,\dots)$ then
+$A\circ B = (A\circ B_0, A\circ B_1,\dots)$, provided the images of the
+$B_i$ do not interfere (Cecka gives the exact conditions). It therefore
+suffices to compose with a single mode $B = s{:}d$, which selects every
+$d$-th element of $A$, $s$ times. Cecka describes the computation as
+\emph{divide out, then keep}. Take $A$ coalesced, with flat modes
+$(S_0,\dots,S_R){:}(D_0,\dots,D_R)$. First divide the first $d$ elements out
+of $A$: walking the modes from the left, a mode of size $S_r$ either absorbs
+the remaining stride (if $S_r$ divides it, the mode disappears and the stride
+becomes $d/S_r$) or is reduced to $S_r/d$ elements with stride $d\,D_r$.
+Then keep the first $s$ elements of what is left, truncating at the mode where
+the count runs out. Figure~\ref{bw04_fig:compose} follows Cecka's example
+\[
+(4,6,8,10){:}(2,3,5,7)\;\circ\; 6{:}12 \;=\; (2,3){:}(9,5).
+\]
+Dividing out 12 consumes the first mode (4 elements) and a factor~3 of the
+second, which leaves a mode of $6/3=2$ elements with stride $3\cdot3=9$;
+keeping 6 elements takes those 2 and $6/2=3$ elements of the third mode
+(stride~5).
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \def\w{0.19}
+  \foreach \i in {0,...,71} {
+    \pgfmathtruncatemacro\hit{mod(\i,12)==0 ? 1 : 0}
+    \pgfmathtruncatemacro\blk{mod(floor(\i/4),2)==0 ? 8 : 0}
+    \ifnum\hit=1
+      \node[draw=black!50, fill=accent!45, minimum width=\w cm, minimum height=4mm, inner sep=0pt] at (\i*\w,0) {};
+    \else
+      \node[draw=black!30, fill=bwfill\blk, minimum width=\w cm, minimum height=4mm, inner sep=0pt] at (\i*\w,0) {};
+    \fi
+  }
+  \foreach \i/\c/\o [count=\k from 0] in {0/{(0,0,0)}/0, 12/{(0,3,0)}/9, 24/{(0,0,1)}/5,
+      36/{(0,3,1)}/14, 48/{(0,0,2)}/10, 60/{(0,3,2)}/19} {
+    \draw[black!60] (\i*\w,-0.2) -- (\i*\w,-0.55);
+    \node[font=\tiny, anchor=north, align=center] at (\i*\w,-0.55) {$i=\i$\\$\c$\\$A=\o$};
+  }
+  \foreach \j in {0,24,48}
+    \draw[decorate, decoration={brace, amplitude=3pt}] ({(\j-0.5)*\w},0.3) -- ({(\j+23.5)*\w},0.3)
+      node[midway, above=2pt, font=\tiny] {modes 0,1: $4\times6=24$};
+  \node[note, align=left, anchor=west] at (0,-2.35)
+    {$B=6{:}12$ selects $i=12k$ (red). Coordinates are given in the first three modes of $A=(4,6,8,10){:}(2,3,5,7)$.\\
+     Divide out 12: mode 0 (size 4) disappears, mode 1 (size 6) keeps $6/3 = 2$ elements, stride $3\cdot3 = 9$.\\
+     Keep 6: those 2 elements times the first 3 elements of mode 2 (stride 5). Result $(2,3){:}(9,5)$:\
+     $0, 9, 5, 14, 10, 19$.};
+\end{tikzpicture}
+\caption{Composition $A\circ B$ as ``divide out, then keep'' (Cecka,
+Section~3.3.3). The strip shows the integral coordinates $0..71$ of $A$; the
+alternating shading marks the blocks of mode~0.}
+\label{bw04_fig:compose}
+\end{figure}
+
+The procedure needs two divisibility conditions. The \emph{stride
+divisibility} condition requires that at each step the remaining stride and
+the mode size divide one another; the \emph{shape divisibility} condition that
+the number of elements still to be kept is a multiple of what the current mode
+supplies. $(4,6,8){:}(2,3,5)\circ 6{:}3$ violates the first (``every third
+element'' cuts through the mode of size~4 in a way no stride can describe);
+$(4,6,8){:}(2,3,5)\circ 6{:}1$ violates the second (``the first six elements''
+would need $4+2$, which is not a layout). Some violations are only apparent:
+$(4,2,8){:}(3,12,97)\circ 3{:}3$ looks like the first case, but $A$ coalesces
+to $(8,8){:}(3,97)$ and the three selected elements ($0,3,6$) all lie in the
+first mode, so the result is $3{:}9$. CuTe layouts are therefore not closed
+under composition. In practice a failed composition almost always means a
+tile that does not fit the data or the instruction, and CuTe C++ reports it at
+compile time when the layouts are static. Composition is also not associative
+in general; Cecka's example is
+$(5,3){:}(1,7)\circ[4{:}1\circ 2{:}5] = 2{:}7$ but
+$[(5,3){:}(1,7)\circ 4{:}1]\circ 2{:}5 = 2{:}5$, because the image of $2{:}5$
+leaves the domain of $4{:}1$.
+
+\paragraph{Our implementation.} The module
+\code{src/bw/bw04\_cute\_layout.py} (about 400 lines, no dependencies)
+implements the base case exactly as described, including the early exit for a
+range that fits in one mode, which handles the apparent violations.
+\code{bw04\_test\_layout.py} reproduces every worked example of Cecka's paper
+and the examples of Carlisle et~al.\ that we use (3\,541 checks, among them
+3\,462 random compositions compared against $A(B(i))$ element by element). On
+the \GB{} we compared it with CUTLASS's pure-Python reference \code{pycute}
+(CUTLASS~4.3.5 sources) on 3\,000 random layouts per operation
+(\code{bw04\_check\_pycute.py}, Table~\ref{bw04_tab:pycute}); every result
+agreed as a function, and most agreed in shape and stride as well. The
+``equal'' cases are representation choices, for example a trailing mode of
+size~1 that one implementation keeps and the other drops. The comparison found one difference in
+behaviour: when the shape divisibility condition fails, \code{pycute}
+returns a layout of the wrong size instead of rejecting the composition (all
+732 such cases in a separate run of 20\,000 random pairs); our module, like
+the paper, rejects them. A C++ program compiled with nvcc against the same
+CUTLASS headers (\code{bw04\_print\_layout.cu}) printed the same results for
+all examples of this chapter
+(\code{artifacts/gb10/bw/bw04\_print\_layout.txt}). Two lines of that output, with
+CuTe's notation for compile-time integers (\code{\_9} is the static
+integer~9):
+
+\begin{lstlisting}[style=text]
+(4,6,8,10):(2,3,5,7) o 6:12                  (_2,_3):(_9,_5)
+(16,16):(16,1) o (8,8):(8,1)                 ((_2,_4),_8):((_128,_1),_16)
+\end{lstlisting}
+
+\begin{table}[tbp]
+\centering\small
+\caption{Our layout module against CUTLASS's \code{pycute} (CUTLASS 4.3.5
+sources) on random layouts, run on the \GB{} host with Python 3.12
+(\code{bw04\_check\_pycute.py}, \code{artifacts/gb10/bw/bw04\_pycute\_check.txt}).
+``Same'': identical shape and stride; ``equal'': a different representation
+of the same function; ``differ'': different functions.}
+\label{bw04_tab:pycute}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+operation & cases & same & equal & differ\\
+\midrule
+coalesce & 3000 & 3000 & 0 & 0\\
+composition (accepted by both) & 2690 & 2594 & 96 & 0\\
+complement & 3000 & 2012 & 988 & 0\\
+right inverse & 3000 & 3000 & 0 & 0\\
+logical divide (accepted by both) & 2001 & 1854 & 147 & 0\\
+logical product & 3000 & 3000 & 0 & 0\\
+zipped divide & 252 & 176 & 76 & 0\\
+\midrule
+\multicolumn{5}{@{}l}{rejected compositions: ours 244, \code{pycute} 208 (the difference: wrong-size results of \code{pycute})}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{By-mode composition and tilers}
+
+Often the rows and the columns of a matrix are to be treated independently. A
+\emph{tiler} is a tuple of layouts $\langle B_0,B_1\rangle$, applied mode by
+mode: $A\circ\langle B_0,B_1\rangle = (A_0\circ B_0, A_1\circ B_1)$. An integer
+$n$ in a tiler stands for $n{:}1$, so a shape such as $\langle 4,8\rangle$ is a
+tiler that selects the first 4 rows and the first 8 columns. A tiler with
+strides selects strided rows and columns. Figure~\ref{bw04_fig:tiler} applies
+two tilers to the $8\times16$ row-major layout $(8,16){:}(20,1)$ (a padded
+leading dimension of~20): $\langle 4,8\rangle$ gives $(4,8){:}(20,1)$, the
+top-left block; $\langle 4{:}2, 8{:}2\rangle$ gives $(4,8){:}(40,2)$, every
+second row and column. Either result is again a layout, and nothing in the
+tiler refers to the data layout: the same tiler applied to a column-major or
+swizzled matrix selects the same logical elements.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+  \def\cs{4.05mm}
+  \bwgrid{16}{\cs}{\bwdTilerA}
+  \node[font=\scriptsize, anchor=north] at (8*\cs,-8*\cs-0.5mm) {$(8,16){:}(20,1)\circ\langle4,8\rangle = (4,8){:}(20,1)$};
+  \begin{scope}[shift={(7.0,0)}]
+    \bwgrid{16}{\cs}{\bwdTilerB}
+    \node[font=\scriptsize, anchor=north] at (8*\cs,-8*\cs-0.5mm) {$(8,16){:}(20,1)\circ\langle4{:}2,8{:}2\rangle = (4,8){:}(40,2)$};
+  \end{scope}
+\end{tikzpicture}
+\caption{Two tilers extract a $4\times8$ sub-layout from an $8\times16$
+layout (after Cecka, Figure~7). The shaded cells are the image of the
+composition.}
+\label{bw04_fig:tiler}
+\end{figure}
+
+\subsection{Partitioning with a thread-value layout}
+
+A thread-value layout (TV layout) maps a pair (thread index, value index) to a
+coordinate of a tile. Cecka's example is the accumulator of an FP64 tensor-core
+instruction of the Ampere generation, an $8\times 8$ tile shared by 32 threads
+with two values each:
+\[
+\mathrm{TV}_C = ((4,8),2){:}((16,1),8)\qquad (t,v)\mapsto \text{column-major index } m + 8n.
+\]
+Composing any $8\times8$ data layout with $\mathrm{TV}_C$ gives a layout from
+(thread, value) to memory offset; slicing it at a thread index gives that
+thread's elements. Figure~\ref{bw04_fig:tvc} draws the inverse picture that
+the PTX manual draws: in each cell of the tile, the thread and value that own
+it. With row-major data $(8,8){:}(8,1)$ the composition is
+$((4,8),2){:}((2,8),1)$: thread $t=t_0+4t_1$ reads offsets $2t_0+8t_1$ and
+$2t_0+8t_1+1$, two adjacent words, which means a 64-bit access per thread.
+With padded data $(8,8){:}(1,9)$ it is $((4,8),2){:}((18,1),9)$.
+In code the pattern is always the same two lines:
+
+\begin{lstlisting}[style=text]
+smem_tv = composition(smem_data, tv_layout)   # (thr, val) -> offset
+my_vals = smem_tv[thr_id, None]               # slice: this thread's values
+\end{lstlisting}
+
+The TV layout is a property of the instruction and known at compile time; the
+thread index is a run-time value. Keeping them apart (compose, then slice)
+lets the compiler see the static structure, for example that each thread's two
+values are adjacent and can be moved with one instruction.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+  \bwtv{8}{9mm}{6.4mm}{\bwdTVC}
+  \bwidx{8}{8}{6.4mm}
+  \node[note, anchor=west, align=left] at (7.6,-1.2)
+    {$\mathrm{TV}_C=((4,8),2){:}((16,1),8)$\\[2pt]
+     $t=t_0+4t_1$ owns row $t_1$,\\ columns $2t_0$ and $2t_0+1$\\[4pt]
+     row-major data $(8,8){:}(8,1)$:\\
+     $\mathrm{data}\circ\mathrm{TV}_C=((4,8),2){:}((2,8),1)$\\[4pt]
+     padded data $(8,8){:}(1,9)$:\\
+     $\mathrm{data}\circ\mathrm{TV}_C=((4,8),2){:}((18,1),9)$};
+\end{tikzpicture}
+\caption{The thread-value partition of an $8\times8$ accumulator (Cecka,
+Figure~6 and Table~4), drawn by evaluating $\mathrm{TV}_C$ for all 64 pairs
+$(t,v)$. Shading groups the threads by $t_0 = t \bmod 4$.}
+\label{bw04_fig:tvc}
+\end{figure}
+
+% =========================================================================
+\section{Complement}\label{bw04_sec:complement}
+
+The \emph{complement} of a layout $L$ with respect to a size $N$ is the layout
+$L^*$ that enumerates, in increasing order, the starting points of the copies
+of $L$ that fill $\{0,\dots,N-1\}$ without overlapping $L$. Its defining
+properties (Cecka, Section~3.5) are that its values other than $L^*(0)=0$ are
+disjoint from the image of $L$, and that it is strictly increasing. The
+concatenation $(L, L^*)$ then covers the codomain: if $L$ is injective and
+everything divides, $(L,L^*)$ is a bijection onto $\{0,\dots,N-1\}$.
+
+The computation is short. Sort the modes of $L$ by stride, ignoring size-1
+and stride-0 modes. Start with a running offset $c=1$. For each mode
+$s{:}d$ in turn, append the mode $(d/c){:}c$, which counts the gaps below
+$d$, and set $c = s\,d$; at the end append $\lceil N/c\rceil{:}c$, which
+repeats the whole pattern up to $N$. Finally coalesce. For
+$L=(2,2){:}(1,6)$ and $N=24$: the first mode ($2{:}1$) yields a trivial mode
+and $c=2$; the second ($2{:}6$) yields $3{:}2$ and $c=12$; the end yields
+$2{:}12$. The complement is $(3,2){:}(2,12)$, and
+Figure~\ref{bw04_fig:compl} shows how its six values place six copies of
+$\{0,1,6,7\}$ to tile the 24 offsets exactly.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \def\w{0.58}
+  \foreach \k/\j in \bwdCompl {
+    \pgfmathtruncatemacro\cl{\j+1}
+    \node[draw=black!50, fill=bwfill\cl, minimum width=\w cm, minimum height=6mm, inner sep=0pt, font=\scriptsize]
+      at (\k*\w,0) {\k};
+    \node[font=\tiny, text=black!60] at (\k*\w,-0.48) {$j{=}\j$};
+  }
+  \foreach \s in {0,2,4,12,14,16}
+    \draw[-{Stealth[length=1.5mm]}, accent, thick] (\s*\w,0.85) -- (\s*\w,0.35);
+  \node[font=\scriptsize, anchor=west] at (-0.3,1.1)
+    {$L=(2,2){:}(1,6)$, image $\{0,1,6,7\}$;\quad complement in $N=24$: $L^*=(3,2){:}(2,12)$, values $0,2,4,12,14,16$ (arrows)};
+  \node[font=\scriptsize, anchor=west, align=left] at (-0.3,-1.15)
+    {$(L,L^*) = ((2,2),(3,2)){:}((1,6),(2,12))$ is a bijection onto $0..23$: offset $k$ lies in copy $j$ of $L$,\\
+     and $L^*(j)$ is where copy $j$ starts. Colours: copy index $j$.};
+\end{tikzpicture}
+\caption{The complement of $(2,2){:}(1,6)$ in 24. Each colour is one shifted
+copy of $L$; the arrows mark the starting offsets $L^*(j)$.}
+\label{bw04_fig:compl}
+\end{figure}
+
+Cecka's Table~7 lists further cases, all reproduced by our tests:
+$(4,8){:}(1,4)$, $(4,8){:}(8,1)$ and $(4,(4,2)){:}(4,(1,16))$ have complement
+$1{:}32$ (they are compact, so only the extension beyond 32 remains); the
+padded $(4,8){:}(1,5)$ has $1{:}40$; $(4,8){:}(1,8)$, which leaves holes, has
+$(2,1){:}(4,64)$, that is $2{:}4$ after coalescing; stride-0 modes do not
+contribute. The complement is what turns a tile into a tiling and a tile
+into a repetition, through the two operations of the next section.
+
+% =========================================================================
+\section{Logical divide and logical product}\label{bw04_sec:divprod}
+
+\subsection{Divide}
+
+The \emph{logical divide} splits a layout $A$ into the part a tiler $B$ points
+to and the rest:
+\begin{equation}
+A \oslash B \;=\; A\circ\bigl(B,\;B^*_{|A|}\bigr),
+\end{equation}
+where $B^*_{|A|}$ is the complement of $B$ in the size of $A$. The result has
+rank~2: mode~0, $A\circ B$, is the \emph{tile}; mode~1, $A\circ B^*$, iterates
+over the tiles. No element is lost; the divide only reorders and regroups.
+In one dimension, $24{:}3\oslash 8{:}3 = (8,3){:}(9,3)$: every third element
+(stride 9 in $A$'s offsets), and the three such sequences that exist (offset
+by~3). Carlisle et~al.\ motivate the operation with the column-major
+$4\times 8$ layout and the $2\times2$ tile $T=(2,2){:}(1,4)$:
+\[
+(4,8){:}(1,4)\;\oslash\;(2,2){:}(1,4) \;=\; ((2,2),(2,4)){:}((1,4),(2,8)).
+\]
+In the result, mode~0 enumerates the four elements of a $2\times2$ block and
+mode~1 enumerates the blocks; the $(i,j)$-th block is the slice
+$(\_,(i,j))$. Figure~\ref{bw04_fig:divide} shows the input with its blocks
+coloured, and the result drawn as a $4\times8$ grid in which every column is
+one block.
+
+Applied by mode with a tiler, the divide produces nested modes
+$((T_0,R_0),(T_1,R_1))$, tile and rest per mode. Two rearrangements are used
+so often that CuTe names them: \code{zipped\_divide} gathers the tile modes and
+the rest modes into $((T_0,T_1),(R_0,R_1))$, and \code{tiled\_divide} into
+$((T_0,T_1),R_0,R_1)$. For $(8,16){:}(20,1)$ and the tiler
+$\langle4, 8{:}2\rangle$ (four consecutive rows, every second column):
+\[
+\begin{aligned}
+\text{logical\_divide}&: ((4,2),(8,2)){:}((20,80),(2,1)),\\
+\text{zipped\_divide}&: ((4,8),(2,2)){:}((20,2),(80,1)).
+\end{aligned}
+\]
+The zipped form is the one kernels use: slicing it as
+\code{tile = data\_vt[:, blk\_id]} hands block \code{blk\_id} its tile, the
+same compose-then-slice pattern as the TV partition. The right panel of
+Figure~\ref{bw04_fig:divide} colours the 128 elements by the tile they
+belong to.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+  \def\cs{4.6mm}
+  \bwgrid{8}{\cs}{\bwdDivCol}
+  \node[font=\scriptsize, anchor=north, align=center] at (4*\cs,-4*\cs-0.5mm) {$L_{\mathrm{col}}=(4,8){:}(1,4)$\\ coloured by block};
+  \begin{scope}[shift={(4.2,0)}]
+    \bwgrid{8}{\cs}{\bwdDivRes}
+    \node[font=\scriptsize, anchor=north, align=center] at (4*\cs,-4*\cs-0.5mm) {$L_{\mathrm{col}}\oslash T$\\ $((2,2),(2,4)){:}((1,4),(2,8))$\\ column $=$ block};
+  \end{scope}
+  \begin{scope}[shift={(8.9,0.0)}]
+    \bwgrid{16}{4.0mm}{\bwdZip}
+    \node[font=\scriptsize, anchor=north, align=center] at (32mm,-32mm-0.5mm) {$(8,16){:}(20,1)$ zipped by $\langle4,8{:}2\rangle$\\ $((4,8),(2,2)){:}((20,2),(80,1))$};
+  \end{scope}
+\end{tikzpicture}
+\caption{Logical divide. Left and middle: the example of Carlisle et~al.;
+dividing by the $2\times2$ tile $T=(2,2){:}(1,4)$ regroups the 32 offsets so
+that each column of the result is one block (colours match). Right: the four
+tiles of a zipped divide of an $8\times 16$ layout, each a $4\times 8$ set of
+elements taken from every second column.}
+\label{bw04_fig:divide}
+\end{figure}
+
+\subsection{Product}
+
+The \emph{logical product} does the opposite: it repeats a tile $A$ according
+to a layout $B$, ``replacing every element of $B$ by a shifted copy of $A$''
+in Cecka's words:
+\begin{equation}
+A\otimes B \;=\; \bigl(A,\; A^*\circ B\bigr),
+\end{equation}
+with the complement taken in $|A|\cdot\operatorname{cosize}(B)$. Mode~0 is the
+tile, unchanged; mode~1 places the copies at the offsets given by the
+complement, in the order and shape of $B$. For the row-major tile $(3,4){:}(4,1)$
+and the column-major grid $(2,5){:}(1,2)$, the complement of the tile is
+$10{:}12$ and
+\[
+(3,4){:}(4,1)\otimes(2,5){:}(1,2) = ((3,4),(2,5)){:}((4,1),(12,24)).
+\]
+That is a rank-2 layout of shape (tile, grid). To obtain a $6\times 20$
+matrix, the modes are zipped. \code{blocked\_product} pairs the tile's row
+mode with the grid's row mode, $((3,2),(4,5)){:}((4,12),(1,24))$, so each
+$3\times4$ block of the result is one copy of the tile. \code{raked\_product}
+pairs them the other way round, $((2,3),(5,4)){:}((12,4),(24,1))$, so the
+elements of a tile are spread (raked) across the matrix with a period of
+$2\times5$. Figure~\ref{bw04_fig:product} draws both with the copies
+coloured. Blocked products build shared-memory tiles out of a swizzle atom
+(\code{tile\_to\_shape} in CuTe); raked products describe thread
+arrangements in which each thread's elements are far apart, which is what a
+coalesced global load wants.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+  \def\cs{6.6mm}
+  \bwgrid{20}{\cs}{\bwdBlocked}
+  \node[font=\scriptsize, anchor=north] at (10*\cs,-6*\cs-0.5mm)
+    {blocked\_product: $((3,2),(4,5)){:}((4,12),(1,24))$};
+  \begin{scope}[shift={(0,-5.2)}]
+    \bwgrid{20}{\cs}{\bwdRaked}
+    \node[font=\scriptsize, anchor=north] at (10*\cs,-6*\cs-0.5mm)
+      {raked\_product: $((2,3),(5,4)){:}((12,4),(24,1))$};
+  \end{scope}
+\end{tikzpicture}
+\caption{The two products of the row-major tile $(3,4){:}(4,1)$ with the
+column-major grid $(2,5){:}(1,2)$ (Cecka, Figures~10 and~11). A colour is
+one copy of the tile (offsets $12j..12j+11$); blocked keeps a copy
+contiguous in the matrix, raked interleaves the ten copies.}
+\label{bw04_fig:product}
+\end{figure}
+
+% =========================================================================
+\section{Inverses}\label{bw04_sec:inverse}
+
+A layout maps coordinates to offsets; an inverse maps offsets back to
+coordinates. Most layouts are not bijections, so CuTe defines two
+pseudo-inverses.
+
+The \emph{right inverse} $L^\ddagger$ is the largest layout with
+$L(L^\ddagger(k)) = k$ for $k<|L^\ddagger|$: it answers ``where are the
+offsets $0,1,2,\dots$, and how far does the contiguous run go?''. It is found
+by sorting the modes by stride and following them while each stride equals the
+end of the previous run, $1, s_0, s_0s_1,\dots$; each mode on the way
+contributes its size, with the stride of its position in the original shape.
+For row-major $(4,8){:}(8,1)$ it is $(8,4){:}(4,1)$, a column-major
+enumeration of offsets; for the padded $(4,8){:}(1,5)$ only $4{:}1$, because
+offset~4 does not exist and the run stops there; for
+$(3,7,5){:}(5,15,1)$ it is $(5,21){:}(21,1)$ (powers of two are not needed).
+
+The \emph{left inverse} $L^\dagger$ satisfies $L^\dagger(L(c)) = c$ for every
+coordinate: it answers ``which coordinate holds offset $k$?'' and may return
+anything for offsets that $L$ does not produce. For the padded
+$(4,8){:}(1,5)$ Cecka gives $(5,8){:}(1,4)$: an offset $k$ is split as
+$(k\bmod 5,\lfloor k/5\rfloor)$ and mapped to $m+4n$. Our module computes it
+for injective layouts whose sorted strides divide each other (the tractable
+ones of Section~\ref{bw04_sec:category}) and checks $L^\dagger(L(i))=i$ for all
+$i$.
+
+\paragraph{Vectorization.} The most frequent use of the right inverse is to
+find how many elements two tensors have in common contiguously. If $A$ and $B$
+have the same size, the composite $A\circ B^\ddagger$ begins with an identity
+mode $K{:}1$ exactly for the first $K$ offsets of $B$ that are also the first
+$K$ offsets of $A$ at the same coordinates; $K$ is the widest copy
+instruction both sides allow (alignment and hardware permitting). In
+Figure~\ref{bw04_fig:vector}, a column-major source and a destination with
+the row mode split as $(2,2){:}(1,8)$ share two-element vectors; the second
+pair shares four-element vectors scattered over the coordinates $0,2,8,10$.
+CuTe's \code{copy} uses this to pick the vector width automatically, which is
+how \code{mm\_cute} in Section~\ref{bw04_sec:ours} could move four floats per
+thread if each thread owned four contiguous elements.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+  \def\cs{5.4mm}
+  \bwgrid{4}{\cs}{\bwdVecSrc}
+  \node[font=\tiny, anchor=north] at (2*\cs,-4*\cs-0.5mm) {source $(4,4){:}(1,4)$};
+  \begin{scope}[shift={(2.8,0)}]
+    \bwgrid{4}{\cs}{\bwdVecDst}
+    \node[font=\tiny, anchor=north] at (2*\cs,-4*\cs-0.5mm) {dest.\ $((2,2),4){:}((1,8),2)$};
+  \end{scope}
+  \begin{scope}[shift={(7.0,0)}]
+    \bwgrid{4}{\cs}{\bwdVecSrcB}
+    \node[font=\tiny, anchor=north] at (2*\cs,-4*\cs-0.5mm) [align=center]{source\\ $((2,2),(2,2)){:}((8,2),(4,1))$};
+  \end{scope}
+  \begin{scope}[shift={(10.6,0)}]
+    \bwgrid{4}{\cs}{\bwdVecDstB}
+    \node[font=\tiny, anchor=north] at (2*\cs,-4*\cs-0.5mm) [align=center]{dest.\\ $((2,2),(2,2)){:}((4,2),(8,1))$};
+  \end{scope}
+  \node[font=\scriptsize] at (2.6,0.45) {(a) a 2-element common vector};
+  \node[font=\scriptsize] at (10.1,0.45) {(b) a 4-element common vector};
+\end{tikzpicture}
+\caption{Common sub-vectors found with the right inverse (Cecka, Figure~8).
+Shaded: the coordinates that hold offsets $0..K-1$ in both layouts. In (a)
+they are the coordinates $0,1$; in (b) the coordinates $0,2,8,10$ hold offsets
+$0..3$ in source and destination alike.}
+\label{bw04_fig:vector}
+\end{figure}
+
+\paragraph{Admissibility.} The left inverse answers the opposite question:
+does a data layout contain all the offsets an instruction touches, and at
+which coordinates? Cecka's example is the tensor memory (TMEM) of the
+datacenter Blackwell GPUs (sm\_100a), whose load and store instructions
+(\code{tcgen05.ld/st}) touch fixed sets of TMEM addresses, for instance
+$(1,128){:}(1,16384)$ for the \code{32x32b.x1} shape (lanes are $2^{14}$ address
+units apart). Composing the left inverse of the accumulator layout with this
+instruction layout either fails (the layout does not contain those addresses)
+or gives the coordinates the instruction will read. The \GB{} (sm\_121) has
+no TMEM and no \code{tcgen05} instructions (Chapter~\ref{ch:bwtensor}); the
+example is mentioned here only to show the operation.
+
+% =========================================================================
+\section{The categorical view}\label{bw04_sec:category}
+
+The divisibility conditions of composition are where CuTe programs fail, and
+they are not easy to predict from the formulas. Carlisle, Shah, Stern and
+VanKoughnett give a picture that makes them visible. They restrict attention
+to \emph{tractable} layouts and show that these correspond to arrows between
+tuples, which compose by pasting diagrams. We summarize the parts a GPU
+programmer needs; their paper (174~pages) contains the proofs and an
+implementation (\code{tract}) checked against the CuTe DSL.
+
+\paragraph{Tractable layouts.} Sort the flat modes of $L$ by stride (ties
+by size). $L$ is \emph{tractable} if for every consecutive pair either the
+stride $d_i$ is~0 or $s_i d_i$ divides $d_{i+1}$: each mode starts at a
+multiple of where the previous one ends. Row-major, column-major, padded
+(dilated), broadcast and compact layouts are tractable, and so is every layout
+that has a complement; $(4,8){:}(3,3)$ is not (two modes with the same
+stride overlap). Almost every layout used in a GEMM kernel is tractable.
+
+\paragraph{The category Tuple.} An object is a tuple of positive integers
+$(t_1,\dots,t_n)$. A morphism $f:(s_1,\dots,s_m)\to(t_1,\dots,t_n)$ is a map
+$\alpha$ from the positions $1..m$ to the positions $1..n$ or to a special
+point $*$ (``not mapped''), such that no two positions go to the same target
+and a mapped entry keeps its value, $s_i = t_{\alpha(i)}$. Such a morphism is
+drawn as two columns of boxes with arrows (Figure~\ref{bw04_fig:morph}); by
+the paper's convention the first entry is at the bottom. The morphism
+\emph{encodes} the layout with shape $(s_1,\dots,s_m)$ and strides
+\begin{equation}
+d_i = \begin{cases} 0 & \alpha(i) = *,\\ \prod_{j<\alpha(i)} t_j & \text{otherwise,}\end{cases}
+\end{equation}
+that is: follow the arrow and multiply all codomain entries below its target.
+Conversely every tractable layout has a \emph{standard representation} $f_L$:
+walk its nonzero strides in increasing order and build the codomain from the
+sizes and the gaps between them. Theorem~A of the paper states that
+non-degenerate tractable layouts and morphisms in standard form correspond one
+to one.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \bwmorph{a}{0}{4,8}{8,4}{2,1}
+  \node[font=\scriptsize, align=center, anchor=north] at (0.85,0.1) {$(4,8){:}(8,1)$};
+  \bwmorph{b}{3.1}{4,8}{4,8}{1,2}
+  \node[font=\scriptsize, align=center, anchor=north] at (3.95,0.1) {$(4,8){:}(1,4)$};
+  \bwmorph{c}{6.2}{2,2,2,4}{2,2,2,4}{1,3,2,4}
+  \node[font=\scriptsize, align=center, anchor=north] at (7.05,0.1) {$((2,2),(2,4)){:}((1,4),(2,8))$};
+  \bwmorph{d}{9.6}{2,2}{3,2,5,2}{2,4}
+  \node[font=\scriptsize, align=center, anchor=north] at (10.45,0.1) {$(2,2){:}(3,30)$};
+  \draw[black!50, dashed] (12.0,0.2) -- (12.0,2.6);
+  \bwmorph{e}{12.4}{3,5}{3,2,5,2}{1,3}
+  \node[font=\scriptsize, align=center, anchor=north] at (13.25,0.1) {complement $(3,5){:}(1,6)$};
+  \node[note] at (0.85,2.6) {domain\quad codomain};
+\end{tikzpicture}
+\caption{Tuple morphisms of five layouts (first entry at the bottom). The
+stride of a domain entry is the product of the codomain entries below the
+target of its arrow: in the fourth diagram, $2\mapsto$ (above 3) gives stride
+3 and $2\mapsto$ (above $3\cdot2\cdot5$) gives stride 30. The complement
+(right) is the inclusion of the entries the morphism does not hit, $3$ and
+$5$, which encodes $(3,5){:}(1,6)$.}
+\label{bw04_fig:morph}
+\end{figure}
+
+\paragraph{Operations become pictures.} The point of the construction is that
+layout operations turn into simple operations on diagrams, each with a theorem
+that the encoded layouts agree (Theorems~B--F of the paper):
+\begin{itemize}
+\item \emph{Composition} is pasting: if the codomain of $f$ equals the domain
+  of $g$, follow the arrows through both diagrams; $L_{g\circ f} = L_g\circ L_f$.
+\item \emph{Coalesce} merges adjacent arrows that run in parallel between
+  adjacent boxes, multiplying the entries.
+\item \emph{Complement} is the morphism that includes exactly the codomain
+  entries not hit by $f$ (Figure~\ref{bw04_fig:morph}, right): for
+  $(2,2){:}(3,30)$ in 60 the unhit entries $3$ and $5$ give $(3,5){:}(1,6)$,
+  which is what the sort-and-fill algorithm of Section~\ref{bw04_sec:complement}
+  computes.
+\item \emph{Divide} and \emph{product} are concatenations of a morphism with
+  its complement, followed by composition.
+\end{itemize}
+When the codomain of $f$ and the domain of $g$ differ, composition first
+needs a \emph{mutual refinement}: split entries of both tuples into factors
+until one is an initial segment of the other. If no such refinement exists,
+the layouts are not composable; this is the divisibility condition, now seen
+as a question of whether two factorizations can be made to line up.
+Figure~\ref{bw04_fig:paste} works through Example~4.1.4.3 of the paper,
+$B\circ A$ with $A=(8,8){:}(8,1)$ and $B=(16,16){:}(16,1)$. The codomain
+$(8,8)$ of $f_A$ (size 64) and the domain $(16,16)$ of $g_B$ (size 256) are
+refined to $(8,2,4)$ and $(8,2,4,4)$; the arrows are split accordingly
+($f'$: the mode $8$ of $A$ that went to the upper 8 now goes to $2$ and $4$);
+pasting $f'$ and $g'$ gives the morphism $(2,4,8)\to(4,4,8,2)$ with map
+$(4,1,3)$, which encodes $((2,4),8){:}((128,1),16)$. CuTe, \code{pycute},
+our module and the paper all give this result.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \bwmorph{f}{0}{8,8}{8,8}{2,1}
+  \node[font=\scriptsize, anchor=north] at (0.85,0.1) {$f_A$: $(8,8){:}(8,1)$};
+  \bwmorph{g}{3.0}{16,16}{16,16}{2,1}
+  \node[font=\scriptsize, anchor=north] at (3.85,0.1) {$g_B$: $(16,16){:}(16,1)$};
+  % pasted f' and g'
+  \begin{scope}[shift={(6.6,0)}]
+    \foreach \s [count=\i] in {2,4,8}
+      \node[draw=black!60, fill=hostc, minimum width=7mm, minimum height=4.6mm, inner sep=1pt, font=\scriptsize] (p\i) at (0,\i*0.55) {\s};
+    \foreach \s [count=\i] in {8,2,4,4}
+      \node[draw=black!60, fill=devc, minimum width=7mm, minimum height=4.6mm, inner sep=1pt, font=\scriptsize] (q\i) at (1.7,\i*0.55) {\s};
+    \foreach \s [count=\i] in {4,4,8,2}
+      \node[draw=black!60, fill=memc, minimum width=7mm, minimum height=4.6mm, inner sep=1pt, font=\scriptsize] (r\i) at (3.4,\i*0.55) {\s};
+    \foreach \a/\b in {1/2,2/3,3/1} \draw[-{Stealth[length=1.6mm]}, thick, black!70] (p\a.east) -- (q\b.west);
+    \foreach \a/\b in {1/3,2/4,3/1,4/2} \draw[-{Stealth[length=1.6mm]}, thick, black!70] (q\a.east) -- (r\b.west);
+    \node[font=\scriptsize, anchor=north] at (0.85,0.1) {$f'$};
+    \node[font=\scriptsize, anchor=north] at (2.55,0.1) {$g'$};
+    \draw[decorate, decoration={brace, amplitude=2pt, mirror}] (-0.42,0.3) -- (-0.42,1.4)
+      node[midway, left=2pt, font=\tiny] {$(2,4)$};
+  \end{scope}
+  \draw[flow] (5.2,1.3) -- (6.0,1.3);
+  \begin{scope}[shift={(12.0,0)}]
+    \bwmorph{h}{0}{2,4,8}{4,4,8,2}{4,1,3}
+    \node[font=\scriptsize, anchor=north] at (0.85,0.1) {$g'\circ f'$};
+  \end{scope}
+  \draw[flow] (10.4,1.3) -- (11.6,1.3);
+  \node[note, align=left, anchor=north west] at (0,-0.55)
+    {mutual refinement: $(8,8)$ refined to $(8,(2,4))$, $(16,16)$ to $((8,2),(4,4))$; then paste.\\
+     Encoded layout of $g'\circ f'$: $2\mapsto$ entry 4 (stride $4\cdot4\cdot8=128$), $4\mapsto$ entry 1 (stride 1),\\
+     $8\mapsto$ entry 3 (stride 16): $((2,4),8){:}((128,1),16)$.};
+\end{tikzpicture}
+\caption{Composition by pasting diagrams (Carlisle et~al., Example~4.1.4.3):
+$(16,16){:}(16,1)\circ(8,8){:}(8,1) = ((2,4),8){:}((128,1),16)$.}
+\label{bw04_fig:paste}
+\end{figure}
+
+Division has an equally direct picture (Theorem~E of the paper). Take $f$
+the identity morphism of $(4,8,4,8)$, which encodes the compact layout
+$(4,8,4,8){:}(1,4,32,128)$ (a $32\times32$ matrix stored column-major, with
+both modes split as $(4,8)$), and $g:(4,4)\to(4,8,4,8)$ with map $(1,3)$,
+which encodes the tile $(4,4){:}(1,32)$: the first four rows and the first
+four columns. The quotient $f\oslash g$ lists first the entries $g$ hits and
+then the ones it misses: the morphism $((4,4),(8,8))\to(4,8,4,8)$ with map
+$(1,3,2,4)$, which encodes $((4,4),(8,8)){:}((1,32),(4,128))$
+(Figure~\ref{bw04_fig:catdiv}). Mode~0 is the $4\times4$ tile, mode~1 the
+$8\times8$ grid of tiles, exactly what \code{logical\_divide} computes. The
+divisibility condition becomes visible as the requirement that $g$ hit whole
+codomain entries: a tile of $3$ rows cannot be drawn, because no entry~3
+exists to point at.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \bwmorph{g}{0}{4,4}{4,8,4,8}{1,3}
+  \node[font=\scriptsize, anchor=north] at (0.85,0.1) {$g$: $(4,4){:}(1,32)$};
+  \bwmorph{f}{3.6}{4,8,4,8}{4,8,4,8}{1,2,3,4}
+  \node[font=\scriptsize, anchor=north] at (4.45,0.1) {$f$: $(4,8,4,8){:}(1,4,32,128)$};
+  \bwmorph{q}{8.2}{4,4,8,8}{4,8,4,8}{1,3,2,4}
+  \node[font=\scriptsize, anchor=north] at (9.05,0.1) {$f\oslash g$};
+  \draw[decorate, decoration={brace, amplitude=2pt, mirror}] (7.75,0.3) -- (7.75,1.35)
+    node[midway, left=2pt, font=\tiny] {tile};
+  \draw[decorate, decoration={brace, amplitude=2pt, mirror}] (7.75,1.4) -- (7.75,2.45)
+    node[midway, left=2pt, font=\tiny] {grid};
+  \node[note, align=left, anchor=west] at (10.9,1.4)
+    {encodes\\ $((4,4),(8,8)){:}$\\ $((1,32),(4,128))$\\[3pt] = \code{logical\_divide}};
+\end{tikzpicture}
+\caption{Logical division of tuple morphisms (Carlisle et~al., Section~1.4 and
+Theorem~E): the quotient sends the entries $g$ hits first (the tile), then
+the entries it misses (the grid).}
+\label{bw04_fig:catdiv}
+\end{figure}
+
+A second example of the paper shows a refinement that splits a codomain
+entry on both sides. For $A=(6,6){:}(6,1)$ and $B=(12,3,6){:}(1,72,12)$ the
+standard representations are $f_A:(6,6)\to(6,6)$ and
+$g_B:(12,3,6)\to(12,6,3)$. The tuples $(6,6)$ and $(12,3,6)$ do not line up
+directly, but $(6,(2,3))$ refines the first and $((6,2),3,6)$ the second, and
+$(6,2,3)$ is an initial segment of $(6,2,3,6)$. After splitting the arrows
+the pasted morphism encodes $B\circ A=((2,3),6){:}((6,72),1)$. Here the
+first mode of $A$ (size~6, stride~6) lands on the boundary between the
+factors 12 and 3 of $B$'s first two modes, which is why it splits into
+$(2,3)$ with strides 6 and 72: two steps inside $B$'s mode of size~12, then
+three steps in its mode of size~3. Our module, \code{pycute} and the paper return the same layout.
+
+\paragraph{Linear layouts.} Triton describes layouts differently, as linear
+maps over the two-element field $\mathbb{F}_2$ (the ``linear layouts'' of
+Zhou et~al., cited by both papers). In that setting swizzles are ordinary
+layouts and composition is matrix multiplication, with no divisibility
+conditions, but, as Cecka points out, the representation is limited to
+power-of-two shapes and strides, so the padded tile $(32,32){:}(33,1)$ or the
+factor~3 in $(12,3,6)$ are out of reach.
+Carlisle et~al.\ summarize the trade-off in the same way, and point to work
+that expresses both systems as integer set relations. CuTe's choice of
+integer strides plus composed swizzle functions keeps non-power-of-two shapes
+at the price of the divisibility conditions this section explains.
+
+For day-to-day work the categorical view gives two rules of thumb. A layout
+can be composed with another exactly when their factorizations can be made to
+line up; when a composition fails, refine both shapes by hand and look for the
+factor that does not divide. And every tractable layout is a selection and
+reordering of the factors of one tuple; strides are only bookkeeping for the
+positions of those factors.
+
+% =========================================================================
+\section{Swizzles and shared-memory banks}\label{bw04_sec:swizzle}
+
+Shared memory on NVIDIA GPUs is divided into 32 banks of 4~bytes; the words
+requested by the 32 threads of a warp are served in one pass (a
+\emph{wavefront} in Nsight Compute's terms) if they fall into distinct banks or
+are the same word, and in as many passes as the worst bank needs otherwise
+(Chapter~\ref{ch:memory}). A row-major tile whose rows are a multiple of
+128~bytes long puts a whole column into one bank, so reading a column costs 32
+passes. The classic remedy is padding, $(32,32){:}(33,1)$, which shifts each
+row by one bank but wastes memory and destroys the alignment that wide and
+asynchronous copies need. The alternative is a \emph{swizzle}: a bijection on
+offsets that permutes words within each row depending on the row.
+
+CuTe's \code{Swizzle<B,M,S>} takes an offset $x$ and exclusive-ors $B$ bits
+taken $M+S$ positions up into the $B$ bits starting at position $M$:
+\begin{equation}
+\operatorname{Sw}_{B,M,S}(x) = x \oplus \bigl((x \mathbin{\&} \mathit{mask}) \gg S\bigr),
+\qquad \mathit{mask} = (2^B-1)\ll(M+S).
+\end{equation}
+$M$ fixes the size of the unit that moves as a whole ($2^M$ elements), $B$ the
+number of units permuted ($2^B$), and $S$ the distance to the bits that select
+the permutation (the row). A swizzle is applied after a layout, as a
+\code{ComposedLayout} $\operatorname{Sw}\circ L$; for ordinary strides it is
+not itself a layout of integer strides, but it is one of XOR strides
+(Section~\ref{bw04_sec:layouts}). Figure~\ref{bw04_fig:swizzle} shows
+$\operatorname{Sw}_{3,0,3}\circ(8,8){:}(8,1)$: in row $r$ the column $c$ is
+stored at position $c\oplus r$, so every column of the tile meets all eight
+positions once. If each cell is a 16-byte chunk, eight chunks fill the 32
+banks, and the same picture is the 128-byte swizzle of the TMA unit: CUTLASS
+maps \code{Swizzle<3,4,3>} on byte addresses (16-byte units, $M=4$) to the TMA
+mode \code{B128}, \code{Swizzle<2,4,3>} to \code{B64} and \code{Swizzle<1,4,3>}
+to \code{B32} (\code{copy\_traits\_sm90\_tma\_swizzle.hpp}). The TMA modes
+themselves are described in Chapter~\ref{ch:bwdata}.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+  \def\cs{6.2mm}
+  \bwgrid{8}{\cs}{\bwdSwPlain}
+  \bwidx{8}{8}{\cs}
+  \node[font=\scriptsize, anchor=north, align=center] at (4*\cs,-8*\cs-0.5mm)
+    {row-major $(8,8){:}(8,1)$\\ every column in one bank group};
+  \begin{scope}[shift={(6.6,0)}]
+    \bwgrid{8}{\cs}{\bwdSwXor}
+    \bwidx{8}{8}{\cs}
+    \node[font=\scriptsize, anchor=north, align=center] at (4*\cs,-8*\cs-0.5mm)
+      {$\mathrm{Sw}_{3,0,3}\circ(8,8){:}(8,1)$\\ offset $8r + (c\oplus r)$};
+  \end{scope}
+\end{tikzpicture}
+\caption{A swizzle. Cell $(r,c)$ holds the storage offset of logical element
+$(r,c)$; the colour is the offset modulo 8, the bank group if a cell is a
+16-byte chunk of a 128-byte row. With the XOR, each logical column touches all
+eight groups, so a warp reading a column (or a row) meets no conflict.
+Computed by \code{bw04\_cute\_layout.Swizzle} and identical to CuTe's
+\code{print\_layout} on the \GB{}.}
+\label{bw04_fig:swizzle}
+\end{figure}
+
+\paragraph{Measuring it.} The program \code{src/bw/bw04\_cute\_kernels.cu}
+transposes a matrix through a $32\times32$ tile of floats in shared memory,
+with the tile declared as a CuTe tensor in three layouts: row-major,
+padded, and $\operatorname{Sw}_{5,0,5}\circ(32,32){:}(32,1)$ (32 single words
+permuted by the row index, $c \mapsto c\oplus r$). A warp writes a row of the
+tile and later reads a column. \code{bw04\_banks.py} predicts the passes per
+warp instruction from the layouts alone; Nsight Compute measured them
+(Table~\ref{bw04_tab:banks}). The prediction and the measurement agree: 32
+passes per load for the row-major tile, one for the padded and the swizzled
+tile. The run time did not change (3.1--3.3~ms for $n=8192$ in all three
+cases): a transpose of 512~MB is limited by the LPDDR5X memory of the \GB{},
+not by shared memory. The conflicts become visible in time only in kernels
+that reuse shared data many times, such as GEMM, which is why CUTLASS swizzles
+every shared-memory operand tile.
+
+\begin{table}[tbp]
+\centering\small
+\caption{Shared-memory passes per warp instruction for the three tile layouts
+of the transpose, predicted from the CuTe layout and measured with Nsight
+Compute 2025 on the \GB{} ($n=1024$, 32\,768 load and 32\,768 store
+instructions per kernel; \code{artifacts/gb10/bw/bw04\_ncu\_banks.txt}).}
+\label{bw04_tab:banks}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{predicted} & \multicolumn{2}{c}{measured (wavefronts / instr.)}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+shared-memory layout & store & load & store & load\\
+\midrule
+row-major $(32,32){:}(32,1)$ & 1 & 32 & 1.00 & 32.15\\
+padded $(32,32){:}(33,1)$ & 1 & 1 & 1.00 & 1.00\\
+$\operatorname{Sw}_{5,0,5}\circ(32,32){:}(32,1)$ & 1 & 1 & 1.00 & 1.00\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% =========================================================================
+\section{Partitioning among threads: MMA and copy atoms}\label{bw04_sec:atoms}
+
+CuTe describes every hardware instruction that moves or multiplies a tile by
+an \emph{atom}: the instruction itself plus the TV layouts of its operands.
+For an MMA atom these are three layouts $(T,V)\to(M,K)$, $(T,V)\to(N,K)$ and
+$(T,V)\to(M,N)$ for the A, B and C fragments, stored as compile-time types in
+\code{include/cute/atom/mma\_traits\_*.hpp}. They are the formal version of
+the fragment pictures in the PTX manual, and Chapter~\ref{ch:bwtensor} uses
+them for the instructions themselves.
+
+\paragraph{The \code{mma.sync} accumulator.} The warp-level
+\code{mma.sync.m16n8k16} instruction (sm\_80 and later, so also on the \GB{})
+multiplies a $16\times16$ A fragment by a $16\times8$ B fragment into a
+$16\times8$ accumulator. Its C layout in CuTe (\code{SM80\_16x8\_Row}) is
+\[
+((4,8),(2,2)){:}((32,1),(16,8)) : (T_{32},V_4)\to(M_{16},N_8),
+\]
+read as: thread $t = t_0+4t_1$ holds values $v=(v_0,v_1)$ at the column-major
+position $32t_0 + t_1 + 16v_0 + 8v_1$, that is row $t_1+8v_1$ and column
+$2t_0+v_0$. Figure~\ref{bw04_fig:mmac} evaluates it for all 128 pairs.
+Each thread owns two adjacent columns in two rows eight apart; four threads
+cover a row. The same C layout serves the FP16, BF16, TF32, INT8 and FP8
+variants and, in CUTLASS, the sm\_120 block-scaled FP4 instructions
+(\code{mma\_traits\_sm120.hpp}).
+
+The layout can be derived from the PTX manual, which describes the
+accumulator fragment with index formulas instead of a layout: with
+$\mathit{groupID} = \mathit{laneid} \gg 2$ and
+$\mathit{threadID\_in\_group} = \mathit{laneid} \bmod 4$, element $c_i$ of a
+thread lies in row $\mathit{groupID}$ for $i<2$ and $\mathit{groupID}+8$
+otherwise, and in column $2\,\mathit{threadID\_in\_group} + (i \bmod 2)$.
+Writing $t_0 = \mathit{threadID\_in\_group}$, $t_1=\mathit{groupID}$ (so
+$t=t_0+4t_1$, the colexicographic split of the shape $(4,8)$) and
+$i = v_0 + 2v_1$ (the split of $(2,2)$), the column-major index of the element
+in the $16\times8$ tile is
+\[
+\underbrace{(t_1 + 8v_1)}_{\text{row}} + 16\,\underbrace{(2t_0+v_0)}_{\text{column}}
+= 32\,t_0 + 1\,t_1 + 16\,v_0 + 8\,v_1,
+\]
+and the four coefficients are the strides $((32,1),(16,8))$. Every fragment
+picture of the PTX manual converts into a CuTe layout in this mechanical way,
+and once converted, questions such as ``which threads must exchange data to
+turn an accumulator into the A operand of the next MMA'' become compositions
+with inverses rather than diagrams to stare at.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+  \bwtv{8}{9.6mm}{6.0mm}{\bwdMmaC}
+  \bwidx{16}{8}{6.0mm}
+  \node[note, anchor=north west, align=left] at (8.0,0)
+    {\code{SM80\_16x8\_Row}\\ $((4,8),(2,2)){:}((32,1),(16,8))$\\[3pt]
+     $t=t_0+4t_1$, $v=v_0+2v_1$:\\ row $t_1+8v_1$, column $2t_0+v_0$\\[3pt]
+     shading: $t_0$\\[3pt]
+     identical to the table printed by\\ CuTe on the \GB{}
+     (\code{bw04\_print\_layout.txt})};
+\end{tikzpicture}
+\caption{The C fragment of \code{mma.sync.m16n8k16} as a TV layout: in each
+cell of the $16\times8$ accumulator, the thread T and value V that hold it.}
+\label{bw04_fig:mmac}
+\end{figure}
+
+\paragraph{The A fragment.} The A layout of the FP16 instruction has eight
+values per thread,
+\[
+((4,8),(2,2,2)){:}((32,1),(16,8,128)) : (T_{32},V_8)\to(M_{16},K_{16}),
+\]
+so thread $t$ holds the pairs of adjacent $k$ at columns $2t_0$ and $2t_0+8$,
+in rows $t_1$ and $t_1+8$ (Figure~\ref{bw04_fig:mmaa}); the B layout
+$((4,8),(2,2)){:}((16,1),(8,64))$ gives each thread four values of one
+column of B (Figure~\ref{bw04_fig:mmab}). For the 8-bit FP8
+instruction \code{mma.sync.m16n8k32} (sm\_89 and later; compiles for
+sm\_121a according to the feature probe of Chapter~\ref{ch:bwchip}) CUTLASS
+uses
+\[
+((4,8),(4,2,2)){:}((64,1),(16,8,256)) : (T_{32},V_{16})\to(M_{16},K_{32}),
+\]
+the same picture with four adjacent $k$ per register instead of two: a 32-bit
+register holds four FP8 values, so the K extent per thread doubles, and with it
+the strides $32\to64$ and $128\to256$. The block-scaled FP4 instruction of
+sm\_120 (\code{SM120\_16x8x64}) continues the pattern with eight 4-bit values
+per register, $((4,8),(8,2,2)){:}((128,1),(16,8,512))$, and adds two more
+TV layouts for the scale factors, with stride-0 thread modes because groups of
+threads share one scale.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+  \bwtv{16}{9.0mm}{6.0mm}{\bwdMmaA}
+  \bwidx{16}{16}{6.0mm}
+\end{tikzpicture}
+\caption{The A fragment of \code{mma.sync.m16n8k16} (FP16), $16\times16$
+($M\times K$), from the CuTe layout $((4,8),(2,2,2)){:}((32,1),(16,8,128))$.
+Shading: $t_0 = t \bmod 4$. Each thread holds 8 halves in 4 registers:
+$(k, k{+}1)$ pairs in two rows and two column blocks.}
+\label{bw04_fig:mmaa}
+\end{figure}
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+  \bwtv{16}{9.0mm}{6.0mm}{\bwdMmaBnk}
+  \bwidx{8}{16}{6.0mm}
+\end{tikzpicture}
+\caption{The B fragment of \code{mma.sync.m16n8k16} (FP16) drawn as
+$N\times K$ ($8\times16$), from $((4,8),(2,2)){:}((16,1),(8,64))$: thread
+$t=t_0+4t_1$ holds column $n=t_1$ of B at $k=2t_0,2t_0{+}1$ and
+$2t_0{+}8,2t_0{+}9$. Each thread's values are adjacent in $k$, which is why
+the instruction is called TN (both A and B ``K-major'').}
+\label{bw04_fig:mmab}
+\end{figure}
+
+\paragraph{Copy atoms count bits.} The TV layouts of copy atoms are written
+in bits rather than elements, so that one atom serves every element type.
+The \code{ldmatrix.x4} instruction (sm\_75 and later, available on the
+\GB{}), which loads four $8\times8$ matrices of 16-bit values from shared
+memory into registers, has in CuTe (\code{copy\_traits\_sm75.hpp}) the
+source layout $(32,128){:}(128,1)$ (each of the 32 threads supplies the
+address of one 128-bit row) and the destination layout
+$(32,(32,4)){:}(32,(1,1024))$ (thread $t$ receives bits $32t..32t+31$ of each
+of the four 1024-bit matrices, one 32-bit register per matrix, that is two
+consecutive 16-bit elements of one row). For FP16 data CuTe divides the bit
+strides by 16 (\code{upcast}); for 8-bit data by 8.
+
+\paragraph{Why the tutorial GEMM swizzles.} The shared-memory atom of the
+GEMM in Section~\ref{bw04_sec:gemm} is
+$\operatorname{Sw}_{3,3,3}\circ(8,(8,8)){:}(8,(1,64))$ in units of halves: row
+$m$ of the tile and $k=8j..8j+7$ form one 16-byte chunk, and the chunks of the
+eight rows for one $j$ form a 128-byte storage row. Figure~\ref{bw04_fig:atom}
+shows where each logical chunk $(m,j)$ is stored. The \code{ldmatrix} reads
+(eight rows $m$ at one $j$) hit eight different chunks of one storage row in
+both versions, so they are conflict-free either way. The swizzle is there for
+the other side, the \code{cp.async} stores: the copy's thread layout
+$(16,8){:}(8,1)$ gives the 32 threads of a warp the chunks $m=0..3$,
+$j=0..7$. Without the swizzle these 32 chunks occupy only four of the eight
+bank groups (eight chunks each); with it, all eight (four each). In a model
+where a warp's 512~bytes need at least four passes, that is eight passes
+instead of four (\code{bw04\_figdata.py} prints the counts). We did not
+measure this kernel with Nsight Compute; the transpose of
+Section~\ref{bw04_sec:swizzle} is the measured case.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+  \def\cs{6.2mm}
+  \bwgrid{8}{\cs}{\bwdAtomPlain}
+  \bwidx{8}{8}{\cs}
+  \draw[accent, very thick] (0,0) rectangle (8*\cs,-4*\cs);
+  \node[font=\scriptsize, anchor=north, align=center] at (4*\cs,-8*\cs-0.5mm)
+    {$(8,(8,8)){:}(8,(1,64))$, no swizzle};
+  \begin{scope}[shift={(6.6,0)}]
+    \bwgrid{8}{\cs}{\bwdAtomSw}
+    \bwidx{8}{8}{\cs}
+    \draw[accent, very thick] (0,0) rectangle (8*\cs,-4*\cs);
+    \node[font=\scriptsize, anchor=north, align=center] at (4*\cs,-8*\cs-0.5mm)
+      {$\mathrm{Sw}_{3,3,3}\circ(8,(8,8)){:}(8,(1,64))$};
+  \end{scope}
+  \node[note, anchor=west, align=left] at (12.0,-2.4)
+    {rows: $m$\\ columns: $k$-chunk $j$\\ value: storage chunk\\ colour: bank group\\[3pt]
+     red frame: the chunks\\ of warp 0's \code{cp.async}};
+\end{tikzpicture}
+\caption{The shared-memory atom of the CuTe tutorial GEMM (16-byte chunks of
+FP16 data). Left: without the swizzle the chunks a warp stores (red frame)
+fall into four bank groups; right: with $\mathrm{Sw}_{3,3,3}$ into all eight.
+A column (one $j$, the \code{ldmatrix} access) covers eight groups in both.}
+\label{bw04_fig:atom}
+\end{figure}
+
+\paragraph{Tiled MMA and tiled copy.} A \code{TiledMMA} replicates an atom
+over warps and values with a layout (for example
+\code{Layout<Shape<\_2,\_2>{}>}: four warps in a $2\times2$ arrangement) and a
+permutation tile; it is a logical product of the atom's TV layout with the
+warp layout. A \code{TiledCopy} is the same for data movement: a copy atom
+(an instruction such as \code{cp.async} of 16~bytes, \code{ldmatrix}, or a
+TMA load) plus a thread layout and a value layout, whose raked product is the
+TV layout of the whole copy. Partitioning a tensor with
+\code{thr\_copy.partition\_S(gA)} or \code{thr\_mma.partition\_A(sA)} is
+composition with that TV layout followed by slicing at the thread index, as
+in Figure~\ref{bw04_fig:tvc}. The partitioned tensors of the copy and of the
+MMA need not agree; when they differ, CuTe inserts a \emph{retiling}
+(\code{retile\_S}/\code{retile\_D}) that is again a composition with an
+inverse.
+
+% =========================================================================
+\section{Our kernels as CuTe layouts}\label{bw04_sec:ours}
+
+\subsection{The 16\texorpdfstring{$\times$}{x}16 tiles of matmul.cpp}
+
+In CuTe terms, \code{mm\_tiled} does the following for $C=AB$ with row-major
+$n\times n$ matrices (Figure~\ref{bw04_fig:mmtiles}):
+\begin{enumerate}
+\item The global matrices are tensors with layout $(n,n){:}(n,1)$.
+\item Block $(\code{bx},\code{by})$ takes its tiles by a zipped divide with
+  the tiler $\langle16,16\rangle$. For $n=64$,
+  \[
+  \text{zipped\_divide}\bigl((64,64){:}(64,1),\langle16,16\rangle\bigr)
+  = ((16,16),(4,4)){:}((64,1),(1024,16)),
+  \]
+  and slicing the grid mode at $(\code{by},\code{bx})$ gives the tile of $C$
+  at offset $1024\,\code{by}+16\,\code{bx}$ with layout $(16,16){:}(64,1)$.
+  For A the column coordinate of the grid mode is the loop variable \code{t},
+  for B the row coordinate (\code{local\_tile} with a \code{\_} in the
+  coordinate keeps that mode).
+\item The shared arrays \code{sa}, \code{sb} have layout $(16,16){:}(16,1)$.
+\item The threads are arranged by the layout $(16,16){:}(16,1)$ from
+  (row, column) of the tile to thread index $\code{tx}+16\,\code{ty}$: thread
+  $(\code{tx},\code{ty})$ copies element $(\code{ty},\code{tx})$. The
+  composite ``thread $\to$ shared word'' is
+  $(16,16){:}(16,1)\circ\bigl((16,16){:}(16,1)\bigr)^{\ddagger} = (16,16){:}(1,16)$,
+  i.e.\ thread $t$ writes word $t$: no bank conflict
+  (CuTe printed the same composite on the \GB{}).
+\end{enumerate}
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+  % grid of tiles of C (n = 64)
+  \foreach \by in {0,...,3} \foreach \bx in {0,...,3} {
+    \pgfmathtruncatemacro\off{1024*\by+16*\bx}
+    \pgfmathtruncatemacro\cl{\by==1 && \bx==2 ? 2 : 0}
+    \node[draw=black!50, fill=bwfill\cl, minimum size=14mm, inner sep=0pt, anchor=north west,
+      font=\tiny, align=center] at (\bx*1.4, -\by*1.4) {block $(\bx,\by)$\\[1pt] offset \off};
+  }
+  \node[font=\scriptsize, anchor=north, align=center] at (2.8,-5.75)
+    {$C$, $n=64$: $((16,16),(4,4)){:}((64,1),(1024,16))$\\ grid mode sliced at $(\code{by},\code{bx})$};
+  \draw[black!60, dashed] (4.2,-1.4) -- (6.55,0.0);
+  \draw[black!60, dashed] (4.2,-2.8) -- (6.55,-6.72);
+  \begin{scope}[shift={(6.6,0)}]
+    \bwgrid{16}{4.2mm}{\bwdMmThr}
+    \bwidx{16}{16}{4.2mm}
+    \node[font=\scriptsize, anchor=north, align=center] at (33.6mm,-67.2mm-0.5mm)
+      {one tile: thread index $\code{tx}+16\,\code{ty}$ in cell $(\code{ty},\code{tx})$, colour $=$ warp;\\
+       \code{sa[ty][tx]} $= (16,16){:}(16,1)$, so warp $w$ writes words $32w..32w{+}31$};
+  \end{scope}
+\end{tikzpicture}
+\caption{The tiling of \code{mm\_tiled} (\code{src/bench/matmul.cpp}) as CuTe
+layouts, for $n=64$. Left: the $4\times4$ grid of $16\times16$ tiles of $C$
+obtained by a zipped divide; block $(2,1)$ shaded. Right: the thread layout of
+one tile. Each warp covers two rows of the tile.}
+\label{bw04_fig:mmtiles}
+\end{figure}
+
+The shared-memory reads of the inner loop can be checked the same way. In
+iteration $k$ a warp (two rows \code{ty}, sixteen \code{tx}) reads
+\code{sa[ty][k]}, two distinct words that every lane of a half-warp shares
+(broadcast), and \code{sb[k][tx]}, sixteen consecutive words: one pass each
+by the bank model (\code{bw04\_banks.py}). Nsight Compute counted 1.2
+wavefronts per shared load instruction for both versions of the kernel. The
+SASS explains the difference: the compiler fetched four consecutive
+\code{sa[ty][k]} at once with \code{LDS.128} (28 such loads and 112 scalar
+\code{LDS} in the unrolled loop), and the counts are consistent with two
+wavefronts for each 128-bit load and one for each scalar load; NVIDIA does not
+document the wavefront count of \code{LDS.128}, so this is our reading of the
+counters.
+
+The CuTe version of the kernel, \code{mm\_cute} in
+\code{src/bw/bw04\_cute\_kernels.cu}, states the same four steps directly:
+
+\lstinputlisting[style=cuda, basicstyle=\ttfamily\scriptsize, linerange={42-71}]{../src/bw/bw04_cute_kernels.cu}
+
+There is no index arithmetic left in it except the thread index; the tile of
+block $(\code{bx},\code{by})$ and the element each thread copies are slices of
+divided layouts, and the bounds of the $k$ loop are the size of a mode.
+
+\begin{measured}[Measured: \code{mm\_tiled} and \code{mm\_cute} on the \GB{}]
+\code{bw04\_cute\_kernels 1536 8192 10}, CUDA 13.0, \code{nvcc -O3
+-arch=sm\_121a}, CUTLASS 4.3.5 headers; GPU shared with other users (two
+Python processes and a 39~GB compute process resident, recorded in
+\code{artifacts/gb10/bw/bw04\_run\_kernels.txt}); three runs of ten launches,
+fastest launch reported. Both kernels were first run under
+\code{compute-sanitizer} (memcheck and racecheck) at $n=64$ with no errors.
+\begin{center}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+$n=1536$ & fastest time & TFLOP/s & runs (ms)\\
+\midrule
+\code{mm\_tiled} (book kernel) & 3.47~ms & 2.09 & 3.47, 6.64, 3.60\\
+\code{mm\_cute} (CuTe tensors) & 3.48~ms & 2.09 & 4.04, 4.09, 3.48\\
+\bottomrule
+\end{tabular}
+\end{center}
+The two results are identical bit for bit (0 differing elements of $1536^2$).
+The SASS of the two kernels has the same memory instructions (14
+\code{LDG}, 14 \code{STS}, 112 \code{LDS}, 28 \code{LDS.128}, 1 \code{STG};
+\code{bw04\_sass\_mix.txt}), and Nsight Compute counted the same shared-memory
+traffic (655\,360 load instructions, 786\,432 wavefronts at $n=256$). The
+layout algebra is evaluated by the compiler; nothing of it remains at run time.
+The book's suite measured \code{mm\_tiled} at 2.5~TFLOP/s earlier
+(\code{data/summary.txt}); the spread is that of the shared machine.
+\end{measured}
+
+\subsection{Partial tiles: coordinate tensors and predication}
+
+\code{matmul.cpp} requires $n$ to be a multiple of 16 (its \code{main} says
+so), because a block that crossed the edge of the matrix would read and write
+out of bounds. The CuTe answer reuses the identity layout of
+Section~\ref{bw04_sec:layouts}. A coordinate tensor
+$\mathrm{cA} = \{(0,0)\}\circ(M,N){:}(e_0,e_1)$ has the shape of the matrix
+and yields its own coordinates. It is divided and partitioned with exactly
+the same tiler and TV layout as the data tensor, so every thread receives, for
+each of its data elements, the logical coordinate of that element; comparing
+it with $(M,N)$ gives the predicate. Figure~\ref{bw04_fig:pred} shows a
+$10\times10$ matrix zipped by $\langle4,4\rangle$: the grid of tiles is
+$\lceil10/4\rceil\times\lceil10/4\rceil=3\times3$, and the coordinates of the
+right and bottom tiles run past 9. The kernel code does not change except
+for the guard \code{if (elem\_less(tCcA(i), shape(mA)))} around each copy
+(we have not measured its cost here). The
+TMA unit (Chapter~\ref{ch:bwdata}) takes the coordinates directly and fills
+out-of-bounds elements itself, which is why CuTe feeds it coordinate tensors
+instead of pointers.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+  \def\cs{7.2mm}
+  \bwgrid{12}{\cs}{\bwdPred}
+  \foreach \k in {1,2} {
+    \draw[black, thick] (\k*4*\cs,0) -- (\k*4*\cs,-12*\cs);
+    \draw[black, thick] (0,-\k*4*\cs) -- (12*\cs,-\k*4*\cs);}
+  \draw[black, thick] (0,0) rectangle (12*\cs,-12*\cs);
+  \draw[accent, very thick, dashed] (0,0) rectangle (10*\cs,-10*\cs);
+  \node[note, anchor=west, align=left] at (12*\cs+3mm,-3.0)
+    {identity tensor $(10,10){:}(e_0,e_1)$\\ zipped by $\langle4,4\rangle$\\[3pt]
+     cell: coordinate $(m,n)$ the\\ thread receives with its data\\[3pt]
+     colour: tile (grid mode index)\\ red: $m\ge10$ or $n\ge10$,\\ predicated off\\[3pt]
+     dashed: the matrix};
+\end{tikzpicture}
+\caption{Predication with a coordinate tensor. The same zipped divide that
+tiles the data tiles the identity tensor; out-of-bounds coordinates (red)
+mark the elements a thread must skip. Generated by \code{bw04\_figdata.py}.}
+\label{bw04_fig:pred}
+\end{figure}
+
+\subsection{The shared-memory staging of gold\_opt.cu v2}
+
+The Gold-sequence kernels of Chapters~\ref{ch:gold} and~\ref{ch:profiling}
+compare the $K=2^n+1$ sequences of a family pairwise. Each sequence is stored
+twice in a row of $W_2$ 64-bit words ($W_2=33$ for $n=10$; the sequence has
+$W=16$ words, doubled plus one word of padding). The version v2 of
+\code{src/gold/gold\_opt.cu} gives each block one sequence $b$ (index
+\code{blockIdx.y}) and 128 sequences $a$, one per thread. Its data movement is
+four layouts (Figure~\ref{bw04_fig:gold}):
+\begin{itemize}
+\item \emph{Global data:} $D = (K,W_2){:}(W_2,1)$, row-major, one sequence per row.
+\item \emph{Staging copy:} the block slices row $j$ of $D$, a tile
+  $33{:}1$ at offset $33j$, and copies it to \code{sb} with layout $33{:}1$.
+  The copy loop \code{for (w = threadIdx.x; w < W2; w += blockDim.x)} is the
+  thread layout $128{:}1$ applied to a tile of 33 words: a logical divide
+  $33{:}1\oslash128{:}1$ whose tile is larger than the data, so only threads
+  0--32 copy (predication), one word each, and a warp's 32 words fall in 32
+  different banks.
+\item \emph{Shared-memory reads:} in the inner loop every lane reads the same
+  words \code{sb[(k>{}>6)+w]} and \code{sb[(k>{}>6)+w+1]}. As a TV layout over
+  the warp this is $(32,W){:}(0,1)$: stride~0 in the thread mode, a
+  broadcast, one wavefront per instruction.
+\item \emph{Register loads of $a$:} thread $i$ loads its $W=16$ words from
+  row $i$ of $D$: $(128,16){:}(33,1)$ per block. Adjacent threads are 33 words
+  (264~bytes) apart, so the 32 lanes of a warp touch 32 different 32-byte
+  sectors per word; this happens once per thread, before the $N=1023$ shifts,
+  which is why it did not matter in the profile.
+\end{itemize}
+The grid itself is a divide of the $a$ index range by the block size:
+$K{:}1 \oslash 128{:}1$ has a tile of 128 and $\lceil 1025/128\rceil = 9$
+tiles, the last with one valid thread, which the guard \code{if (i < P.K)}
+implements. Written this way, the change from v0 to v2 that
+Chapter~\ref{ch:profiling} measured (12.9 times faster on the \GB) is a change
+of one TV layout: in v0, a warp read 32 different windows of $b$ from global
+memory, $(32,W){:}(W_2,1)$; in v2, it reads one window from shared memory,
+$(32,W){:}(0,1)$.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \def\ww{0.24}
+  % global D rows
+  \node[font=\scriptsize, anchor=east] at (-0.1,0.9) {global $D$};
+  \foreach \row/\lab/\y/\cl in {0/{row $i$}/0.9/3, 1/{row $i{+}1$}/0.45/3, 2/{row $j$}/-0.3/1} {
+    \foreach \w in {0,...,32} {
+      \pgfmathtruncatemacro\c{\w<32 ? \cl : 0}
+      \node[draw=black!40, fill=bwfill\c, minimum width=\ww cm, minimum height=3.8mm, inner sep=0pt] at (\w*\ww+0.2,\y) {};
+    }
+    \node[font=\tiny, anchor=west] at (33*\ww+0.15,\y) {\lab};
+  }
+  \node[font=\tiny, anchor=south] at (0.2,1.12) {0};
+  \node[font=\tiny, anchor=south] at (32*\ww+0.2,1.12) {32};
+  \node[font=\tiny, anchor=south] at (16*\ww+0.2,1.12) {$(K,W_2){:}(W_2,1)$, $W_2=33$};
+  % shared sb
+  \node[font=\scriptsize, anchor=east] at (-0.1,-1.6) {shared \code{sb}};
+  \foreach \w in {0,...,32}
+    \node[draw=black!50, fill=bwfill2, minimum width=\ww cm, minimum height=4mm, inner sep=0pt, font=\tiny] (s\w) at (\w*\ww+0.2,-1.6) {};
+  \foreach \w in {0,4,...,32}
+    \draw[-{Stealth[length=1.2mm]}, black!55] (\w*\ww+0.2,-0.5) -- (s\w.north);
+  \node[font=\tiny, anchor=west, align=left] at (33*\ww+0.15,-1.0)
+    {staging: threads 0--32 copy one word each\\ $33{:}1\oslash128{:}1$, threads 33--127 idle};
+  % lanes
+  \foreach \l in {0,...,31}
+    \node[draw=black!40, fill=bwfill4, minimum width=\ww cm, minimum height=3.8mm, inner sep=0pt] (l\l) at (\l*\ww+0.2,-3.0) {};
+  \node[font=\scriptsize, anchor=east] at (-0.1,-3.0) {lanes of a warp};
+  \foreach \l in {0,3,...,31}
+    \draw[-{Stealth[length=1.2mm]}, accent!80] (s7.south) -- (l\l.north);
+  \node[font=\tiny, anchor=west, align=left] at (33*\ww+0.15,-2.45)
+    {window read \code{sb[q]}: all lanes, one word\\ TV layout $(32,W){:}(0,1)$ (broadcast)};
+  % a loads
+  \node[font=\tiny, anchor=west, align=left] at (33*\ww+1.5,0.68)
+    {$\leftarrow$ thread $i$ loads its 16 words\\ of $a$ once: $(128,16){:}(33,1)$,\\ lanes 264 bytes apart};
+\end{tikzpicture}
+\caption{The data movement of \code{gold\_v2} in \code{src/gold/gold\_opt.cu}
+as layouts ($n=10$). Rows of $D$ hold one doubled sequence (shaded: the 32
+words of the two copies, white: padding word). The block of sequence $j$
+stages row $j$ in shared memory; afterwards every lane of a warp reads the
+same word, a stride-0 (broadcast) layout.}
+\label{bw04_fig:gold}
+\end{figure}
+
+\subsection{What the algebra catches}
+
+Three mistakes are common in hand-written index code like that of
+\code{matmul.cpp}, and each has a counterpart in the algebra.
+\begin{itemize}
+\item \emph{Swapped thread mapping.} Writing \code{sa[tx][ty]} instead of
+  \code{sa[ty][tx]} still computes the right product (both the store and the
+  loads change), but turns the conflict-free store into an 8-way conflict.
+  In CuTe terms the thread layout became the transpose $(16,16){:}(1,16)$, and
+  the composite with the shared layout sends lane $l$ of a warp to word
+  $16(l \bmod 16)+\lfloor l/16\rfloor$: 32 words in four banks, eight per bank.
+  \code{bw04\_banks.py} predicts the conflicts before the kernel runs.
+\item \emph{Tile that does not divide.} A $16\times16$ tiler applied to
+  $n=1000$ gives a grid of $62.5$ tiles per mode; \code{zipped\_divide}
+  returns $\lceil1000/16\rceil = 63$ and the last tile must be predicated
+  (Section~\ref{bw04_sec:ours}). For a composition that cannot be expressed
+  at all, CuTe C++ stops at compile time when the layouts are static.
+\item \emph{Static versus dynamic.} Our first version of
+  \code{bw04\_print\_layout.cu} used run-time integers for every shape, and
+  nvcc stopped with CuTe's static assertion ``Dynamic-stride complement only
+  for rank-1 layouts'': the complement of a rank-2 layout needs its strides at
+  compile time, because the sort by stride is done by the compiler. Making the
+  strides static (\code{Int<8>\{\}}) fixed it. The same distinction runs
+  through all of CuTe: shapes may be dynamic (the matrix size $n$), but the
+  strides and shapes inside a tile, which decide the instructions, are
+  static, and every operation on them costs nothing at run time.
+\end{itemize}
+
+% =========================================================================
+\section{How CUTLASS and the CuTe DSL build a GEMM}\label{bw04_sec:gemm}
+
+A CuTe GEMM is the four-loop reference GEMM of Section~\ref{bw04_sec:layouts}
+in which every tensor has been divided, partitioned and retiled until each
+loop is one hardware instruction. Figure~\ref{bw04_fig:gemm} follows the
+tutorial kernel \code{examples/cute/tutorial/sgemm\_sm80.cu} of CUTLASS
+(despite its name it multiplies FP16 matrices with tensor cores for the
+\code{T,N} case), which compiles unchanged for the \GB{}. Its configuration is
+a handful of layouts:
+
+\begin{lstlisting}[style=cuda, basicstyle=\ttfamily\scriptsize]
+auto cta_tiler = make_shape(Int<128>{}, Int<128>{}, Int<64>{});  // (BLK_M, BLK_N, BLK_K)
+auto swizzle_atom = composition(Swizzle<3,3,3>{},
+                     Layout<Shape <_8,Shape <_8, _8>>, Stride<_8,Stride<_1,_64>>>{});
+auto sA = tile_to_shape(swizzle_atom, make_shape(bM, bK, bP));    // 3 pipeline stages
+TiledCopy copyA = make_tiled_copy(Copy_Atom<SM80_CP_ASYNC_CACHEALWAYS<uint128_t>, half_t>{},
+                    Layout<Shape<_16,_8>,Stride<_8,_1>>{},   // 16x8 threads, k-major
+                    Layout<Shape< _1,_8>>{});                // 8 halves (16 bytes) each
+TiledMMA mmaC = make_tiled_mma(SM80_16x8x16_F16F16F16F16_TN{},
+                    Layout<Shape<_2,_2>>{}, Tile<_32,_32,_16>{});  // 2x2 atoms, 4 warps
+\end{lstlisting}
+
+Every name in this excerpt is one of the objects of this chapter. The swizzle
+atom is $\operatorname{Sw}_{3,3,3}$ (units of $2^3$ halves $=16$~bytes, eight
+units per row) composed with an $8\times64$ k-major block; \code{tile\_to\_shape}
+is a blocked product that repeats the atom over the $128\times64$ tile and the
+three pipeline stages. The tiled copy is a raked product of a $16\times8$
+thread layout with an $1\times8$ value layout around the 16-byte
+\code{cp.async} instruction. The tiled MMA is a product of the
+\code{m16n8k16} atom of Figure~\ref{bw04_fig:mmac} with a $2\times2$ warp
+layout. Inside the kernel, \code{local\_tile} divides the global tensors by
+the CTA tiler, \code{partition\_S/D} and \code{partition\_A/B/C} compose with
+the TV layouts and slice at \code{threadIdx.x}, and \code{copy} and
+\code{gemm} loop over the remaining modes.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm, lab/.style={font=\tiny, text=black!70, align=center}]
+  \tikzset{gbox/.style={text width=2.15cm, minimum height=1.1cm}}
+  \node[mem, gbox] (g) at (0,0) {$\mathbf{mA}$ global\\ \scriptsize $(M,K){:}(\mathrm{ld}_A,1)$};
+  \node[mem, gbox] (gt) at (3.9,0) {$\mathbf{gA}$ CTA tile\\ \scriptsize $(128,64,k)$};
+  \node[dev, gbox] (s) at (7.8,0) {$\mathbf{sA}$ shared\\ \scriptsize $\mathrm{Sw}_{3,3,3}\circ$ atom, 3 stages};
+  \node[host, gbox] (r) at (11.7,0) {$\mathbf{tCrA}$ registers\\ \scriptsize A fragments};
+  \draw[flow] (g) -- node[above, lab]{local\_tile} node[below, lab]{zipped\\divide} (gt);
+  \draw[flow] (gt) -- node[above, lab]{TiledCopy} node[below, lab]{\code{cp.async}\\16 B} (s);
+  \draw[flow] (s) -- node[above, lab]{\code{ldmatrix}} node[below, lab]{retile} (r);
+  \node[host, gbox] (mma) at (11.7,-2.2) {TiledMMA\\ \scriptsize $2\times2$ atoms};
+  \node[dev, gbox] (acc) at (7.8,-2.2) {$\mathbf{tCrC}$ accum.\\ \scriptsize C TV layout};
+  \node[mem, gbox] (gc) at (3.9,-2.2) {$\mathbf{gC}$ CTA tile\\ \scriptsize $(128,128)$};
+  \draw[flow] (r) -- (mma);
+  \draw[flow] (mma) -- node[above, lab]{\code{gemm}} node[below, lab]{\code{m16n8k16}} (acc);
+  \draw[flow] (acc) -- node[above, lab]{epilogue} node[below, lab]{\code{axpby}} (gc);
+  \node[note, align=left, anchor=north west] at (-1.2,-3.1)
+    {each arrow: compose with a layout (tiler, TV layout, swizzle, inverse), then slice by block or thread index.\\
+     The same pattern holds for Hopper (\code{wgmma}, sm\_90a) and datacenter Blackwell (\code{tcgen05}, TMEM, sm\_100a),\\
+     with other atoms; on the \GB{} (sm\_121) the atoms are \code{mma.sync}, \code{cp.async}, \code{ldmatrix} and TMA.};
+\end{tikzpicture}
+\caption{The data path of a CuTe GEMM (CUTLASS tutorial \code{sgemm\_sm80.cu},
+FP16 $\mathrm{TN}$ case), from the global matrix to the accumulators and
+back. Every stage is described by layouts.}
+\label{bw04_fig:gemm}
+\end{figure}
+
+The CuTe DSL, the Python interface of CUTLASS~4, exposes the same algebra under
+the same names (\code{cute.make\_layout}, \code{cute.composition},
+\code{cute.coalesce}, \code{cute.complement}, \code{cute.logical\_divide},
+\dots); Carlisle et~al.\ use it in their Section~1.4 to check their
+categorical constructions, and its kernels for the datacenter Blackwell
+tensor cores (\code{tcgen05}, Chapter~\ref{ch:bwtensor}) describe the TMEM
+accumulators with TV layouts of the kind shown in
+Section~\ref{bw04_sec:inverse}. The difference between generations is the set
+of atoms, not the algebra: Hopper's \code{wgmma} reads its operands from
+shared memory through descriptors that encode a swizzled layout, and
+\code{tcgen05.mma} on sm\_100a writes accumulators to TMEM; neither is
+available on the \GB, where CUTLASS builds GEMMs from \code{mma.sync} atoms
+like the one above (and from the sm\_120 block-scaled atoms for FP4).
+Chapter~\ref{ch:bwgemm} measures complete kernels.
+
+Table~\ref{bw04_tab:api} collects the names under which the operations of
+this chapter appear in the three implementations we used.
+
+\begin{table}[tbp]
+\centering\small
+\caption{The layout algebra in CuTe C++, the CuTe DSL / \code{pycute}, and
+our module. The C++ and Python names coincide; the DSL prefixes them with
+\code{cute.}}
+\label{bw04_tab:api}
+\footnotesize\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lll@{}}
+\toprule
+operation & CuTe C++ / DSL & \code{bw04\_cute\_layout.py}\\
+\midrule
+layout $S{:}D$ & \code{make\_layout(shape, stride)} & \code{Layout(shape, stride)}\\
+size, cosize, rank, depth & \code{size}, \code{cosize}, \code{rank}, \code{depth} & methods of \code{Layout}\\
+concatenation & \code{make\_layout(L0, L1, ...)} & \code{make\_layout}\\
+coalesce & \code{coalesce(L[, profile])} & \code{coalesce}\\
+composition $A\circ B$ & \code{composition(A, B)} & \code{composition}\\
+complement & \code{complement(L, N)} & \code{complement}\\
+right / left inverse & \code{right\_inverse}, \code{left\_inverse} & same names\\
+divide & \code{logical\_}, \code{zipped\_}, \code{tiled\_divide} & same names\\
+product & \code{logical\_}, \code{blocked\_}, \code{raked\_product} & same names\\
+swizzle & \code{Swizzle<B,M,S>}, \code{composition(Sw, L)} & \code{Swizzle}, \code{ComposedLayout}\\
+tile a tensor & \code{local\_tile(T, tiler, coord)} & (zipped divide + slice)\\
+partition & \code{local\_partition}, \code{partition\_S/D/A/B/C} & (composition + slice)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{measured}[Measured: the CuTe tutorial GEMM on the \GB{}]
+\code{sgemm\_sm80 5120 5120 4096 T N} built from the CUTLASS 4.3.5 sources with
+\code{nvcc -O3 -arch=sm\_121a} (FP16 inputs and FP16 accumulation,
+\code{SM80\_16x8x16\_F16F16F16F16\_TN} atoms, 100 timed launches per run, the
+program's own timer). First run at $256^3$ under \code{compute-sanitizer}
+memcheck, no errors. Three runs on the shared GPU: 12.6, 21.7 and
+22.1~TFLOP/s (\code{artifacts/gb10/bw/bw04\_run\_sgemm\_sm80.txt}); fastest
+9.73~ms. For comparison, the book's FP32 SIMT kernel reached 2.1~TFLOP/s above,
+cuBLAS SGEMM 16.7--19.8~TFLOP/s (\code{data/summary.txt}, FP32), and the
+CUTLASS profiler runs of February 2026 on this machine
+(\code{CUTLASS\_PROFILER\_FEB2026.md}) list 15.2--21.1~TFLOP/s for the
+CUTLASS~2.x SIMT SGEMM kernels at $m=4352$, $n=k=4096$; those profiler runs
+contain no CuTe-based (CUTLASS~3.x) kernels. The tutorial kernel does not
+check its result, and FP16 accumulation is not comparable in accuracy with
+FP32 GEMM; the numbers show what the layouts of this section produce, not a
+tuned kernel.
+\end{measured}
+
+% =========================================================================
+\section{Summary}
+
+\begin{enumerate}
+\item A CuTe layout is a function from coordinates to offsets given by a
+  hierarchical shape and a congruent stride, $L=S{:}D$. Coordinates may be
+  integral, of any coarser rank, or natural; the colexicographic order
+  connects them.
+\item Hierarchy (modes that are themselves tuples) is what lets one
+  representation express blocked, interleaved and instruction-specific
+  arrangements that flat shape-stride descriptions cannot.
+\item A tensor is an accessor composed with a layout; slicing evaluates part
+  of the coordinate into the accessor offset.
+\item Coalesce simplifies a layout without changing its values on the
+  integers; composition $A\circ B$ reshapes, selects and reorders, and is
+  defined when the divisibility conditions hold; the complement fills the
+  gaps of a layout.
+\item Logical divide ($A\circ(B,B^*)$) turns a tile into a tiling; logical
+  product ($(A,A^*\circ B)$) turns a tile into a repetition; zipped, tiled,
+  blocked and raked variants only regroup the modes.
+\item The right inverse finds contiguous runs (the vector width of a copy);
+  the left inverse locates offsets (whether an instruction's accesses exist
+  in a layout).
+\item Tractable layouts correspond to morphisms between tuples; composition is
+  pasting of diagrams, and a failed composition is a pair of factorizations
+  that cannot be aligned.
+\item Swizzles are XOR functions composed after a layout; on the \GB{} the
+  row-major, padded and swizzled tiles of a transpose took 32, 1 and 1
+  shared-memory passes per load, as predicted from the layouts.
+\item MMA and copy atoms are instructions with TV layouts; tiled MMAs and
+  copies are products of atoms with thread layouts; partitioning is
+  composition followed by slicing at the thread index.
+\item The 16$\times$16 tiled matrix multiplication of the book rewritten with
+  CuTe tensors gave bit-identical results, the same SASS memory instructions
+  and the same speed; the shared-memory staging of \code{gold\_v2} is a change
+  from a strided to a stride-0 TV layout.
+\end{enumerate}
+
+% =========================================================================
+\section{Exercises}
+
+\begin{enumerate}
+\item With \code{src/bw/bw04\_cute\_layout.py}, compose the column-interleaved
+  data layout $((4,2),(2,4)){:}((2,16),(1,8))$ with
+  $\mathrm{TV}_C=((4,8),2){:}((16,1),8)$ and check the result against Cecka's
+  Table~4. Which threads read adjacent words?
+\item Compute by hand, then with the module, the complement of
+  $(4,2){:}(1,16)$ in 128 and draw the tuple morphism of
+  $(4,2){:}(1,16)$ and of its complement as in Figure~\ref{bw04_fig:morph}.
+  Confirm with \code{bw04\_print\_layout.cu} on the \GB.
+\item Find two layouts $A$ and $B$ of size 8 whose composition fails the
+  shape divisibility condition. Show what \code{pycute} returns and what CuTe
+  C++ does with static and with dynamic integers.
+\item Extend \code{bw04\_banks.py} to 8-byte elements (doubles, 16 banks of
+  8~bytes per pass in the model) and choose a swizzle for a $32\times32$
+  transpose of doubles; add the kernel to \code{bw04\_cute\_kernels.cu} and
+  check the prediction with Nsight Compute.
+\item Rewrite \code{mm\_cute} for a $32\times32$ block tile and $16\times16$
+  threads that each compute a $2\times2$ block of $C$, using a TV layout and
+  \code{local\_partition} with a value layout. Measure the speed-up over
+  \code{mm\_tiled}.
+\item Use the right inverse to compute the largest vector that the global tile
+  $(16,16){:}(n,1)$ and the shared tile $(16,16){:}(16,1)$ have in common, and
+  modify the copy in \code{mm\_cute} so that each thread moves four
+  contiguous floats. Check the SASS for \code{LDG.E.128}.
+\item Express the global loads of \code{gold\_v0} as a TV layout and count,
+  with a small model like \code{bw04\_banks.py}, the 32-byte sectors a warp
+  touches per load; compare with the sector counts of Nsight Compute in
+  Chapter~\ref{ch:profiling}.
+\item From the FP8 A layout $((4,8),(4,2,2)){:}((64,1),(16,8,256))$, list the
+  $(m,k)$ coordinates held by thread 5 and compare them with the FP16 layout
+  of Figure~\ref{bw04_fig:mmaa}.
+\end{enumerate}
+
+% =========================================================================
+\section*{Sources}
+\addcontentsline{toc}{section}{Sources}
+
+\begin{itemize}\small\raggedright
+\item C.~Cecka, \emph{CuTe Layout Representation and Algebra}, NVIDIA Research,
+  arXiv:2603.02298v2 (2026). The definitions, algorithms and most worked
+  examples of Sections~\ref{bw04_sec:layouts}--\ref{bw04_sec:inverse}.
+\item J.~Carlisle, J.~Shah, R.~Stern, P.~VanKoughnett, \emph{Categorical
+  Foundations for CuTe Layouts}, Colfax Research, arXiv:2601.05972 (2026);
+  implementation at \url{https://github.com/ColfaxResearch/layout-categories}.
+  Section~\ref{bw04_sec:category} and the divide example.
+\item NVIDIA, CUTLASS 4.3.5 sources (\code{include/cute}, \code{python/pycute},
+  \code{examples/cute/tutorial/sgemm\_sm80.cu}),
+  \url{https://github.com/NVIDIA/cutlass}: MMA traits
+  (\code{mma\_traits\_sm80/sm89/sm120.hpp}), TMA swizzle mapping
+  (\code{copy\_traits\_sm90\_tma\_swizzle.hpp}), \code{pycute}.
+\item NVIDIA, \emph{Parallel Thread Execution ISA}, for \code{mma.sync},
+  \code{cp.async}, \code{ldmatrix} and \code{tcgen05},
+  \url{https://docs.nvidia.com/cuda/parallel-thread-execution/}.
+\item Our programs and outputs: \code{src/bw/bw04\_cute\_layout.py},
+  \code{bw04\_test\_layout.py}, \code{bw04\_check\_pycute.py},
+  \code{bw04\_figdata.py}, \code{bw04\_banks.py}, \code{bw04\_print\_layout.cu},
+  \code{bw04\_cute\_kernels.cu}; results in \code{book/artifacts/gb10/bw/bw04\_*}.
+  Earlier CUTLASS profiler runs: \code{\textasciitilde/SYSTEM\_INFORMATION/CUTLASS\_PROFILER\_FEB2026.md} on the \GB{} host.
+\end{itemize}

@@ -1,0 +1,560 @@
+\chapter{The GPU: Streaming Multiprocessors}\label{ch:gpu}
+
+This chapter describes the processor that executes the kernels. We present
+the streaming multiprocessor and its memories, the hierarchy of grid, block,
+warp and thread through which a program addresses it, the device queries of
+the three GPUs used in this book, and the cost of the one operation that
+connects host and device, the kernel launch.
+
+\begin{cellnote}
+The Synergistic Processing Element was a 128-bit SIMD processor with a
+256~KB local store, 128 registers, no cache and no branch predictor; it
+talked to the PPE through mailboxes and channels. The GPU counterparts:
+\begin{center}\small
+\begin{tabular}{@{}p{0.42\linewidth}p{0.52\linewidth}@{}}
+\toprule
+\cbe{} & GPU \\
+\midrule
+SPE (8 per chip) & Streaming multiprocessor, SM (48 on the \GB) \\
+One SPE thread, 4-wide SIMD & Up to 1536 resident threads per SM, executed in warps of 32 \\
+Local store, 256\,KB, private & Shared memory, 48\,KB per block without opt-in; registers; and direct access to all device memory \\
+128 registers of 128 bits & Up to 65536 32-bit registers per block, divided among its threads \\
+SPU intrinsics (\code{spu\_add}, \ldots) & Plain scalar C++ in a \code{\_\_global\_\_} function \\
+Branch hints, \code{spu\_sel} & Warp divergence; write branch-free code where it is cheap \\
+Mailbox, signal channels & Kernel arguments, device memory, \code{cudaDeviceSynchronize} \\
+SPE context started by the PPE & Kernel launched by the host \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{cellnote}
+
+\section{Introduction to the streaming multiprocessor}
+
+A GPU is an array of \emph{streaming multiprocessors} (SM). An SM is a
+processor in the sense that matters to a programmer: it has execution units
+(the ``CUDA cores'' counted by the device query), a register file, a small
+fast memory of its own, and a scheduler that decides in every cycle which of
+its resident threads advance. It differs from a CPU core in how it uses those
+resources. An X925 core applies a large out-of-order window and a branch
+predictor to one thread; an SM applies simple in-order execution to many
+threads at once and switches among them at no cost, because all of their
+state stays resident in the register file.
+
+The unit of scheduling is not a single thread but a \emph{warp} of 32
+threads that share one program counter. In each step the SM issues one
+instruction for a warp, and all 32 threads of it execute that instruction on
+their own registers. In the vocabulary of the first edition, a warp is a
+32-wide SIMD instruction stream whose lanes are whole threads. The difference
+from SPU programming is who builds the SIMD code. On the SPE the programmer
+packed four values into a 128-bit register and wrote \code{spu\_madd}; on
+the GPU the programmer writes the scalar code of one lane and the hardware
+replicates it.
+
+Figure~\ref{fig:gpu-sm} shows the parts of an SM that are visible to a
+program, with the sizes that the device query reports for the \GB.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+  \node[dev, minimum width=60mm, minimum height=62mm, fill=devc!50] (sm) at (0,0) {};
+  \node[font=\small\bfseries, anchor=north] at (sm.north) {streaming multiprocessor};
+  \node[box, fill=white, minimum width=52mm] (sch) at (0,20mm) {warp scheduler\\\scriptsize up to 1536 threads = 48 warps resident};
+  \node[box, fill=white, minimum width=52mm] (reg) at (0,7mm) {register file\\\scriptsize 65536 registers per block};
+  \node[dev, fill=gpu!45, minimum width=52mm] (ex) at (0,-6mm) {128 cores\\\scriptsize FP32/INT32 lanes; FP64 at 1/64 rate};
+  \node[mem, minimum width=52mm] (sh) at (0,-20mm) {shared memory and L1\\\scriptsize 102400 B per SM, 49152 B per block};
+  \node[mem, minimum width=40mm] (l2) at (62mm,-6mm) {L2 cache\\\scriptsize 24\,MiB, all SMs};
+  \node[mem, minimum width=40mm] (dram) at (62mm,-24mm) {device memory\\\scriptsize 122570\,MB, unified};
+  \node[host, minimum width=40mm] (hostn) at (62mm,20mm) {host\\\scriptsize launches, copies};
+  \draw[bus] (ex.east) -- (l2.west);
+  \draw[bus] (l2.south) -- (dram.north);
+  \draw[flow] (hostn.west) -- node[note, above] {launch} (sch.east);
+  \node[note, anchor=north] at (0,-33mm) {$\times$ 48 on the \GB, $\times$ 2 on the \TX, $\times$ 1 on the Quadro K600};
+\end{tikzpicture}
+\caption{What a program sees of a streaming multiprocessor, with the sizes
+reported by the device query of the \GB.}\label{fig:gpu-sm}
+\end{figure}
+
+\section{Three device queries}
+
+The CUDA samples contain a program, \code{deviceQuery}, that prints the
+properties of a device. Appendix~\ref{app:machines} reproduces its output for
+our three GPUs; Table~\ref{tab:gpu-dq} places the informative lines side by
+side.
+
+\begin{table}[tbp]\centering\small
+\caption{Device queries of the three GPUs. A dash means that this version of
+\code{deviceQuery} does not print the line.}\label{tab:gpu-dq}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrr}
+\toprule
+ & Quadro K600 & Tegra X2 & \GB \\
+\midrule
+Compute capability & 3.0 & 6.2 & 12.1 \\
+CUDA driver / runtime & 11.4 / 10.2 & 10.2 / 10.2 & 13.0 / 13.1 \\
+Multiprocessors & 1 & 2 & 48 \\
+Cores per multiprocessor & 192 & 128 & 128 \\
+Cores & 192 & 256 & 6144 \\
+GPU clock (MHz) & 876 & 1300 & 2418 \\
+Global memory (MB) & 979 & 7850 & 122570 \\
+Memory bus width (bit) & 128 & 128 & 256 \\
+Memory clock (MHz) & 891 & 1300 & 8533 \\
+L2 cache (bytes) & 262144 & 524288 & 25165824 \\
+Shared memory per block (bytes) & 49152 & 49152 & 49152 \\
+Shared memory per multiprocessor (bytes) & -- & -- & 102400 \\
+Registers per block & 65536 & 32768 & 65536 \\
+Warp size & 32 & 32 & 32 \\
+Threads per multiprocessor & 2048 & 2048 & 1536 \\
+Threads per block & 1024 & 1024 & 1024 \\
+Integrated, shares host memory & no & yes & yes \\
+Managed memory & -- & -- & yes \\
+Compute preemption & no & yes & yes \\
+Run-time limit on kernels & yes & no & no \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Read across the columns, the table shows what has changed and what has not.
+The programming model is constant: the warp is 32 threads, a block has at
+most 1024 threads and, without opt-in, 48~KB of shared memory, on a card of compute capability
+3.0 as on one of 12.1. Because of this, every kernel of this book compiles
+for all three devices from the same source; the only device-specific build
+option is \code{-arch=sm\_30} for the Quadro, which the CUDA~10.2 compiler
+still accepts with a deprecation warning.
+
+Listing~\ref{lst:gb10-dq} reproduces a \code{deviceQuery} output for the
+\GB{} built with the CUDA~13.0 runtime (\code{sysinfo/spark/DQ.txt}; the
+file does not record its date). The GB10 column of Table~\ref{tab:gpu-dq} and
+Appendix~\ref{app:machines} use the query built with the CUDA~13.1
+runtime, kept in \code{sysinfo/spark/DQ\_CUDA13\_1.txt}. The two reports differ in three lines: runtime version
+13.0 against 13.1, global memory 122572 against 122570~MB, and ``Run time
+limit on kernels'' Yes against No; every other line is the same.
+
+\lstinputlisting[style=text, basicstyle=\ttfamily\scriptsize,
+  caption={\code{deviceQuery} output for the \GB{}, CUDA~13.0 runtime (\code{sysinfo/spark/DQ.txt}).},
+  label={lst:gb10-dq}]{sysinfo/spark/DQ.txt}
+
+What changed is scale. From the \TX{} to the \GB{} the number of
+multiprocessors grows by a factor of 24, the clock by 1.86, the L2 cache by
+48, and the memory by 15.6. The product of cores and clock, a crude measure
+of arithmetic capacity, grows by $24 \times 1.86 = 44.6$. Some kernels land
+near that figure: the merit-factor search runs 44.7 times faster on the
+\GB{} than on the \TX{} (621 against 13.9 billion lags per second), line of
+sight 41 times, matrix multiplication with tiles 44 times. Others do not:
+Floyd--Warshall gains 48, Collatz 65, the pair distribution function 123 and
+the radar filter 132 times, while the memory-bound triad gains 7.1. The
+spread is 41 to 132 among the compute kernels, so landing near 44.6 is not
+by itself evidence that a kernel is limited by arithmetic; the profiles of
+Chapter~\ref{ch:profiling} show the tiled product limited by shared-memory
+and L1 throughput, and the radar filter by its loads.
+
+The Quadro~K600 is the only one of the three that is not integrated. It has
+its own memory, its kernels may be stopped by a watchdog because the card
+also drives a display, and data reaches it over a bus. With 192 cores at
+876~MHz it is slower than the 24 Xeon cores of its own host on every kernel of the suite;
+we keep it in the tables as a reminder that ``GPU'' is not a synonym of
+``fast''.
+
+\section{GB10 system information and block diagram}
+\label{sec:gb10-system}
+
+The \GB{} measured here is the package in an NVIDIA DGX Spark: a CPU die and
+a GPU die joined by NVLink-C2C (\code{nvidia-smi -q} reports ``GPU C2C Mode:
+Enabled''). Table~\ref{tab:gb10-system-info} collects the system-level
+facts reported by \code{lscpu}, \code{numactl -H}, \code{/proc/meminfo},
+\code{inxi -Fz}, \code{nvidia-smi}, the toolchain record and the
+\code{deviceQuery} of Appendix~\ref{app:machines}. The raw reports are kept
+in \code{sysinfo/spark/}. They are snapshots of different dates: the
+\code{inxi} report predates an operating-system update (it shows Ubuntu
+24.04.3, Linux 6.11.0-1016 and driver 580.95.05), \code{nvidia-smi -q} is
+from 18 October 2026, and the toolchain record and \code{nvidia-smi} of 23
+November 2026 describe the system as it was when the measurements were
+taken; the table uses the latter where they differ.
+
+\begin{table}[tbp]\centering\small
+\caption{GB10/DGX Spark system information assembled from
+\code{sysinfo/spark/}.}\label{tab:gb10-system-info}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}p{0.33\linewidth}p{0.43\linewidth}p{0.18\linewidth}@{}}
+\toprule
+Property & Value & Source \\
+\midrule
+Platform & NVIDIA DGX Spark, GB10 SoC & \code{INXI\_FXZ} \\
+Operating system & Ubuntu 24.04.5 LTS, Linux 7.0.0-1025-nvidia & \code{TOOLCHAIN} \\
+CPU cores & 20: 10 Cortex-X925 + 10 Cortex-A725, ARMv9.2-A & \code{LSCPU} \\
+CPU max clock & X925 4004\,MHz, A725 2860\,MHz & \code{LSCPU} \\
+CPU caches & L1d 1.3\,MiB, L1i 1.3\,MiB, L2 25\,MiB, L3 24\,MiB (2 instances) & \code{LSCPU} \\
+NUMA & 1 node, CPUs 0--19, 122571\,MB & \code{NUMACTL} \\
+System memory & 125513720\,kB MemTotal; 128\,GB LPDDR5X unified & \code{PROC\_MEMINFO} \\
+GPU & NVIDIA GB10, Blackwell, CC 12.1, 48 SM, 6144 CUDA cores & \code{DQ\_CUDA13\_1} \\
+GPU memory / bus & 122570\,MB reported; 256-bit, 8533\,MHz & \code{DQ\_CUDA13\_1} \\
+GPU clocks / L2 & 2418\,MHz max SM clock, 25165824\,B L2 & \code{DQ\_CUDA13\_1} \\
+CUDA / driver & CUDA 13.0, driver 580.178.04, persistence on & \code{NVIDIA\_SMI\_\allowbreak 2026\_11\_23} \\
+PCI / interconnect & 0000000F:01:00.0; GPU C2C enabled & \code{NVIDIA\_SMI\_Q\_\allowbreak OCT2026} \\
+Storage / network & 3.73\,TiB NVMe; ConnectX-7 NIC (four PCI functions), Realtek, MT7925e Wi-Fi & \code{INXI\_FXZ} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Figure~\ref{fig:gb10-floorplan} is a block diagram of the platform. It
+is not a die photograph or a layout; it groups the components that the
+software sees: the two CPU clusters, each of five X925 and five A725 cores
+with one L3 cache (Chapter~\ref{ch:cpu}), the Blackwell GPU with its SMs and
+L2, the NVLink-C2C link between the two dies, the unified LPDDR5X memory
+system, and the platform I/O.
+
+\begin{figure}[tbp]\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[x=1mm,y=1mm, font=\scriptsize]
+  % outer platform boundary
+  \node[draw=black!60, rounded corners=3pt, minimum width=162mm, minimum height=92mm,
+        fill=black!2] (soc) at (81,46) {};
+  \node[font=\small\bfseries, anchor=north west] at ([xshift=2mm,yshift=-2mm]soc.north west)
+        {DGX Spark / \GB{} platform (schematic)};
+
+  % CPU complex
+  \node[host, minimum width=58mm, minimum height=34mm, anchor=north west] (cpu) at (6,78) {};
+  \node[font=\scriptsize\bfseries, anchor=north] at ([yshift=-1mm]cpu.north) {CPU complex};
+  \node[host, fill=cpuall!25, minimum width=25mm, minimum height=10mm, inner sep=1pt, anchor=west] (x925) at (9,66) {cluster 0\\5 X925 + 5 A725};
+  \node[host, fill=cpuall!25, minimum width=25mm, minimum height=10mm, inner sep=1pt, anchor=west] (a725) at (36,66) {cluster 1\\5 X925 + 5 A725};
+  \node[mem, minimum width=25mm, minimum height=6mm, anchor=west] (l3a) at (9,55) {L3 12\,MB};
+  \node[mem, minimum width=25mm, minimum height=6mm, anchor=west] (l3b) at (36,55) {L3 12\,MB};
+  \draw[bus] (x925.south) -- (l3a.north);
+  \draw[bus] (a725.south) -- (l3b.north);
+  \node[note, anchor=north] at (35,51) {L2 per core: 2\,MB X925, 512\,KB A725};
+
+  % GPU complex
+  \node[dev, minimum width=74mm, minimum height=34mm, anchor=north east] (gpu) at (156,78) {};
+  \node[font=\scriptsize\bfseries, anchor=north] at ([yshift=-1mm]gpu.north) {Blackwell GPU};
+  \foreach \r in {0,1,2,3} {
+    \foreach \c in {0,...,11} {
+      \node[dev, fill=gpu!55, minimum width=4.8mm, minimum height=3.8mm, inner sep=0pt]
+        at (88+\c*5.4,69-\r*4.5) {};
+    }
+  }
+  \node[note, anchor=west] at (83,49.5) {48 SMs $\times$ 128 cores, CC 12.1};
+  \node[mem, minimum width=28mm, minimum height=5mm, anchor=east] (l2) at (153,49.5) {L2 cache 24\,MiB};
+
+  % fabric / memory
+  \node[box, fill=black!8, minimum width=150mm, minimum height=7mm] (noc) at (81,36)
+        {NVLink-C2C between CPU die and GPU die (GPU C2C mode enabled); unified memory system};
+  \draw[bus] (cpu.south) -- (cpu.south |- noc.north);
+  \draw[bus] (gpu.south) -- (gpu.south |- noc.north);
+
+  \node[mem, minimum width=150mm, minimum height=8mm] (dram) at (81,24)
+        {128\,GB LPDDR5X unified memory, 256-bit interface, shared by CPU and GPU};
+  \draw[bus] (noc.south) -- (dram.north);
+
+  % I/O row
+  \node[box, fill=hostc!70, minimum width=35mm, minimum height=7mm] (pcie) at (24,11)
+        {PCIe / display};
+  \node[box, fill=hostc!70, minimum width=35mm, minimum height=7mm] (cx7) at (63,11)
+        {ConnectX-7 NIC};
+  \node[box, fill=hostc!70, minimum width=35mm, minimum height=7mm] (nvme) at (102,11)
+        {NVMe 3.73\,TiB};
+  \node[box, fill=hostc!70, minimum width=35mm, minimum height=7mm] (net) at (141,11)
+        {Realtek / Wi-Fi};
+  \foreach \n in {pcie,cx7,nvme,net} {\draw[bus] (\n.north) -- (\n.north |- dram.south);}
+\end{tikzpicture}}
+\caption{Schematic block diagram of the DGX Spark \GB{} platform. Block sizes
+are not to scale; the diagram shows the components visible to software and the
+unified memory path shared by the CPU complex and the Blackwell GPU.}
+\label{fig:gb10-floorplan}
+\end{figure}
+
+\section{Grid, block, warp, thread}
+
+A kernel launch names a function and a \emph{grid}: a one-, two- or
+three-dimensional array of \emph{blocks}, each of which is an array of
+threads of the same shape for all blocks.
+
+\begin{lstlisting}[style=cuda]
+__global__ void triad_k(double *a, const double *b, const double *c,
+                        double s, size_t n) {
+  size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < n) a[i] = b[i] + s * c[i];
+}
+...
+triad_k<<<grid, 256>>>(da, db, dc, s, n);   // grid blocks of 256 threads
+\end{lstlisting}
+
+Every thread executes the function once. It finds out who it is from the
+built-in variables \code{blockIdx}, \code{threadIdx}, \code{blockDim} and
+\code{gridDim}, computes a global index, and uses it to select its share of
+the data. The test \code{i < n} is needed because the grid is rounded up to a
+whole number of blocks.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+  % grid
+  \node[note, anchor=south west] at (0,22.5mm) {grid: \code{gridDim.x} blocks};
+  \foreach \b in {0,...,5} {
+    \node[box, fill=devc, minimum width=15mm, minimum height=8mm] (b\b) at ({\b*17mm+7.5mm}, 17mm) {\scriptsize block \b};
+  }
+  \node[note] at (110mm,17mm) {\ldots};
+  % one block expanded
+  \draw[black!50, dashed] (b2.south west) -- (0,7mm);
+  \draw[black!50, dashed] (b2.south east) -- (117mm,7mm);
+  \node[box, fill=devc!40, minimum width=117mm, minimum height=27mm, anchor=north west] (blk) at (0,7mm) {};
+  \node[note, anchor=north west] at (1mm,6mm) {block 2: \code{blockDim.x} = 256 threads = 8 warps, one shared-memory area};
+  \foreach \w in {0,...,7} {
+    \node[box, fill=gpu!40, minimum width=12.5mm, minimum height=7mm, inner sep=1pt] (w\w) at ({\w*14.2mm+8.5mm}, -6mm) {\scriptsize warp \w};
+  }
+  \node[mem, minimum width=111mm, minimum height=5mm, inner sep=1pt] at (58.5mm,-15mm) {\scriptsize \code{\_\_shared\_\_} arrays, visible to the threads of this block only};
+  % one warp expanded
+  \draw[black!50, dashed] (w3.south west) -- (20mm,-25mm);
+  \draw[black!50, dashed] (w3.south east) -- (100mm,-25mm);
+  \foreach \t in {0,...,31} {
+    \draw[fill=gpu!70, draw=black!60] ({20mm+\t*2.5mm}, -31mm) rectangle ++(2mm,6mm);
+  }
+  \node[note, anchor=north] at (60mm,-32mm) {warp 3: threads 96--127 of the block, one program counter, 32 register sets};
+\end{tikzpicture}
+\caption{The thread hierarchy of a launch. A thread's global index is
+\code{blockIdx.x * blockDim.x + threadIdx.x}.}\label{fig:gpu-hierarchy}
+\end{figure}
+
+The hierarchy (Figure~\ref{fig:gpu-hierarchy}) is not decoration; each level
+has a hardware meaning.
+
+\begin{description}
+\item[Thread.] Owns registers and, if the kernel declares local arrays, a
+  piece of local memory. The floorplanner of Chapter~\ref{ch:floorplan} keeps
+  two permutations and two coordinate arrays per thread in this way; the
+  power estimator of Chapter~\ref{ch:power} a window of 64 words.
+\item[Warp.] 32 consecutive threads of a block, executed together.
+  Performance is best when the 32 threads do the same thing.
+\item[Block.] Runs on one SM from start to end. Its threads can share data in
+  \code{\_\_shared\_\_} memory and wait for each other with
+  \code{\_\_syncthreads()}. Blocks cannot synchronize with other blocks
+  during a kernel.
+\item[Grid.] All blocks of a launch. The device distributes them over the
+  SMs as capacity becomes free, in no guaranteed order.
+\end{description}
+
+The block size is the programmer's choice. Our kernels use 64 to 256 threads
+per block for one-dimensional grids and $16\times16$ or $32\times8$ for
+two-dimensional ones. We did not tune these values per device.
+
+\section{Shared memory: the local store of a block}
+
+The 256~KB local store was the defining feature of the SPE: it held the
+program and all its data, and nothing else was directly addressable. A GPU
+thread can address the entire device memory, so nothing forces the use of
+anything else. Shared memory is an optimization, not a requirement, and it
+is the closest relative of the local store that the GPU has: a small private
+memory of a block (49152 bytes on all three devices without an explicit
+opt-in; on the \GB{} a kernel may request more per block through
+\code{cudaFuncSetAttribute}), allocated when
+the block starts, gone when it ends, and much faster to reach than device
+memory.
+
+Two kernels of the book use it, for the two classical purposes.
+
+\begin{itemize}
+\item \emph{Staging.} The tiled matrix product of Chapter~\ref{ch:math}
+  copies a $16\times16$ tile of each operand into shared memory and lets
+  the 256 threads of the block read it 16 times each, instead of going to
+  device memory for every operand. On the \TX{} this version is three times
+  faster than the direct one (57.6 against 19.0~GFLOP/s); on the \GB{}, with
+  its 24~MiB L2 cache, the gain at order 1536 is a factor of 1.3 (2532
+  against 1914~GFLOP/s).
+\item \emph{Private accumulation.} The pair-distribution kernel of
+  Chapter~\ref{ch:pdf} keeps a 1024-bin histogram per block in shared memory,
+  updates it with atomic additions that contend only within the block, and
+  merges it into the global histogram once at the end.
+\end{itemize}
+
+The other eleven kernels use registers and device memory only.
+
+\section{Registers and resident threads}
+
+The device query gives two limits that interact: a multiprocessor of the
+\GB{} holds at most 1536 threads, and a block has at most 65536 registers.
+A kernel that needs $r$ registers per thread, in blocks of $b$ threads,
+occupies $r\,b$ registers per block; the SM can keep only as many blocks
+resident as its register file and its shared memory allow. The fraction of
+the 1536 thread slots that a kernel actually fills is its \emph{occupancy}.
+High occupancy matters for kernels that wait on memory, since waiting warps
+are how the SM hides latency; it matters little for kernels that only
+compute. Nsight Compute reports it for every kernel of the suite
+(Chapter~\ref{ch:profiling}), and several kernels do not fill the \GB{} at
+their default size at all: the annealer of Chapter~\ref{ch:floorplan}
+launches 2048 threads, 0.03 of a wave, with an achieved occupancy of 4.2\%;
+\code{pi}, \code{pdf} and \code{power} launch 32768 threads, 0.44 of a wave,
+with 42, 25 and 44\%; \code{merit} fills 0.89 of a wave at 55\%.
+Chapter~\ref{ch:optimization} returns to what this means for their ratios.
+
+On the SPE the programmer counted registers too, but for a different reason:
+128 registers were plenty for one thread, and the art was to keep scalars in
+the ``preferred slot'' of a vector register. None of that survives. A GPU
+register holds a scalar, and the compiler allocates them.
+
+\section{Branches and divergence}
+
+The SPE had no branch predictor, and the first edition spent several pages
+on branch hints and on replacing \code{if} by the select instruction
+\code{spu\_sel}. The GPU has an analogous weakness with a different
+mechanism. Since a warp has one program counter, threads of a warp that take
+different sides of a branch cannot run at the same time: the warp executes
+one side with some lanes masked off, then the other. Likewise, in a loop
+whose trip count depends on the data, the warp keeps iterating until its
+last thread is finished, and the lanes that finished early idle.
+
+Two kernels show the range of the effect. In the merit-factor search every
+thread executes exactly the same instructions; in the Collatz kernel the
+loop length differs from thread to thread:
+
+\lstinputlisting[style=cuda, linerange={5-12}]{\benchsrc/collatz.cpp}
+
+Table~\ref{tab:gpu-diverge} compares the two on the \GB. Relative to twenty
+host threads the GPU gains a factor of 49 on the uniform kernel and a
+factor of 20 on the divergent one. Nsight Compute confirms the difference:
+\code{merit} runs with 32.00 active threads per warp and a branch efficiency
+of 100\%, \code{collatz} with 19.33 active threads per warp (60\%) and a
+branch efficiency of 98.35\%, its ALU pipe busy 74\% of the time. Both are
+large; divergence costs throughput, it does not make a kernel unsuitable. The select idiom of the
+SPU is still good practice in small cases, and the lower-case converter of
+Chapter~\ref{ch:hello} is written without a branch for that reason.
+
+\begin{table}[tbp]\centering\small
+\caption{A uniform and a divergent kernel on the \GB{} (default sizes).
+Rates are in $10^9$ operations per second: lags for \code{merit}, steps for
+\code{collatz}. The 1-thread column is a Cortex-A725 core; an X925 core
+gives 1.446 and 1.343.}\label{tab:gpu-diverge}
+\begin{tabular}{lrrrr}
+\toprule
+Kernel & 1 thread & 20 threads & GPU & GPU / 20 threads \\
+\midrule
+\code{merit} (uniform work) & 0.695 & 12.6 & 621 & 49 \\
+\code{collatz} (data-dependent loop) & 0.900 & 19.3 & 395 & 20 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Instruction cost: single and double precision, integer}
+
+The first edition tabulated the latency of every SPU instruction class for
+the two pipelines of the SPE. We have no such table for the Blackwell
+multiprocessor, and we do not reconstruct one. What the kernels show is the
+relative standing of three kinds of arithmetic on the \GB{}
+(Table~\ref{tab:gpu-arith}).
+
+\begin{table}[tbp]\centering\small
+\caption{Three kernels on the \GB{}: rate on the GPU and ratio to twenty
+host threads, default sizes. The second column names the main operation of
+the source, not what limits the kernel (see the text).}\label{tab:gpu-arith}
+\begin{tabular}{llrr}
+\toprule
+Kernel & Main operation in the source & GPU rate & GPU / 20 threads \\
+\midrule
+\code{power} & 64-bit logic and population count & $1853\times10^9$ gate-patterns/s & 6.5 \\
+\code{sar} & single-precision multiply-add & $480\times10^9$ CMAC/s & 28 \\
+\code{pi} & double-precision division & $14.5\times10^9$ points/s & 1.2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The first two rows say less about the arithmetic than the column suggests.
+Nsight Compute shows \code{sar} at 11\% of the FP32 peak with its L1/TEX
+throughput at 96.5\%: it is limited by its loads, not by the multiply-adds.
+\code{power} launches only 32768 threads (0.44 of a wave, 44\% achieved
+occupancy, SM throughput 11\%), so its ratio of 6.5 says little about
+integer throughput; the uniform integer kernel \code{merit}, with all 32
+lanes active and $621\times10^9$ lags/s, is the better example that integer
+and bit operations run well. Double-precision division is the weak spot: the
+midpoint rule, one division per point, is only 1.2 times faster on the GPU
+than on twenty host threads at the default size, and slower than they are at
+$2^{34}$ points (Table~\ref{tab:scale}). A program dominated by such
+operations should be measured before it is ported. The older devices show
+the same pattern more strongly: on the \TX{} the GPU evaluates
+$0.72\times10^9$ points per second, three times its four host threads.
+
+\section{The kernel launch: the mailbox of the GPU}
+
+PPE and SPE exchanged 32-bit messages through mailboxes: a write by one
+side, a blocking or polling read by the other. It was the mechanism by which
+the PPE told an SPE what to do and learned that it was done. The GPU
+equivalent is the launch itself, and the synchronization call.
+
+A launch copies the kernel arguments (a few scalars and pointers; arrays are
+passed by pointer to device memory) into a command, queues it for the device
+and returns. It does not wait. The host learns that the work is complete by
+calling \code{cudaDeviceSynchronize()}, or implicitly through a later
+operation that must wait, such as a copy of the result. The triad program
+measures both costs with an empty kernel:
+
+\lstinputlisting[style=cuda, linerange={40-53}]{\benchsrc/triad.cpp}
+
+\begin{table}[tbp]\centering\small
+\caption{Cost of launching an empty kernel of one thread, in microseconds
+per launch (best of three series of 2000).}\label{tab:gpu-launch}
+\begin{tabular}{lrrr}
+\toprule
+ & Quadro K600 & Tegra X2 & \GB \\
+\midrule
+Launch and synchronize each time & 9.56 & 135 & 4.90 \\
+Launch 2000 times, synchronize once & 4.05 & 14.3 & 1.93 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:gpu-launch} gives the results. On the \GB{} a queued launch
+costs about two microseconds of host time and a synchronized one about five.
+The \TX{} needs seven times longer to queue a launch and 27 times longer for
+a synchronized one; a round trip between its host and its GPU costs 135
+microseconds. The Quadro~K600 in the Xeon server is between the two.
+
+These numbers set the granularity below which a kernel is not worth
+launching. Three microseconds are worth about 700~KB of triad at 239~GB/s,
+or about twelve thousand clock cycles of an X925 core. Two kernels of the book are built
+from many small launches and feel it: the bitonic sort of
+Chapter~\ref{ch:basic} issues 253 launches for $2^{22}$ keys, and
+Floyd--Warshall issues one per vertex. For 2048 vertices the \GB{} spends
+49.9~ms in 2048 launches, about 24~$\mu$s each including the work, so the
+launch overhead is roughly a tenth of the total. Nsight Systems agrees: per
+repetition the device is idle between kernels for 4.5~ms of 62.9~ms
+(7.2\%), and the median kernel takes 27.4~$\mu$s under the profiler
+(Chapter~\ref{ch:profiling}). On the \TX{} the same run
+takes 2.41~s and the overhead disappears in the work. The remedy where it
+matters is to do more per launch, which Chapter~\ref{ch:optimization}
+discusses.
+
+\section{Communication beyond the launch}
+
+The SPE had further channels: signal notification registers, a decrementer
+for timing, event masks. The GPU side has fewer primitives because threads
+share memory.
+
+\begin{description}
+\item[Arguments.] Scalars by value at launch, as in the SPE's
+  \code{argp} and \code{envp} words.
+\item[Device memory.] Any result larger than a scalar is written to an array
+  that the host copies back or, on an integrated device, reads in place
+  (Chapter~\ref{ch:transfer}).
+\item[Atomic operations.] \code{atomicAdd} and its relatives let threads of
+  different blocks update a shared location. The line-of-sight kernel counts
+  visible cells per block with them; they correspond to the atomic
+  \code{getllar}/\code{putllc} sequence of the Cell's memory flow controller.
+\item[Block barrier.] \code{\_\_syncthreads()} within a block. There is no
+  barrier across blocks inside a kernel; the end of the kernel is that
+  barrier.
+\item[Timing.] There is no device-side timer in our kernels. We time on the
+  host, around a launch followed by a synchronization.
+\end{description}
+
+\section{Conclusion}
+
+The streaming multiprocessor inherits the role of the SPE and removes its two
+hardest constraints: data need not be moved into a local store, and SIMD code
+need not be written by hand. In exchange it asks for thousands of
+independent threads that behave alike. The device queries show a programming
+model that has been stable from compute capability 3.0 to 12.1, and a growth
+in scale by a factor of about 45 in cores times clock between the \TX{} and
+the \GB, which the arithmetic-bound kernels reproduce. A launch costs two to
+five microseconds on the \GB; it is cheap, but not free.
+
+\section{What we have not discussed}
+
+As in the first edition, the list of omissions is long. We have not
+described the instruction set of the device or its assembly language (PTX);
+texture units, of which the device query prints several lines; streams and
+events for overlapping kernels with copies; cooperative groups; the tensor
+cores; or dynamic parallelism. None of the thirteen kernels needs them.

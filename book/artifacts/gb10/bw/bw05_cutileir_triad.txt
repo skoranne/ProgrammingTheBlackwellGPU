@@ -1,0 +1,25 @@
+==== CuTile IR for triad_kernel==== 
+
+(a_0: Tile[PointerTy(pointee_type=<DType 'float64'>),()], a_1: Tile[int32,()], a_2: Tile[int32,()], b_0: Tile[PointerTy(pointee_type=<DType 'float64'>),()], b_1: Tile[int32,()], b_2: Tile[int32,()], c_0: Tile[PointerTy(pointee_type=<DType 'float64'>),()], c_1: Tile[int32,()], c_2: Tile[int32,()], s: Tile[float32,()], TILE: Tile[int32,()]):
+$token: Token = make_token()
+$1: Tile[PointerTy(pointee_type=<DType 'float64'>),()] = assume_div_by(x=a_0, divisor=16)
+$2: Tile[int32,()] = assume_bounded(x=a_1, lower_bound=0, upper_bound=None)
+$3: Tile[int32,()] = assume_div_by(x=$2, divisor=16)
+a{$1, $3, a_2}: Array[float64,(?):(1)] = make_tensor_view(base_ptr=$1, shape=($3), dynamic_strides=())
+$4: Tile[PointerTy(pointee_type=<DType 'float64'>),()] = assume_div_by(x=b_0, divisor=16)
+$5: Tile[int32,()] = assume_bounded(x=b_1, lower_bound=0, upper_bound=None)
+$6: Tile[int32,()] = assume_div_by(x=$5, divisor=16)
+b{$4, $6, b_2}: Array[float64,(?):(1)] = make_tensor_view(base_ptr=$4, shape=($6), dynamic_strides=())
+$7: Tile[PointerTy(pointee_type=<DType 'float64'>),()] = assume_div_by(x=c_0, divisor=16)
+$8: Tile[int32,()] = assume_bounded(x=c_1, lower_bound=0, upper_bound=None)
+$9: Tile[int32,()] = assume_div_by(x=$8, divisor=16)
+c{$7, $9, c_2}: Array[float64,(?):(1)] = make_tensor_view(base_ptr=$7, shape=($9), dynamic_strides=())
+$19: Tile[int32,()] = tile_bid(axis=0)
+$43: Tile[float64,(1024)], $token.0: Token = tile_load_token_ordered(array=b{$4, $6, b_2}, index=($19), token=$token, order=(0,), padding_mode=PaddingMode.UNDETERMINED, latency=None, allow_tma=None)
+$67: Tile[float64,(1024)], $token.2: Token = tile_load_token_ordered(array=c{$7, $9, c_2}, index=($19), token=$token, order=(0,), padding_mode=PaddingMode.UNDETERMINED, latency=None, allow_tma=None)
+$90: Tile[float64,()] = tile_astype(x=s)
+$91: Tile[float64,(1)] = tile_reshape(x=$90)
+$92: Tile[float64,(1024)] = tile_broadcast(x=$91)
+$95: Tile[float64,(1024)] = fma(lhs=$92, rhs=$67, acc=$43, rounding_mode=RoundingMode.RN, flush_to_zero=False)
+$token.4: Token = tile_store_token_ordered(array=a{$1, $3, a_2}, index=($19), tile=$95, token=$token, order=(0,), latency=None, allow_tma=None)
+return

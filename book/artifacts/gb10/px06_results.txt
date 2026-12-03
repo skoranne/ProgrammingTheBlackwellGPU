@@ -1,0 +1,41 @@
+RESULT kernel=px06_pi gpu=3.1415926535897931 host=3.141592653589814 chunks_bitwise_equal=60316 of 65536
+RESULT kernel=px06_collatz equal=65535 of 65535
+RESULT kernel=px06_blocksum gpu=32930.082 host=32930.068
+RESULT kernel=px06_fp variant=plain equal_to_host_separate=56059 equal_to_host_fma=65536 of 65536
+RESULT kernel=px06_fp variant=muladd equal_to_host_separate=56059 equal_to_host_fma=65536 of 65536
+RESULT kernel=px06_fp variant=fma equal_to_host_separate=56059 equal_to_host_fma=65536 of 65536
+RESULT kernel=px06_fp variant=fastmath equal_to_host_separate=56059 equal_to_host_fma=65536 of 65536
+RESULT host_separate_vs_host_fma_equal=56059 of 65536
+CUDA toolchain: 
+- runtime 13.4.0, artifact installation
+- driver 580.178.4 for CUDA 13.5, forward-compatible
+- compiler 13.5.37, artifact installation
+
+CUDA libraries: 
+- cuBLAS: 13.8.0
+- cuSPARSE: 12.8.6
+- cuSOLVER: 12.3.5
+- cuFFT: 12.4.0
+- cuRAND: 10.4.4
+- CUPTI: 2026.3.1 (API 13.4.1)
+- NVML: 13.0.0+580.178.4
+
+Julia packages: 
+- CUDACore: 6.5.1
+- GPUArrays: 12.2.0
+- GPUCompiler: 2.22.2
+- KernelInterface: 0.4.6
+- CUDA_Driver_jll: 13.5.0+0
+- CUDA_Compiler_jll: 0.6.5+0
+- CUDA_Runtime_jll: 0.25.0+3
+- NVPTX_LLVM_Backend_jll: 23.1.2+2
+- KernelAbstractions: 0.10.7
+
+Toolchain:
+- Julia: 1.13.4
+- LLVM: 20.1.8
+
+1 device:
+  0: NVIDIA GB10 (sm_121, 43.735 GiB / 121.688 GiB available)
+     compiles to sm_121a / PTX 9.4 (LLVM: sm_121a / PTX 9.2)
+

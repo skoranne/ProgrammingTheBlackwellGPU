@@ -1,0 +1,282 @@
+\chapter{Floorplanning: VLSI and Other Applications}
+\label{ch:floorplan}
+
+This chapter develops a floorplanner based on the sequence-pair
+representation and runs thousands of independent annealing chains, one per GPU
+thread. It is the book's example of a branchy, integer, state-carrying search
+on the GPU, and its measured speed-up is deliberately reported next to the much
+larger ones of the regular kernels.
+
+\begin{cellnote}
+The original floorplanner ran one annealer per SPU: the block dimensions were
+transferred by DMA into the local store, the SPU searched on its own, and the
+PPE collected the best area through the mailbox. Here the block dimensions are
+two small device arrays, a chain is one GPU thread whose sequences live in
+thread-private arrays (the local store, shrunk to 40 bytes), and the mailbox is
+one 32-bit result per thread, fetched with a single device-to-host copy. Six
+competing SPUs become 2{,}048 or 131{,}072 competing threads.
+\end{cellnote}
+
+\section{What is a VLSI floorplan}
+
+When the netlist of a chip is known, or earlier, when the area of each block
+can be estimated, the blocks must be given positions on the die. A
+\emph{floorplan} assigns to each rectangular block a location such that no two
+blocks overlap; the usual objective is the area of the enclosing rectangle,
+often combined with the estimated length of the wires between the blocks and a
+constraint on the aspect ratio of the die. The input is the list of blocks with
+their widths and heights (possibly several allowed shapes per block) and the
+number of terminals of each.
+
+Finding the smallest enclosing rectangle is NP-hard, so floorplanners search.
+A search needs a representation of a packing in which a small change of the
+representation is a small, always legal change of the packing. Slicing trees,
+B*-trees and sequence pairs are the common choices; we use the sequence pair of
+Murata and co-authors, as the original chapter did.
+
+\section{The sequence-pair data structure}
+
+A sequence pair is a pair $(\Gamma_+, \Gamma_-)$ of permutations of the $n$
+block names. It encodes, for every two blocks $a$ and $b$, a relative position:
+\begin{align*}
+(\langle \ldots a \ldots b \ldots \rangle,\ \langle \ldots a \ldots b \ldots \rangle)
+  &\Rightarrow a \text{ is to the left of } b,\\
+(\langle \ldots b \ldots a \ldots \rangle,\ \langle \ldots a \ldots b \ldots \rangle)
+  &\Rightarrow a \text{ is below } b .
+\end{align*}
+Every pair of blocks gets exactly one of the four relations (left, right,
+below, above), so the constraints are consistent and any pair of permutations
+is a legal floorplan: there are $(n!)^2$ of them, and the set contains an
+area-optimal packing. Figure~\ref{fig:ch21sp} shows a four-block example.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[blk/.style={draw=black!70, fill=devc, font=\small}]
+  % sequences
+  \begin{scope}[yshift=2.6cm]
+    \node[anchor=east] at (-0.2,1.0) {$\Gamma_+ =$};
+    \foreach \n/\x in {c/0,a/1,b/2,d/3} \node[box, fill=memc, minimum width=7mm] at (0.8*\x+0.3,1.0) {$\n$};
+    \node[anchor=east] at (-0.2,0.0) {$\Gamma_- =$};
+    \foreach \n/\x in {a/0,b/1,c/2,d/3} \node[box, fill=memc, minimum width=7mm] at (0.8*\x+0.3,0.0) {$\n$};
+    \node[note, anchor=west, align=left] at (-1.2,-1.5)
+      {$a$ before $b$ in both: $a$ left of $b$\\
+       $c$ before $a$ in $\Gamma_+$, after in $\Gamma_-$: $a$ below $c$\\
+       $c$ before $b$ in $\Gamma_+$, after in $\Gamma_-$: $b$ below $c$\\
+       $a$, $b$, $c$ before $d$ in both: all left of $d$};
+  \end{scope}
+  % packing
+  \begin{scope}[xshift=6.2cm, scale=0.8]
+    \draw[dashed, accent, thick] (0,0) rectangle (7,5);
+    \draw[blk] (0,0) rectangle (3,2) node[midway] {$a$ \scriptsize $3{\times}2$};
+    \draw[blk] (3,0) rectangle (5,3) node[midway] {$b$ \scriptsize $2{\times}3$};
+    \draw[blk] (0,3) rectangle (4,5) node[midway] {$c$ \scriptsize $4{\times}2$};
+    \draw[blk] (5,0) rectangle (7,4) node[midway] {$d$ \scriptsize $2{\times}4$};
+    \foreach \x in {0,...,7} \draw[black!50] (\x,0) -- (\x,-0.12);
+    \foreach \y in {0,...,5} \draw[black!50] (0,\y) -- (-0.12,\y);
+    \node[note] at (3.5,-0.5) {$W = 7$};
+    \node[note, rotate=90] at (-0.5,2.5) {$H = 5$};
+    \node[note, text=accent] at (3.5,5.4) {bounding box 35, block area 28};
+  \end{scope}
+\end{tikzpicture}
+\caption{A sequence pair of four blocks and the packing it encodes. Each block
+is pushed as far left and down as its relations allow; the dashed rectangle is
+the cost.}
+\label{fig:ch21sp}
+\end{figure}
+
+\subsection{From sequence pair to coordinates}
+
+The relations define two directed acyclic graphs. In the horizontal constraint
+graph there is an edge $a \to b$ of weight $w_a$ when $a$ is left of $b$; the
+$x$ coordinate of a block is the longest path from the left boundary to it. The
+vertical graph does the same with heights. The original chapter built both
+graphs explicitly. For the GPU we use the form that needs no graph and no
+memory beyond two coordinate arrays: visit the blocks in $\Gamma_-$ order.
+Every block $a$ that can constrain $b$ (left of it or below it) comes before
+$b$ in $\Gamma_-$, so when $b$ is visited the coordinates of all such $a$ are
+final. Whether $a$ is left of $b$ or below it is decided by their order in
+$\Gamma_+$, for which we first invert that permutation.
+
+\lstinputlisting[style=cuda, linerange={8-33}]{\benchsrc/fplan.cpp}
+
+The double loop makes $n(n-1)/2$ comparisons: 190 for our 20 blocks. Faster
+evaluations exist (longest common subsequence in $O(n \log\log n)$), but they
+need priority structures that are unattractive in a GPU thread, and for $n =
+20$ the quadratic loop is short. The function is marked \code{HD}, so the same
+source is compiled for the host and for the device (Chapter~\ref{ch:hello}).
+On the device, \code{pp}, \code{X} and \code{Y} are thread-private arrays: 180
+bytes per thread that the compiler places in local memory, not in registers,
+because they are indexed with run-time values.
+
+\section{Use of a floorplan in non-VLSI applications}
+
+Packing rectangles without overlap is not specific to chips. If the horizontal
+axis is time and the vertical axis is a resource, a rectangle is a job that
+holds $h$ units of the resource for $w$ units of time, and a floorplan of
+minimum width under a height limit is a schedule of minimum makespan. The
+original chapter used this for the test scheduling of a system-on-chip: the
+blocks are the tests of the cores, the height is the number of tester channels
+(the test access width) a core's wrapper uses, the width is its test time, and
+the die height is the number of channels of the tester. The same formulation
+covers cutting stock, pallet loading, and the placement of tasks on a
+reconfigurable device. In each case the sequence pair is used unchanged and
+only the cost function differs, which on the GPU means only the last line of
+\code{sp\_area} changes.
+
+\section{Implementation of a sequence-pair floorplanner}
+
+\subsection{Annealing with integer arithmetic}
+
+Simulated annealing accepts a move that worsens the cost by $\Delta$ with
+probability $e^{-\Delta/T}$. On two different machines the exponential and the
+floating-point comparison may round differently, and one differing decision
+sends a chain down a different path. Every kernel of this book is required to
+return the same answer on every CPU and GPU, so we use \emph{threshold
+accepting} instead: a move is accepted when $\Delta \le \theta$, and the
+threshold $\theta$ falls linearly from 48 area units to 0 over the run. The
+method has the same structure as annealing (uphill moves are tolerated early
+and refused late) and needs integers only.
+
+A move swaps the entries at two random positions $i$ and $j$ of $\Gamma_+$,
+of $\Gamma_-$, or of both. Swapping in one sequence changes the relation of
+the two blocks it moves, from horizontal to vertical or back. Swapping in
+both uses the same positions, not the same blocks: $\Gamma_+$ and
+$\Gamma_-$ in general hold different blocks at $i$ and $j$, so the move
+changes the relations of up to four blocks and is an exchange of two blocks
+only when the two sequences agree at those positions.
+
+\lstinputlisting[style=cuda, linerange={35-65}]{\benchsrc/fplan.cpp}
+
+The random numbers come from \code{mix64}, a counter-based generator: the
+$k$-th number of chain $c$ is a hash of $(c \ll 32) + k$. There is no generator
+state to store or to share, each chain's stream is independent of how many
+chains run and on which device, and a chain can be rerun alone for debugging.
+A rejected move is undone by repeating the swaps.
+
+\subsection{One chain per GPU thread}
+
+The kernel is two lines: the thread index is the chain number.
+
+\lstinputlisting[style=cuda, linerange={67-73}]{\benchsrc/fplan.cpp}
+
+The host uploads the 20 widths and heights once, launches the kernel with
+blocks of 64 threads, and copies back one \code{uint32\_t} per chain. The CPU
+program runs the same \code{anneal} function in an OpenMP loop with a dynamic
+schedule. Figure~\ref{fig:ch21chains} shows the structure. The chains never
+communicate. Schemes in which chains exchange solutions (parallel tempering,
+periodic restarts from the best) would need a synchronization point per
+exchange, that is, one kernel launch per epoch with the states kept in device
+arrays; we did not implement them.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+  \node[host, minimum width=30mm] (h1) at (0,2.2) {widths, heights\\(20 bytes each)};
+  \node[host, minimum width=30mm] (h2) at (0,-0.2) {minimum and mean\\over all chains};
+  \node[mem, minimum width=24mm] (dw) at (5.2,2.2) {\code{dw}, \code{dh}};
+  \node[mem, minimum width=24mm] (db) at (5.2,-0.2) {\code{best[chains]}};
+  \foreach \i/\l in {0/chain 0, 1/chain 1, 2/chain 2, 4/chain $c$} {
+    \node[dev, minimum width=24mm, minimum height=5mm] (t\i) at (9.4,2.5-0.72*\i) {\l};
+  }
+  \node at (9.4,2.5-0.72*3) {$\vdots$};
+  \node[note, anchor=west] at (10.7,2.5) {thread 0};
+  \node[note, anchor=west] at (10.7,2.5-0.72*4) {thread $c$};
+  \node[note, align=center] at (9.4,-1.25) {private: $\Gamma_+$, $\Gamma_-$,\\ \code{pp}, \code{X}, \code{Y}, counter};
+  \draw[flow] (h1) -- node[note, above, pos=0.42] {upload once} (dw);
+  \draw[flow] (db) -- node[note, above, pos=0.58] {one copy} (h2);
+  \foreach \i in {0,1,2,4} { \draw[flow, black!45] (dw.east) -- (t\i.west); \draw[flow, black!45] (t\i.west) -- (db.east); }
+  \begin{scope}[on background layer]
+    \node[draw=gpudark, dashed, rounded corners, fit=(dw)(db)(t0)(t4), inner sep=5pt, label={[note]above:device}] {};
+  \end{scope}
+\end{tikzpicture}
+\caption{Independent annealing chains. The only shared data are the read-only
+block dimensions; each thread writes one result.}
+\label{fig:ch21chains}
+\end{figure}
+
+\section{Results}
+
+The instance has 20 blocks with sides between 2 and 15 units, of total area
+1{,}869. The run is 2{,}048 chains of 2{,}000 moves, about 4.1 million move
+evaluations. On every device, CPU or GPU, the output is the same: the best
+floorplan has area 1{,}980, that is 5.6\,\% dead space, and the mean of the
+2{,}048 final results is 2{,}182.5. The spread between the best and the mean is
+the argument for running many chains: a single chain of this length is, on
+average, 10\,\% worse than the best of 2{,}048.
+
+\benchfig{fplan}{Floorplan annealing, 2{,}048 chains of 2{,}000 moves on 20
+blocks: millions of moves per second on each device.}
+
+\benchtab{fplan}{Floorplan annealing: time for 2{,}048 chains. The last column
+is the speed-up over one thread of the same machine (for a GPU, over one CPU
+thread of its host).}
+
+Figure~\ref{fig:fplan} and Table~\ref{tab:fplan} give the times. The GPU of the
+\GB{} needs 25.6\,ms. That is 70 times faster than one of its own A725 cores
+(1.79\,s) and 43 times faster than one X925 core (1.10\,s,
+Table~\ref{tab:appA-x925}), but only $80.7 / 25.6 = 3.1$ times faster than its 20 cores
+together. On the \TX{} the picture is the same at a lower level: 449\,ms on the
+GPU against 1.53\,s on four Cortex-A57 threads, a factor of 3.4. The Quadro
+K600 needs 2.45\,s, about the time of one thread of the Xeon it sits in
+(2.57\,s), and 24 Xeon threads are 20 times faster than that card. (The
+MacBook's numbers in the table were taken under heavy load from other jobs and
+are lower bounds.)
+
+Compare this with the merit-factor search of Chapter~\ref{ch:basic}, another
+integer search with one result per thread, where the same GPU is 49 times
+faster than the same 20 threads. Four things account for the difference.
+The first is the code's launch configuration: 2{,}048 chains in blocks of 64
+threads are 32 blocks, fewer than the 48 SMs, and Nsight Compute reports an
+achieved occupancy of 4.2\,\% and two active warps per SM
+(\code{artifacts/gb10/ncu\_fplan.txt}, Chapter~\ref{ch:profiling}); a
+third of the SMs have nothing to do. The other three are properties of the
+algorithm:
+\begin{itemize}
+\item \emph{Private arrays.} The merit kernel keeps its whole state in
+registers. An annealing thread indexes five small arrays with run-time values,
+so they live in the thread's local memory and every access is a load or a
+store.
+\item \emph{Divergent control flow.} The 32 threads of a warp execute together;
+when they disagree on a branch, both sides are executed and masked. The inner
+\code{if} of \code{sp\_area} depends on the chain's own permutations, and the
+accept test depends on its own cost, so the threads of a warp often disagree.
+Nsight Compute counts on average 24.1 of 32 threads not predicated off per
+warp instruction (\code{artifacts/gb10/px12\_ncufull\_fplan.txt}): the
+divergence costs about a quarter of the issue slots.
+\item \emph{Byte and integer work.} There is no floating-point arithmetic at
+all, and the CPU cores are very good at exactly this kind of code: the
+out-of-order cores predict the loop branches and forward the stores.
+\end{itemize}
+The CPU side scales almost ideally, because the chains are independent and
+their state fits in the first-level cache: 20.5 times on 24 Xeon threads and
+3.5 times on the four \TX{} threads. On the \GB{} the ratio of the one-thread
+time to the 20-thread time is 22, more than the number of threads, because
+the one-thread row ran on a slow A725 core (the table says so); against the
+run pinned to an X925 core (1.10\,s, Table~\ref{tab:appA-x925}) the ratio
+is 13.7.
+
+\begin{measured}[Measured: more chains]
+With 131{,}072 chains (64 times more), the \GB{} GPU needs 1.92\,s and the 20
+CPU threads 5.62\,s: a ratio of 2.9, and a GPU rate of 137 million moves per
+second against 160 million for the small run. More chains do not improve the
+ratio, although 2{,}048 blocks now fill the device. We have not measured why
+the rate falls. A candidate is local memory: each thread has a 224-byte
+local frame (\code{artifacts/gb10/fplan\_sm121.ptx}, line 23), 0.46\,MB
+for 2{,}048 chains, which the 24\,MB L2 holds (hit rate 99\,\% in the
+small run), but 29\,MB for 131{,}072 chains, which it does not. The result
+improves slowly, as expected of a minimum over independent samples.
+\end{measured}
+
+\section{Conclusions}
+
+A sequence-pair floorplanner fits a GPU thread: its state is 40 bytes of
+permutations, its cost function is a short double loop, and its random numbers
+can be computed from a counter. With threshold accepting it is exact, and all
+eleven device configurations of this book return the same floorplans. The
+GPU's advantage over a multicore CPU for this kind of search is a factor of
+about three on both the \GB{} and the \TX{}, not the factor of 16 to 49 that the
+arithmetic kernels (merit factor, Collatz, matrix multiply, Floyd--Warshall,
+line of sight, pair distribution, SAR) reach against the 20 cores of the
+\GB. For a search, that factor is best spent on more chains
+or more moves in the same time; whether it justifies a port depends on what
+else the CPU cores have to do.

@@ -1,0 +1,213 @@
+[1010444] merit_gpu@127.0.0.1
+  merit_k(unsigned long *, unsigned long, int) (512, 1, 1)x(128, 1, 1), Context 1, Stream 7, Device 0, CC 12.1
+    Section: Command line profiler metrics
+    -------------------------------------------- ----------- --------------
+    Metric Name                                  Metric Unit   Metric Value
+    -------------------------------------------- ----------- --------------
+    l1tex__t_bytes_pipe_lsu_mem_global_op_ld.sum        byte              0
+    l1tex__t_bytes_pipe_lsu_mem_global_op_st.sum       Kbyte         524.29
+    lts__d_sectors_fill_sysmem.sum                    sector         47,928
+    lts__t_bytes.sum                                   Mbyte          49.24
+    lts__t_sectors_lookup_hit.sum                     sector      1,021,409
+    lts__t_sectors_lookup_miss.sum                    sector        498,119
+    lts__t_sectors_op_read.sum                        sector        248,485
+    lts__t_sectors_op_write.sum                       sector        516,706
+    smsp__inst_executed.sum                             inst    876,669,953
+    smsp__thread_inst_executed.sum                      inst 28,053,435,264
+    -------------------------------------------- ----------- --------------
+
+    Section: GPU Speed Of Light Throughput
+    ----------------------- ----------- ------------
+    Metric Name             Metric Unit Metric Value
+    ----------------------- ----------- ------------
+    SM Frequency                    Mhz       991.83
+    Elapsed Cycles                cycle    7,364,593
+    Memory Throughput                 %         0.76
+    Duration                         ms         7.43
+    L1/TEX Cache Throughput           %         0.01
+    L2 Cache Throughput               %         0.76
+    SM Active Cycles              cycle 6,969,942.46
+    Compute (SM) Throughput           %        83.29
+    ----------------------- ----------- ------------
+
+    INF   This workload is utilizing greater than 80.0% of the available compute or memory performance of the device.   
+          To further improve performance, work will likely need to be shifted from the most utilized to another unit.   
+          Start by analyzing workloads in the Compute Workload Analysis section.                                        
+
+    Section: GPU Speed Of Light Roofline Chart
+    INF   The ratio of peak float (FP32) to double (FP64) performance on this device is 64:1. The workload achieved 0%  
+          of this device's FP32 peak performance and 0% of its FP64 peak performance. See the Profiling Guide           
+          (https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html#roofline) for more details on roofline      
+          analysis.                                                                                                     
+
+    Section: PM Sampling
+    ------------------------- ----------- ------------
+    Metric Name               Metric Unit Metric Value
+    ------------------------- ----------- ------------
+    Maximum Buffer Size             Mbyte        14.81
+    Maximum Sampling Interval          us            6
+    # Pass Groups                                    2
+    ------------------------- ----------- ------------
+
+    Section: Compute Workload Analysis
+    -------------------- ----------- ------------
+    Metric Name          Metric Unit Metric Value
+    -------------------- ----------- ------------
+    Executed Ipc Active   inst/cycle         2.62
+    Executed Ipc Elapsed  inst/cycle         2.48
+    Issue Slots Busy               %        62.00
+    Issued Ipc Active     inst/cycle         2.62
+    SM Busy                        %        83.29
+    -------------------- ----------- ------------
+
+    INF   ALU is the highest-utilized pipeline (45.4%) based on elapsed cycles in the workload, taking into account the 
+          rates of its different instructions. It executes integer and logic operations. It is well-utilized, but       
+          should not be a bottleneck.                                                                                   
+
+    Section: Memory Workload Analysis
+    -------------------------------------- ----------- ------------
+    Metric Name                            Metric Unit Metric Value
+    -------------------------------------- ----------- ------------
+    Local Memory Spilling Requests                                0
+    Local Memory Spilling Request Overhead           %            0
+    Mem Busy                                         %         0.76
+    Max Bandwidth                                    %         0.57
+    L1/TEX Hit Rate                                  %            0
+    L2 Persisting Size                           Mbyte         4.72
+    L2 Compression Success Rate                      %            0
+    L2 Compression Ratio                                          0
+    L2 Compression Input Sectors                sector            0
+    L2 Hit Rate                                      %        66.37
+    Mem Pipes Busy                                   %         0.60
+    -------------------------------------- ----------- ------------
+
+    Section: Scheduler Statistics
+    ---------------------------- ----------- ------------
+    Metric Name                  Metric Unit Metric Value
+    ---------------------------- ----------- ------------
+    One or More Eligible                   %        65.57
+    Issued Warp Per Scheduler                        0.66
+    No Eligible                            %        34.43
+    Active Warps Per Scheduler          warp         6.62
+    Eligible Warps Per Scheduler        warp         3.03
+    ---------------------------- ----------- ------------
+
+    Section: Warp State Statistics
+    ---------------------------------------- ----------- ------------
+    Metric Name                              Metric Unit Metric Value
+    ---------------------------------------- ----------- ------------
+    Warp Cycles Per Issued Instruction             cycle        10.09
+    Warp Cycles Per Executed Instruction           cycle        10.09
+    Avg. Active Threads Per Warp                                32.00
+    Avg. Not Predicated Off Threads Per Warp                    31.92
+    ---------------------------------------- ----------- ------------
+
+    OPT   Est. Local Speedup: 35.94%                                                                                    
+          On average, each warp of this workload spends 3.6 cycles being stalled waiting for the micro scheduler to     
+          select the warp to issue. Not selected warps are eligible warps that were not picked by the scheduler to      
+          issue that cycle as another warp was selected. A high number of not selected warps typically means you have   
+          sufficient warps to cover warp latencies and you may consider reducing the number of active warps to          
+          possibly increase cache coherence and data locality. This stall type represents about 35.9% of the total      
+          average of 10.1 cycles between issuing two instructions.                                                      
+    ----- --------------------------------------------------------------------------------------------------------------
+    OPT   Est. Local Speedup: 34.49%                                                                                    
+          On average, each warp of this workload spends 3.5 cycles being stalled waiting for the execution pipe to be   
+          available. This stall occurs when all active warps execute their next instruction on a specific,              
+          oversubscribed math pipeline. Try to increase the number of active warps to hide the existent latency or try  
+          changing the instruction mix to utilize all available pipelines in a more balanced way. This stall type       
+          represents about 34.5% of the total average of 10.1 cycles between issuing two instructions.                  
+    ----- --------------------------------------------------------------------------------------------------------------
+    INF   Check the Warp Stall Sampling (All Samples) table for the top stall locations in your source based on         
+          sampling data. The Profiling Guide                                                                            
+          (https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html#metrics-reference) provides more details    
+          on each stall reason.                                                                                         
+
+    Section: Instruction Statistics
+    ---------------------------------------- ----------- ------------
+    Metric Name                              Metric Unit Metric Value
+    ---------------------------------------- ----------- ------------
+    Avg. Executed Instructions Per Scheduler        inst 4,565,989.34
+    Executed Instructions                           inst  876,669,953
+    Avg. Issued Instructions Per Scheduler          inst 4,566,002.67
+    Issued Instructions                             inst  876,672,512
+    ---------------------------------------- ----------- ------------
+
+    Section: Launch Statistics
+    -------------------------------- --------------- ---------------
+    Metric Name                          Metric Unit    Metric Value
+    -------------------------------- --------------- ---------------
+    Block Size                                                   128
+    Cluster Scheduling Policy                           PolicySpread
+    Cluster Size                                                   0
+    Function Cache Configuration                     CachePreferNone
+    Grid Size                                                    512
+    Preferred Cluster Size                                         0
+    Registers Per Thread             register/thread              28
+    Shared Memory Configuration Size           Kbyte           32.77
+    Driver Shared Memory Per Block       Kbyte/block            1.02
+    Dynamic Shared Memory Per Block       byte/block               0
+    Static Shared Memory Per Block        byte/block               0
+    # SMs                                         SM              48
+    Stack Size                                                 1,024
+    Threads                                   thread          65,536
+    # TPCs                                                        24
+    Enabled TPC IDs                                              all
+    Uses Green Context                                             0
+    Waves Per SM                                                0.89
+    -------------------------------- --------------- ---------------
+
+    Section: Occupancy
+    ------------------------------- ----------- ------------
+    Metric Name                     Metric Unit Metric Value
+    ------------------------------- ----------- ------------
+    Max Active Clusters                 cluster            0
+    Max Cluster Size                      block            8
+    Overall GPU Occupancy                     %            0
+    Cluster Occupancy                         %            0
+    Block Limit Barriers                  block           24
+    Block Limit SM                        block           24
+    Block Limit Registers                 block           16
+    Block Limit Shared Mem                block           32
+    Block Limit Warps                     block           12
+    Theoretical Active Warps per SM        warp           48
+    Theoretical Occupancy                     %          100
+    Achieved Occupancy                        %        55.11
+    Achieved Active Warps Per SM           warp        26.45
+    ------------------------------- ----------- ------------
+
+    OPT   Est. Local Speedup: 44.89%                                                                                    
+          The difference between calculated theoretical (100.0%) and measured achieved occupancy (55.1%) can be the     
+          result of warp scheduling overheads or workload imbalances during the kernel execution. Load imbalances can   
+          occur between warps within a block as well as across blocks of the same kernel. See the CUDA Best Practices   
+          Guide (https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#occupancy) for more details on     
+          optimizing occupancy.                                                                                         
+
+    Section: GPU and Memory Workload Distribution
+    -------------------------- ----------- -------------
+    Metric Name                Metric Unit  Metric Value
+    -------------------------- ----------- -------------
+    Average L1 Active Cycles         cycle  6,969,942.46
+    Total L1 Elapsed Cycles          cycle   353,490,972
+    Average L2 Active Cycles         cycle    966,148.19
+    Total L2 Elapsed Cycles          cycle   106,357,216
+    Average SM Active Cycles         cycle  6,969,942.46
+    Total SM Elapsed Cycles          cycle   353,490,972
+    Average SMSP Active Cycles       cycle  6,963,381.65
+    Total SMSP Elapsed Cycles        cycle 1,413,963,888
+    -------------------------- ----------- -------------
+
+    OPT   Est. Speedup: 7.131%                                                                                          
+          One or more L2 Slices have a much higher number of active cycles than the average number of active cycles.    
+          Maximum instance value is 49.06% above the average, while the minimum instance value is 43.46% below the      
+          average.                                                                                                      
+
+    Section: Source Counters
+    ------------------------- ----------- ------------
+    Metric Name               Metric Unit Metric Value
+    ------------------------- ----------- ------------
+    Branch Instructions Ratio           %         0.03
+    Branch Instructions              inst   23,077,760
+    Branch Efficiency                   %          100
+    Avg. Divergent Branches      branches            0
+    ------------------------- ----------- ------------
+

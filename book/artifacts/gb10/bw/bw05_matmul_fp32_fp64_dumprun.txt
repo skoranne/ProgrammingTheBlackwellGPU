@@ -1,0 +1,11 @@
+# matmul: torch 2.11.0+cu130, cuda.tile 1.2.0, device NVIDIA GB10 cc (12, 1)
+# gpu apps: 3902813, python, 3753 MiB | 3965815, python, 2015 MiB | 4045674, /home/skoranne/.julia/juliaup/julia-1.13.4+0.aarch64.linux.gnu/bin/julia, 240 MiB | 4046271, ./bw06_gemm, 694 MiB
+RESULT kernel=matmul variant=cublas_fp32 n=256 seconds=1.403733e-05 work=3.355443e+07 unit=flops rate=2.3904e+12 check=2.10e-07
+RESULT kernel=matmul variant=cutile_fp32_32x32x32 n=256 seconds=3.931733e-05 work=3.355443e+07 unit=flops rate=8.5343e+11 check=1.80e-07
+RESULT kernel=matmul variant=cutile_fp32_64x64x32 n=256 seconds=7.080533e-05 work=3.355443e+07 unit=flops rate=4.7390e+11 check=1.80e-07
+RESULT kernel=matmul variant=triton_fp32_128x128x32 n=256 seconds=3.093333e-05 work=3.355443e+07 unit=flops rate=1.0847e+12 check=6.20e-07
+RESULT kernel=matmul variant=triton_fp32_64x64x32 n=256 seconds=1.043200e-05 work=3.355443e+07 unit=flops rate=3.2165e+12 check=6.20e-07
+RESULT kernel=matmul variant=triton_fp32_128x128x32_g8 n=256 seconds=3.307733e-05 work=3.355443e+07 unit=flops rate=1.0144e+12 check=6.20e-07
+RESULT kernel=matmul variant=cublas_fp64 n=256 seconds=1.231040e-04 work=3.355443e+07 unit=flops rate=2.7257e+11 check=0.00e+00
+RESULT kernel=matmul variant=cutile_fp64_32x32x16 n=256 seconds=3.166720e-04 work=3.355443e+07 unit=flops rate=1.0596e+11 check=0.00e+00
+RESULT kernel=matmul variant=cutile_fp64_64x64x16 n=256 seconds=5.923200e-04 work=3.355443e+07 unit=flops rate=5.6649e+10 check=0.00e+00

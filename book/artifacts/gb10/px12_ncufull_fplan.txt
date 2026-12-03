@@ -1,0 +1,250 @@
+[1024319] fplan_gpu@127.0.0.1
+  fplan_k(unsigned int *, int, int, const unsigned char *, const unsigned char *) (32, 1, 1)x(64, 1, 1), Context 1, Stream 7, Device 0, CC 12.1
+    Section: Command line profiler metrics
+    -------------------------------------------- ----------- --------------
+    Metric Name                                  Metric Unit   Metric Value
+    -------------------------------------------- ----------- --------------
+    l1tex__t_bytes_pipe_lsu_mem_global_op_ld.sum       Gbyte           1.72
+    l1tex__t_bytes_pipe_lsu_mem_global_op_st.sum       Kbyte           8.19
+    lts__d_sectors_fill_sysmem.sum                    sector      3,084,568
+    lts__t_bytes.sum                                   Gbyte           5.26
+    lts__t_sectors_lookup_hit.sum                     sector    162,778,403
+    lts__t_sectors_lookup_miss.sum                    sector        435,011
+    lts__t_sectors_op_read.sum                        sector        463,327
+    lts__t_sectors_op_write.sum                       sector    162,963,094
+    smsp__inst_executed.sum                             inst    631,279,741
+    smsp__thread_inst_executed.sum                      inst 20,120,840,995
+    -------------------------------------------- ----------- --------------
+
+    Section: GPU Speed Of Light Throughput
+    ----------------------- ----------- -------------
+    Metric Name             Metric Unit  Metric Value
+    ----------------------- ----------- -------------
+    SM Frequency                    Mhz        755.39
+    Elapsed Cycles                cycle    57,935,006
+    Memory Throughput                 %         30.26
+    Duration                         ms         76.69
+    L1/TEX Cache Throughput           %         18.68
+    L2 Cache Throughput               %         30.26
+    SM Active Cycles              cycle 37,242,003.58
+    Compute (SM) Throughput           %         12.01
+    ----------------------- ----------- -------------
+
+    OPT   This kernel grid is too small to fill the available resources on this device, resulting in only 0.0 full      
+          waves across all SMs. Look at Launch Statistics for more details.                                             
+
+    Section: GPU Speed Of Light Roofline Chart
+    INF   The ratio of peak float (FP32) to double (FP64) performance on this device is 64:1. The workload achieved     
+          close to nan% of this device's FP32 peak performance and  close to nan% of its FP64 peak performance. See     
+          the Profiling Guide (https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html#roofline) for more      
+          details on roofline analysis.                                                                                 
+
+    Section: PM Sampling
+    ------------------------- ----------- ------------
+    Metric Name               Metric Unit Metric Value
+    ------------------------- ----------- ------------
+    Maximum Buffer Size                        (!) n/a
+    Maximum Sampling Interval          ns            0
+    # Pass Groups                              (!) n/a
+    ------------------------- ----------- ------------
+
+    Section: Compute Workload Analysis
+    -------------------- ----------- ------------
+    Metric Name          Metric Unit Metric Value
+    -------------------- ----------- ------------
+    Executed Ipc Active   inst/cycle         0.35
+    Executed Ipc Elapsed  inst/cycle         0.23
+    Issue Slots Busy               %         5.68
+    Issued Ipc Active     inst/cycle         0.35
+    SM Busy                        %         5.68
+    -------------------- ----------- ------------
+
+    OPT   Est. Local Speedup: 96.64%                                                                                    
+          All compute pipelines are under-utilized. Either this workload is very small or it doesn't issue enough warps 
+          per scheduler. Check the Launch Statistics and Scheduler Statistics sections for further details.             
+
+    Section: Memory Workload Analysis
+    -------------------------------------- ----------- ------------
+    Metric Name                            Metric Unit Metric Value
+    -------------------------------------- ----------- ------------
+    Local Memory Spilling Requests                                0
+    Local Memory Spilling Request Overhead           %            0
+    Mem Busy                                         %        10.98
+    Max Bandwidth                                    %        30.26
+    L1/TEX Hit Rate                                  %        99.99
+    L2 Persisting Size                           Mbyte         4.72
+    L2 Compression Success Rate                      %            0
+    L2 Compression Ratio                                          0
+    L2 Compression Input Sectors                sector            0
+    L2 Hit Rate                                      %        98.97
+    Mem Pipes Busy                                   %        12.01
+    -------------------------------------- ----------- ------------
+
+    Section: Scheduler Statistics
+    ---------------------------- ----------- ------------
+    Metric Name                  Metric Unit Metric Value
+    ---------------------------- ----------- ------------
+    One or More Eligible                   %        17.54
+    Issued Warp Per Scheduler                        0.18
+    No Eligible                            %        82.46
+    Active Warps Per Scheduler          warp         1.08
+    Eligible Warps Per Scheduler        warp         0.18
+    ---------------------------- ----------- ------------
+
+    OPT   Est. Local Speedup: 69.74%                                                                                    
+          Every scheduler is capable of issuing one instruction per cycle, but for this workload each scheduler only    
+          issues an instruction every 5.7 cycles. This might leave hardware resources underutilized and may lead to     
+          less optimal performance. Out of the maximum of 12 warps per scheduler, this workload allocates an average    
+          of 1.08 active warps per scheduler, but only an average of 0.18 warps were eligible per cycle. Eligible       
+          warps are the subset of active warps that are ready to issue their next instruction. Every cycle with no      
+          eligible warp results in no instruction being issued and the issue slot remains unused. To increase the       
+          number of eligible warps, reduce the time the active warps are stalled by inspecting the top stall reasons    
+          on the Warp State Statistics and Source Counters sections.                                                    
+
+    Section: Warp State Statistics
+    ---------------------------------------- ----------- ------------
+    Metric Name                              Metric Unit Metric Value
+    ---------------------------------------- ----------- ------------
+    Warp Cycles Per Issued Instruction             cycle         6.16
+    Warp Cycles Per Executed Instruction           cycle         6.17
+    Avg. Active Threads Per Warp                                31.87
+    Avg. Not Predicated Off Threads Per Warp                    24.13
+    ---------------------------------------- ----------- ------------
+
+    WRN   The optional metric smsp__pcsamp_sample_count could not be found. Collecting it as an additional metric could 
+          enable the rule to provide more guidance.                                                                     
+    ----- --------------------------------------------------------------------------------------------------------------
+    OPT   Est. Speedup: 34.75%                                                                                          
+          On average, each warp of this workload spends 2.1 cycles being stalled waiting on a fixed latency execution   
+          dependency. Typically, this stall reason should be very low and only shows up as a top contributor in         
+          already highly optimized kernels. Try to hide the corresponding instruction latencies by increasing the       
+          number of active warps, restructuring the code or unrolling loops. Furthermore, consider switching to         
+          lower-latency instructions, e.g. by making use of fast math compiler options. This stall type represents      
+          about 34.7% of the total average of 6.2 cycles between issuing two instructions.                              
+    ----- --------------------------------------------------------------------------------------------------------------
+    INF   Check the Warp Stall Sampling (All Samples) table for the top stall locations in your source based on         
+          sampling data. The Profiling Guide                                                                            
+          (https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html#metrics-reference) provides more details    
+          on each stall reason.                                                                                         
+
+    Section: Instruction Statistics
+    ---------------------------------------- ----------- ------------
+    Metric Name                              Metric Unit Metric Value
+    ---------------------------------------- ----------- ------------
+    Avg. Executed Instructions Per Scheduler        inst 3,287,915.32
+    Executed Instructions                           inst  631,279,741
+    Avg. Issued Instructions Per Scheduler          inst 3,289,912.17
+    Issued Instructions                             inst  631,663,137
+    ---------------------------------------- ----------- ------------
+
+    Section: Launch Statistics
+    -------------------------------- --------------- ---------------
+    Metric Name                          Metric Unit    Metric Value
+    -------------------------------- --------------- ---------------
+    Block Size                                                    64
+    Cluster Scheduling Policy                           PolicySpread
+    Cluster Size                                                   0
+    Function Cache Configuration                     CachePreferNone
+    Grid Size                                                     32
+    Preferred Cluster Size                                         0
+    Registers Per Thread             register/thread              40
+    Shared Memory Configuration Size           Kbyte           32.77
+    Driver Shared Memory Per Block       Kbyte/block            1.02
+    Dynamic Shared Memory Per Block       byte/block               0
+    Static Shared Memory Per Block        byte/block               0
+    # SMs                                         SM              48
+    Stack Size                                                 1,024
+    Threads                                   thread           2,048
+    # TPCs                                                        24
+    Enabled TPC IDs                                              all
+    Uses Green Context                                             0
+    Waves Per SM                                                0.03
+    -------------------------------- --------------- ---------------
+
+    OPT   Est. Speedup: 33.33%                                                                                          
+          The grid for this launch is configured to execute only 32 blocks, which is less than the GPU's 48             
+          multiprocessors. This can underutilize some multiprocessors. If you do not intend to execute this kernel      
+          concurrently with other workloads, consider reducing the block size to have at least one block per            
+          multiprocessor or increase the size of the grid to fully utilize the available hardware resources. See the    
+          Hardware Model (https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html#metrics-hw-model)            
+          description for more details on launch configurations.                                                        
+
+    Section: Occupancy
+    ------------------------------- ----------- ------------
+    Metric Name                     Metric Unit Metric Value
+    ------------------------------- ----------- ------------
+    Max Active Clusters                 cluster            0
+    Max Cluster Size                      block            8
+    Overall GPU Occupancy                     %            0
+    Cluster Occupancy                         %            0
+    Block Limit Barriers                  block           24
+    Block Limit SM                        block           24
+    Block Limit Registers                 block           24
+    Block Limit Shared Mem                block           32
+    Block Limit Warps                     block           24
+    Theoretical Active Warps per SM        warp           48
+    Theoretical Occupancy                     %          100
+    Achieved Occupancy                        %         4.16
+    Achieved Active Warps Per SM           warp         1.99
+    ------------------------------- ----------- ------------
+
+    OPT   Est. Speedup: 69.74%                                                                                          
+          The difference between calculated theoretical (100.0%) and measured achieved occupancy (4.2%) can be the      
+          result of warp scheduling overheads or workload imbalances during the kernel execution. Load imbalances can   
+          occur between warps within a block as well as across blocks of the same kernel. See the CUDA Best Practices   
+          Guide (https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#occupancy) for more details on     
+          optimizing occupancy.                                                                                         
+
+    Section: GPU and Memory Workload Distribution
+    -------------------------- ----------- --------------
+    Metric Name                Metric Unit   Metric Value
+    -------------------------- ----------- --------------
+    Average L1 Active Cycles         cycle  37,242,003.58
+    Total L1 Elapsed Cycles          cycle  2,780,866,740
+    Average L2 Active Cycles         cycle  39,619,740.69
+    Total L2 Elapsed Cycles          cycle    836,471,392
+    Average SM Active Cycles         cycle  37,242,003.58
+    Total SM Elapsed Cycles          cycle  2,780,866,740
+    Average SMSP Active Cycles       cycle  18,753,816.01
+    Total SMSP Elapsed Cycles        cycle 11,123,466,960
+    -------------------------- ----------- --------------
+
+    OPT   Est. Speedup: 21.94%                                                                                          
+          One or more SMs have a much lower number of active cycles than the average number of active cycles. Maximum   
+          instance value is 34.13% above the average, while the minimum instance value is 100.00% below the average.    
+    ----- --------------------------------------------------------------------------------------------------------------
+    OPT   Est. Speedup: 21.66%                                                                                          
+          One or more SMSPs have a much lower number of active cycles than the average number of active cycles. Maximum 
+          instance value is 66.91% above the average, while the minimum instance value is 100.00% below the average.    
+    ----- --------------------------------------------------------------------------------------------------------------
+    OPT   Est. Speedup: 21.94%                                                                                          
+          One or more L1 Slices have a much lower number of active cycles than the average number of active cycles.     
+          Maximum instance value is 34.13% above the average, while the minimum instance value is 100.00% below the     
+          average.                                                                                                      
+    ----- --------------------------------------------------------------------------------------------------------------
+    OPT   Est. Speedup: 6.443%                                                                                          
+          One or more L2 Slices have a much lower number of active cycles than the average number of active cycles.     
+          Maximum instance value is 8.50% above the average, while the minimum instance value is 13.19% below the       
+          average.                                                                                                      
+
+    Section: Source Counters
+    ------------------------- ----------- ------------
+    Metric Name               Metric Unit Metric Value
+    ------------------------- ----------- ------------
+    Branch Instructions Ratio           %         0.04
+    Branch Instructions              inst   23,176,171
+    Branch Efficiency                   %      (!) nan
+    Avg. Divergent Branches      branches      (!) nan
+    ------------------------- ----------- ------------
+
+    ERR   Required metric smsp__pcsamp_sample_count could not be found.                                                 
+    ----- --------------------------------------------------------------------------------------------------------------
+    ERR   Required metric smsp__pcsamp_interval_cycles could not be found.                                              
+    ----- --------------------------------------------------------------------------------------------------------------
+    ERR   Rule PC sampling data returned an error: Some required metrics are missing; aborted rule execution.           
+    ----- --------------------------------------------------------------------------------------------------------------
+    ERR   <built-in function raise_exception> returned a result with an exception set                                   
+          /home/skoranne/Documents/NVIDIA Nsight Compute/2025.3.1/Sections/PCSamplingData.py:58                         
+          /opt/nvidia/nsight-compute/2025.3.1/target/linux-desktop-t210-a64/../../sections/RequestedMetrics.py:231      
+          /opt/nvidia/nsight-compute/2025.3.1/target/linux-desktop-t210-a64/../../sections/NvRules.py:3237              
+

@@ -1,0 +1,13 @@
+19:#$ gcc -std=c++11 -D__CUDA_ARCH_LIST__=750 -E -x c++ -D__CUDACC__ -D__NVCC__  -O3 "-I/usr/loc
+20:#$ cudafe++ --c++11 --static-host-stub --device-hidden-visibility --gnu_version=130300 --disp
+21:#$ gcc -std=c++11 -D__CUDA_ARCH__=750 -D__CUDA_ARCH_LIST__=750 -E -x c++  -DCUDA_DOUBLE_MATH_
+22:#$ "$CICC_PATH/cicc" --c++11 --static-host-stub --device-hidden-visibility --gnu_version=1303
+23:#$ ptxas -arch=sm_75 -m64  "/tmp/tmpxft_000ecac5_00000000-6_pi.ptx"  -o "/tmp/tmpxft_000ecac5
+24:#$ fatbinary -64 --cicc-cmdline="-ftz=0 -prec_div=1 -prec_sqrt=1 -fmad=1 " "--image3=kind=elf
+25:#$ rm /tmp/tmpxft_000ecac5_00000000-3_pi.fatbin
+26:#$ gcc -std=c++11 -D__CUDA_ARCH__=750 -D__CUDA_ARCH_LIST__=750 -c -x c++  -DCUDA_DOUBLE_MATH_
+27:#$ nvlink -m64 --arch=sm_75 --register-link-binaries="/tmp/tmpxft_000ecac5_00000000-7_x_dlink
+28:#$ fatbinary -64 --cicc-cmdline="-ftz=0 -prec_div=1 -prec_sqrt=1 -fmad=1 " -link "--image3=ki
+29:#$ rm /tmp/tmpxft_000ecac5_00000000-8_x_dlink.fatbin
+30:#$ gcc -std=c++11 -D__CUDA_ARCH_LIST__=750 -c -x c++ -DFATBINFILE="\"/tmp/tmpxft_000ecac5_000
+31:#$ g++ -D__CUDA_ARCH_LIST__=750 -O3 -std=c++11 -Wl,--start-group "/tmp/tmpxft_000ecac5_000000

@@ -1,0 +1,251 @@
+\chapter{VLSI Placement}
+\label{ch:placement}
+
+This chapter treats standard-cell placement: the netlist as a graph, the
+wirelength cost, placement by annealing, and the analytic formulation that
+turns placement into sparse linear algebra. The suite of this book contains no
+placement kernel. The measurements quoted here are from the PCG solver of
+the placer of the author's JuliaXLS repository and from microbenchmarks of
+its primitives, on the same two GPUs, and the reasoning about annealing
+rests on the floorplanner of Chapter~\ref{ch:floorplan}.
+
+\begin{cellnote}
+In the original chapter the PPE read a gate-level BLIF netlist, built a graph
+and let six SPUs pull it by DMA; each SPU ran a simulated-annealing placer with
+an exponential cooling schedule. The SPUs worked either \emph{cooperatively}
+(different designs) or \emph{competitively} (the same design, best result
+wins). On the GPU, competitive mode is the independent-chain pattern with one
+thread per chain; the graph that had to fit a 256\,KB local store becomes a
+read-only device array in compressed sparse row form; and the DMA transfers
+that pulled it there become one upload (Chapter~\ref{ch:transfer}). The larger
+change is one of method: the algorithm
+that suits a GPU best is not annealing but a linear solver.
+\end{cellnote}
+
+\section{Introduction to standard-cell placement}
+
+After synthesis the design is a netlist: cells from a library, each a rectangle
+of fixed height and known width, and nets, each a set of cell pins that must be
+connected. The cells are to be placed in rows on the die, without overlap, so
+that the design can be routed and meets its timing. Wirelength is the usual
+proxy for both. For a net $e$ with pins at $(x_i, y_i)$ the half-perimeter
+wirelength is
+\[
+  \mathrm{HPWL}(e) = \bigl(\max_{i \in e} x_i - \min_{i \in e} x_i\bigr)
+                   + \bigl(\max_{i \in e} y_i - \min_{i \in e} y_i\bigr),
+\]
+the half perimeter of the bounding box of its pins, and the cost of a placement
+is the sum over all nets. For two-pin nets this is the Manhattan distance. The
+original placer could also use the Euclidean distance, which matters only for
+problems other than chip layout.
+
+\subsection{Input to the problem}
+
+The original chapter generated test designs with a short Lisp program that
+wrote random Boolean covers in BLIF, mapped them with ABC, and read the mapped
+netlist on the PPE. Nothing in this step concerns the GPU. For the device, the
+netlist must end up as flat arrays:
+\begin{itemize}
+\item \code{net\_ptr[e]}, \code{net\_pin[k]}: for each net the list of its
+cells (a compressed sparse row layout, as for the graphs of
+Chapter~\ref{ch:graphs});
+\item \code{cell\_ptr[i]}, \code{cell\_net[k]}: the transpose, the nets of each
+cell, needed to evaluate what a move changes;
+\item \code{x[i]}, \code{y[i]}: the positions, which are the only arrays that
+change.
+\end{itemize}
+A design of a million cells with four pins per net is a few tens of megabytes
+in this form, small against the memory of either GPU in this book.
+
+\section{Placement by annealing}
+
+The annealing placer starts from a random legal placement and proposes moves:
+swap two cells, or move a cell to a free site. The change in cost involves
+only the nets of the moved cells. A move that lowers the cost is accepted; one
+that raises it is accepted with a probability that falls as the temperature
+falls (the original used $T \leftarrow \alpha T$ after each stage). Two ways of
+putting this on a GPU follow the two modes of the original.
+
+\emph{Independent chains.} Each GPU thread anneals its own copy of the
+placement, and the host keeps the best. This is the floorplanner of
+Chapter~\ref{ch:floorplan} with a different cost function, with one important
+difference: the state of a chain is no longer 40 bytes. A chain needs its own
+position arrays, $O(n)$ words for $n$ cells, so the state lives in a device
+array of size chains~$\times$~$n$ and not in thread-private storage, and the
+number of chains is bounded by memory divided by design size. For the
+floorplanner we measured that the GPU runs such branchy integer chains about
+three times faster than all CPU cores of the same machine (3.1 on the \GB, 3.4
+on the \TX). We have no reason to expect a placement chain, which adds indirect
+loads through the netlist arrays, to do better, and we did not measure one.
+
+\emph{Parallel moves on one placement.} All threads work on the same
+placement: each proposes a move and evaluates its cost change against the
+current positions in one kernel launch; a second launch commits the accepted
+moves. Two accepted moves that touch a common net were evaluated against stale
+positions, so the cost that the algorithm believes drifts from the true cost.
+Implementations either tolerate the error and recompute the cost periodically,
+or restrict a batch to moves whose nets are disjoint, which needs a graph
+coloring (Chapter~\ref{ch:graphs}). This is one launch pair per batch, and the
+launch cost measured in Chapter~\ref{ch:gpu} sets the smallest useful batch.
+We did not implement it.
+
+\section{Analytic placement: the formulation that suits a GPU}
+
+Replace each net by springs between its cells and minimize the total squared
+length:
+\[
+  \Phi(x, y) = \tfrac{1}{2} \sum_{(i,j)} w_{ij}
+     \bigl[(x_i - x_j)^2 + (y_i - y_j)^2\bigr].
+\]
+The two coordinates separate. Setting the gradient to zero gives two linear
+systems with the same matrix,
+\[
+  A x = b_x, \qquad A y = b_y,
+\]
+where $A$ is the weighted graph Laplacian of the movable cells plus a diagonal
+term for every connection to a fixed pin (pads, macros), and the right-hand
+sides collect the fixed positions. With at least one fixed connection per
+connected component $A$ is symmetric positive definite, and very sparse: one
+row per cell, a handful of entries per row. The solution puts every cell at the
+weighted mean of its neighbors. It overlaps heavily, so a real placer iterates:
+solve, spread the cells with density forces or anchors, reweight the springs so
+that the quadratic cost approximates HPWL, solve again, and finally legalize
+into rows. The linear solve is the inner loop and dominates the run time.
+
+Such systems are solved by the preconditioned conjugate gradient method (PCG).
+One iteration, with the Jacobi (diagonal) preconditioner, is
+\begin{align*}
+  q &= A p, & \alpha &= \rho / (p \cdot q), \\
+  x &\leftarrow x + \alpha p, & r &\leftarrow r - \alpha q, \\
+  z &= D^{-1} r, & \rho' &= r \cdot z, \\
+  p &\leftarrow z + (\rho'/\rho)\, p .
+\end{align*}
+That is one sparse matrix-vector product, two inner products, three vector
+updates and the diagonal scaling $z = D^{-1} r$. All of them are data parallel, none has a data-dependent branch, and
+the same matrix is used hundreds of times. This is the opposite of the
+annealer in every property that Chapter~\ref{ch:floorplan} found to matter.
+Figure~\ref{fig:ch22pcg} shows where the data live.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+  \node[host, minimum width=34mm] (asm) at (0,3.2) {assemble $A$, $b_x$, $b_y$\\from netlist and weights};
+  \node[host, minimum width=34mm] (ctl) at (0,0.9) {iteration control:\\launches only};
+  \node[host, minimum width=34mm] (spr) at (0,-1.9) {spreading, reweighting,\\legalization};
+  \node[mem, minimum width=32mm] (A) at (6.2,3.2) {$A$ in CSR, $D^{-1}$};
+  \node[dev, minimum width=32mm] (spmv) at (6.2,2.0) {$q = Ap$ \ (SpMV)};
+  \node[dev, minimum width=32mm] (dot) at (6.2,0.9) {$p\cdot q$, \ $r\cdot z$};
+  \node[dev, minimum width=32mm] (axpy) at (6.2,-0.2) {update $x$, $r$, $z$, $p$};
+  \node[mem, minimum width=32mm] (xv) at (6.2,-1.9) {$x$, $y$};
+  \node[mem, minimum width=26mm] (sc) at (10.4,0.9) {$\alpha$, $\rho$, $\rho'$ in\\1-element\\device arrays};
+  \draw[flow] (asm) -- node[note, above, pos=0.35] {once per solve} (A);
+  \draw[flow] (A) -- (spmv);
+  \draw[flow] (spmv) -- (dot);
+  \draw[flow] (dot) -- (axpy);
+  \draw[flow] (axpy) -- node[note, right] {at convergence} (xv);
+  \draw[flow] (dot) -- (sc);
+  \draw[flow] (sc.south) |- (axpy.east);
+  \draw[flow, dashed] (ctl.east) -- ++(1.5,0) |- (spmv.west);
+  \draw[flow, dashed] (ctl.east) -- ++(1.5,0) |- (axpy.west);
+  \draw[flow, accent, thick] (dot.west) -- node[note, text=accent, above, pos=0.3] {avoid} ($(ctl.east)+(1.5,0)$);
+  \draw[flow] (xv) -- node[note, above, pos=0.65] {once per solve} (spr);
+  \begin{scope}[on background layer]
+    \node[draw=gpudark, dashed, rounded corners, fit=(A)(xv)(sc), inner sep=6pt, label={[note]above:device}] {};
+  \end{scope}
+\end{tikzpicture}
+\caption{Data flow of a PCG solve for quadratic placement. The matrix goes to
+the device once and the positions come back once. The scalars of the iteration
+stay on the device; returning each inner product to the host (red arrow, into
+the control path) costs
+more than the matrix-vector product.}
+\label{fig:ch22pcg}
+\end{figure}
+
+\section{Measurements}
+
+The following numbers concern the JuliaXLS repository, whose analytic global
+placer has a CPU solver and a CUDA solver written with CUDA.jl (the Julia route
+of Chapter~\ref{ch:iso}). They were taken on the two GPUs of this book but not
+as part of its suite. They come from the author's notes of those sessions;
+neither the scripts nor their output are archived in that repository or in
+this book's \code{artifacts/}, so they cannot be checked as the suite's
+numbers can.
+
+\begin{measured}[Measured with the JuliaXLS solver (author's notes)]
+\begin{itemize}
+\item \emph{\TX.} The GPU PCG solver (\code{cuda\_backend.jl}) ran
+unmodified on the Jetson TX2 with Julia 1.8.5 and CUDA.jl 3.13.1 (CUDA 10.2),
+in a standalone test that stubs the rest of the placer: the full JuliaXLS
+package needs Julia 1.9 or later and was not run there. The GPU solver was
+about 2.4 times faster than the solver on four CPU threads for systems of 0.5
+to 1 million unknowns.
+\item \emph{\GB, microbenchmarks.} A cuSPARSE matrix-vector product with 1.5 million nonzeros
+takes about 0.24\,ms. A cuBLAS \code{dot} or \code{norm}, or a generic
+\code{mapreduce}, that returns its scalar to the host costs 1 to 4\,ms per
+call. A reduction written into a one-element device array costs about
+0.04\,ms.
+\end{itemize}
+\end{measured}
+
+The second item decides how the solver must be written on the \GB. A PCG
+iteration has one matrix-vector product and two inner products. Written in the
+obvious way, with the inner products returned to the host so that the host can
+compute $\alpha$ and $\beta$, an iteration costs 0.24\,ms for the product and
+2 to 8\,ms for the two scalars: the solver would spend about 90\,\% of its
+time or more ($2/2.24$ to $8/8.24$) fetching two numbers. With the scalars kept in one-element device arrays, and
+the vector updates reading them there, the same two reductions cost about
+0.08\,ms and the matrix-vector product dominates again, as it should. This is
+the arrangement drawn in Figure~\ref{fig:ch22pcg}. The convergence test still
+needs a scalar on the host, but not every iteration: checking the residual
+every ten or twenty iterations costs little.
+
+We do not have a satisfactory explanation of why a scalar-returning reduction
+is that expensive on this machine, and offer the figure as an observation.
+Chapter~\ref{ch:optimization} discusses synchronization points in general; the
+practical rule is the same as for the kernel launches there: count the host
+round trips per iteration, and remove them first.
+
+The \TX{} figure shows that the formulation is portable in a strong sense. The
+same solver source ran on a GPU with 256 cores and CUDA 10.2 and on one with
+6{,}144 cores and CUDA 13, through two major versions of the Julia package.
+The factor of 2.4 over four Cortex-A57 threads is of the same order as, though
+below, the factor that this book's suite measures on the \TX{} for a
+memory-bound kernel: its GPU moves 33.5\,GB/s in the triad of
+Chapter~\ref{ch:memory} against 8.7\,GB/s for the four CPU threads (3.85), and a sparse matrix-vector product is limited by memory in
+the same way. We did not run the corresponding CPU-against-GPU comparison of
+the placer on the \GB{} for this book.
+
+\section{The global routing problem}
+
+After placement, each net must be given a path. Global routing divides the die
+into a coarse grid of cells with a capacity on every boundary (the number of
+wiring tracks that cross it) and assigns each net a tree in the grid graph so
+that no capacity is exceeded and the total length is small. Detailed routing
+then assigns tracks and vias inside the cells.
+
+The classical single-net router is Lee's maze algorithm: a breadth-first
+wave expands from the source over the grid until it reaches the target, and
+the path is traced back. A wave expansion is a frontier-parallel computation of
+the kind discussed for graphs in Chapter~\ref{ch:graphs}: all cells of the
+current frontier examine their neighbors in one launch. On a grid, the
+neighbors are found by index arithmetic, so no adjacency arrays are needed and
+the memory access is regular. The difficulty is not one net but their
+interaction. Nets compete for capacity, so the order matters, and routers
+iterate with rip-up and reroute or with negotiated congestion costs. Nets whose
+bounding boxes do not overlap can be routed in the same batch without
+interfering; forming such batches is again a coloring problem.
+
+We state this as a design sketch. No router was written or measured for this
+book.
+
+\section{Conclusion}
+
+Placement shows that porting an application to a GPU can mean changing its
+algorithm. The annealer of the original chapter can be moved to the device as
+independent chains, with the modest gain that Chapter~\ref{ch:floorplan}
+measured for that pattern. The analytic placer reduces the same problem to
+matrix-vector products and vector updates, which is the work a GPU does best,
+and the measurements with the companion repository's solver show both that it carries
+across eight years of hardware unchanged and that on the \GB{} its speed depends
+on a detail that no algorithm textbook mentions: where the two scalars of the
+iteration are kept.

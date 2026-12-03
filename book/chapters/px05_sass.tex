@@ -1,0 +1,64 @@
+\chapter{Machine Code: Reading SASS}\label{ch:sass}
+
+PTX is the portable ISA; SASS is the machine code actually executed by a GPU
+SM. Reading SASS is useful when compiler reports are not enough: it shows
+register count, instruction selection, predication, memory operations, and
+control flow. This chapter describes the SASS inspection tools in
+\code{src/compilers/}.
+
+\section{From cubin to readable SASS}
+
+NVIDIA provides \code{cuobjdump --dump-sass} and \code{nvdisasm}. Raw listings
+include encoding bytes, padding NOPs, and wide columns. \code{src/compilers/px05\_sass\_clean.py}
+cleans listings without changing instruction text:
+
+\lstinputlisting[style=base, language=Python, linerange={1-39}]{../src/compilers/px05_sass_clean.py}
+
+It can emit cleaned SASS, retain hex encodings, remove padding NOPs, count
+instructions per function, or produce mnemonic histograms. \code{px05\_sass\_plr.py}
+narrows \code{nvdisasm -plr} live-range output so register lifetimes can be read
+next to instructions.
+
+\section{Divergence and work per warp}
+
+SASS explains why data-dependent control flow costs more on GPUs. In
+\code{src/\allowbreak bench/\allowbreak collatz.cpp}, threads in a warp execute the same instruction
+stream; the warp continues until the longest thread finishes.
+\code{src/compilers/px05\_sass\_collatz\_work.cpp} computes the host-side
+consequence by counting thread iterations and warp iterations:
+
+\lstinputlisting[style=cuda, linerange={1-32}]{../src/compilers/px05_sass_collatz_work.cpp}
+
+The ratio of warp iterations times 32 to thread iterations quantifies divergence
+overhead: for the $2^{24}$ start values of the suite it is 1.660
+(\code{\artgb/px05\_sass\_collatz\_work.txt}). Section~\ref{sec:px01-collatz}
+uses the same counts and measures the cost: with the start values sorted by
+sequence length the kernel runs in 3.58\,ms instead of 6.11\,ms on the \GB,
+a factor of 1.71. Divergence does not make Collatz a poor GPU kernel,
+however: on the \GB{} it runs 20.4 times faster on the GPU than on the 20
+CPU threads (6.816\,ms against 139.4\,ms, \code{data/summary.txt}), while the
+memory-bound triad gains a factor of 2.1.
+
+\section{How to use SASS on GPU machines}
+
+The normal workflow is:
+
+\begin{lstlisting}[style=shell]
+nvcc -O3 -arch=sm_121 -x cu -cubin kernel.cpp -o kernel.cubin
+cuobjdump --dump-sass kernel.cubin > kernel.sass
+nvdisasm -plr kernel.cubin > kernel.plr     # register live ranges
+nvdisasm -bbcfg kernel.cubin > kernel.dot   # control-flow graph
+python3 px05_sass_clean.py clean kernel.sass kernel.clean.sass
+python3 px05_sass_clean.py count kernel=kernel.sass
+\end{lstlisting}
+
+Look for instruction mix (FFMA, IMAD, LDG, STG, ISETP), predication, register
+count, and stack use. \code{cuobjdump -res-usage} separates the latter: in the
+suite every kernel has \code{LOCAL:0}, and the only stack frames are explicit
+arrays, \code{STACK:512} for \code{power\_k} (its 64-word window) and
+\code{STACK:224} for \code{fplan\_k} on \code{sm\_121}
+(\code{\artgb/px05\_sass\_resusage.txt}). Spills, registers that
+\code{ptxas} had to move to memory, are reported separately as ``spill
+stores'' and ``spill loads'' by \code{ptxas -v}; we did not collect those
+reports for the whole suite. Compare SASS across compiler versions or flags
+before attributing performance to source-level changes.

@@ -1,0 +1,82 @@
+==PROF== Connected to process 3967985 (/home/skoranne/blackwell_bench/x_bw04_cute/bw04_cute_kernels)
+==PROF== Profiling "mm_tiled" - 0: 0%....50%....100% - 3 passes
+==PROF== Profiling "mm_cute" - 1: 0%....50%....100% - 3 passes
+==PROF== Profiling "transpose_k" - 2: 0%....50%....100% - 3 passes
+==PROF== Profiling "transpose_k" - 3: 0%....50%....100% - 3 passes
+==PROF== Profiling "transpose_k" - 4: 0%....50%....100% - 3 passes
+matmul n=256  mm_tiled 1385.102 ms (0.00 TFLOP/s)  mm_cute 520.054 ms (0.00 TFLOP/s)  differing elements 0  max |err| vs CPU (64 samples) 1.39e-06
+transpose n=1024  row-major (32,32):(32,1)           517.328 ms  0.0 GB/s  wrong 0
+transpose n=1024  padded (32,32):(33,1)              497.528 ms  0.0 GB/s  wrong 0
+transpose n=1024  Swizzle<5,0,5> o (32,32):(32,1)    513.496 ms  0.0 GB/s  wrong 0
+==PROF== Disconnected from process 3967985
+[3967985] bw04_cute_kernels@127.0.0.1
+  mm_tiled(const float *, const float *, float *, int) (16, 16, 1)x(16, 16, 1), Context 1, Stream 7, Device 0, CC 12.1
+    Section: Command line profiler metrics
+    -------------------------------------------------------- ----------- ------------
+    Metric Name                                              Metric Unit Metric Value
+    -------------------------------------------------------- ----------- ------------
+    gpu__time_duration.sum                                            us        78.66
+    l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum                       77
+    l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum                        0
+    l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum                      786,509
+    l1tex__data_pipe_lsu_wavefronts_mem_shared_op_st.sum                       65,536
+    smsp__sass_inst_executed_op_shared_ld.sum                       inst      655,360
+    smsp__sass_inst_executed_op_shared_st.sum                       inst       65,536
+    -------------------------------------------------------- ----------- ------------
+
+  mm_cute(const float *, const float *, float *, int) (16, 16, 1)x(16, 16, 1), Context 1, Stream 7, Device 0, CC 12.1
+    Section: Command line profiler metrics
+    -------------------------------------------------------- ----------- ------------
+    Metric Name                                              Metric Unit Metric Value
+    -------------------------------------------------------- ----------- ------------
+    gpu__time_duration.sum                                            us        83.17
+    l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum                        0
+    l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum                        0
+    l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum                      786,432
+    l1tex__data_pipe_lsu_wavefronts_mem_shared_op_st.sum                       65,536
+    smsp__sass_inst_executed_op_shared_ld.sum                       inst      655,360
+    smsp__sass_inst_executed_op_shared_st.sum                       inst       65,536
+    -------------------------------------------------------- ----------- ------------
+
+  void transpose_k<cute::Layout<cute::tuple<cute::C<32>, cute::C<32>>, cute::tuple<cute::C<32>, cute::C<1>>>>(const float *, float *, int, T1) (32, 32, 1)x(32, 8, 1), Context 1, Stream 7, Device 0, CC 12.1
+    Section: Command line profiler metrics
+    -------------------------------------------------------- ----------- ------------
+    Metric Name                                              Metric Unit Metric Value
+    -------------------------------------------------------- ----------- ------------
+    gpu__time_duration.sum                                            us        42.94
+    l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum                1,020,583
+    l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum                        0
+    l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum                    1,053,351
+    l1tex__data_pipe_lsu_wavefronts_mem_shared_op_st.sum                       32,768
+    smsp__sass_inst_executed_op_shared_ld.sum                       inst       32,768
+    smsp__sass_inst_executed_op_shared_st.sum                       inst       32,768
+    -------------------------------------------------------- ----------- ------------
+
+  void transpose_k<cute::Layout<cute::tuple<cute::C<32>, cute::C<32>>, cute::tuple<cute::C<33>, cute::C<1>>>>(const float *, float *, int, T1) (32, 32, 1)x(32, 8, 1), Context 1, Stream 7, Device 0, CC 12.1
+    Section: Command line profiler metrics
+    -------------------------------------------------------- ----------- ------------
+    Metric Name                                              Metric Unit Metric Value
+    -------------------------------------------------------- ----------- ------------
+    gpu__time_duration.sum                                            us        45.50
+    l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum                       60
+    l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum                        0
+    l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum                       32,828
+    l1tex__data_pipe_lsu_wavefronts_mem_shared_op_st.sum                       32,768
+    smsp__sass_inst_executed_op_shared_ld.sum                       inst       32,768
+    smsp__sass_inst_executed_op_shared_st.sum                       inst       32,768
+    -------------------------------------------------------- ----------- ------------
+
+  void transpose_k<cute::ComposedLayout<cute::Swizzle<5, 0, 5>, cute::C<0>, cute::Layout<cute::tuple<cute::C<32>, cute::C<32>>, cute::tuple<cute::C<32>, cute::C<1>>>>>(const float *, float *, int, T1) (32, 32, 1)x(32, 8, 1), Context 1, Stream 7, Device 0, CC 12.1
+    Section: Command line profiler metrics
+    -------------------------------------------------------- ----------- ------------
+    Metric Name                                              Metric Unit Metric Value
+    -------------------------------------------------------- ----------- ------------
+    gpu__time_duration.sum                                            us        43.78
+    l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum                       95
+    l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum                        0
+    l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum                       32,863
+    l1tex__data_pipe_lsu_wavefronts_mem_shared_op_st.sum                       32,768
+    smsp__sass_inst_executed_op_shared_ld.sum                       inst       32,768
+    smsp__sass_inst_executed_op_shared_st.sum                       inst       32,768
+    -------------------------------------------------------- ----------- ------------
+

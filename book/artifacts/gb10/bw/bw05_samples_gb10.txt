@@ -1,0 +1,28 @@
+# cuTile samples: torch 2.11.0+cu130, cuda.tile 1.2.0, device NVIDIA GB10 cc (12, 1)
+# gpu apps: 3870830, /scratch1/skoranne/OSS_EDA_TOOLS/nesl/vcode-reimpl/build/aarch64/vx-cpp, 39834 MiB | 3902813, python, 3753 MiB | 3965815, python, 2015 MiB | 4010390, ./bw06_gemm, 1228 MiB
+RESULT kernel=sample_matmul variant=torch_float16 n=2048 seconds=1.963733e-04 work=1.717987e+10 unit=flops rate=8.7486e+13 check=True
+RESULT kernel=sample_matmul variant=cutile_float16 n=2048 seconds=7.366176e-03 work=1.717987e+10 unit=flops rate=2.3323e+12 check=0.00e+00
+RESULT kernel=sample_matmul variant=cutile_float16_persistent n=2048 seconds=6.193771e-03 work=1.717987e+10 unit=flops rate=2.7737e+12 check=0.00e+00
+RESULT kernel=sample_matmul variant=torch_bfloat16 n=2048 seconds=2.004373e-04 work=1.717987e+10 unit=flops rate=8.5712e+13 check=True
+RESULT kernel=sample_matmul variant=cutile_bfloat16 n=2048 seconds=7.257184e-03 work=1.717987e+10 unit=flops rate=2.3673e+12 check=0.00e+00
+RESULT kernel=sample_matmul variant=cutile_bfloat16_persistent n=2048 seconds=5.652981e-03 work=1.717987e+10 unit=flops rate=3.0391e+12 check=0.00e+00
+RESULT kernel=sample_matmul variant=torch_float32_tf32 n=2048 seconds=5.242560e-04 work=1.717987e+10 unit=flops rate=3.2770e+13 check=True
+RESULT kernel=sample_matmul variant=cutile_float32 n=2048 seconds=2.886741e-03 work=1.717987e+10 unit=flops rate=5.9513e+12 check=0.00e+00
+RESULT kernel=sample_matmul variant=cutile_float32_persistent n=2048 seconds=2.754229e-03 work=1.717987e+10 unit=flops rate=6.2376e+12 check=0.00e+00
+RESULT kernel=sample_matmul variant=torch_float16 n=4096 seconds=3.416672e-03 work=1.374390e+11 unit=flops rate=4.0226e+13 check=True
+RESULT kernel=sample_matmul variant=cutile_float16 n=4096 seconds=6.250348e-02 work=1.374390e+11 unit=flops rate=2.1989e+12 check=0.00e+00
+RESULT kernel=sample_matmul variant=cutile_float16_persistent n=4096 seconds=4.511347e-02 work=1.374390e+11 unit=flops rate=3.0465e+12 check=0.00e+00
+RESULT kernel=sample_matmul variant=torch_bfloat16 n=4096 seconds=3.533440e-03 work=1.374390e+11 unit=flops rate=3.8897e+13 check=True
+RESULT kernel=sample_matmul variant=cutile_bfloat16 n=4096 seconds=2.575628e-02 work=1.374390e+11 unit=flops rate=5.3361e+12 check=0.00e+00
+RESULT kernel=sample_matmul variant=cutile_bfloat16_persistent n=4096 seconds=2.671151e-02 work=1.374390e+11 unit=flops rate=5.1453e+12 check=0.00e+00
+RESULT kernel=sample_matmul variant=torch_float32_tf32 n=4096 seconds=4.548768e-03 work=1.374390e+11 unit=flops rate=3.0215e+13 check=True
+RESULT kernel=sample_matmul variant=cutile_float32 n=4096 seconds=2.863975e-02 work=1.374390e+11 unit=flops rate=4.7989e+12 check=0.00e+00
+RESULT kernel=sample_matmul variant=cutile_float32_persistent n=4096 seconds=2.584801e-02 work=1.374390e+11 unit=flops rate=5.3172e+12 check=0.00e+00
+RESULT kernel=sample_layernorm_fwd variant=cutile n=16777216 seconds=1.144986e-03 work=6.710886e+07 unit=bytes rate=5.8611e+10 check=maxerr=1.56e-02 M=4096 N=4096
+RESULT kernel=sample_layernorm_fwd variant=torch n=16777216 seconds=3.092352e-04 work=6.710886e+07 unit=bytes rate=2.1702e+11 check=True M=4096 N=4096
+RESULT kernel=sample_layernorm_fwdbwd variant=cutile n=16777216 seconds=7.692928e-03 work=1.677722e+08 unit=bytes rate=2.1809e+10 check=True M=4096 N=4096
+RESULT kernel=sample_layernorm_fwdbwd variant=torch n=16777216 seconds=3.107696e-03 work=1.677722e+08 unit=bytes rate=5.3986e+10 check=True M=4096 N=4096
+RESULT kernel=sample_layernorm_fwd variant=cutile n=67108864 seconds=5.637248e-03 work=2.684355e+08 unit=bytes rate=4.7618e+10 check=maxerr=3.12e-02 M=8192 N=8192
+RESULT kernel=sample_layernorm_fwd variant=torch n=67108864 seconds=3.206918e-03 work=2.684355e+08 unit=bytes rate=8.3705e+10 check=True M=8192 N=8192
+RESULT kernel=sample_layernorm_fwdbwd variant=cutile n=67108864 seconds=3.311717e-02 work=6.710886e+08 unit=bytes rate=2.0264e+10 check=True M=8192 N=8192
+RESULT kernel=sample_layernorm_fwdbwd variant=torch n=67108864 seconds=1.732429e-02 work=6.710886e+08 unit=bytes rate=3.8737e+10 check=True M=8192 N=8192

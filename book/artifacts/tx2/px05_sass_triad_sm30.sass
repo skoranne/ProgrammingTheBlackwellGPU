@@ -1,0 +1,33 @@
+Function : _Z7empty_kv
+.headerflags @"EF_CUDA_SM30 EF_CUDA_PTX_SM(EF_CUDA_SM30)"
+/*0008*/           MOV R1, c[0x0][0x44];
+/*0010*/           EXIT;
+
+Function : _Z7triad_kPdPKdS1_dm
+.headerflags @"EF_CUDA_SM30 EF_CUDA_PTX_SM(EF_CUDA_SM30)"
+/*0008*/           MOV R1, c[0x0][0x44];
+/*0010*/           S2R R0, SR_CTAID.X;
+/*0018*/           S2R R3, SR_TID.X;
+/*0020*/           IMAD.U32.U32 R3.CC, R0, c[0x0][0x28], R3;
+/*0028*/           IMAD.U32.U32.HI.X R0, R0, c[0x0][0x28], RZ;
+/*0030*/           ISUB RZ.CC, R3, c[0x0][0x160];
+/*0038*/           ISETP.GE.U32.X.AND P0, PT, R0, c[0x0][0x164], PT;
+/*0048*/       @P0 EXIT;
+/*0050*/           MOV32I R2, 0x3;
+/*0058*/           SHR.U32 R4, R3, 0x1d;
+/*0060*/           SHL R8, R3, 0x3;
+/*0068*/           IADD32I RZ.CC, R2, -0x20;
+/*0070*/           IMAD R0, R0, 0x8, R4;
+/*0078*/           CSETP.SFT.AND P0, PT, CC, PT;
+/*0088*/           IADD R4.CC, R8, c[0x0][0x148];
+/*0090*/           SEL R0, R0, RZ, P0;
+/*0098*/           IADD.X R5, R0, c[0x0][0x14c];
+/*00a0*/           IADD R6.CC, R8, c[0x0][0x150];
+/*00a8*/           LD.E.64 R4, [R4];
+/*00b0*/           IADD.X R7, R0, c[0x0][0x154];
+/*00b8*/           LD.E.64 R2, [R6];
+/*00c8*/           IADD R8.CC, R8, c[0x0][0x140];
+/*00d0*/           IADD.X R9, R0, c[0x0][0x144];
+/*00d8*/           DFMA R2, R2, c[0x0][0x158], R4;
+/*00e0*/           ST.E.64 [R8], R2;
+/*00e8*/           EXIT;

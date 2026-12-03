@@ -1,0 +1,305 @@
+\chapter{VLSI Design Automation}
+\label{ch:vlsi}
+
+This chapter introduces the design flow of an integrated circuit for the
+reader who does not work in computer-aided design (CAD), and asks of each step
+whether a GPU can help. The three chapters that follow take one step each:
+floorplanning (Chapter~\ref{ch:floorplan}), placement
+(Chapter~\ref{ch:placement}) and power estimation (Chapter~\ref{ch:power}).
+Here we treat the front end: capturing a design, processing its equations, and
+simulating the resulting gates, which is the CAD kernel that maps most directly
+onto a GPU.
+
+\begin{cellnote}
+The original chapter described the flow from algorithm to layout, captured a
+small controller in a hardware description language, processed its Boolean
+equations on the PPE and handed a microword optimization problem to the SPUs,
+each of which ran a local search in its 256\,KB local store. On the GPU the
+roles are: the host CPU parses, elaborates and levelizes (irregular, pointer
+based, serial); the device evaluates (regular, word parallel). One SPU running
+one local search becomes one GPU thread running one search, and six SPUs become
+thousands of threads. The local store limit becomes the limit on what a thread
+can keep in registers and a small private array. The mailbox that reported the
+best cost becomes one result word per thread, copied back in a single transfer.
+\end{cellnote}
+
+\section{CAD of very large scale integrated circuits}
+
+We restrict ourselves, as the original text did, to the standard-cell
+methodology: the design is described at the register-transfer level (RTL),
+synthesized into a netlist of cells from a library, and the cells are placed in
+rows and wired. Full-custom layout, data-path generators, memory compilers and
+FPGAs share several of the problems below (floorplanning and placement in
+particular), but we do not discuss them separately.
+
+Figure~\ref{fig:ch20flow} shows the steps. Each produces a file that the next
+one reads, and a large part of any CAD program is the reading and writing of
+these formats: Verilog or BLIF for logic, Liberty for cell timing and function,
+LEF and DEF for physical data, SPEF for parasitics. None of this parsing is a
+GPU workload. It is serial, branch heavy, and builds hash tables and graphs of
+pointers; it stays on the host. What can move to the device are the inner loops
+that these data structures feed once they have been flattened into arrays.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[node distance=4mm]
+  \node[host, minimum width=42mm] (rtl) {Algorithm and RTL capture};
+  \node[host, minimum width=42mm, below=of rtl] (syn) {Logic synthesis};
+  \node[host, minimum width=42mm, below=of syn] (fp) {Floorplanning};
+  \node[host, minimum width=42mm, below=of fp] (pl) {Placement};
+  \node[host, minimum width=42mm, below=of pl] (rt) {Global and detailed routing};
+  \node[host, minimum width=42mm, below=of rt] (so) {Sign-off: timing, power, checks};
+  \foreach \a/\b in {rtl/syn, syn/fp, fp/pl, pl/rt, rt/so} \draw[flow] (\a) -- (\b);
+  \node[dev, right=12mm of rtl, minimum width=68mm] (g1) {Simulation: many stimuli at once};
+  \node[dev, right=12mm of syn, minimum width=68mm] (g2) {Random-simulation equivalence; local search};
+  \node[dev, right=12mm of fp, minimum width=68mm] (g3) {Independent annealing chains (Chapter~\ref{ch:floorplan})};
+  \node[dev, right=12mm of pl, minimum width=68mm] (g4) {Sparse linear solves (Chapter~\ref{ch:placement})};
+  \node[dev, right=12mm of rt, minimum width=68mm] (g5) {Wave expansion on a grid (not measured)};
+  \node[dev, right=12mm of so, minimum width=68mm] (g6) {Switching activity (Chapter~\ref{ch:power}); faults};
+  \foreach \a/\b in {rtl/g1, syn/g2, fp/g3, pl/g4, rt/g5, so/g6} \draw[bus, dashed] (\a) -- (\b);
+  \node[note, above=1mm of rtl] {flow step (host)};
+  \node[note, above=1mm of g1] {data-parallel kernel inside the step (device)};
+\end{tikzpicture}
+\caption{The standard-cell design flow. Every step keeps its control and its
+file handling on the host; the box on the right names the inner loop that is
+regular enough to run on the GPU.}
+\label{fig:ch20flow}
+\end{figure}
+
+\section{Algorithmic design and HDL capture}
+
+A design starts as a requirement, for example a controller for four elevators
+in a ten-floor building: read the call buttons and the floor sensors, minimize
+waiting, guarantee a maximum service time, give priority to the fire service.
+The architect chooses between a microcontroller, an FPGA and a custom chip, and
+in the last two cases writes the algorithm in a hardware description language.
+The description is a set of registers and the Boolean equations that compute
+their next values from their present values and the inputs.
+
+Before anything is synthesized the description is simulated, and simulation is
+where the hours go. A design is correct when it behaves correctly for every
+input sequence that matters, and the number of sequences that a team wants to
+run is always larger than the machines allow. This is the first place where a
+GPU is useful, and the usefulness has a simple origin: a two-state simulator
+evaluates the same netlist for every stimulus, so $s$ stimuli are $s$ lanes of
+one data-parallel program. Sixty-four lanes fit in one machine word, and a
+logic gate on 64 lanes is one bitwise instruction.
+
+\section{Equation processing}
+
+After capture, the equations are manipulated: constants are propagated,
+common subexpressions are shared, and the logic is restructured for area or
+delay. The original chapter did this with small programs on the PPE. The
+representation that current tools use for this purpose is the and-inverter
+graph (AIG): every function is expressed with two-input AND nodes and inverted
+edges, and structural hashing guarantees that two nodes with the same inputs
+are the same node. Building and rewriting an AIG is, again, host work.
+
+Once the graph exists, it is \emph{levelized}: a node's level is one more than
+the highest level among its inputs. All nodes of one level depend only on
+earlier levels, so they can be evaluated in any order, or all at once.
+Levelization turns a graph of pointers into the form a GPU needs:
+\begin{itemize}
+\item one array of values, \code{val[node][word]}, on the device;
+\item for each level, an array of (output, input, input, inversion flags)
+records;
+\item one kernel launch per level, in which thread $(i, w)$ computes word $w$
+of the $i$-th node of that level.
+\end{itemize}
+Figure~\ref{fig:ch20levels} shows the arrangement. The same picture describes
+equivalence checking by random simulation (two netlists side by side, compare
+the outputs), fault simulation (one lane per injected fault) and the activity
+estimation of Chapter~\ref{ch:power}.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[
+  nd/.style={draw=black!70, circle, fill=hostc, inner sep=1pt, minimum size=5.5mm, font=\scriptsize},
+  lane/.style={draw=black!50, fill=devc, minimum width=3.2mm, minimum height=3.2mm, inner sep=0pt}]
+  % netlist, levelized
+  \foreach \i/\y in {1/3, 2/2, 3/1, 4/0} \node[nd, fill=memc] (i\i) at (0,\y) {$x_\i$};
+  \node[nd] (a) at (1.5,2.5) {$a$};
+  \node[nd] (b) at (1.5,0.5) {$b$};
+  \node[nd] (c) at (3.0,2.0) {$c$};
+  \node[nd] (d) at (3.0,0.2) {$d$};
+  \node[nd] (e) at (4.5,1.2) {$e$};
+  \draw[flow] (i1) -- (a); \draw[flow] (i2) -- (a);
+  \draw[flow] (i3) -- (b); \draw[flow] (i4) -- (b);
+  \draw[flow] (a) -- (c); \draw[flow] (b) -- (c);
+  \draw[flow] (b) -- (d); \draw[flow] (i4) to[bend right=25] (d);
+  \draw[flow] (c) -- (e); \draw[flow] (d) -- (e);
+  \foreach \x/\l in {0/inputs, 1.5/level 1, 3.0/level 2, 4.5/level 3} {
+    \draw[dashed, black!35] (\x,-0.6) -- (\x,3.5);
+    \node[note] at (\x,3.75) {\l};
+  }
+  \node[note] at (2.25,-0.95) {one kernel launch per level};
+  % value array
+  \begin{scope}[xshift=6.6cm, yshift=0.1cm]
+    \foreach \r in {0,...,8} \foreach \c in {0,...,7}
+      \node[lane] at (0.36*\c, 0.36*\r) {};
+    \foreach \r/\l in {8/$x_1$, 7/$x_2$, 6/$x_3$, 5/$x_4$, 4/$a$, 3/$b$, 2/$c$, 1/$d$, 0/$e$}
+      \node[note, anchor=east] at (-0.3, 0.36*\r) {\l};
+    \draw[decorate, decoration={brace, amplitude=4pt}] (-0.18, 3.15) -- (2.70, 3.15)
+      node[midway, above=4pt, note] {words of 64 lanes};
+    \draw[accent, very thick] (-0.2, 0.36*0.5) rectangle (2.72, 0.36*2.5);
+    \node[note, text=accent, anchor=west] at (2.85, 0.36*1.5) {level 2:\\ $c$ and $d$,\\ all words,\\ one launch};
+  \end{scope}
+\end{tikzpicture}
+\caption{A levelized and-inverter graph (left) and its value array on the
+device (right). A row holds one node for all stimuli; a kernel launch fills the
+rows of one level. The host only issues the launches.}
+\label{fig:ch20levels}
+\end{figure}
+
+\subsection{A level kernel}
+
+The kernel that evaluates one level is short. The following sketch is not part
+of this book's suite (the measured implementation is the one described in the
+next section, written in Julia); it shows the shape of the code in the CUDA C++
+of the other chapters.
+
+\begin{lstlisting}[style=cuda]
+struct Gate { uint32_t out, a, b; };   // bit 0 of a, b: inverted edge
+
+// val[node * words + w] : 64 stimulus lanes of one node
+__global__ void level_k(uint64_t *val, const Gate *g, int ngates, int words) {
+  int w = blockIdx.x * blockDim.x + threadIdx.x;   // word (lanes)
+  if (w >= words) return;
+  for (int i = blockIdx.y; i < ngates; i += gridDim.y) {  // gates of level
+    uint64_t x = val[(size_t)(g[i].a >> 1) * words + w];
+    uint64_t y = val[(size_t)(g[i].b >> 1) * words + w];
+    if (g[i].a & 1) x = ~x;
+    if (g[i].b & 1) y = ~y;
+    val[(size_t)g[i].out * words + w] = x & y;
+  }
+}
+
+// host: one launch per level, no synchronisation in between;
+// gridDim.y is limited to 65,535, so wider levels loop inside the kernel
+for (int l = 0; l < nlevels; l++)
+  level_k<<<dim3((words + 127) / 128, std::min(count[l], 65535)), 128>>>(
+      val, gates + first[l], count[l], words);
+\end{lstlisting}
+
+Three things in it are typical of CAD kernels on a GPU. The two conditional
+inversions do not make the threads of a warp diverge, because all threads of a
+block evaluate the same gate and take the same branch. The reads are gathers:
+a gate's inputs can be any earlier rows, so within a row the access is
+sequential and across rows it is not, and a good node numbering (inputs close
+to their gate) matters as much as it does on a CPU. And the host loop issues
+its launches without waiting; they are queued and executed in order, so the
+cost per level is the queued launch cost of Chapter~\ref{ch:gpu}, not the
+synchronized one. Registers are handled the same way with one more launch per
+clock cycle that copies next-state rows to present-state rows.
+
+\section{Gate-level simulation on the \GB: measurements}
+
+The suite of this book has no netlist simulator of this general form; the
+\code{power} kernel of Chapter~\ref{ch:power} simulates a synthetic netlist
+whose structure was chosen so that no value array is needed. The measurements
+in this section therefore come from a different program: GateSim, the
+gate-level simulator of the author's JuliaXLS repository, run on the same \GB{}
+machine that is used throughout this book. They are quoted from that
+repository's records (the GateSim section of \code{AGENTS.md} in the
+JuliaXLS repository, which summarizes runs of
+\code{examples/gatesim/bench\_gatesim.jl}) and were not repeated for this
+book.
+
+GateSim compiles a mapped netlist into a levelized AND/XOR graph with
+structural hashing and simulates it cycle by cycle, two-state and with zero
+delay, with 64 stimulus lanes per word. Its CPU backend splits the lanes into
+cache-sized blocks and gives each thread a block for whole cycles. Its CUDA
+backend keeps all state on the device and issues one kernel launch per level;
+a launch costs about 2.4\,$\mu$s there. The two
+backends produce identical signatures.
+
+\begin{table}[tbp]
+\centering\small
+\caption{GateSim on the \GB{} (20 CPU threads against the GPU), random
+stimulus. Measurements from the JuliaXLS repository, not from this book's
+suite. An evaluation is one node for one lane.}
+\label{tab:ch20gatesim}
+\begin{tabular}{llrrl}
+\toprule
+Design & Lanes & CPU & CUDA & Unit \\
+\midrule
+RV64GC out-of-order core & 64 & 1{,}409 & 1{,}044 & cycles/s \\
+(516k nodes, 59 levels)  & 65{,}536 & 6.9 & 17.9 & cycles/s \\
+                         & 65{,}536 & 235 & 604 & $10^9$ evaluations/s \\
+\midrule
+\code{ai\_mac\_relu\_stage} & 64 & 84{,}840 & 4{,}456 & cycles/s \\
+(13.7k nodes)            & $2^{20}$ & 2{,}217 & 784 & $10^9$ evaluations/s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:ch20gatesim} has three lessons, and all three recur in the
+kernels of this book.
+
+\emph{The GPU needs width.} With 64 lanes the processor core has one word per
+node, 516k words for a sweep over all levels; the CPU does this 1{,}409 times a
+second and the GPU 1{,}044 times. At 65{,}536 lanes each node is 1{,}024 words
+and the GPU is ahead by $17.9/6.9 = 2.6$. Every evaluation reads two words and
+writes one, so the GPU's 604 billion node evaluations per second are bounded by
+what the device can move through memory, which Chapter~\ref{ch:memory}
+measured: $604\times10^9/64 = 9.4\times10^9$ words per second at 24 bytes
+each is 226\,GB/s, against 239 to 247\,GB/s for the triad.
+
+\emph{Small levels are launch bound.} The small design has 13.7k nodes; a
+level of a few hundred nodes on 64 lanes is a few hundred words of work, far
+less than a launch costs. The CPU runs 84{,}840 cycles per second and the GPU
+4{,}456, that is 224\,$\mu$s per cycle, the cost of about 90 launches at
+2.4\,$\mu$s (the record does not give the level count of this design). In the repository's measurements the GPU loses on this design below
+about 16k lanes.
+
+\emph{A blocked CPU program can stay in cache.} At $2^{20}$ lanes the small
+design is again faster on the CPU ($2{,}217$ against $784\times10^9$
+evaluations per second). The CPU backend simulates a cache-sized block of lanes
+through all levels before it moves to the next block, so its working set is the
+netlist times one block. The CUDA backend sweeps the whole value array once per
+level. The same blocking could be applied on the device; it was not
+implemented.
+
+\section{Microword optimization by local search}
+
+The last example of the original chapter was the control store of a
+microprogrammed machine. Each microinstruction asserts a subset of the control
+signals; the word is narrower when signals that are never asserted together
+share an encoded field. Choosing the fields is a partitioning problem: assign
+each of $m$ signals to one of $k$ fields so that no two signals in a field are
+asserted by the same microinstruction, and the total width $\sum_f \lceil
+\log_2(n_f + 1) \rceil$ is smallest, where $n_f$ is the number of signals in
+field $f$. The original ran a local search for this on each SPU from a
+different random start.
+
+This is the pattern of independent chains that Chapter~\ref{ch:floorplan}
+develops and measures in full, so we only state the mapping here.
+\begin{itemize}
+\item The problem instance (which signals conflict) is a bit matrix, read only,
+uploaded once: $m$ words of $m$ bits (for $m\le64$; more signals need
+several words per row).
+\item A chain's state is the assignment, $m$ small integers, held in a private
+array of the thread, like the two permutations of the floorplanner.
+\item A move reassigns one signal; its legality is a bitwise AND of the
+signal's conflict row with the field's membership mask, and its cost change
+involves two fields only.
+\item The random numbers come from a counter-based generator
+(\code{mix64} in \code{bench.h}) seeded with the chain number, so the CPU and
+GPU programs make the same moves and can be compared bit for bit.
+\item Each thread writes its best width; the host takes the minimum.
+\end{itemize}
+We did not write this kernel. What to expect can be read from the floorplanner,
+which has the same shape (a few dozen bytes of state per thread, a move
+evaluation of a few hundred operations, data-dependent branches): on the \GB{}
+the GPU ran 2{,}048 such chains 3.1 times faster than 20 CPU threads, a much
+smaller ratio than the regular kernels reach.
+
+\section{Conclusion}
+
+Design automation is not one workload. Its outer layers (formats, graphs,
+heuristics with global state) are host programs and remain so. Inside several
+steps there is a loop that applies one small function to many independent
+items: stimuli in simulation, chains in a search, rows in a linear system.
+Those loops are what the following chapters move to the GPU, and the GateSim
+figures show the conditions under which that pays: enough items to fill the
+device, and enough work per launch to hide the launch.

@@ -1,0 +1,364 @@
+\chapter{The CPU Side: Cortex-X925 and Cortex-A725}\label{ch:cpu}
+
+This chapter describes the processor cores that run the operating system and
+launch the GPU kernels: the twenty Arm cores of the \GB, and for comparison
+the processors of the other three machines. We look at the core types, the
+cache hierarchy, memory bandwidth and thread scaling, and we establish the
+CPU reference numbers that every GPU result in later chapters is compared
+with.
+
+\begin{cellnote}
+The first edition devoted this chapter to the Power Processing Element: a
+64-bit PowerPC core with two hardware threads, 32~KB first-level caches and a
+512~KB second-level cache, which ran Linux and started the SPE contexts. Its
+counterparts are as follows.
+\begin{center}\small
+\begin{tabular}{@{}p{0.44\linewidth}p{0.48\linewidth}@{}}
+\toprule
+\cbe{} & \GB{} \\
+\midrule
+PPE, the control plane & 20 Arm cores, the \emph{host} \\
+Two hardware threads (EMT) & Two core types, ten of each \\
+Thread priority intrinsics & Thread affinity (\code{OMP\_PROC\_BIND}, \code{GOMP\_CPU\_AFFINITY}) \\
+VMX (AltiVec) & NEON and SVE2 \\
+\code{dcbt}, \code{dcbz} prefetch intrinsics & Hardware prefetchers; loop order and blocking \\
+PPE starts an SPE context & Host thread launches a kernel \\
+\bottomrule
+\end{tabular}
+\end{center}
+The PPE was a weak processor that one tried to keep out of the computation.
+The host cores of the \GB{} are not: on several kernels of this book twenty
+threads come within a small factor of the GPU.
+\end{cellnote}
+
+\section{The host as the control plane}
+
+A CUDA program is an ordinary process on the host. It parses its arguments,
+allocates memory, prepares the input, and then asks the GPU driver to run a
+kernel over a grid of threads. While the kernel runs, the host thread is free;
+when it needs the result, it synchronizes. Everything that is not inside a
+kernel (file input and output, memory management, the sequential parts of the
+algorithm, the final reduction of a few thousand partial results) runs on the
+host, as it ran on the PPE.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+  \node[note, anchor=east] at (-2mm,0) {host thread};
+  \node[note, anchor=east] at (-2mm,-14mm) {GPU};
+  \draw[black!40] (0,0) -- (118mm,0);
+  \draw[black!40] (0,-14mm) -- (118mm,-14mm);
+  \node[host, minimum width=24mm] (prep) at (13mm,0) {prepare input};
+  \node[host, minimum width=14mm] (up) at (34mm,0) {upload};
+  \node[host, minimum width=13mm] (la) at (49.5mm,0) {launch};
+  \node[box, dashed, minimum width=26mm] (free) at (71mm,0) {free, or waiting};
+  \node[host, minimum width=13mm] (sy) at (92.5mm,0) {sync};
+  \node[host, minimum width=17mm] (red) at (109mm,0) {reduce};
+  \node[dev, minimum width=40mm] (k) at (72mm,-14mm) {kernel on a grid of threads};
+  \draw[flow] (la.south) -- ++(0,-4mm) -| ([xshift=2mm]k.north west);
+  \draw[flow] ([xshift=-2mm]k.north east) |- ++(0,7mm) -| (sy.south);
+  \draw[flow] (118mm,-22mm) -- node[note, below] {time} (124mm,-22mm);
+\end{tikzpicture}
+\caption{The host as control plane. Only the shaded GPU box is kernel time;
+everything on the upper line is host time, including the launch itself and
+the final reduction of partial results.}\label{fig:cpu-control}
+\end{figure}
+
+This has two consequences (Figure~\ref{fig:cpu-control}). First, the host
+can limit the program when the kernels are short, because every launch costs
+host time. On the \GB{} it does not, for the kernels of this book: the
+sorting network of Chapter~\ref{ch:basic} issues 253 launches, and the host
+finishes issuing them in 1.1--1.2\,ms while the device is busy for
+14.3--15.2\,ms, with up to 239 launches waiting in the queue; the
+Floyd--Warshall iteration of Chapter~\ref{ch:graphs} issues one per vertex,
+2048 in 31\,ms of host time against 62.4--62.9\,ms of device time (Nsight
+Systems timelines, Chapter~\ref{ch:profiling}). The device, not the host,
+sets the pace. Second, the host is the natural reference. The question ``is the GPU worth the effort for this
+kernel?'' is answered against all host threads, not against one.
+
+\section{The cores of the \GB}
+
+The operating system of the DGX Spark reports twenty processors of two kinds
+(Table~\ref{tab:cpu-cores}). Ten are Cortex-X925 cores with a maximum
+frequency of 3.9~GHz (one is listed at 4.0~GHz); ten are Cortex-A725 cores
+with a maximum of 2.8~GHz. The scheduler's own estimate of their relative
+single-thread capacity, the \code{cpu\_capacity} file in \code{sysfs}, is
+1024 for the fastest X925 and 718 for an A725. Both kinds implement the same
+instruction set, including the scalable vector extension SVE2, so a thread
+may migrate between them freely; neither supports simultaneous
+multithreading.
+
+\begin{table}[tbp]\centering\small
+\caption{The two core types of the \GB, as reported by \code{lscpu} and
+\code{sysfs} on the test machine.}\label{tab:cpu-cores}
+\begin{tabular}{lrr}
+\toprule
+ & Cortex-X925 & Cortex-A725 \\
+\midrule
+Number of cores & 10 & 10 \\
+Logical processors & 5--9, 15--19 & 0--4, 10--14 \\
+Maximum frequency (MHz) & 3900--4004 & 2808--2860 \\
+Minimum frequency (MHz) & 1378 & 338 \\
+\code{cpu\_capacity} & 997--1024 & 718--731 \\
+Threads per core & 1 & 1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The cores form two clusters of ten, each with five cores of either type and
+one shared third-level cache (Figure~\ref{fig:cpu-topology}). \code{lscpu}
+reports the cache sizes as totals: 1.3~MiB of first-level data cache in 20
+instances, hence 64~KiB per core; 25~MiB of second-level cache in 20
+instances; and 24~MiB of third-level cache in 2 instances, hence 12~MiB per
+cluster. The second-level total is not divisible evenly: it is consistent
+with 2~MiB for each X925 and 512~KiB for each A725
+($10\times2 + 10\times0.5 = 25$), which is the split we assume in what
+follows.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[
+  big/.style={box, fill=cpuall!55, minimum width=8.5mm, minimum height=8mm, inner sep=1pt, font=\scriptsize},
+  lit/.style={box, fill=cpuone, minimum width=8.5mm, minimum height=8mm, inner sep=1pt, font=\scriptsize}]
+  \foreach \c/\xo in {0/0, 1/72} {
+    \foreach \i in {0,...,4} {
+      \pgfmathtruncatemacro{\n}{\c*10+\i}
+      \node[lit] (a\n) at ({\xo*1mm+\i*9.5mm}, 0) {\n};
+    }
+    \foreach \i in {5,...,9} {
+      \pgfmathtruncatemacro{\n}{\c*10+\i}
+      \node[big] (a\n) at ({\xo*1mm+(\i-5)*9.5mm}, -10mm) {\n};
+    }
+  }
+  \node[mem, minimum width=47mm, minimum height=6mm] (l3a) at (19mm,-21mm) {L3, 12\,MiB};
+  \node[mem, minimum width=47mm, minimum height=6mm] (l3b) at (91mm,-21mm) {L3, 12\,MiB};
+  \node[mem, minimum width=119mm, minimum height=7mm] (ram) at (55mm,-33mm) {128\,GB LPDDR memory, also the memory of the GPU};
+  \draw[bus] (l3a.south) -- (l3a.south |- ram.north);
+  \draw[bus] (l3b.south) -- (l3b.south |- ram.north);
+  \node[note, anchor=east] at (-6mm,0) {A725\\512\,KiB L2};
+  \node[note, anchor=east] at (-6mm,-10mm) {X925\\2\,MiB L2};
+  \node[note] at (19mm,8mm) {cluster 0};
+  \node[note] at (91mm,8mm) {cluster 1};
+\end{tikzpicture}
+\caption{Processor numbering and caches of the \GB{} host. Each box is one
+core with its logical processor number; every core has private 64\,KiB
+first-level and private second-level caches. The second-level sizes are
+inferred from the totals that \code{lscpu} reports.}\label{fig:cpu-topology}
+\end{figure}
+
+The numbering matters in practice. A program that binds ten threads to
+processors 0--9 gets five slow and five fast cores of one cluster; to get the
+ten fast cores one must ask for 5--9 and 15--19:
+
+\begin{lstlisting}[style=shell]
+OMP_NUM_THREADS=10 GOMP_CPU_AFFINITY="5 6 7 8 9 15 16 17 18 19" ./bin/apsp_cpu
+\end{lstlisting}
+
+The first edition described intrinsics that changed the priority of a PPE
+hardware thread so that the other thread of the core could have the shared
+resources. On the \GB{} no resources are shared within a core, and the
+corresponding control is placement: which threads run on which kind of core.
+
+\section{The other three processors}
+
+Table~\ref{tab:cpu-others} lists the host processors of all four machines.
+The Intel processors have two logical processors per core; we use one thread
+per core for the ``all threads'' runs and add the hyper-threaded count to the
+scaling experiments. The Xeon machine has two sockets and therefore two NUMA
+nodes; the benchmarks initialize their arrays in a parallel loop with the
+same static schedule as the timed loop, so that every page is first touched
+by the thread that will use it.
+
+\begin{table}[tbp]\centering\small
+\caption{Host processors of the four machines (from \code{sysctl} on macOS
+and \code{lscpu} on Linux).}\label{tab:cpu-others}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrr}
+\toprule
+ & Core i9-9880H & Xeon E5-2680 v3 & Cortex-A57 (TX2) & \GB \\
+\midrule
+Sockets $\times$ cores & $1\times8$ & $2\times12$ & $1\times4$ & $1\times(10+10)$ \\
+Logical processors & 16 & 48 & 4 & 20 \\
+Maximum clock (GHz) & 2.3 nominal & 3.3 & 2.04 & 3.9 / 2.8 \\
+L1 data cache per core & 32\,KiB & 32\,KiB & 32\,KiB & 64\,KiB \\
+L2 cache & 256\,KiB/core & 256\,KiB/core & 2\,MiB shared & 2\,MiB / 512\,KiB \\
+L3 cache & 16\,MiB & 30\,MiB/socket & none & 12\,MiB/cluster \\
+Widest SIMD & AVX2 (256 bit) & AVX2 (256 bit) & NEON (128 bit) & SVE2, NEON \\
+Memory & 64\,GB & 128\,GB & 8\,GB & 128\,GB \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The Jetson TX2 module carries two further cores of NVIDIA's Denver design.
+The Linux image on our module keeps them out of the scheduler
+(\code{isolcpus=1-2} on the kernel command line), so \code{nproc} reports
+four and all TX2 host numbers in this book are for the four Cortex-A57
+cores.
+
+\section{Instruction sets and vectorization}
+
+On the PPE, vector code meant VMX intrinsics written by hand. We write none.
+The CPU builds are compiled with \code{-O3 -march=native} (\code{-mcpu=native}
+on the TX2) and the compiler vectorizes the loops it can: the triad, the
+matrix product, the min-plus update of Floyd--Warshall and the matched filter
+of Chapter~\ref{ch:sar} are of this kind, and a \code{\#pragma omp simd} on
+the inner loop states the intent. Loops with data-dependent exits
+(\code{collatz}, \code{los}) or indirect updates (\code{pdf}) stay scalar on
+every host.
+
+This is a deliberate choice of baseline. A reader who is prepared to write
+AVX2 or SVE intrinsics can make some CPU numbers of this book better; but a
+GPU kernel is scalar code as well, and comparing plain C++ on both sides is
+the comparison most programs face.
+
+\section{Memory bandwidth}
+
+Table~\ref{tab:cpubw} gives the memory bandwidth of the four hosts measured
+with the triad $a_i = b_i + s\,c_i$ over three arrays of $2^{25}$ doubles
+(768~MB in total, far larger than any cache) and with a single
+\code{memcpy} of 256~MB. The triad counts 24 bytes per element, two reads
+and one write; \code{memcpy} counts 16.
+
+\begin{table}[tbp]\centering\small
+\caption{Memory bandwidth of the hosts in GB/s. The thread count of the
+``all threads'' column is in parentheses.}\label{tab:cpubw}
+\input{data/tab_cpu_bandwidth.tex}
+\end{table}
+
+\begin{figure}[tbp]\centering
+\input{data/fig_scaling_triad.tex}
+\caption{Speed-up of the triad over one thread. Memory bandwidth, not the
+number of cores, sets the limit on every machine.}\label{fig:scalingtriad}
+\end{figure}
+
+Three observations follow.
+
+\begin{enumerate}
+\item A single thread moves 43~GB/s on either kind of core (43.0 on an
+  A725, 42.5 on an X925). That is more than all 24
+  cores of the two Xeon processors together (38.2~GB/s), and about seven
+  times a Cortex-A57 thread of the TX2 (6.38~GB/s).
+\item The triad does not scale with threads (Figure~\ref{fig:scalingtriad}).
+  On the \GB{} two threads take 10.1~ms where one takes 18.7~ms, but twenty
+  threads still take 7.1~ms: a factor of 2.6 over one thread, at 113~GB/s.
+  On the Xeon the time stops improving at eight threads; on the TX2 four
+  threads give a factor of 1.4.
+\item The GPU of the \GB, which uses the same memory, reaches 239~GB/s on
+  the same kernel (Chapter~\ref{ch:memory}). For a kernel that only streams
+  through memory, the most the GPU can gain over the twenty host threads is
+  therefore about a factor of two.
+\end{enumerate}
+
+\section{Cache utilization}
+
+The first edition showed how to use the \code{dcbt} and \code{dcbz}
+intrinsics to bring data into the PPE caches ahead of use. Modern cores
+prefetch sequential streams on their own, and we use no prefetch
+instructions. What still matters is whether the working set of a loop fits a
+cache level, and on the \GB{} that depends on which cores run the loop.
+
+The clearest example in our measurements is the Floyd--Warshall kernel of
+Chapter~\ref{ch:graphs}. For 2048 vertices its distance matrix occupies
+16~MiB, and each of the 2048 outer iterations sweeps the whole matrix; the
+iterations are separated by a barrier. Table~\ref{tab:cpu-apsp} lists the
+times on the \GB{} host.
+
+\begin{table}[tbp]\centering\small
+\caption{Floyd--Warshall on 2048 vertices on the \GB{} host: time against
+thread count and placement. The bound run was measured twice. Only the rows
+1 (on an A725, 1.661\,s), 20 (1.543\,s) and the second bound run (0.178\,s)
+have a \code{RESULT} line in \code{data/raw}; the others are not backed by a
+kept output and were not repeated. One unbound thread on an X925 takes
+0.675\,s.}\label{tab:cpu-apsp}
+\begin{tabular}{lr}
+\toprule
+Threads and placement & Time \\
+\midrule
+1 & 1.66\,s \\
+2, \code{OMP\_PROC\_BIND=spread} & 0.86\,s \\
+5, \code{OMP\_PROC\_BIND=spread} & 0.34\,s \\
+10, \code{OMP\_PROC\_BIND=spread} & 0.21\,s \\
+20, \code{OMP\_PROC\_BIND=spread} & 1.54\,s \\
+20, unbound & 0.56\,s \\
+10, bound to the X925 cores & 0.12\,s and 0.18\,s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+With ten threads the program is eight times faster than with one; with all
+twenty it is as slow as with one. Bound to the ten X925 cores it is the
+fastest, and close to the 0.10~s of the 24 Xeon cores. We did not instrument
+the run with performance counters, so the explanation we give is an
+interpretation consistent with the numbers, not a measurement: the loop has a
+barrier every fraction of a millisecond, so every iteration waits for the
+slowest thread, and with twenty threads half of the threads are A725 cores
+with a quarter of the second-level cache and the machine was also running
+other processes (a language-model server among them). Counting eight bytes
+per update (the element is read and written; the pivot row stays in cache,
+as in Chapter~\ref{ch:graphs}), the single-thread run on an A725 moves
+41~GB/s through the matrix (8.6 billion updates, 1.66~s), about the triad
+rate of that core. On an X925 the same thread takes 0.675~s, 102~GB/s, more
+than twice the 42.5~GB/s that core gets from memory, so a large part of the
+matrix is served from cache. Ten threads on the large cores each work on a
+1.6~MiB slice that fits their 2~MiB caches.
+
+The practical lessons are independent of the exact cause. On a processor
+with two kinds of cores, ``all threads'' is not automatically the best
+setting for loops with frequent synchronization; static schedules assume
+equal cores; and the placement of threads is a tuning parameter that should
+be recorded with every measurement. The kernels of this book that have one
+long parallel loop and no barriers inside it (\code{merit}, \code{pi},
+\code{sar}, \code{power} and others) scale to twenty threads without such
+effects; Chapter~\ref{ch:foundations} shows their scaling curves.
+
+\section{The host pipeline and what it means for comparisons}
+
+The first edition walked through the in-order, two-wide pipeline of the PPE
+to explain why branchy code ran poorly on it. The host cores of all four
+machines here are out-of-order processors with branch predictors, and they
+are at their best on exactly the code that the first edition found hardest:
+loops with unpredictable exits, pointer chasing, small integer state
+machines. This shapes the GPU comparisons. A single X925 thread executes the
+Collatz iteration of Chapter~\ref{ch:basic} at $1.34\times10^9$ steps per
+second and the annealing moves of Chapter~\ref{ch:floorplan} at
+$3.72\times10^6$ moves per second (an A725 thread: $0.90\times10^9$ and
+$2.29\times10^6$); a GPU thread is far slower than that on
+either, and the GPU wins only through the number of threads.
+
+One arithmetic operation shows a large spread among the hosts: division in
+double precision. The midpoint rule of Chapter~\ref{ch:math} performs one
+division per point, and a single thread evaluates $0.85\times10^9$ points per
+second on an A725 core of the \GB{} ($1.91\times10^9$ on an X925 core),
+$0.23\times10^9$ on the Xeon and $0.067\times10^9$ on the
+Cortex-A57.
+
+\section{Measuring and profiling}
+
+All times in this book are wall-clock times taken with
+\code{std::chrono::steady\_clock} around the kernel, and each measurement is
+the best of two to five repetitions:
+
+\lstinputlisting[style=cuda, linerange={70-80}]{\benchsrc/bench.h}
+
+Taking the minimum removes the first-touch page faults of the first
+repetition and most of the interference from other processes; it does not
+remove interference that lasts for the whole run, which is why the MacBook
+numbers are marked as lower bounds. The programs print one \code{RESULT} line
+per measurement with the kernel, the thread count, the problem size, the
+time, the amount of work in a kernel-specific unit, and a check value. The
+rate (work divided by time) is what the figures show.
+
+For questions that a wall clock cannot answer, the usual host tools apply:
+\code{perf stat} for counters and \code{perf record} for profiles on Linux,
+and the per-thread view of \code{top} to see where threads actually run. We
+could not use \code{perf} on the \GB{}: the system sets
+\code{perf\_event\_paranoid} to 4, and \code{perf stat} reports ``No
+supported events found'' for an unprivileged user. No result reported here
+uses host counters.
+
+\section{Conclusion}
+
+The host of the \GB{} is twenty cores of two speeds in two clusters, with a
+single-thread memory bandwidth of 43~GB/s and 113~GB/s for all threads. It is
+the control plane for the GPU, as the PPE was for the SPEs, but unlike the
+PPE it is a strong parallel machine, and its heterogeneity is visible to
+programs that synchronize often. The numbers of this chapter are the
+denominators of the speed-ups in the rest of the book.

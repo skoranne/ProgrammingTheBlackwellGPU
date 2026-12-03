@@ -1,0 +1,45 @@
++ export PATH=/usr/local/cuda/bin:/usr/local/cuda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin
++ JULIA=/home/skoranne/.juliaup/bin/julia
++ N=10
++ mkdir -p prof
++ cd prof
++ rm -f conditions.txt
++ UM=--cuda-um-cpu-page-faults=true --cuda-um-gpu-page-faults=true
++ snap nsys
++ date +%H:%M:%S
++ echo == 11:07:27 nsys
++ nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader
++ nvidia-smi --query-gpu=utilization.gpu,clocks.sm,power.draw --format=csv,noheader
++ nsys profile -f true -t cuda,osrt --cuda-um-cpu-page-faults=true --cuda-um-gpu-page-faults=true -o cuda_v0 --stats=true ../bin/gold_gpu 10 5
++ nsys profile -f true -t cuda,osrt --cuda-um-cpu-page-faults=true --cuda-um-gpu-page-faults=true -o stdpar --stats=true ../bin/gold_stdpar_gpu 10 5
++ nsys profile -f true -t cuda,osrt --cuda-um-cpu-page-faults=true --cuda-um-gpu-page-faults=true -o fortran --stats=true ../bin/gold_f_gpu 10 5
++ nsys profile -f true -t cuda,osrt -o julia --stats=true /home/skoranne/.juliaup/bin/julia ../gold.jl 10 5 gpu
++ nsys profile -f true -t cuda,osrt -o opt --stats=true ../bin/gold_opt 10 5 all
++ nsys stats -f csv -r cuda_gpu_trace,cuda_api_trace,cuda_gpu_kern_sum,cuda_api_sum -o cuda_v0 --force-overwrite true cuda_v0.nsys-rep
++ nsys stats -f csv -r cuda_gpu_trace,cuda_api_trace,cuda_gpu_kern_sum,cuda_api_sum -o stdpar --force-overwrite true stdpar.nsys-rep
++ nsys stats -f csv -r cuda_gpu_trace,cuda_api_trace,cuda_gpu_kern_sum,cuda_api_sum -o fortran --force-overwrite true fortran.nsys-rep
++ nsys stats -f csv -r cuda_gpu_trace,cuda_api_trace,cuda_gpu_kern_sum,cuda_api_sum -o julia --force-overwrite true julia.nsys-rep
++ nsys stats -f csv -r cuda_gpu_trace,cuda_api_trace,cuda_gpu_kern_sum,cuda_api_sum -o opt --force-overwrite true opt.nsys-rep
++ nsys stats -f csv -r um_sum,um_total_sum,um_cpu_page_faults_sum -o stdpar_um --force-overwrite true stdpar.nsys-rep
++ nsys stats -f csv -r um_sum,um_total_sum,um_cpu_page_faults_sum -o fortran_um --force-overwrite true fortran.nsys-rep
++ SEC=--section SpeedOfLight --section LaunchStats --section Occupancy --section ComputeWorkloadAnalysis      --section MemoryWorkloadAnalysis --section WarpStateStats --section InstructionStats --section SchedulerStats
++ snap ncu
++ date +%H:%M:%S
++ echo == 11:08:22 ncu
++ nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader
++ nvidia-smi --query-gpu=utilization.gpu,clocks.sm,power.draw --format=csv,noheader
++ ncu --section SpeedOfLight --section LaunchStats --section Occupancy --section ComputeWorkloadAnalysis --section MemoryWorkloadAnalysis --section WarpStateStats --section InstructionStats --section SchedulerStats --launch-skip 1 --launch-count 1 -k regex:gold_k ../bin/gold_gpu 10 2
++ ncu --section SpeedOfLight --section LaunchStats --section Occupancy --section ComputeWorkloadAnalysis --section MemoryWorkloadAnalysis --section WarpStateStats --section InstructionStats --section SchedulerStats --launch-skip 1 --launch-count 1 -k regex:gold_v1 ../bin/gold_opt 10 1 1
++ ncu --section SpeedOfLight --section LaunchStats --section Occupancy --section ComputeWorkloadAnalysis --section MemoryWorkloadAnalysis --section WarpStateStats --section InstructionStats --section SchedulerStats --launch-skip 1 --launch-count 1 -k regex:gold_v2 ../bin/gold_opt 10 1 2
++ ncu --section SpeedOfLight --section LaunchStats --section Occupancy --section ComputeWorkloadAnalysis --section MemoryWorkloadAnalysis --section WarpStateStats --section InstructionStats --section SchedulerStats --launch-count 4 ../bin/gold_stdpar_gpu 10 1
++ ncu --section SpeedOfLight --section LaunchStats --section Occupancy --section ComputeWorkloadAnalysis --section MemoryWorkloadAnalysis --section WarpStateStats --section InstructionStats --section SchedulerStats --launch-count 4 ../bin/gold_f_gpu 10 1
++ cuobjdump -res-usage ../bin/gold_gpu
++ cuobjdump -res-usage ../bin/gold_opt
++ cuobjdump -res-usage ../bin/gold_stdpar_gpu
++ cuobjdump -res-usage ../bin/gold_f_gpu
++ snap end
++ date +%H:%M:%S
++ echo == 11:12:44 end
++ nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader
++ nvidia-smi --query-gpu=utilization.gpu,clocks.sm,power.draw --format=csv,noheader
++ echo finished

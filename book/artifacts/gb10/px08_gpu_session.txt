@@ -1,0 +1,52 @@
+# px08: GPU runs on the GB10, 2026-11-24 08:33-08:42, directory ~/blackwell_bench/x_px08_fortran.
+# Transcript of the RESULT lines of the session (copied from the terminal log, not regenerated).
+# The machine was shared: host load average 8-14, the GPU also used by other processes.
+# At 08:42 the device stopped accepting new CUDA contexts; nothing below could be repeated.
+# Sources: src/compilers/px08_matmul.F90, px08_acc.f90, px08_pytriple.F90, px08_rayleigh.F90,
+# px08_rayleigh_cublas.f90.  Each program was run two or three times; all lines are kept.
+
+== MATMUL, 1536 x 1536 (px08_matmul.F90); seconds, best of 5 products inside one run
+nvfortran -O3 -stdpar=gpu                                              0.114476 0.114923
+nvfortran -O3 -stdpar=multicore                                        0.114424 0.114339
+nvfortran -O3 -stdpar=gpu -cudalib=cutensor -DCT                       0.114074 0.114240
+nvfortran -O3 -stdpar=gpu -gpu=mem:managed -cudalib=cutensor -DCT      0.114829 0.114592
+nvfortran -O3 -stdpar=gpu -gpu=mem:separate -cudalib=cutensor -DCT     0.114189 0.114140
+nvfortran -O3 -stdpar=gpu -gpu=mem:unified -cudalib=cutensor -DCT      0.114142 0.114558
+nvfortran -O3 -acc=gpu -cudalib=cutensor -DCT                          0.114456 0.114672
+nvfortran -O3 -acc=gpu -cuda -cudalib=cutensor,curand -DCT -DSYNC      0.115319 0.115374 0.117175
+nvfortran -O3 -stdpar=gpu -cuda -DSYNC                                 0.114400 0.114148 0.114468
+nvfortran -O3 -cuda -DMANAGED                                          0.114006 0.114579
+nvfortran -O3 -cuda -DDEV                                              Segmentation fault (core dumped)
+nvfortran -O3 -stdpar=gpu -cuda -cudalib=cutensor,curand -DCT -DSYNC   0.000515 0.000513 0.000514
+nvfortran -O3 -acc=gpu -gpu=mem:managed -cuda -cudalib=cutensor,curand -DCT -DSYNC   0.007269 0.003699 0.002994
+nvfortran -O3 -cuda -cudalib=cutensor,curand -DCT -DMANAGED -DSYNC     0.002391 0.000545 0.002745
+nvfortran -O3 -cuda -cudalib=cutensor,curand -DCT -DDEV -DSYNC         0.000427 0.000426 0.000419
+real(8), -DWP=8:
+nvfortran -O3 -stdpar=gpu -DWP=8                                       0.253488 0.242119 0.245580
+nvfortran -O3 -stdpar=gpu -cuda -cudalib=cutensor,curand -DCT -DSYNC -DWP=8   0.017026 0.016996 0.017044
+nvfortran -O3 -cuda -cudalib=cutensor,curand -DCT -DDEV -DSYNC -DWP=8  0.034159 0.038609 0.035636
+Without -DSYNC the build "-stdpar=gpu -cuda -cudalib=cutensor,curand -DCT" printed seconds= 0.000520 and check= 0.0:
+the overloaded random_number and matmul return before the device has finished.
+
+== OpenACC (px08_acc.f90), nvfortran -O3 -acc=gpu, one run
+RESULT kernel=acc_pi seconds=    0.039445 check= 3.141592653589793E+00
+RESULT kernel=acc_data_entry seconds=    0.170011
+RESULT kernel=acc_update_host seconds=    0.061540
+RESULT kernel=acc_triad seconds=    0.003375 check= 7.321860000000000E+06
+
+== Pythagorean triples, N = 3000 (px08_pytriple.F90), one run each, device shared
+nvfortran -O3 -stdpar=gpu                 RESULT kernel=pytriple seconds=    0.504077 check=6344
+nvfortran -O3 -stdpar=gpu -DNESTED        RESULT kernel=pytriple seconds=    0.474172 check=6344
+nvfortran -O3 -stdpar=gpu -DCALL          RESULT kernel=pytriple seconds=    0.334415 check=6344
+nvfortran -O3 -mp=gpu -DOMPT              RESULT kernel=pytriple seconds=    0.170432 check=6344
+
+== Rayleigh iteration, n = 8192, 50 iterations (px08_rayleigh.F90), device shared
+nvfortran -O3 -stdpar=gpu (intrinsics, host)                 1.517111 1.487535 1.690912
+nvfortran -O3 -stdpar=gpu -DDC                               1.483920 2.273713 2.058271 1.762288 1.340428
+nvfortran -O3 -stdpar=gpu -cuda -cudalib=cutensor,curand -DCT   1.740386 1.162421 0.990165 1.986342
+nvfortran -O3 -cuda -cudalib=cublas px08_rayleigh_cublas.f90    1.287460 1.261099
+ (one cublasDgemv with cudaDeviceSynchronize: 15.4-17.0 ms in 49 of 50 iterations)
+
+== portable source (px08_portable.f90), nvfortran -O3 -stdpar=gpu, device shared: not usable as a timing
+RESULT kernel=p_pi seconds=    0.260691 / 0.203795 / 0.175590 / 0.137236
+RESULT kernel=p_triad seconds=    0.032633

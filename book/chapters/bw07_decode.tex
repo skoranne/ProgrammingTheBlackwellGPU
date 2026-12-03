@@ -1,0 +1,822 @@
+\chapter{Decoding a Language Model at the Memory Floor: Five Nsight Systems Sessions}\label{ch:bwdecode}
+% bw07: the Qwen2.5-7B decode engine of the NESL/VCODE runtime (nesl repository: kbench/nesl/qwen50.nesl,
+% rt-cpp/kernels_cuda.cu), profiled with nsys on the GB10.  Measurements: December 2026, spark-bc08.
+\providecommand{\gbs}{\,GB/s}
+\providecommand{\us}{\,\textmu s}
+\lstdefinestyle{pysql}{style=base, language=Python}
+
+The earlier chapters of this part took the \GB{} apart one unit at a time: the
+streaming multiprocessor and its FP32, FP64 and integer pipes
+(Chapter~\ref{ch:bwchip}), the copy engines and the Tensor Memory Accelerator
+(Chapter~\ref{ch:bwdata}), the tensor cores (Chapter~\ref{ch:bwtensor}) and the
+tile model that drives them (Chapter~\ref{ch:tile}). This chapter puts the units
+back together under one real workload and asks which of them matter. The workload
+is greedy decoding of Qwen2.5-7B-Instruct, a 7-billion-parameter language model,
+by an engine whose model code is 50 lines of NESL, the nested data-parallel
+language of Part~\ref{part:ndp}. Every kernel of the engine is generated at run
+time by the VCODE runtime \code{vx-cpp}; none of them was written for this model.
+
+Decoding one token at batch size one is the simplest workload a GPU can be given
+and one of the hardest to run well. Every weight is read once per token and used
+for one multiply--add, so the speed limit is the memory bandwidth, and a good engine
+is one that wastes nothing else. Ollama, the reference we measure against,
+reaches that limit with hand-written kernels for every operation and weight format.
+We reached it in five profiling sessions with Nsight Systems, each of which found
+something different between the program and the floor: a stale binary, a kernel
+that was not what its shape suggested, wave quantization, an instruction-bound
+loop, a 17\,MB memset hidden in the kernel view, a synchronous 4-byte copy, a
+30\,MB copy caused by a variable kept alive, FP64 multiply--adds at 1/64 rate, and
+finally the launch gaps, which CUDA graphs were supposed to remove and did not
+need to. The method is that of Chapter~\ref{ch:profiling}, applied at scale: a
+decoding step has about a thousand kernel launches, so we read the trace through
+SQL rather than through the timeline.
+
+\section{The workload and its floor}\label{sec:bw07-floor}
+
+Qwen2.5-7B has 28 layers of width $d=3584$, grouped-query attention with 28
+query heads and 4 key--value heads of 128 dimensions, an MLP of width 18\,944
+and a vocabulary of 152\,064 tokens. One decoding step runs each layer once:
+RMSNorm, the $q$, $k$ and $v$ projections, rotary embedding, attention over the
+key--value cache, the output projection, a second RMSNorm and the SwiGLU MLP, and
+then the final norm, the LM head and an \code{argmax}. Seven of these operations
+per layer, and the LM head, are matrix--vector products (GEMVs) with the weights;
+together they hold 7.07 billion weights (Table~\ref{tab:bw07-bytes}).
+
+\begin{table}[tbp]
+\centering\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+\textbf{tensor} & \textbf{shape} & \textbf{weights} \\
+\midrule
+$W_q$, $W_o$ (per layer) & $3584\times3584$ & $2\times12.85$\,M \\
+$W_k$, $W_v$ (per layer) & $512\times3584$ & $2\times1.84$\,M \\
+$W_g$, $W_u$, $W_d$ (per layer) & $18944\times3584$ & $3\times67.90$\,M \\
+\midrule
+28 layers & & 6.525\,G \\
+LM head & $152064\times3584$ & 0.545\,G \\
+\textbf{per token} & & \textbf{7.07\,G} \\
+\bottomrule
+\end{tabular}\qquad
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{format} & \textbf{bits} & \textbf{GB/token} & \textbf{floor} \\
+\midrule
+BF16 & 16 & 14.14 & 16.3 tok/s \\
+Q4\_K\_M (Ollama) & $\approx$5.3 & 4.7 & 49 tok/s \\
+Q4\_0 (NESL) & 4.5 & 3.98 & 57.8 tok/s \\
+\bottomrule
+\end{tabular}
+\caption{Left: the weights one Qwen2.5-7B decoding step reads. Right: the bytes
+per token and the resulting speed limit at 230\gbs, the rate the best streaming
+kernels reach on the \GB.}
+\label{tab:bw07-bytes}
+\end{table}
+
+The \GB's LPDDR5X interface is rated at 273\gbs. Chapter~\ref{ch:bwdata}
+measured what kernels actually get: 201--224\gbs{} for a streaming copy, whether
+it uses plain loads, \code{cp.async} or TMA, and 225\gbs{} for the best TMA
+pipeline. We use 230\gbs{} as the floor, the best GEMV rate we ever measured, so
+\[
+  \text{tokens/s} \;\le\; \frac{230\text{\gbs}}{\text{bytes per token}}
+  \;=\; 16.3 \text{ (BF16)}, \quad 57.8 \text{ (Q4\_0)}.
+\]
+Everything else in the step (norms, rotary embedding, attention, the
+\code{argmax}) reads a few megabytes and should cost a few percent. The floor
+answers the first question of any optimization, \emph{how much is there to find},
+before a profiler is opened: when we started, NESL decoded BF16 at 10.2
+tokens/s (98\,ms per step) against a floor of 61.5\,ms, so 36\,ms per step were
+not streaming weights.
+
+\section{The design of the engine}\label{sec:bw07-design}
+
+The engine has three parts, and only the first is specific to language models
+(Figure~\ref{fig:bw07-design}).
+
+\paragraph{The program.} Fifty lines of NESL hold the whole forward pass, the
+key--value cache and the decode loop. A GEMV is one line,
+\begin{lstlisting}[style=nesl]
+function mv(w, x, n) =
+  {sum({a*b : a in r; b in x}) : r in partition(w, dist(#x,n))};
+\end{lstlisting}
+a sum over each row of $W$ multiplied elementwise by $x$; RMSNorm, rotary
+embedding and softmax are one or two lines each; attention is ten lines of index
+arithmetic over a flat cache; a layer is eleven lines and the decode loop eight.
+The program names no kernel, no buffer, no stream and no weight format. Weights
+come from a \emph{manifest}, written by a host script, that points into the
+model's safetensors files; with \code{--q4} the script quantizes the projection
+matrices to Q4\_0 and the manifest says so. The same NESL text runs both.
+
+\paragraph{The compiler.} The CMU NESL compiler \emph{flattens} the nested
+parallelism: an apply-to-each inside an apply-to-each becomes operations on flat
+vectors with segment descriptors. The output is VCODE, a stack-based vector
+language of about 2000 lines for this program, whose instructions are
+elementwise arithmetic, segmented reductions and scans, gathers
+(\code{BPERMUTE}), scatters (\code{DPERMUTE}), and function calls. Line~2 of the
+program becomes a segmented \code{+\_REDUCE} over an elementwise product of the
+weight vector with a gathered copy of $x$.
+
+\paragraph{The runtime.} \code{vx-cpp} interprets VCODE on the host, one
+instruction at a time, and decides what runs where. Seven mechanisms carry this
+workload:
+\begin{enumerate}
+\item \textbf{Lazy expression DAG and fusion.} Elementwise operations, gathers and
+  index arithmetic are not executed when interpreted; they build a DAG that is
+  compiled, at the first consumer that needs a value, into one CUDA kernel with
+  NVRTC. Kernels are cached by a hash of their program, so each shape is compiled
+  once per run and, through an on-disk cache, once per machine.
+\item \textbf{Pattern recognition.} A segmented sum whose operand is a matrix times
+  a vector broadcast over its rows is a GEMV; the runtime emits a GEMV kernel and
+  never materializes the product. The same recognition finds GEMMs, and later
+  (Section~\ref{sec:bw07-s3}) fuses the bias, SwiGLU product and norm sum that
+  consume a GEMV's result into its epilogue.
+\item \textbf{Storage kinds.} A FLOAT vector is FP64 by default but may be stored
+  as BF16 or Q4\_0 blocks; the generated kernel widens or dequantizes in its load.
+  For Q4\_0 the GEMV quantizes $x$ to int8 and uses \code{dp4a}
+  (Section~\ref{sec:bw07-q4}).
+\item \textbf{Data affinity.} A value derived from device-resident data stays on
+  the device, including the integer token that \code{argmax} produces, so the host
+  never waits for the GPU inside the loop. A run makes one device-to-host copy.
+\item \textbf{In-place updates.} NESL values are immutable, but a scatter into a
+  vector that nothing else references is done in place, and a scatter whose index
+  is provably injective needs no collision handling. This makes the key--value
+  cache write one small kernel.
+\item \textbf{Upload ring and allocation cache.} Index tables that the host
+  computes travel in batches through a ring of pinned chunks; device buffers come
+  from a size-class cache, so a steady-state step allocates nothing.
+\item \textbf{Launch pipelining.} JIT kernels use programmatic dependent launch
+  (\code{griddep\-control.wait}), and with \code{--graph} the interpreter records
+  segments of its launches as CUDA graphs (Section~\ref{sec:bw07-s5}).
+\end{enumerate}
+None of these mechanisms knows what a transformer is. They serve every VCODE
+program, from the NAS benchmarks to a SHA-256 miner, and every improvement in
+this chapter was made to them, not to the 50 lines.
+
+\begin{figure}[tbp]
+\centering
+\begin{adjustbox}{max width=\linewidth}
+\begin{tikzpicture}[font=\scriptsize, >=Stealth, node distance=4mm and 6mm,
+  st/.style={draw, rounded corners=2pt, align=center, inner sep=3pt, minimum height=8mm, fill=#1},
+  st/.default=white]
+  \node[st=orange!20] (nesl) {\textbf{qwen50.nesl}\\50 lines};
+  \node[st=green!15, right=of nesl] (cmp) {NESL compiler\\flattening};
+  \node[st=green!15, right=of cmp] (vc) {VCODE\\$\approx$2000 lines};
+  \node[st=blue!10, right=of vc] (interp) {\code{vx-cpp} interpreter\\(host thread)};
+  \node[st=blue!10, below=8mm of interp, xshift=-30mm] (dag) {lazy DAG};
+  \node[st=blue!20, below=8mm of dag, xshift=-24mm] (jit) {fused kernel\\NVRTC, cached};
+  \node[st=blue!20, right=of jit] (gemv) {GEMV\\BF16 / 4-bit \code{dp4a}};
+  \node[st=blue!20, right=of gemv] (scat) {in-place scatter\\(cache write)};
+  \node[st=blue!20, right=of scat] (prim) {primitives\\\code{ATTN\_PQ}, \code{argmax}};
+  \node[st=gray!15, below=8mm of gemv, xshift=14mm, minimum width=60mm] (gpu) {GPU stream (or graph segments)};
+  \node[st=gray!10, left=of nesl, xshift=-2mm] (man) {manifest\\safetensors,\\Q4\_0 blocks};
+  \draw[->] (nesl) -- (cmp); \draw[->] (cmp) -- (vc); \draw[->] (vc) -- (interp);
+  \draw[->] (interp) -- (dag);
+  \draw[->] (dag) -- (jit); \draw[->] (dag) -- (gemv); \draw[->] (dag) -- (scat); \draw[->] (dag) -- (prim);
+  \foreach \n in {jit, gemv, scat, prim} \draw[->] (\n.south) -- (gpu.north -| \n.south);
+  \draw[->, dashed] (man.south) |- node[pos=0.25, left, align=right] {weights uploaded\\once, compact} (gpu.west);
+  \node[anchor=west, align=left, text width=38mm] at ([xshift=4mm]interp.east) {data affinity: the token\\stays on the device;\\upload ring for index tables};
+\end{tikzpicture}
+\end{adjustbox}
+\caption{The engine. Only the orange box is specific to the model; the compiler
+(green) and the runtime (blue) are general. The runtime turns the interpreted
+VCODE into four kinds of GPU work, and keeps every value of the decode loop on the
+device.}
+\label{fig:bw07-design}
+\end{figure}
+
+The design has a cost that a hand-written engine does not pay: the host
+interprets about 95\,000 VCODE instructions per token. Whether that cost shows is
+a performance question, and Section~\ref{sec:bw07-s5} answers it. The full
+program, and a line-by-line comparison with Ollama, are in the companion note
+\emph{Remarks around 50 lines of NESL}.
+
+\section{The instrument}\label{sec:bw07-instrument}
+
+\code{nsys profile -t cuda} records every kernel, runtime call, copy, memset and
+synchronization. A 64-token run has about 70\,000 kernels, so the timeline is
+useful for a glance at one layer and useless for totals. We export the report to
+SQLite once and ask questions of four tables
+(Figure~\ref{fig:bw07-pipeline}).
+
+\begin{figure}[tbp]
+\centering
+\begin{adjustbox}{max width=\linewidth}
+\begin{tikzpicture}[
+  node distance=5mm and 7mm,
+  bx/.style={draw, rounded corners=2pt, align=center, font=\footnotesize, minimum height=9mm, inner sep=4pt, fill=blue!6},
+  tb/.style={draw, align=left, font=\scriptsize, inner sep=3pt, fill=green!8, text width=37mm},
+  arr/.style={-{Stealth[length=2.2mm]}, thick}]
+  \node[bx] (run) {\code{nsys profile -t cuda}\\\code{vx-cpp qwen.vc}};
+  \node[bx, right=of run] (rep) {\code{.nsys-rep}};
+  \node[bx, right=of rep] (sql) {\code{nsys export}\\\code{-t sqlite}};
+  \node[tb, right=12mm of sql, yshift=14mm] (k) {\code{CUPTI\_ACTIVITY\_}\\\code{KIND\_KERNEL}\\start, end, grid, block, registers};
+  \node[tb, below=2mm of k] (r) {\code{\ldots\_RUNTIME}\\API calls, host time};
+  \node[tb, below=2mm of r] (m) {\code{\ldots\_MEMCPY}, \code{\ldots\_MEMSET}\\kind, bytes, pinned or not};
+  \node[tb, below=2mm of m] (s) {\code{\ldots\_SYNCHRONIZATION}\\device, stream, event waits};
+  \node[bx, right=12mm of r, yshift=-4mm, fill=orange!12] (agg) {per-step tables:\\wall vs.\ kernel time,\\time per launch shape,\\gaps, copies, waits};
+  \draw[arr] (run) -- (rep); \draw[arr] (rep) -- (sql);
+  \foreach \t in {k,r,m,s} { \draw[arr] (sql.east) -- (\t.west); \draw[arr] (\t.east) -- (agg.west); }
+\end{tikzpicture}
+\end{adjustbox}
+\caption{The profiling pipeline used in every session of this chapter.}
+\label{fig:bw07-pipeline}
+\end{figure}
+
+Three properties of the engine shape the queries. Every JIT kernel has the same
+name, \code{vxf}, so kernels are grouped by launch shape (grid, block,
+registers) instead of by name. The LM head is the only kernel of a step longer
+than 3\,ms, so its end marks the step boundaries. And the prompt runs through the
+same step as the generated tokens, so the last twenty steps are steady-state
+decoding. The first query is always Listing~\ref{lst:bw07-step}: it splits the
+problem into kernel time and idle time, which need different tools.
+
+\begin{lstlisting}[style=pysql, caption={Per-step wall time, kernel time and time per launch shape.}, label={lst:bw07-step}]
+rows = db.execute("select start, end, gridX, blockX, registersPerThread "
+                  "from CUPTI_ACTIVITY_KIND_KERNEL order by start").fetchall()
+lm   = [i for i, r in enumerate(rows) if r[1] - r[0] > 3e6]   # LM heads end the steps
+a, b = lm[-21], lm[-1]; steps = 20; reg = rows[a + 1:b + 1]
+wall = (rows[b][1] - rows[a][1]) / steps                       # ns per step
+kern = sum(r[1] - r[0] for r in reg) / steps                   # GPU busy per step
+by_shape = Counter()
+for r in reg: by_shape[r[2:5]] += (r[1] - r[0]) / steps
+\end{lstlisting}
+
+Two runtime switches map the trace back to the program. \code{VX\_LAUNCHDBG=1}
+prints every launch with its VCODE line, element count and instruction mix, so a
+launch shape can be named. \code{VX\_SLOWOP=$t$} reports any interpreter
+operation whose host time exceeds $t$\,ms, which covers host work that
+\code{nsys} shows only as empty space.
+
+\section{Session 1: BF16, from 10.2 to 15 tokens per second}\label{sec:bw07-s1}
+
+\paragraph{Clue 1: the wrong program.} The first steady-state table read 83.0\,ms
+of wall time against 71.1\,ms of kernels per step. The 12\,ms of idle GPU sat in
+145 gaps of about 48\us, once per layer, each after a series of
+\code{cudaMemcpyAsync} calls. The memcpy table counted 423 host-to-device copies
+per step from pageable memory, most of them 110 or 225\,KB; 225\,KB is
+$55\times512$ doubles, one layer of the key--value cache at that run's 55
+positions. The runtime's upload trace named a \code{DPERMUTE} whose index and data
+grew by 512 elements per token, the signature of an old version of the program
+that appended to an immutable cache. The profiled VCODE file did not match the
+committed one: the build directory on the GPU host was stale. Profiling the right
+program gave 73.6\,ms of wall time against 71.7\,ms of kernels. The step was
+kernel-bound after all. \emph{Check what you are profiling before you read the
+profile.}
+
+\paragraph{Clue 2: a kernel that was not what its shape suggested.} The per-shape
+table of the right program (Table~\ref{tab:bw07-shapes}) listed the large GEMVs
+first, as expected, and then a 7168-block kernel at 66.6\us{} twice per layer.
+Its shape suggested attention. The launch log said otherwise: a \code{MAP} over
+1\,835\,008 elements, the K and V projections ($512\times3584$), whose product
+$W\odot x$ was written to memory in FP64 (14.7\,MB) and summed by a separate
+64-block kernel. A guard in the reduction fusion required at least 2048 segments,
+so that one-thread-per-segment kernels fill the GPU; it predates the GEMV kernel,
+which spreads few rows over whole blocks. With GEMV fusion allowed for any
+$m\ge64$ rows the two kernels became one of 22\us{} and the step lost 4\,ms.
+
+\begin{table}[tbp]
+\centering\small
+\begin{tabular}{@{}rrrrrl@{}}
+\toprule
+\textbf{grid} & \textbf{block} & \textbf{per step} & \textbf{mean \textmu s} & \textbf{ms/step} & \textbf{what it is (launch log)} \\
+\midrule
+2368   & 256 & 56  & 592.0  & 33.15 & gate and up GEMVs, $18944\times3584$ \\
+448    & 256 & 112 & 234.9  & 26.31 & down, q and o GEMVs, a norm \\
+19008  & 256 & 1   & 4761.1 & 4.76  & LM head, $152064\times3584$ \\
+7168   & 256 & 56  & 66.6   & 3.73  & K/V products materialized in FP64 \\
+64     & 256 & 56  & 18.7   & 1.05  & \ldots\ and reduced separately \\
+\multicolumn{4}{@{}l}{about 900 other launches} & 2.7 & norms, RoPE, attention, residuals \\
+\bottomrule
+\end{tabular}
+\caption{Steady-state BF16 step, kernel time by launch shape, before the fixes of
+clues 2 and 3. All JIT kernels are named \code{vxf}; the shape and the launch log
+identify them.}
+\label{tab:bw07-shapes}
+\end{table}
+
+\paragraph{Clue 3: wave quantization.} One layer's kernels in start order, set
+against the bytes each must move, showed gate and up on the floor (136\,MB in
+590\us{} at 230\gbs) but \code{down} at 622\us{} and $W_o$ at 150\us{}
+against floors of 590 and 112. Both are 3584-row products, launched as 448 blocks
+of 8 warps, one warp per row. With 56 registers per thread four such blocks fit on
+an SM, so the 48 SMs run 192 at a time and 448 blocks take 2.33 waves; in the last
+wave two thirds of the SMs are idle (Figure~\ref{fig:bw07-waves}). A block of 8
+warps per row turns the same work into 3584 blocks, 18.7 waves, with a negligible
+tail. In a cold-L2 microbenchmark this gained 3--5\% on every shape, in place only
+2\%, because gate and up had no tail to remove. \emph{A microbenchmark predicts
+the direction of a change; only the in-place profile measures its size.}
+
+\begin{figure}[tbp]
+\centering
+\begin{adjustbox}{max width=0.95\linewidth}
+\begin{tikzpicture}[font=\scriptsize]
+  \foreach \w/\f/\lab in {0/1/{wave 1: 192 blocks}, 1/1/{wave 2: 192 blocks}, 2/0.333/{wave 3: 64 blocks}} {
+    \fill[blue!25] (\w*3.4,0) rectangle ++(3*\f,1.2);
+    \draw (\w*3.4,0) rectangle ++(3,1.2);
+    \node[below] at (\w*3.4+1.5,0) {\lab};
+  }
+  \node[anchor=west, align=left] at (10.4,0.6) {448 blocks, warp per row:\\$48\times4=192$ slots;\\the third wave leaves\\two thirds of the SMs idle};
+  \begin{scope}[yshift=-2.4cm]
+    \foreach \w in {0,...,17} { \fill[blue!25] (\w*0.555,0) rectangle ++(0.5,1.2); \draw (\w*0.555,0) rectangle ++(0.5,1.2); }
+    \fill[blue!25] (18*0.555,0) rectangle ++(0.5*0.67,1.2); \draw (18*0.555,0) rectangle ++(0.5,1.2);
+    \node[anchor=west, align=left] at (10.4,0.6) {3584 blocks, block per row:\\18.7 waves, tail $<4\%$};
+  \end{scope}
+\end{tikzpicture}
+\end{adjustbox}
+\caption{Wave quantization of a 3584-row GEMV on the 48 SMs of the \GB. Each
+rectangle is one full occupancy of the GPU; the filled part is the fraction of
+block slots in use.}
+\label{fig:bw07-waves}
+\end{figure}
+
+\paragraph{Clue 4: a timer that disagreed with the timeline.} The program
+reported 4.94\,s for 64 tokens, but 64 steps of 67\,ms make 4.29\,s. The
+synchronization table placed the program's two timer calls
+(\code{cudaDeviceSynchronize}) at 11.534 and 16.473\,s, and the last kernel ended
+at 15.889\,s: for 0.58\,s inside the timer the GPU had no work and the CUDA API
+no calls. \code{VX\_SLOWOP} printed two \code{POP}s at the exit of the decode
+loop, 506 and 140\,ms: the last step held the last reference to the weights, and
+freeing 15\,GB of host and device memory happened inside the timer. A server
+keeps its model loaded, so the program now uses the weights once more after the
+timer. Decoding went from 4.94 to 4.34\,s with no change at all in the GPU
+timeline. \emph{Reconcile every timer with the trace; host work hides in the
+difference.}
+
+\section{4-bit weights: a GEMV that ran out of instructions}\label{sec:bw07-q4}
+
+With Q4\_0 weights (blocks of 32 four-bit codes with one FP16 scale, 4.5 bits per
+weight) the step should read 3.6 times fewer bytes. The first 4-bit build decoded
+at 23.7 tokens/s, and its GEMVs ran at 98\gbs, less than half the BF16 rate. A
+memory-bound kernel that moves fewer bytes \emph{more slowly} is no longer
+memory-bound: it has run out of some other resource. Count the work. For every
+16 bytes of weights (32 codes) the first kernel extracted 32 nibbles, converted
+them to floating point, scaled them and multiplied them by 32 elements of the FP64
+activation vector:
+\[
+  \underbrace{32\ \text{extract}}_{\text{INT}} + \underbrace{32\ \text{convert}}_{\text{I2F}}
+  + \underbrace{32\ \text{DFMA}}_{\text{FP64}} \quad\text{per 16 bytes of weights}.
+\]
+Chapter~\ref{ch:bwchip} measured \code{DFMA} at 1.7 lanes per clock per SM. At
+32 \code{DFMA}s per 16 bytes the FP64 pipe alone limits an SM to
+$1.7\times16/32 = 0.85$ bytes of weights per clock, and the whole chip to
+$0.85\times48\times2.418\,\text{GHz} = 99$\gbs. The measured 98\gbs{} is that
+ceiling. Moving the vector to FP32 removes the \code{DFMA}s but leaves about 100
+integer, conversion and FP32 instructions per 16 bytes, and a microbenchmark of
+that variant reached only 65\gbs: the per-weight arithmetic, not the memory, was
+the limit in both versions.
+
+The fix is the one llama.cpp uses, and it changes the arithmetic rather than the
+memory access. The kernel quantizes the activation vector to int8 once, with one
+scale per 32 elements, and multiplies codes by codes with \code{dp4a}: one
+instruction computes a four-way int8 dot product and adds it to an int32, four
+multiply--adds per instruction with no conversion at all. A 32-weight block
+becomes 8 \code{dp4a} plus one FP32 multiply by the two scales, about ten times
+fewer instructions. The GEMVs went from 98 to 190--209\gbs{} and the 7B step
+from 42.9 to 23.2\,ms. The order of the integer sums is fixed by the lane layout,
+so the result is deterministic run to run, which matters for the token
+comparisons later in this chapter.
+
+\begin{measured}[The \GB's arithmetic pipes, as this workload sees them]
+Chapter~\ref{ch:bwchip} measured the \GB's SM: a unified FP32/INT32 datapath, two
+FP64 units per SM (\code{DFMA} at 1/64 of the FP32 rate), and \code{dp4a} on the
+integer pipe. At 230\gbs{} each SM receives 4.8\gbs, about 2 bytes of weights per
+clock, so the per-byte budget of a decoding kernel is a few instructions per lane
+for every 16 bytes it loads. Unpacking 4-bit codes to floats exceeds it, FP64
+arithmetic exceeds it by a factor of two even on its own, and \code{dp4a} is
+inside it. FP64 is the pipe to avoid: section~\ref{sec:bw07-s4} shows a second
+kernel limited by \code{DFMA} that a bandwidth model would have called
+memory-bound.
+\end{measured}
+
+\section{Session 2: the long-generation drop}\label{sec:bw07-s2}
+
+After these fixes the 4-bit engine decoded 64 tokens at 43.9 tokens/s but 256
+at only 34.8. The obvious suspect was attention: every step attends over the
+whole preallocated cache, the cache is FP64, and at 256 tokens it holds 296
+positions instead of 104. The floor rules that out. One layer's $K$ and $V$
+caches are $2\times296\times512\times8$ bytes, 2.4\,MB, so reading all 28
+layers costs 0.3\,ms per step; the step grew by 5.1\,ms.
+
+\paragraph{Split the growth.} Listing~\ref{lst:bw07-step} on both runs:
+\begin{center}\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+ & \textbf{wall ms} & \textbf{kernel ms} & \textbf{idle ms} \\
+\midrule
+64 tokens (104 positions)  & 23.06 & 21.48 & 1.58 \\
+256 tokens (296 positions) & 28.15 & 23.74 & 4.41 \\
+\bottomrule
+\end{tabular}
+\end{center}
+More than half of the growth was idle GPU, not kernels. Grouping every gap by the
+launch shapes on either side found one dominant pair: two gaps per layer, 9\us{}
+at 104 positions and 59\us{} at 296, just before the rotary-embedding kernels,
+where the layer writes $k$ and $v$ into the caches. The host trace showed nothing
+slow there; the host was ahead. \emph{An idle GPU with a host that is ahead means
+the GPU is busy with something that is not a kernel.}
+
+\paragraph{Read the other tables.} \code{CUPTI\_ACTIVITY\_KIND\_MEMSET} answered at
+once: 56 memsets per step, each of 16\,973\,824 bytes and 56\us. That is
+$4\times28\times296\times512$ bytes, one 4-byte word for every element of the
+whole cache. A cache write is a VCODE \code{DPERMUTE}, a scatter in which the
+highest source index must win when two elements target the same slot. The
+runtime elects an owner per destination slot with \code{atomicMax} and first
+clears an owner table as long as the destination. For a 512-element write into a
+4.2-million-element cache the clearing was almost all of the work, and it grew
+with the cache (Figure~\ref{fig:bw07-owner}). The runtime now proves the write
+injective (the index is a unit-stride \code{INDEX} plus a value uniform in the
+segment, so no two elements collide) and writes directly; where it cannot prove
+that, it resets only the owner slots the scatter will touch.
+
+\begin{figure}[tbp]
+\centering
+\begin{adjustbox}{max width=\linewidth}
+\begin{tikzpicture}[font=\scriptsize]
+  \def\W{12}
+  \node[anchor=west] at (0,1.55) {\textbf{KV cache} (layer $\times$ position $\times$ 512), 4.2M elements; one write targets 512 of them};
+  \draw (0,0.9) rectangle (\W,1.3);
+  \foreach \l in {1,...,27} \draw[gray!50] ({\W*\l/28},0.9) -- ({\W*\l/28},1.3);
+  \fill[blue!50] (5.52,0.9) rectangle (5.56,1.3);
+  \node[anchor=east] at (-0.1,0.0) {owner table};
+  \fill[red!25] (0,-0.2) rectangle (\W,0.2); \draw (0,-0.2) rectangle (\W,0.2);
+  \node at (\W/2,0) {before: \code{memset} of all 4.2M words to $-1$ (17\,MB, 56\,\textmu s), twice per layer};
+  \fill[blue!50] (5.52,-0.9) rectangle (5.56,-0.5); \draw (0,-0.9) rectangle (\W,-0.5);
+  \node[anchor=west] at (5.7,-0.7) {generic fix: reset only the 512 touched words};
+  \node[anchor=west] at (0,-1.45) {this write: \code{at + i} is a unit-stride index plus a uniform value $\Rightarrow$ injective: no owner table at all};
+\end{tikzpicture}
+\end{adjustbox}
+\caption{Why each cache write cost more as the cache grew. The kernel table shows
+the memset only as idle time between two kernels.}
+\label{fig:bw07-owner}
+\end{figure}
+
+\paragraph{The per-step read-back.} The remaining idle time came at the start of
+each step, after a blocking 4-byte \code{cudaMemcpy}. The launch log named it: the
+\code{argmax} token, read back so that the host could compute the next step's
+embedding indices $\{t\cdot d+i\}$. The GPU then drained while the host emitted
+the first layer of the next step. The runtime's \emph{data affinity}, which keeps
+values derived from device data on the device, had covered FLOAT values only; it
+now covers INT broadcasts, arithmetic and scatters as well. The token flows from
+the \code{argmax} into the next embedding gather and into the output sequence
+without leaving the GPU, and a whole run makes one device-to-host copy, the final
+result. A first step that took 42.8\,ms instead of 22 had one more copy, a
+1.07\,GB upload of the embedding table; BF16 and 4-bit tensors are now uploaded
+when they are loaded, as a server loads its model.
+
+\begin{center}\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+\textbf{7B 4-bit, tokens/s} & \textbf{64 tokens} & \textbf{256 tokens} \\
+\midrule
+start of session 2                         & 43.9 & 34.8 \\
+INT affinity: no per-step read-back        & 43.7 & 36.7 \\
+injective cache writes                     & 42.9 & 40.9 \\
+weights uploaded at load time              & 45.4 & 43.8 \\
+\midrule
+Ollama, Q4\_K\_M                            & --   & 45.0 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Session 3: tuning the GEMV by its time per step}\label{sec:bw07-s3}
+
+With the idle time gone, the 4-bit GEMVs were 19.3\,ms of a 23.3\,ms step against
+a floor of about 16.6\,ms at 240\gbs. The per-shape query, grouped by projection
+and divided by the number of steps, became the objective of a parameter sweep,
+one \code{nsys} run per setting (Table~\ref{tab:bw07-sweep}). Three changes were
+kept. The activation vector is quantized once per launch by the first blocks,
+which publish it with release/acquire flags, instead of once per block; each lane
+keeps two 16-byte weight loads in flight; and each warp prefetches its first row
+into L2. No setting won every shape, so the runtime picks per shape: 8-warp blocks
+for the q/o and k/v products, 4-warp blocks for the rest. A first version was
+10\% slower end to end; the per-shape view showed that gate and up had lost
+occupancy while \code{down} and k/v had gained, which wall-clock time alone would
+have hidden.
+
+\begin{table}[tbp]
+\centering\small
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\textbf{ms per 7B step} & \textbf{gate/up} & \textbf{down} & \textbf{q/o} & \textbf{k/v} & \textbf{LM head} & \textbf{all} \\
+\midrule
+first \code{dp4a} kernel                   & 9.60 & 5.39 & 2.19 & 0.67 & 1.42 & 19.28 \\
+$x$ once, 2 loads, 4-warp blocks           & 9.51 & 4.86 & 2.15 & 0.54 & 1.38 & 18.44 \\
+\quad + L2 prefetch of the first row       & 9.39 & 4.80 & 2.02 & 0.44 & 1.39 & 18.03 \\
+\quad 8-warp blocks instead                & 9.55 & 4.96 & 1.88 & 0.39 & 1.44 & 18.21 \\
+\bottomrule
+\end{tabular}
+\caption{The 4-bit GEMV sweep, kernel milliseconds per decoding step by
+projection, from \code{nsys}.}
+\label{tab:bw07-sweep}
+\end{table}
+
+\paragraph{Why not TMA?} The obvious Blackwell answer to a memory-bound kernel is
+the Tensor Memory Accelerator. It does not apply here, and the reason is worth
+stating. TMA moves a multi-dimensional box into shared memory and lets one thread
+keep many bytes in flight; it pays when a tile is reused from shared memory (a
+GEMM) or when few threads must cover a large latency. A batch-one GEMV reuses
+nothing: each weight is read once, by the lane that multiplies it. What it needs
+is enough bytes in flight. By Little's law, sustaining 230\gbs{} across a
+round-trip latency near 1\us{} takes about 230\,KB in flight, 4.8\,KB per SM. A
+warp whose lanes each have two 16-byte loads outstanding holds 1\,KB, so five
+resident warps per SM suffice, and the kernel has many more.
+Chapter~\ref{ch:bwdata} measured the same thing from the other side: on a stream,
+plain loads, \code{cp.async} and TMA all reach 201--224\gbs. The kernel that
+reaches the floor here is the simplest one, \code{ld.global.nc.v4} with the
+arithmetic made cheap enough to keep up.
+
+With the tuned kernel, and the GEMV results kept lazy so that the bias add, the
+SwiGLU product and the residual norm's sum run as the GEMV's epilogue, the 7B
+model decodes 64 tokens at 47.8 tokens/s, against 44.7 before and 45 for Ollama
+(Section~\ref{sec:bw07-results}).
+
+\section{Session 4: a compressed key cache that was slower}\label{sec:bw07-s4}
+
+At 1024 tokens the 4-bit engine still fell to 38.6 tokens/s, because attention over
+an FP64 cache grows with the context. PolarQuant stores each rotary pair of a key
+as a radius and an angle: one \code{int32} per pair, the radius as FP32 with its
+low byte replaced by an 8-bit angle, a quarter of the FP64 cache. Two new runtime
+primitives encode keys and compute one query's attention directly from the codes
+through a cosine/sine table. The first version decoded 1024 tokens in 36.3\,s,
+\emph{39\% slower} than the FP64 cache it replaced. Three findings, each from a
+different table:
+\begin{enumerate}
+\item \textbf{A copy that should not exist} (\code{MEMCPY} table): a 234\us{}
+  device-to-device copy after every encode kernel, 30.5\,MB each, the whole code
+  cache. The program tested the old cache's length after writing the new one,
+  which kept the old cache alive, so the in-place write became a copy. Testing the
+  new cache fixed it. In a language with immutable values, liveness decides
+  whether an update is in place; the profiler sees the consequence as a copy.
+\item \textbf{A synchronization that should not exist} (\code{SYNCHRONIZATION}
+  table): 8261 synchronous 4-byte copies per run, one per layer and token. The
+  runtime read the deferred fault word on every device-to-host copy, including
+  copies of zero bytes. It now returns at once for an empty buffer.
+\item \textbf{Too few blocks, then the wrong pipe} (\code{KERNEL} table): one
+  block per head is 28 blocks on 48 SMs. Splitting the positions into chunks
+  helped (36.3 to 31.5\,s), and serving all seven query heads of a key--value
+  group from one block, so that each code is decoded and each value read once,
+  helped more. The kernel was then still slower than its bytes allowed, with the
+  value re-reads hitting in L2. It was limited by FP64 FMAs, at 1/64 of the FP32
+  rate on this chip: the weighted sum of values was computed in FP64. Doing it in
+  FP32 within a chunk and in FP64 only across chunks cut attention from 1.48 to
+  0.77\,s per 1024-token run.
+\end{enumerate}
+The compressed cache then decoded 1024 tokens at 44.5 tokens/s instead of 38.6,
+with the first 150 tokens identical to the FP64 run.
+
+\section{Session 5: launch gaps and CUDA graphs}\label{sec:bw07-s5}
+
+After four sessions, the profile of the 4-bit step was 19.3\,ms of GEMVs, about
+2\,ms of other kernels and about 0.8\,ms of gaps between roughly 970 launches. The
+standard remedy for launch gaps is a CUDA graph: record the launches once,
+replay them with one call. The engine has no fixed sequence of launches to record,
+since an interpreter decides each launch as it reaches it, so the question was
+whether graphs could be built on the fly and whether they would pay.
+
+\paragraph{Measure the bound first.} A 64-token profile of the PolarQuant build
+gave the answer before any code was written:
+\begin{itemize}
+\item one device-to-host copy in the whole run, so no step waits for the host;
+\item about 29 host-to-device copies of 4\,KB per token (index tables), all
+  asynchronous from a pinned ring;
+\item the GPU busy 96.4\% of the time, with 36\,ms of gaps per second;
+\item the host about 24\,ms, one step, ahead of the GPU: the launch queue was full.
+\end{itemize}
+The host spends about 15\,ms per token interpreting some 95\,000 VCODE
+instructions and about 7\,ms in CUDA calls, together about the GPU's 22\,ms. The
+host keeps up, barely, and the GPU is idle 3.6\% of the time. That is the most a
+graph can gain.
+
+\paragraph{The design.} The interpreter thread captures its own stream: the
+runtime is compiled with \code{--default-stream per-thread}, and
+\code{cudaStreamBeginCapture} in thread-local mode records every launch the
+thread makes. A segment ends at a function call or return once it holds 160 nodes,
+or at any operation that must synchronize (a device-to-host copy, an allocation
+that misses the cache, a fault check, a JIT compilation, a library call such as a
+Thrust scan). A worker thread takes finished segments from a queue of at most
+three, picks the least recently used of three executable graphs keyed by the
+segment's first and last program counter and node count, updates it with
+\code{cudaGraphExecUpdate} (or instantiates a new one), and launches it on its own
+stream (Figure~\ref{fig:bw07-graph}). Events order the worker's stream after the
+interpreter's pauses, and record when each slot of the upload ring may be reused.
+Small host-to-device copies inside a segment travel as kernel parameters (up to
+32\,KB, CUDA~12.1).
+
+\begin{figure}[tbp]
+\centering
+\begin{adjustbox}{max width=\linewidth}
+\begin{tikzpicture}[font=\scriptsize, >=Stealth,
+  seg/.style={draw, fill=blue!15, minimum height=5mm, inner sep=1pt},
+  wk/.style={draw, fill=orange!25, minimum height=5mm, inner sep=1pt},
+  gp/.style={draw, fill=green!20, minimum height=5mm, inner sep=1pt}]
+  \node[anchor=east] at (-0.2,1.6) {interpreter thread};
+  \node[anchor=east] at (-0.2,0.8) {worker thread};
+  \node[anchor=east] at (-0.2,0.0) {GPU};
+  \node[seg, minimum width=2.6cm, anchor=west] (c1) at (0,1.6) {capture seg.\ 1};
+  \node[seg, minimum width=2.6cm, anchor=west] (c2) at (2.7,1.6) {capture seg.\ 2};
+  \node[seg, minimum width=2.6cm, anchor=west] (c3) at (5.4,1.6) {capture seg.\ 3};
+  \node[draw, fill=red!20, minimum height=5mm, minimum width=0.9cm, anchor=west] (p) at (8.1,1.6) {pause};
+  \node[seg, minimum width=2.4cm, anchor=west] (c4) at (9.1,1.6) {capture seg.\ 4};
+  \node[wk, minimum width=0.9cm, anchor=west] (u1) at (2.6,0.8) {update};
+  \node[wk, minimum width=0.9cm, anchor=west] (u2) at (5.3,0.8) {update};
+  \node[wk, minimum width=0.9cm, anchor=west] (u3) at (8.0,0.8) {update};
+  \node[gp, minimum width=2.6cm, anchor=west] (g1) at (3.5,0) {graph 1};
+  \node[gp, minimum width=2.6cm, anchor=west] (g2) at (6.2,0) {graph 2};
+  \node[gp, minimum width=2.6cm, anchor=west] (g3) at (8.9,0) {graph 3};
+  \draw[->, gray] (c1.east) -- (u1.north); \draw[->, gray] (c2.east) -- (u2.north); \draw[->, gray] (c3.east) -- (u3.north);
+  \draw[->, gray] (u1.south) -- (g1.north west); \draw[->, gray] (u2.south) -- (g2.north west); \draw[->, gray] (u3.south) -- (g3.north west);
+  \draw[->, red!60!black, dashed] (p.south) .. controls (8.6,0.9) and (11.2,0.6) .. (11.4,0.25);
+  \node[red!60!black, anchor=west, align=left] at (11.6,0.6) {drain: wait for\\the worker and the GPU};
+\end{tikzpicture}
+\end{adjustbox}
+\caption{Graph segments. The interpreter records launches into a segment and hands
+it to a worker that updates a cached executable graph and launches it, so the
+interpreter never blocks on \code{cudaGraphExecUpdate}. A synchronizing operation
+ends the segment and drains the pipeline.}
+\label{fig:bw07-graph}
+\end{figure}
+
+\paragraph{What it cost and what it saved.} Within a graph the gaps fell from
+36 to 5\,ms per second, and a captured launch costs the interpreter 1.7\us{}
+instead of about 5\us{} for a direct launch. But the price moved to the worker:
+\code{cudaGraphExecUpdate} takes about 0.6\,ms for a 160-node segment (3.8\us{}
+per node) and instantiation 0.9\,ms. Two cheaper-looking alternatives were worse.
+Updating only the nodes whose parameters changed, with
+\code{cuGraphExecKernelNodeSetParams}, made a 64-token run take 2.44\,s instead of
+1.42: about 80\% of the nodes change between tokens, because the runtime's buffer
+allocator hands out different addresses each step. Updating on the interpreter
+thread instead of a worker made the run 1.48\,s, because the host then fell behind
+the GPU. The final version captured 520 segments of about 176 nodes in a 64-token
+run, updated 411 of them and instantiated 109.
+
+\paragraph{The result.} Graph replay produced exactly the same tokens, and almost
+exactly the same speed (Table~\ref{tab:bw07-results}): within 1\% at 64 and 256
+tokens, as the 3.6\% bound predicted once the worker's update cost is paid. On
+other VCODE programs, with short kernels and frequent synchronization, it was
+slower (1.2--4$\times$ on a subgraph-isomorphism search, 1.1--2.8$\times$ on a
+solar-corona solver), so it stays off by default. The long runs found one more
+bug. At 1024 tokens the upload ring wraps while a segment is being captured, and
+waiting for a ring slot calls \code{cudaEventSynchronize}, which thread-local
+capture forbids even when the event belongs to a graph launched long before
+(\code{operation not permitted when stream is capturing}). The wait is legal, the
+call is not; \code{cudaThreadExchangeStreamCaptureMode} relaxes the mode for that
+one call. Short runs never wrap the ring, so a test suite of short programs could
+not find this.
+
+\section{The improvement path}\label{sec:bw07-path}
+
+Table~\ref{tab:bw07-path} puts the five sessions in order, and
+Figure~\ref{fig:bw07-path} plots them as a fraction of the byte floor of
+Table~\ref{tab:bw07-bytes}. Read this way, the path has three phases.
+
+\begin{enumerate}
+\item \textbf{Remove work that should not exist} (BF16, 63\% to 90\% of the
+  floor). A materialized product, a wave tail, a free inside the timer: each was
+  found by comparing the trace against the bytes each kernel must move, and each
+  fix made the runtime do less.
+\item \textbf{Make the arithmetic cheap enough to stream} (4-bit, 41\% to 79\%).
+  Fewer bytes per weight exposed the instruction cost per byte; \code{dp4a}, and
+  later a GEMV that quantizes $x$ once per launch, brought the kernel back to the
+  memory limit. On the way, the long-generation drop showed GPU work (memsets,
+  read-backs) that grows with the context and is invisible in the kernel table.
+\item \textbf{Hold the rate as the context grows} (1024 tokens, 38.6 to 44.5
+  tokens/s). A compressed key cache was 39\% slower until three hidden costs were
+  removed, the last of them the FP64 pipe.
+\end{enumerate}
+The last session, CUDA graphs, is the step that was \emph{not} on the path: the
+measured bound was 3.6\%, and the result was within noise. Knowing when to stop is
+part of the method.
+
+\begin{table}[tbp]
+\centering\small
+\begin{tabular}{@{}rp{0.44\linewidth}lrr@{}}
+\toprule
+\textbf{\#} & \textbf{change (session)} & \textbf{weights} & \textbf{tok/s} & \textbf{\% floor} \\
+\midrule
+0 & first correct engine & BF16 & 10.2 & 63 \\
+1 & fused K/V GEMVs; block-per-row GEMVs (1) & BF16 & 14.7 & 90 \\
+2 & weights freed after the timer (1) & BF16 & 14.7 & 90 \\
+3 & final BF16 engine & BF16 & 15.1 & 93 \\
+\midrule
+4 & first 4-bit build: unpack to float, FP64 FMAs & Q4\_0 & 23.7 & 41 \\
+5 & int8 activations, \code{dp4a} & Q4\_0 & 43.1 & 75 \\
+6 & injective cache writes, INT affinity, weights at load (2) & Q4\_0 & 45.4 & 79 \\
+7 & GEMV v2: $x$ once per launch, 2 loads in flight, per-shape blocks, epilogues (3) & Q4\_0 & 47.8 & 83 \\
+\midrule
+8 & 1024 tokens, FP64 key cache & Q4\_0 & 38.6 & 67 \\
+9 & PolarQuant, first version (4) & Q4\_0 & 28.2 & 49 \\
+10 & no copy, no zero-byte sync, KV-group blocks, FP32 $P\cdot V$ (4) & Q4\_0 & 44.5 & 77 \\
+\midrule
+11 & CUDA graph segments (5) & Q4\_0 & $\pm0$ & -- \\
+\bottomrule
+\end{tabular}
+\caption{The improvement path of the 7B decoding engine, 64 tokens unless noted.
+``\% floor'' is the rate over the byte floor at 230\gbs{} (16.3 tokens/s for BF16,
+57.8 for Q4\_0). Step 7 is on a development branch of the runtime.}
+\label{tab:bw07-path}
+\end{table}
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.92\linewidth, height=6cm, ymin=30, ymax=100,
+  xlabel={step of Table~\ref{tab:bw07-path}}, ylabel={\% of the byte floor},
+  xtick={0,...,11}, grid=major, grid style={gray!20},
+  legend style={at={(0.5,-0.28)}, anchor=north, font=\scriptsize, legend columns=3},
+  tick label style={font=\scriptsize}, label style={font=\small}]
+\addplot[mark=*, thick, blue!70!black] coordinates {(0,63) (1,90) (2,90) (3,93)};
+\addplot[mark=square*, thick, orange!80!black] coordinates {(4,41) (5,75) (6,79) (7,83)};
+\addplot[mark=triangle*, thick, green!50!black] coordinates {(8,67) (9,49) (10,77)};
+\addplot[dashed, gray] coordinates {(0,100) (11,100)};
+\addplot[dotted, thick, red!70!black] coordinates {(0,100) (3,100)};
+\addplot[dotted, thick, red!70!black, forget plot] coordinates {(4,78) (11,78)};
+\legend{BF16, Q4\_0 64 tokens, Q4\_0 1024 tokens, floor, Ollama (F16; Q4\_K\_M $\times$ its bytes)}
+\end{axis}
+\end{tikzpicture}
+\caption{The path of Table~\ref{tab:bw07-path} as a fraction of the floor. Ollama
+F16 runs at the BF16 floor. Ollama's Q4\_K\_M reads 18\% more bytes than Q4\_0, so
+its 45 tokens/s is drawn at $45/57.8=78\%$ of the Q4\_0 floor.}
+\label{fig:bw07-path}
+\end{figure}
+
+\section{Results}\label{sec:bw07-results}
+
+Table~\ref{tab:bw07-results} is the final comparison, measured in one session on
+an otherwise idle \GB: one warm-up and seven timed runs per cell, stream and graph
+runs interleaved, best and median reported. Ollama's rates are its own
+\code{eval\_duration} counters over the same chat prompt with greedy sampling.
+
+% RESULTS-TABLE
+\begin{table}[tbp]
+\centering\small
+\begin{tabular}{@{}llrrr@{}}
+\toprule
+ & & \multicolumn{3}{c}{\textbf{decode tokens/s, best (median) of 7}} \\ \cmidrule(l){3-5}
+\textbf{engine} & \textbf{weights, key cache} & \textbf{64 tokens} & \textbf{256 tokens} & \textbf{1024 tokens} \\
+\midrule
+TBD \\
+\bottomrule
+\end{tabular}
+\caption{Qwen2.5-7B-Instruct decoding on the \GB.}
+\label{tab:bw07-results}
+\end{table}
+
+\section{What carries over}\label{sec:bw07-lessons}
+
+\begin{itemize}
+\item \textbf{Compute the floor first.} For batch-one decoding it is bytes of
+  weights over the streaming rate, 61.5\,ms per BF16 token on the \GB. It said
+  how much there was to find and, at the end, that there was nothing left.
+\item \textbf{Split wall time into kernel time and idle time} before reading any
+  kernel; the two halves need different tools (the kernel table, or the API,
+  memcpy, memset and synchronization tables and the host trace).
+\item \textbf{Name kernels by what they do.} In a JIT runtime every kernel has the
+  same name; a launch log that maps shapes to source lines found a matrix--vector
+  product disguised as attention.
+\item \textbf{Read every activity table.} A memset or a copy is GPU work that the
+  kernel view shows as idle time.
+\item \textbf{Count instructions per byte.} A memory-bound kernel that becomes
+  slower with fewer bytes is instruction-bound; on Blackwell, FP64 at 1/64 rate
+  and float conversions are the usual culprits, and \code{dp4a} the usual cure.
+\item \textbf{The newest unit is not always the answer.} TMA, tensor cores and the
+  tile model (Chapters~\ref{ch:bwdata}--\ref{ch:tile}) win on data reuse. A
+  batch-one GEMV has none; plain vector loads reach the floor. They enter when
+  several tokens share a weight read: a batched prefill that reads each 4-bit row
+  once for up to 16 tokens took a 40-token prompt from 4.63 to 0.50\,s.
+\item \textbf{Bound the gain before building the machinery.} CUDA graphs were
+  worth at most 3.6\% here, and with the cost of updating graphs whose buffer
+  addresses change every step, they gained nothing measurable.
+\item \textbf{Run long.} Two bugs in this chapter (the cache-write memsets and the
+  capture-mode error) appeared only in long generations.
+\end{itemize}
+
+\section*{Exercises}
+\addcontentsline{toc}{section}{Exercises}
+\begin{enumerate}
+\item Using Table~\ref{tab:bw07-bytes}, compute the floor for a 3B model
+  ($d=2048$, 36 layers, MLP width 11\,008, 2 key--value heads, tied embeddings) in
+  BF16 and Q4\_0, and compare with the measured 31.8 and 61.1 tokens/s.
+\item A 3584-row GEMV runs as 448 blocks of four resident blocks per SM. How many
+  waves does it take on a B200 with 148 SMs, and on an RTX~5090 with 170? Which
+  block shape would you choose for each?
+\item Write the SQL query that finds, for every gap longer than 20\us{} between
+  kernels, the launch shapes on either side, and group the gaps by that pair.
+\item The 4-bit GEMV quantizes the activation vector to int8 with one scale per 32
+  elements. Bound the relative error this adds to one output row, and compare it
+  with the error of the 4-bit weights themselves.
+\item Estimate the gain from CUDA graphs if the buffer allocator returned the same
+  address for the same allocation every step, so that
+  \code{cudaGraphExecUpdate} could be replaced by a plain relaunch.
+\end{enumerate}
+
+\section*{Sources}
+\addcontentsline{toc}{section}{Sources}
+{\sloppy
+The engine, runtime and scripts are in the \code{nesl} repository:
+\code{kbench/nesl/qwen50.nesl} and \code{qwen.nesl} (the model),
+\code{kbench/llm/prep.py} (manifest, quantization, tokenizer),
+\code{rt-cpp/kernels\_cuda.cu} (GEMV, PolarQuant attention, graph segments) and
+\code{doc/OPTIMIZATION\_REPORT.md}, sections 10--13. The comparison scripts are
+\code{cmp\_full.sh} and \code{cmp\_tail.sh}. Ollama 0.40 serves
+\code{qwen2.5:7b-instruct} (Q4\_K\_M) and \code{qwen2.5:7b-instruct-fp16}.
+PolarQuant follows Han et al., \emph{PolarQuant: Quantizing KV Caches with Polar
+Transformation} (2025).\par}

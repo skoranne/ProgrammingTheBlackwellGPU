@@ -1,0 +1,104 @@
+== nm -D omp_gcc (g++ 13.3 -O3 -fopenmp omp_target.cpp): undefined OpenMP symbols
+                 U GOMP_parallel@GOMP_4.0
+                 U GOMP_target_data_ext@GOMP_4.5
+                 U GOMP_target_end_data@GOMP_4.0
+                 U GOMP_target_ext@GOMP_4.5
+                 U GOMP_teams4@GOMP_5.1
+                 U omp_get_num_teams@OMP_4.0
+                 U omp_get_num_threads@OMP_1.0
+                 U omp_get_team_num@OMP_4.0
+                 U omp_get_thread_num@OMP_1.0
+
+== nm -D omp_mc (nvc++ 26.1 -O3 -mp=multicore omp_target.cpp)
+                 U __kmpc_fork_call@VERSION
+                 U __kmpc_fork_teams@VERSION
+                 U __kmpc_for_static_init_4@VERSION
+                 U __kmpc_for_static_init_8@VERSION
+                 U __nvomp_target@VERSION
+
+== nm -D omp_gpu (nvc++ 26.1 -O3 -mp=gpu omp_target.cpp)
+                 U __acc_compiled
+                 U __kmpc_fork_call@VERSION
+                 U __kmpc_fork_teams@VERSION
+                 U __kmpc_for_static_init_4@VERSION
+                 U __kmpc_for_static_init_8@VERSION
+                 U __nv_mcudaRegisterAllOmpKernels
+                 U __nvomp_dataoff@VERSION
+                 U __nvomp_dataon@VERSION
+                 U __nvomp_dataregionenterdone@VERSION
+                 U __nvomp_dataregionenterstart@VERSION
+                 U __nvomp_dataregionexitdone@VERSION
+                 U __nvomp_dataregionexitstart@VERSION
+                 U __nvomp_target@VERSION
+                 U __nvomp_targetenventerdone@VERSION
+                 U __nvomp_targetenventerstart@VERSION
+                 U __nvomp_targetenvexitdone@VERSION
+                 U __nvomp_targetenvexitstart@VERSION
+                 U __pgi_uacc_cuda_load_main_module
+                 U __pgi_uacc_set_ctxrel
+                 U __pgi_uacc_set_link_cuda
+                 U __pgi_uacc_set_link_mp
+
+== nm -D acc_gpu (nvc++ 26.1 -O3 -acc=gpu acc_kernels.cpp)
+                 U __acc_compiled
+                 U __pgi_mcudaRegisterFunctionA
+                 U __pgi_uacc_computedone
+                 U __pgi_uacc_computestart2
+                 U __pgi_uacc_cuda_load_main_module
+                 U __pgi_uacc_dataenterdone
+                 U __pgi_uacc_dataenterstart2
+                 U __pgi_uacc_dataexitdone
+                 U __pgi_uacc_dataexitstart2
+                 U __pgi_uacc_dataoffb2
+                 U __pgi_uacc_dataonb
+                 U __pgi_uacc_enter
+                 U __pgi_uacc_launch
+                 U __pgi_uacc_noversion
+                 U __pgi_uacc_set_ctxrel
+                 U __pgi_uacc_set_link_acc
+                 U __pgi_uacc_set_link_cuda
+
+== ldd omp_gcc
+	linux-vdso.so.1
+	libstdc++.so.6 => /lib/aarch64-linux-gnu/libstdc++.so.6
+	libgomp.so.1 => /lib/aarch64-linux-gnu/libgomp.so.1
+	libgcc_s.so.1 => /lib/aarch64-linux-gnu/libgcc_s.so.1
+	libc.so.6 => /lib/aarch64-linux-gnu/libc.so.6
+	/lib/ld-linux-aarch64.so.1
+	libm.so.6 => /lib/aarch64-linux-gnu/libm.so.6
+== ldd omp_gpu
+	linux-vdso.so.1
+	libnvmalloc.so => /opt/nvidia/hpc_sdk/Linux_aarch64/26.1/compilers/lib/libnvmalloc.so
+	libacchost.so => /opt/nvidia/hpc_sdk/Linux_aarch64/26.1/compilers/lib/libacchost.so
+	libaccdevaux.so => /opt/nvidia/hpc_sdk/Linux_aarch64/26.1/compilers/lib/libaccdevaux.so
+	libaccdevice.so => /opt/nvidia/hpc_sdk/Linux_aarch64/26.1/compilers/lib/libaccdevice.so
+	libcudadevice.so => /opt/nvidia/hpc_sdk/Linux_aarch64/26.1/compilers/lib/libcudadevice.so
+	libnvhpcatm.so => /opt/nvidia/hpc_sdk/Linux_aarch64/26.1/compilers/lib/libnvhpcatm.so
+	libstdc++.so.6 => /lib/aarch64-linux-gnu/libstdc++.so.6
+	libnvomp.so => /opt/nvidia/hpc_sdk/Linux_aarch64/26.1/compilers/lib/libnvomp.so
+	libnvcpumath.so => /opt/nvidia/hpc_sdk/Linux_aarch64/26.1/compilers/lib/libnvcpumath.so
+	libnvc.so => /opt/nvidia/hpc_sdk/Linux_aarch64/26.1/compilers/lib/libnvc.so
+	libgcc_s.so.1 => /lib/aarch64-linux-gnu/libgcc_s.so.1
+	libc.so.6 => /lib/aarch64-linux-gnu/libc.so.6
+	libm.so.6 => /lib/aarch64-linux-gnu/libm.so.6
+	libdl.so.2 => /lib/aarch64-linux-gnu/libdl.so.2
+	libpthread.so.0 => /lib/aarch64-linux-gnu/libpthread.so.0
+	/lib/ld-linux-aarch64.so.1
+== ldd acc_gpu
+	linux-vdso.so.1
+	libnvmalloc.so => /opt/nvidia/hpc_sdk/Linux_aarch64/26.1/compilers/lib/libnvmalloc.so
+	libacchost.so => /opt/nvidia/hpc_sdk/Linux_aarch64/26.1/compilers/lib/libacchost.so
+	libaccdevaux.so => /opt/nvidia/hpc_sdk/Linux_aarch64/26.1/compilers/lib/libaccdevaux.so
+	libaccdevice.so => /opt/nvidia/hpc_sdk/Linux_aarch64/26.1/compilers/lib/libaccdevice.so
+	libcudadevice.so => /opt/nvidia/hpc_sdk/Linux_aarch64/26.1/compilers/lib/libcudadevice.so
+	libnvhpcatm.so => /opt/nvidia/hpc_sdk/Linux_aarch64/26.1/compilers/lib/libnvhpcatm.so
+	libstdc++.so.6 => /lib/aarch64-linux-gnu/libstdc++.so.6
+	libnvomp.so => /opt/nvidia/hpc_sdk/Linux_aarch64/26.1/compilers/lib/libnvomp.so
+	libnvcpumath.so => /opt/nvidia/hpc_sdk/Linux_aarch64/26.1/compilers/lib/libnvcpumath.so
+	libnvc.so => /opt/nvidia/hpc_sdk/Linux_aarch64/26.1/compilers/lib/libnvc.so
+	libgcc_s.so.1 => /lib/aarch64-linux-gnu/libgcc_s.so.1
+	libc.so.6 => /lib/aarch64-linux-gnu/libc.so.6
+	libm.so.6 => /lib/aarch64-linux-gnu/libm.so.6
+	libdl.so.2 => /lib/aarch64-linux-gnu/libdl.so.2
+	libpthread.so.0 => /lib/aarch64-linux-gnu/libpthread.so.0
+	/lib/ld-linux-aarch64.so.1

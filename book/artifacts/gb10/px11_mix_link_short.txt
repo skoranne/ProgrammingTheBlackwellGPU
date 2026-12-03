@@ -1,0 +1,16 @@
++ g++ px11_mix.o px11_dc.o -L/usr/local/cuda/lib64 -lcudart -lcuda -o try1
+px11_dc.o: in function `dc_axpb':
+px11_dc.f90:13:(.text+0x48): undefined reference to `__pgi_uacc_enter'
+nvfortran4Mf4dO6P_5RM2.ll:(.text+0x29c): undefined reference to `__pgi_mcudaRegisterFunctionA'
+collect2: error: ld returned 1 exit status
++ nvfortran -stdpar=gpu px11_mix.o px11_dc.o -L/usr/local/cuda/lib64 -lcudart -lcuda -o try2
+px11_mix.o: in function `main':
+px11_mix.cudafe1.cpp:(.text.startup+0x0): multiple definition of `main'; f90main.o: first defined here
+px11_mix.o: undefined reference to symbol '__cxa_guard_acquire@@CXXABI_1.3'
+/lib/aarch64-linux-gnu/libstdc++.so.6: error adding symbols: DSO missing from command line
+pgacclnk: child process exit status 1: /usr/bin/ld
++ nvfortran -stdpar=gpu -Mnomain px11_mix.o px11_dc.o -L/usr/local/cuda/lib64 -lcudart -lcuda -o try3
+px11_mix.o: undefined reference to symbol '__cxa_guard_acquire@@CXXABI_1.3'
+/lib/aarch64-linux-gnu/libstdc++.so.6: error adding symbols: DSO missing from command line
+pgacclnk: child process exit status 1: /usr/bin/ld
++ nvfortran -stdpar=gpu -Mnomain px11_mix.o px11_dc.o -c++libs -L/usr/local/cuda/lib64 -lcudart -lcuda -o px11_mix

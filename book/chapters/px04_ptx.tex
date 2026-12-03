@@ -1,0 +1,1565 @@
+\chapter{Reading PTX}
+\label{ch:ptx}
+
+% inline PTX fragments (verbatim: %, $ and _ need no escaping)
+\providecommand{\px}{\lstinline[style=text, basicstyle=\ttfamily]}
+
+Every kernel of this book passes through one text format on its way to the
+device: PTX, the instruction set of a virtual GPU. This chapter is a reading
+course in that language. We take the PTX that the compilers produced for our
+own kernels, from the 68 lines of \code{triad} to the 2508 lines of
+\code{fplan}, and read it line by line: the module header, the declaration of
+an entry point and its registers, index arithmetic, predicates and branches,
+floating-point instructions and their rounding modifiers, bit operations,
+shared and local memory, atomics and barriers. We then compare what two
+compiler generations and two target architectures make of the same source,
+count the instructions that our kernels actually use, and close by writing a
+PTX file by hand, assembling it and running it on the \GB{}.
+
+\begin{cellnote}
+The Cell had no counterpart of PTX. \code{spu-gcc -S} wrote assembly for the
+one SPU instruction set that existed; its 128 registers were the real
+registers of the processor, and the object code was embedded in the PPE
+executable as an ELF image that only that processor could run. Reading SPU
+assembly was the way to see whether a branch had become a \code{selb} select
+or a loop had been unrolled, and we used it for that purpose throughout the
+original book. PTX serves the same purpose here, with two differences. It is
+one step further from the hardware: registers are virtual and unlimited, and
+a second translator, in the toolkit or in the driver, still stands between
+the text and the machine instructions (Chapter~\ref{ch:sass}). And it is
+portable in time: the PTX that CUDA~10.2 wrote for a Kepler target in this
+chapter is, up to its header, the text that CUDA~13 writes today, and a
+Blackwell device accepts it, which no SPU binary could expect of a later
+processor.
+\end{cellnote}
+
+\section{What PTX is and where it sits}
+
+PTX stands for \emph{Parallel Thread Execution}. NVIDIA documents it in a
+manual of its own (``Parallel Thread Execution ISA''), which is the reference
+for everything in this chapter that is not read off our own files. Four
+properties define it.
+
+\begin{description}
+\item[It is text.] A PTX module is an ASCII file of directives (lines that
+  begin with a period, such as \px|.version|) and statements (an optional
+  label, an optional predicate guard, an opcode, operands, a semicolon).
+  Comments are those of C. There is no binary form of PTX; when a program
+  carries PTX inside its executable it carries this text.
+\item[Its registers are virtual.] A function declares as many registers as
+  it likes with \px|.reg|; the \code{fplan} kernel declares
+  \px|%rd<1472>|, 1471 64-bit ones. Mapping them to the registers of a real streaming multiprocessor,
+  which has far fewer, is the job of the next tool.
+\item[Its instructions are typed.] The opcode names the type and width of
+  its operands: \px|add.s64| adds signed 64-bit integers, \px|ld.global.f64|
+  loads a double from global memory. Nothing is implied by the register
+  alone.
+\item[It is a stable interface.] PTX is the one language that the device
+  driver accepts besides machine code, so every front end ends in it:
+  \code{nvcc}, the NVIDIA Fortran and C++ compilers, Julia's CUDA.jl,
+  OpenMP and OpenACC code generators (Fig.~\ref{fig:px04-where}). A PTX
+  module names the version of the language it is written in and the oldest
+  architecture it needs, and any later toolkit and device accept it, with
+  one exception: a target with the suffix \code{a} or \code{f}
+  (\code{sm\_90a}, \code{sm\_121a}) selects features of exactly that
+  architecture, and its PTX runs only there.
+\end{description}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\footnotesize, node distance=3mm]
+  \node[host, minimum width=33mm] (nvcc) at (0,3.2) {\code{nvcc} (NVVM)};
+  \node[host, minimum width=33mm] (hpc)  at (0,2.4) {\code{nvfortran}, \code{nvc++}};
+  \node[host, minimum width=33mm] (jl)   at (0,1.6) {CUDA.jl (LLVM)};
+  \node[host, minimum width=33mm] (omp)  at (0,0.8) {OpenMP, OpenACC};
+  \node[host, minimum width=33mm] (hand) at (0,0.0) {a text editor};
+  \node[mem, minimum width=27mm, minimum height=20mm, align=center] (ptx) at (4.4,1.6)
+     {PTX module\\[1pt]\scriptsize text, virtual registers,\\\scriptsize typed instructions};
+  \node[dev, minimum width=33mm] (ptxas) at (8.7,2.6) {\code{ptxas} (at build time)};
+  \node[dev, minimum width=33mm] (jit)   at (8.7,0.6) {driver (at load time)};
+  \node[dev, minimum width=22mm, align=center] (sass) at (12.6,1.6) {machine code\\\scriptsize for one \code{sm\_}$xy$};
+  \foreach \s in {nvcc, hpc, jl, omp, hand} \draw[flow] (\s.east) -- (ptx.west);
+  \draw[flow] (ptx.east) -- (ptxas.west);
+  \draw[flow] (ptx.east) -- (jit.west);
+  \draw[flow] (ptxas.east) -- (sass.west);
+  \draw[flow] (jit.east) -- (sass.west);
+  \node[note] at (0,3.85) {front ends};
+  \node[note] at (8.7,3.25) {back ends};
+  \node[note, anchor=north] at (8.7,0.2) {\code{cuModuleLoadData}, fat binary};
+\end{tikzpicture}
+\caption{PTX is the common output of every front end and the common input
+of the two back ends: the assembler \code{ptxas} of the toolkit and the
+compiler inside the device driver. Both produce machine code for one
+architecture.}
+\label{fig:px04-where}
+\end{figure}
+
+The two back ends of Fig.~\ref{fig:px04-where} do the same work in two
+places. \code{nvcc} runs \code{ptxas} when the executable is built and stores
+the machine code; it also stores the PTX text, and when the executable meets a
+device for which it has no machine code, the driver compiles that text at the
+first launch. This is what happens to the default builds of this book on the
+\GB{}: \code{nvcc}~13 targets \code{sm\_75}, the \GB{} is \code{sm\_121}, and
+the first launch costs 23\,ms. Chapter~\ref{ch:nvcc} follows these stages
+and measures them. All \GB{} files of this chapter were written by
+\begin{lstlisting}[style=shell]
+nvcc -O3 -std=c++11 -x cu -ptx triad.cpp -o triad_sm75.ptx
+nvcc -O3 -std=c++11 -x cu -arch=sm_121 -ptx triad.cpp -o triad_sm121.ptx
+\end{lstlisting}
+with CUDA~13.0; the files named \code{*\_tx2.ptx} come from CUDA~10.2 on
+the Jetson, whose \code{nvcc} targets \code{sm\_30} by default. They are in
+\code{artifacts/gb10} and \code{artifacts/tx2} of the book's repository, and
+every listing below is included from them by line number.
+
+\section{The module header}
+
+A PTX file begins like this (\code{triad\_sm75.ptx}, lines 1 to 13):
+
+\lstinputlisting[style=asm, firstline=1, lastline=13]{\artgb/triad_sm75.ptx}
+
+\noindent The comment block is not part of the language, but it is worth
+reading: it names the compiler that wrote the file. NVVM is NVIDIA's compiler
+built on LLVM; Chapter~\ref{ch:llvm} looks at its intermediate
+representation. Three directives follow, and they are mandatory.
+
+\begin{description}
+\item[\code{.version 9.0}] is the version of the PTX language. A tool rejects
+  a file whose version is newer than its own; an older version is
+  accepted. CUDA~13.0 writes 9.0, CUDA~10.2 on the Jetson writes 6.5.
+\item[\code{.target sm\_75}] is the oldest architecture on which the module may
+  run. It permits the instructions of that architecture and of all earlier
+  ones, and the module then runs on that architecture and all later ones.
+  The name is the compute capability with the point removed: \code{sm\_75}
+  is Turing (7.5), \code{sm\_30} Kepler, \code{sm\_121} the \GB{}.
+\item[\code{.address\_size 64}] is the width of a pointer. Device and host
+  share pointers, so this is the address size of the host program.
+\end{description}
+
+\noindent The header of the same kernel from the Jetson differs in exactly
+these places:
+
+\lstinputlisting[style=asm, firstline=4, lastline=11]{\arttx/triad_tx2.ptx}
+
+\noindent Section~\ref{sec:px04-versions} returns to what else differs. The
+last line of the first listing, \px|// .globl|, is a comment left by the
+code generator: the mangled C++ name of the kernel that follows.
+\px|_Z7triad_kPdPKdS1_dm| reads as the function \code{triad\_k} (7
+characters) with the parameter types \code{double*}, \code{const double*},
+the same type again, \code{double} and \code{unsigned long}.
+
+\section{An entry: parameters, registers, state spaces}
+
+\subsection{The entry directive}
+
+A kernel, that is a \code{\_\_global\_\_} function, appears in PTX as an
+\emph{entry}:
+
+\lstinputlisting[style=asm, firstline=15, lastline=27]{\artgb/triad_sm75.ptx}
+
+\noindent \px|.entry| declares a function that is started by a launch and
+has no return value, as opposed to \px|.func|, an ordinary device function
+that other PTX code calls. None of our eight kernels contains a \px|.func|:
+\code{lower1}, \code{collatz\_len}, \code{chunk\_sum}, \code{energy},
+\code{sp\_area} and \code{mix64} were all inlined into their kernels.
+\px|.visible| exports the name from the module, so that the host can look it
+up; it is the string that \code{cuModuleGetFunction} takes in
+Section~\ref{sec:px04-hand}.
+
+The parameter list declares one \px|.param| variable per C++ argument, each
+with a type and a name that the compiler forms from the function's name and
+the argument's position. Pointers and \code{size\_t} arrive as \px|.u64|, the
+\code{double} as \px|.f64|. The types of PTX are few: \px|.u8| to
+\px|.u64| and \px|.s8| to \px|.s64| for unsigned and signed integers,
+\px|.f16|, \px|.f32|, \px|.f64| for floating point, \px|.b8| to \px|.b64|
+for bits without an interpretation, and \px|.pred| for a one-bit predicate.
+
+\subsection{Registers}
+
+The body of an entry starts with the declaration of its registers.
+\px|.reg .b32 %r<4>| is a parameterized declaration: it creates the four
+32-bit registers \px|%r0|, \px|%r1|, \px|%r2|, \px|%r3|. The names are
+free; the percent sign is part of them. NVVM uses a fixed scheme, listed in
+Table~\ref{tab:px04-regs}, and once it is known the class of a register can
+be read from its name. In the code that NVVM writes the numbering starts at
+1, so \px|%p<2>| announces the single predicate \px|%p1|.
+
+\begin{table}[tbp]\centering\small
+\caption{Register classes in the PTX that NVVM writes. The names are a
+convention of the compiler, not of the language. The last column gives the
+largest declaration in our 21 files.}
+\label{tab:px04-regs}
+\begin{tabular}{llll}
+\toprule
+Name & Declared as & Holds & Largest declaration \\
+\midrule
+\code{\%p}  & \code{.reg .pred} & result of a comparison & 88 (\code{fplan}, \code{sm\_75}) \\
+\code{\%rs} & \code{.reg .b16}  & 8- and 16-bit integers & 251 (\code{fplan}, \code{sm\_75}) \\
+\code{\%r}  & \code{.reg .b32}  & 32-bit integers & 692 (\code{fplan}, \code{sm\_75}) \\
+\code{\%rd} & \code{.reg .b64}  & 64-bit integers, addresses & 1472 (\code{fplan}, \code{sm\_75}) \\
+\code{\%f}  & \code{.reg .f32} or \code{.b32} & single precision & 368 (\code{matmul}, \code{sm\_121}) \\
+\code{\%fd} & \code{.reg .f64} or \code{.b64} & double precision & 102 (\code{pi}, TX2) \\
+\code{\%SP}, \code{\%SPL} & \code{.reg .b64} & base of the local frame & (\code{fplan} only) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+There is no 8-bit register class: bytes are loaded into 16-bit registers. A
+register is assigned as often as the program needs; PTX is not in static
+single assignment form, although most registers in compiler output are
+written once, because they come from an SSA representation
+(Chapter~\ref{ch:llvm}). The exceptions are the variables of loops, which we
+will meet in \code{collatz}.
+
+\subsection{Special registers}
+
+A thread learns its position in the launch from predefined read-only
+registers (Table~\ref{tab:px04-sreg}). They are vectors with components
+\code{.x}, \code{.y}, \code{.z}. Their names abbreviate the terms of the PTX
+manual, which calls a thread block a \emph{cooperative thread array}, CTA.
+
+\begin{table}[tbp]\centering\small
+\caption{The special registers that locate a thread and the CUDA C++
+variables they implement.}
+\label{tab:px04-sreg}
+\begin{tabular}{lll}
+\toprule
+PTX & CUDA C++ & Meaning \\
+\midrule
+\code{\%tid}    & \code{threadIdx} & thread number within its block \\
+\code{\%ntid}   & \code{blockDim}  & number of threads per block \\
+\code{\%ctaid}  & \code{blockIdx}  & block number within the grid \\
+\code{\%nctaid} & \code{gridDim}   & number of blocks in the grid \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\noindent Our kernels read \px|%tid|, \px|%ntid| and \px|%ctaid|; none of
+them reads \px|%nctaid|, because each receives the problem size as a
+parameter and never asks for the grid size. In compiler output a special
+register is always copied with \px|mov.u32| into an ordinary register before
+it is used, which is why every kernel begins with two or three such moves.
+
+\subsection{State spaces}
+
+Everything that is not a register lives in a \emph{state space}, a kind of
+memory with its own lifetime and sharing (Fig.~\ref{fig:px04-spaces}). Loads
+and stores name the space in the opcode, \px|ld.global|, \px|st.shared|,
+\px|ld.local|, \px|ld.param|, and this is the most useful single thing to
+look for when reading a kernel: it shows at a glance which data the kernel
+keeps where. Chapter~\ref{ch:devmem} describes the memories themselves.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\footnotesize]
+  \node[dev, minimum width=150mm, minimum height=56mm] (grid) at (0,0) {};
+  \node[anchor=north west, font=\footnotesize\bfseries] at (grid.north west) {one device context};
+  \node[mem, minimum width=42mm, align=center] (glob) at (-5.0,1.2)
+    {\code{.global}\\\scriptsize \code{cudaMalloc} memory,\\\scriptsize device globals};
+  \node[mem, minimum width=42mm, align=center] (const) at (-5.0,-0.3)
+    {\code{.const}\\\scriptsize read-only tables};
+  \node[mem, minimum width=42mm, align=center] (param) at (-5.0,-1.7)
+    {\code{.param}\\\scriptsize kernel arguments (one launch)};
+  \node[host, minimum width=96mm, minimum height=44mm] (blk) at (2.45,-0.25) {};
+  \node[anchor=north west, font=\footnotesize\bfseries] at (blk.north west) {one block (CTA)};
+  \node[mem, minimum width=36mm, align=center] (sh) at (-0.2,0.55)
+    {\code{.shared}\\\scriptsize \code{\_\_shared\_\_} arrays};
+  \node[note, anchor=north, align=left] at (-0.2,-0.1) {\code{pdf}: 4096 bytes\\\code{mm\_tiled}: $2\times1024$ bytes};
+  \node[box, fill=white, minimum width=48mm, minimum height=30mm] (thr) at (4.7,-0.65) {};
+  \node[anchor=north west, font=\footnotesize\bfseries] at (thr.north west) {one thread};
+  \node[mem, minimum width=20mm, align=center] (reg) at (3.6,-0.45) {\code{.reg}\\\scriptsize registers};
+  \node[mem, minimum width=20mm, align=center] (loc) at (5.85,-0.45) {\code{.local}\\\scriptsize arrays};
+  \node[note, anchor=north] at (5.85,-1.0) {\code{fplan}: 240 bytes};
+\end{tikzpicture}
+\caption{The state spaces of PTX and their scope. \code{.global} and
+\code{.const} exist once per device context, \code{.param} once per launch,
+\code{.shared} once per block, registers and \code{.local} once per thread.
+The sizes are those declared by our kernels; none of them uses
+\code{.const}.}
+\label{fig:px04-spaces}
+\end{figure}
+
+\subsection{The form of an instruction}
+
+Fig.~\ref{fig:px04-anatomy} takes four statements of the \code{triad}
+kernel apart. The opcode is a chain of fields separated by periods: the
+operation, then modifiers (a state space, a rounding mode, a comparison),
+then the type. The destination is the first operand. A memory operand is
+an address in square brackets, a register or a register plus a constant. A
+statement may be guarded: \px|@%p1| in front of it means that it is executed
+only if predicate \px|%p1| is true, \px|@!%p1| only if it is false. In
+compiler output the guard appears only on branches.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\footnotesize,
+   tok/.style={draw=black!60, fill=codebg, font=\ttfamily\footnotesize, inner sep=3pt, minimum height=6mm, minimum width=10mm},
+   lab/.style={note, anchor=north}]
+  \node[tok] (a1) at (0,0) {ld};
+  \node[tok, right=0pt of a1] (a2) {.global};
+  \node[tok, right=0pt of a2] (a3) {.f64};
+  \node[tok, right=4mm of a3] (a4) {\%fd2,};
+  \node[tok, right=1mm of a4] (a5) {[\%rd12];};
+  \node[lab] at (a1.south) {load};
+  \node[lab] at (a2.south) {space};
+  \node[lab] at (a3.south) {type};
+  \node[lab] at (a4.south) {destination};
+  \node[lab] at (a5.south) {address};
+  \node[tok] (b1) at (0,-1.6) {fma};
+  \node[tok, right=0pt of b1] (b2) {.rn};
+  \node[tok, right=0pt of b2] (b3) {.f64};
+  \node[tok, right=4mm of b3] (b4) {\%fd4,};
+  \node[tok, right=1mm of b4] (b5) {\%fd2, \%fd1,};
+  \node[tok, right=1mm of b5] (b6) {\%fd3;};
+  \node[lab] at (b1.south) {$a\cdot b+c$};
+  \node[lab] at (b2.south) {rounding};
+  \node[lab] at (b3.south) {type};
+  \node[lab] at (b4.south) {destination};
+  \node[lab] at (b5.south) {$a$, $b$};
+  \node[lab] at (b6.south) {$c$};
+  \node[tok] (c0) at (8.6,0) {@\%p1};
+  \node[tok, right=1mm of c0] (c1) {bra};
+  \node[tok, right=4mm of c1] (c2) {\$L\_\_BB0\_2;};
+  \node[lab] at (c0.south) {guard};
+  \node[lab] at (c1.south) {branch};
+  \node[lab] at (c2.south) {label};
+  \node[tok] (d1) at (8.6,-1.6) {setp};
+  \node[tok, right=0pt of d1] (d2) {.ge};
+  \node[tok, right=0pt of d2] (d3) {.u64};
+  \node[tok, right=4mm of d3] (d4) {\%p1,};
+  \node[tok, right=1mm of d4] (d5) {\%rd1, \%rd5;};
+  \node[lab] at (d1.south) {set};
+  \node[lab] at (d2.south) {$\ge$};
+  \node[lab] at (d3.south) {type};
+  \node[lab] at (d4.south) {dest.};
+  \node[lab] at (d5.south) {operands};
+\end{tikzpicture}
+\caption{Four statements of \code{triad\_sm75.ptx} taken apart. The opcode
+carries the operation, its modifiers and the operand type; the destination
+comes first.}
+\label{fig:px04-anatomy}
+\end{figure}
+
+\section{A complete kernel, line by line: triad}
+\label{sec:px04-triad}
+
+The shortest kernel of the suite has two lines of C++:
+
+\lstinputlisting[style=cuda, firstline=6, lastline=10]{\benchsrc/triad.cpp}
+
+\noindent Its PTX body has 25 statements. We go through all of them;
+Fig.~\ref{fig:px04-triadmap} is the map.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\scriptsize,
+   src/.style={host, font=\ttfamily\scriptsize, text width=49mm, minimum height=8.5mm, align=left, anchor=west},
+   ptx/.style={dev, font=\ttfamily\scriptsize, text width=67mm, minimum height=8.5mm, align=left, anchor=west},
+   ln/.style={note, anchor=west}]
+  \def\xs{0} \def\xp{5.7} \def\xl{12.85}
+  \node[src] (s1) at (\xs, 0.0) {double *a, const double *b,\\const double *c, double s,\\size\_t n};
+  \node[ptx] (p1) at (\xp, 0.0) {ld.param.u64 \%rd2 ... \%rd5\\ld.param.f64 \%fd1};
+  \node[ln] at (\xl, 0.0) {29--33};
+  \node[src] (s2) at (\xs,-1.2) {(size\_t)blockIdx.x * blockDim.x};
+  \node[ptx] (p2) at (\xp,-1.2) {mov.u32 \%r1, \%ctaid.x;\ \ mov.u32 \%r2, \%ntid.x\\mul.wide.u32 \%rd6, \%r1, \%r2};
+  \node[ln] at (\xl,-1.2) {34--36};
+  \node[src] (s3) at (\xs,-2.4) {+ threadIdx.x};
+  \node[ptx] (p3) at (\xp,-2.4) {mov.u32 \%r3, \%tid.x;\ \ cvt.u64.u32 \%rd7, \%r3\\add.s64 \%rd1, \%rd6, \%rd7};
+  \node[ln] at (\xl,-2.4) {37--39};
+  \node[src] (s4) at (\xs,-3.6) {if (i < n)};
+  \node[ptx] (p4) at (\xp,-3.6) {setp.ge.u64 \%p1, \%rd1, \%rd5\\@\%p1 bra \$L\_\_BB0\_2};
+  \node[ln] at (\xl,-3.6) {40--41};
+  \node[src] (s5) at (\xs,-4.8) {b[i]\ \ \ \ c[i]};
+  \node[ptx] (p5) at (\xp,-4.8) {cvta;\ \ shl.b64 \%rd9, \%rd1, 3;\ \ add.s64\\ld.global.f64 \%fd2, [\%rd12]\ \ (and \%fd3)};
+  \node[ln] at (\xl,-4.8) {43--49};
+  \node[src] (s6) at (\xs,-6.0) {b[i] + s * c[i]};
+  \node[ptx] (p6) at (\xp,-6.0) {fma.rn.f64 \%fd4, \%fd2, \%fd1, \%fd3};
+  \node[ln] at (\xl,-6.0) {50};
+  \node[src] (s7) at (\xs,-7.2) {a[i] = ...};
+  \node[ptx] (p7) at (\xp,-7.2) {cvta;\ \ add.s64 \%rd14, \%rd13, \%rd9\\st.global.f64 [\%rd14], \%fd4};
+  \node[ln] at (\xl,-7.2) {51--53};
+  \node[src] (s8) at (\xs,-8.4) {\}};
+  \node[ptx] (p8) at (\xp,-8.4) {\$L\_\_BB0\_2:\ \ ret};
+  \node[ln] at (\xl,-8.4) {55--56};
+  \foreach \k in {1,...,8} \draw[flow] (s\k.east) -- (p\k.west);
+  \node[note, anchor=south west] at (\xs,0.5) {C++ (\code{triad.cpp})};
+  \node[note, anchor=south west] at (\xp,0.5) {PTX (\code{triad\_sm75.ptx})};
+  \node[note, anchor=south west] at (\xl-0.1,0.5) {lines};
+\end{tikzpicture}
+\caption{The \code{triad} kernel: each C++ expression and the PTX lines
+that implement it. The right-hand column is abbreviated (\code{cvta} stands for
+\code{cvta.to.global.u64}); the full text is in
+the two listings of this section.}
+\label{fig:px04-triadmap}
+\end{figure}
+
+\subsection{Parameters and the thread's index}
+
+\lstinputlisting[style=asm, firstline=29, lastline=41]{\artgb/triad_sm75.ptx}
+
+\begin{description}
+\item[Lines 29--33.] \px|ld.param| copies each argument from the parameter
+  space into a register. The square brackets hold the name of the parameter,
+  which acts as its address. The pointers \code{a}, \code{b}, \code{c} are
+  now in \px|%rd2|, \px|%rd3|, \px|%rd4|, the scalar $s$ in \px|%fd1| and
+  $n$ in \px|%rd5|.
+\item[Lines 34--36.] \code{blockIdx.x} and \code{blockDim.x} are copied out
+  of the special registers. Both are 32 bits wide. The source casts the
+  first to \code{size\_t} before multiplying, so the product must be the
+  full 64-bit one, and PTX has an instruction for exactly that:
+  \px|mul.wide.u32| multiplies two 32-bit operands into a 64-bit result.
+  The compiler has recognized that widening both operands and multiplying in
+  64 bits is the same thing.
+\item[Lines 37--39.] \code{threadIdx.x} is copied, zero-extended to 64 bits
+  by \px|cvt.u64.u32| (convert to \code{u64} from \code{u32}; the
+  destination type comes first, like the destination operand), and added.
+  \px|%rd1| now holds $i$. The addition is typed \px|.s64| although $i$ is
+  unsigned: for addition the two's-complement result is the same, and the
+  compiler does not distinguish.
+\item[Lines 40--41.] The test of the source is $i<n$; the PTX computes its
+  negation. \px|setp.ge.u64| sets the predicate \px|%p1| if $i\ge n$ as
+  unsigned 64-bit numbers, and the guarded \px|bra| jumps to the label at
+  the end if it is set. Here the type matters: \px|.u64| and \px|.s64|
+  compare differently. The threads beyond the end of the data (the grid is
+  rounded up to whole blocks, Chapter~\ref{ch:hello}) leave after the
+  thirteen instructions of this listing.
+\end{description}
+
+A kernel that does its index arithmetic in 32 bits looks different at this
+point. \code{collatz} computes \code{blockIdx.x * blockDim.x + threadIdx.x}
+in \code{uint32\_t}, and the two C++ operations become one instruction,
+a multiply-add that keeps the low 32 bits:
+
+\lstinputlisting[style=asm, firstline=28, lastline=31]{\artgb/collatz_sm75.ptx}
+
+\noindent \px|mad.lo.s32| computes \px|%r5| $\cdot$ \px|%r6| $+$ \px|%r7| and
+keeps the low half of the product. \code{collatz}, \code{pi}, \code{matmul}
+and \code{fplan} start this way, and \code{pdf} with a separate
+\px|mul.lo.s32| and \px|add.s32|; \code{triad}, \code{lower} and
+\code{merit} use the \px|mul.wide| form, because their sources widen first.
+The first lines of a PTX entry thus show whether the index of a kernel can
+overflow at $2^{32}$, the pitfall listed in Chapter~\ref{ch:foundations}.
+
+\subsection{Loads, the multiply-add, the store}
+
+\lstinputlisting[style=asm, firstline=43, lastline=56]{\artgb/triad_sm75.ptx}
+
+\begin{description}
+\item[Lines 43 and 46.] \px|cvta.to.global.u64| converts an address: the
+  pointers that the host passed are \emph{generic} addresses, valid for any
+  state space, and this instruction turns one into an address of the global
+  space. It is a statement about what the pointer points to more than a
+  computation.
+\item[Line 44.] $8i$, the byte offset of element $i$ of an array of
+  doubles, as a shift left by 3. The shift is typed \px|.b64|: for a left
+  shift the sign does not matter. The offset is computed once and used for
+  all three arrays.
+\item[Lines 45, 47--49.] The addresses $\code{b}+8i$ and $\code{c}+8i$ and
+  two loads of type \px|.f64| from global memory. \px|%fd2| is
+  \code{c[i]} and \px|%fd3| is \code{b[i]}; the loads are not in source
+  order, and nothing requires them to be.
+\item[Line 50.] The arithmetic of the kernel in one instruction:
+  \px|fma.rn.f64 %fd4, %fd2, %fd1, %fd3| computes
+  $\code{c[i]}\cdot s+\code{b[i]}$ with a single rounding to nearest even
+  (\px|.rn|). The source contains a multiplication and an addition; the
+  compiler has \emph{contracted} them into a fused multiply-add.
+  Section~\ref{sec:px04-fp} is about this decision and its consequences.
+\item[Lines 51--53.] The address $\code{a}+8i$ and the store. A store has
+  the address first and the value second.
+\item[Lines 55--56.] The label that the bounds test jumps to, and
+  \px|ret|, which ends the thread. Labels that the compiler generates have
+  the form \px|$L__BB0_2|: basic block 2 of function 0 of the module.
+\end{description}
+
+The file ends with the second kernel of \code{triad.cpp}, the empty one that
+is used to measure the cost of a launch:
+
+\lstinputlisting[style=asm, firstline=59, lastline=67]{\artgb/triad_sm75.ptx}
+
+\noindent An entry with no parameters and no registers whose body is
+\px|ret|. Whatever a launch of it costs (Chapter~\ref{ch:hello}), none of it
+is spent in these lines.
+
+Twenty-five statements for two lines of C++ may seem many, but eleven of
+them are bookkeeping (five parameter loads, three address conversions,
+three copies from special registers), and the count of operations that a
+thread inside the array executes is small: one wide multiply, one
+conversion, four additions, one shift, one comparison, two loads, one fused
+multiply-add and one store.
+
+\section{Loops and predicates: collatz and lower}
+
+\subsection{A data-dependent loop}
+
+\code{collatz} gives every thread a start value and counts the steps of the
+$3n+1$ iteration until it reaches 1:
+
+\lstinputlisting[style=cuda, firstline=5, lastline=18]{\benchsrc/collatz.cpp}
+
+\noindent The loop has no bound that the compiler could know, so it cannot
+be unrolled, and it contains a conditional. The complete body after the
+index computation, in the default \code{sm\_75} build:
+
+\lstinputlisting[style=asm, firstline=32, lastline=65]{\artgb/collatz_sm75.ptx}
+
+\begin{description}
+\item[Lines 32--35.] The condition \code{i >= 1 \&\& i < n} is evaluated
+  without branching between its halves: two \px|setp| instructions produce
+  the predicates $i=0$ and $i\ge n$, \px|or.pred| combines them (predicates
+  have their own logical instructions), and one guarded branch leaves. The
+  short-circuit evaluation that C++ prescribes has been replaced by a
+  computation of both sides, which is allowed because neither has a side
+  effect.
+\item[Lines 37--40.] The start value is widened to 64 bits. The compiler
+  tests $i=1$ separately and jumps over the loop, with the result 0 already
+  in \px|%rs4|: this is the \code{while} loop turned into an \code{if}
+  around a \code{do}--\code{while} loop, so that the loop itself has its
+  test at the bottom and one branch per iteration.
+\item[Lines 42--43.] Initial values of the two loop variables: the step
+  count \px|%r9| and the current value \px|%rd12|. These two registers are
+  assigned again inside the loop, the exceptions to single assignment
+  mentioned above. In LLVM IR they are $\phi$ nodes (Chapter~\ref{ch:llvm}).
+\item[Lines 45--54, the loop.] Line 46 isolates bit 0 of $n$ and line 47
+  compares it with 1. Lines 48--50 compute \emph{both} continuations,
+  $3n+1$ as a multiplication and an addition and $n/2$ as a logical shift
+  right (\px|shr.u64|; the signed form \px|shr.s64| would be an arithmetic
+  shift). Line 51 chooses: \px|selp.b64 %rd12, %rd7, %rd8, %p5| is a
+  \emph{select}, the first source if the predicate is true and the second
+  otherwise. The conditional expression of the source has become
+  straight-line code. Lines 52--54 count the step, compare with 1 and branch
+  back.
+\item[Lines 56--62.] The count is truncated to 16 bits
+  (\px|cvt.u16.u32|), the offset $2i$ is formed and the result is stored
+  with \px|st.global.u16|.
+\end{description}
+
+The loop is nine instructions long and contains one branch, the backward
+one. That is the select structure that the SPU compiler produced with
+\code{selb}, and the reason is the same: a branch whose direction depends on
+the data is expensive when the threads of a warp share one program counter
+(Chapter~\ref{ch:exec}), while an extra multiplication is cheap.
+
+The \code{-arch=sm\_121} build of the same source makes the opposite choice:
+
+\lstinputlisting[style=asm, firstline=41, lastline=54]{\artgb/collatz_sm121.ptx}
+
+\noindent Here line 45 branches on the low bit. The odd case is one
+instruction, \px|mad.lo.s64 %rd11, %rd11, 3, 1| ($3n+1$ as a multiply-add
+with two constants), followed by an unconditional branch \px|bra.uni| over
+the even case, which is the shift of line 49. Both paths meet at
+\px|$L__BB0_6|. Fig.~\ref{fig:px04-collatz} shows the two control-flow
+graphs. This is the if--then--else of the source, with a branch on which
+the threads of a warp will often disagree. Whether it stays a branch is not
+decided here: \code{ptxas} calls itself an optimizing assembler and may
+convert a small diamond like this one into a select again;
+Chapter~\ref{ch:sass} reads the machine code. The measured run times of the
+two builds on the \GB{} are 6.82\,ms and 6.58\,ms for $2^{24}$ start values
+(\code{data/raw/compilers.txt}), a difference of 3.5\,\%.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\scriptsize,
+   bb/.style={dev, font=\ttfamily\scriptsize, align=left, minimum width=38mm}]
+  \node[note, font=\footnotesize\bfseries] at (0,1.05) {\code{sm\_75}: select};
+  \node[bb] (a) at (0,-1.0) {and.b64\ \ setp.eq.b64\\mul.lo.s64\ \ add.s64\\shr.u64\\selp.b64\\add.s32\ \ setp.ne.s64\\@\%p6 bra \$L\_\_BB0\_3};
+  \draw[flow] (0,0.75) -- (a.north);
+  \draw[flow] (a.south) -- ++(0,-0.55) node[note, right, pos=0.5] {$n=1$};
+  \draw[flow] (a.west) -- ++(-0.6,0) |- ($(a.north)+(0,0.3)$);
+  \node[note, rotate=90] at (-2.95,-0.3) {$n\ne1$};
+  \begin{scope}[xshift=7.8cm]
+  \node[note, font=\footnotesize\bfseries] at (0,1.05) {\code{sm\_121}: branch};
+  \node[bb, minimum width=36mm] (t) at (0,0.0) {and.b64\ \ setp.eq.b64\\not.pred\ \ @\%p6 bra};
+  \node[bb, minimum width=24mm] (o) at (-1.7,-1.4) {mad.lo.s64\\bra.uni};
+  \node[bb, minimum width=24mm] (e) at (1.7,-1.4) {shr.u64};
+  \node[bb, minimum width=36mm] (j) at (0,-2.8) {add.s32\ \ setp.ne.s64\\@\%p7 bra \$L\_\_BB0\_3};
+  \draw[flow] (0,0.75) -- (t.north);
+  \draw[flow] (t.south -| o.north) -- (o.north) node[note, left, pos=0.5] {odd};
+  \draw[flow] (t.south -| e.north) -- (e.north) node[note, right, pos=0.5] {even};
+  \draw[flow] (o.south) -- (o.south |- j.north);
+  \draw[flow] (e.south) -- (e.south |- j.north);
+  \draw[flow] (j.south) -- ++(0,-0.55) node[note, right, pos=0.5] {$n=1$};
+  \draw[flow] (j.east) -- ++(1.5,0) |- (t.east);
+  \node[note, rotate=90] at (3.55,-1.4) {$n\ne1$};
+  \end{scope}
+\end{tikzpicture}
+\caption{The loop of \code{collatz} in the two builds of CUDA~13.0. Left:
+one basic block, both continuations computed and one selected. Right: four
+basic blocks, one continuation computed.}
+\label{fig:px04-collatz}
+\end{figure}
+
+\subsection{A loop that disappears}
+
+\code{lower}, the first program of Chapter~\ref{ch:hello}, converts eight
+bytes per thread in a loop of fixed length:
+
+\lstinputlisting[style=cuda, firstline=4, lastline=14]{\benchsrc/lower.cpp}
+
+\noindent In the PTX the loop is gone. After the index computation there are
+eight copies of the same seven instructions, one per byte, of which the
+first is:
+
+\lstinputlisting[style=asm, firstline=34, lastline=47]{\artgb/lower_sm75.ptx}
+
+\begin{description}
+\item[Lines 34--37.] $8t$ by a shift, $8t+8$, and the bounds test
+  $8t+8>n$, the negation of the source's \code{i + 8 <= n}.
+\item[Lines 39--41.] The address of the first byte and an 8-bit load.
+  \px|ld.global.u8| zero-extends the byte into the 16-bit register
+  \px|%rs1|.
+\item[Lines 42--44.] \code{(unsigned char)(c - 'A') < 26}: the subtraction
+  is an addition of $-65$ in 16 bits; the cast to \code{unsigned char},
+  which a 16-bit register cannot express, becomes an explicit
+  \px|and.b16| with 255; \px|setp.lt.u16| compares with 26.
+\item[Lines 45--47.] \px|selp.b16 %rs4, 32, 0, %p2| selects the constant
+  32 or 0, the conditional expression of the source; the \px|or| sets
+  bit~5; \px|st.global.u8| writes the low byte back.
+\end{description}
+
+\noindent The remaining seven copies differ only in the address,
+\px|[%rd9+1]| to \px|[%rd9+7]|: an address operand may carry a constant
+offset, and the compiler uses it instead of computing seven addresses. The
+kernel has no branch except the bounds test, in both builds and on the
+Jetson; Chapter~\ref{ch:hello} said so, and the PTX is where one can check
+it. It is also visible that the compiler did not combine the eight byte
+operations into one 64-bit operation, which a programmer could do by hand
+(Exercise~\ref{ex:px04-lower}).
+
+\section{Floating point: pi}
+\label{sec:px04-fp}
+
+\code{pi} integrates $4/(1+x^2)$ by the midpoint rule in double precision.
+Each thread sums a chunk of $2^{14}$ points:
+
+\lstinputlisting[style=cuda, firstline=8, lastline=22]{\benchsrc/pi.cpp}
+
+\noindent The loop has a constant trip count of 16384. The compiler unrolls
+it eight times; the listings show the loop head with the first of the eight
+copies, and the end of the loop.
+
+\lstinputlisting[style=asm, firstline=37, lastline=50]{\artgb/pi_sm75.ptx}
+\lstinputlisting[style=asm, firstline=98, lastline=107]{\artgb/pi_sm75.ptx}
+
+\begin{description}
+\item[Line 38.] \code{i0 = c * CHUNK} with $\code{CHUNK}=16384$: a
+  \px|mul.wide.u32| by an immediate. The loop variable \px|%rd16| is not
+  \code{i} but \code{i0 + i}; the compiler has replaced the counter by the
+  quantity that is needed and keeps a second counter \px|%r9| only for the
+  exit test.
+\item[Line 39.] A floating-point constant. PTX writes doubles as
+  \px|0d| followed by the 16 hexadecimal digits of the IEEE~754 bit
+  pattern, and singles as \px|0f| with 8 digits, so that no decimal
+  conversion can change a value. \px|0d0000000000000000| is 0.0,
+  \px|0d3FE0000000000000| in line 44 is 0.5, \px|0d3FF0000000000000| is
+  1.0 and \px|0d4010000000000000| is 4.0.
+\item[Line 43.] \px|cvt.rn.f64.u64| converts the 64-bit unsigned integer to
+  double. The conversion is inexact above $2^{53}$, so it has a rounding
+  modifier, \px|.rn|, round to nearest even.
+\item[Lines 44--45.] $(\ldots+0.5)\cdot h$: an addition and a
+  multiplication, written \px|add.f64| and \px|mul.f64| \emph{without} a
+  rounding modifier.
+\item[Line 46.] \px|fma.rn.f64 %fd8, %fd7, %fd7, 0d3FF0000000000000| is
+  $x\cdot x+1$: the compiler has contracted \code{1.0 + x * x} into one
+  fused multiply-add.
+\item[Lines 47--48.] The constant 4.0 goes into a register and
+  \px|div.rn.f64| divides. The division is correctly rounded; the flag
+  \code{-prec\_div=1} with which \code{nvcc} calls its front end
+  (\code{artifacts/gb10/nvcc\_dryrun.txt}, Chapter~\ref{ch:nvcc}) asks for
+  that.
+\item[Line 49.] The accumulation \code{s += ...}, an \px|add.f64|. The
+  eight copies add their terms to one chain, \px|%fd53| $\to$ \px|%fd11|
+  $\to$ \px|%fd17| \ldots, in the order of the source. Unrolling has not
+  reassociated the sum: the compiler is not allowed to, and the PTX shows
+  that it did not.
+\item[Lines 98--102.] The last addition of the eighth copy writes
+  \px|%fd53| again, both counters advance by 8, and the loop repeats until
+  16384.
+\end{description}
+
+\subsection{Rounding modifiers and contraction}
+
+Floating-point instructions of PTX take a rounding modifier: \px|.rn| (to
+nearest even), \px|.rz| (toward zero), \px|.rm| (toward $-\infty$),
+\px|.rp| (toward $+\infty$). Conversions to an integer have their own set,
+\px|.rni|, \px|.rzi|, \px|.rmi|, \px|.rpi|; the cast \code{(int)} of C
+truncates and is therefore \px|cvt.rzi.s32.f32|, which we will meet in
+\code{pdf}.
+
+The modifier has a second meaning for \px|add| and \px|mul|, stated in the
+PTX manual: an addition or multiplication \emph{with} an explicit rounding
+modifier is performed as written, and one \emph{without} a modifier is
+rounded to nearest but may be merged with a neighbor into a fused
+multiply-add by the back end. An \px|fma| computes $a\cdot b+c$ with one
+rounding instead of two; its result differs from the two-instruction result
+in the last bit in a fraction of the cases.
+
+So contraction can happen in two places, and the PTX shows both. The front
+end contracts where it sees the pattern in the source expression: line 46
+above is an explicit \px|fma.rn|. And it leaves the remaining operations
+unmodified, which permits \code{ptxas} to contract what the front end did not
+see. In \code{pi} nothing is left for it: the unmodified multiplication of
+line 45 feeds a multiplication, not an addition, and the unmodified addition
+of line 49 adds a quotient. Per term of the sum there is exactly one fused
+operation, $x^2+1$.
+
+Both steps are switched off together by \code{nvcc -fmad=false}. The loop
+head of \code{pi} then reads (\code{px04\_pi\_nofmad.ptx}, generated for
+this chapter with that flag):
+
+\lstinputlisting[style=asm, firstline=42, lastline=50]{\artgb/px04_pi_nofmad.ptx}
+
+\noindent $x\cdot x$ and the addition of 1.0 are separate instructions, and
+every \px|add| and \px|mul| now carries \px|.rn|, which forbids the
+assembler to fuse them. The file has no \px|fma| at all, where the default
+one has eight (one per unrolled copy).
+
+\subsection{What this means for agreement between machines}
+
+The book checks every kernel by a value that all builds print, and reports
+(\code{data/summary.txt}) a relative spread of zero over the eleven runs of
+\code{pi} on all CPUs and GPUs, zero for \code{triad}, and nonzero spreads
+only for \code{matmul} ($1.17\times10^{-8}$) and \code{sar}
+($4.18\times10^{-10}$). With the PTX in hand these numbers can be explained
+rather than only observed.
+
+\paragraph{triad} contracts \code{b[i] + s * c[i]} on the GPU, and the host
+compilers may or may not. It cannot matter: the test data are integers
+below 1024, $s$ is 3.0, and every product and sum is an exactly
+representable integer. A fused and an unfused computation give the same bits
+because there is nothing to round.
+
+\paragraph{pi} does round. Its check value is printed with 13 significant
+digits, and the program also prints the result with 15 decimals. We built
+the GPU program both ways and ran it, together with the host program, on
+the \GB{}:
+
+\begin{measured}[Measured: \code{pi}, $2^{29}$ points, \GB{} (\code{artifacts/gb10/px04\_pi\_fmad.txt})]
+\begin{tabular}{@{}ll@{}}
+\code{nvcc -O3} (8 \code{fma} in the PTX) & \code{pi: 3.141592653589804  error 1.066e-14} \\
+\code{nvcc -O3 -fmad=false} (no \code{fma}) & \code{pi: 3.141592653589804  error 1.066e-14} \\
+\code{g++ -O3 -march=native -fopenmp}, 20 threads & \code{pi: 3.141592653589804  error 1.066e-14} \\
+\end{tabular}
+
+\smallskip\noindent Three runs of each GPU build printed the same line. The
+contraction of $x^2+1$ does not change the sum in any printed digit. (The
+run times in that file were taken on a machine shared with other
+experiments and are not used anywhere.)
+\end{measured}
+
+\noindent The agreement of \code{pi} across devices therefore does not rest
+on all compilers making the same contraction decision. It rests on two
+things that the PTX shows: the order of the additions is the source order
+(no reassociation), and the one contracted operation perturbs a term by at
+most one unit in its last place, which the sum of $2^{29}$ terms of similar
+size does not carry into the printed digits. We did not compare the $2^{15}$
+partial sums bit by bit, and do not claim that they are identical.
+
+\paragraph{matmul} is the opposite case. The naive kernel accumulates
+\code{s += A[..] * B[..]}, and its PTX is a chain of \px|fma.rn.f32|
+(Section~\ref{sec:px04-shared}): each of the 1536 terms of an element is
+fused into the running sum. The host loop nest has a different order
+(i-k-j, vectorized), and cuBLAS has its own. Single-precision sums of 1536
+terms in different orders and with different fusing cannot be expected to
+agree in all bits, and the book reports a spread of $1.17\times10^{-8}$.
+
+\medskip\noindent The PTX is the place to look when two builds disagree and
+the question is whether the reason is a bug or arithmetic: \px|fma| against
+\px|mul| and \px|add|, and the order of the accumulation chain, are both in
+plain sight.
+
+\section{Integer bit tricks: merit}
+
+\code{merit} searches for binary sequences with low autocorrelation
+(Chapter~\ref{ch:basic}). Sequences are bit strings in a 64-bit word, and
+the correlation at shift $k$ is a population count:
+
+\lstinputlisting[style=cuda, firstline=14, lastline=22]{\benchsrc/merit.cpp}
+
+\noindent The inner loop over $k$ has a trip count $L-1$ that is a kernel
+parameter, unknown at compile time. The compiler unrolls it four times
+anyway and adds a remainder loop. The first of the four copies of the
+unrolled body:
+
+\lstinputlisting[style=asm, firstline=73, lastline=84]{\artgb/merit_sm75.ptx}
+
+\begin{description}
+\item[Lines 73--76.] The mask \code{(1ull << (L - k)) - 1} is not computed
+  as written. The compiler shifts the constant $-1$ (all ones) left by
+  $L-k$ and inverts the result with \px|not.b64|, which is the same value
+  and avoids the subtraction. The shift count is a 32-bit register even for
+  a 64-bit shift.
+\item[Lines 77--80.] \code{s >> k}, exclusive or with \code{s}, and the
+  mask: \px|shr.u64|, \px|xor.b64|, \px|and.b64|. All three are typed as
+  bits or unsigned; nothing here is arithmetic.
+\item[Line 81.] \px|popc.b64 %r37, %rd64| counts the one bits of a 64-bit
+  register. The result is a 32-bit register regardless of the operand
+  width. This is \code{\_\_popcll} of the source, one instruction.
+\item[Lines 82--84.] $c=(L-k)-2\cdot\mathrm{popc}$ and
+  \code{e += c * c}, with two integer multiply-adds: \px|mad.lo.s32| with
+  the constant $-2$ forms $-2p$ plus a loop variable, an addition corrects
+  the constant for this copy, and a second \px|mad.lo.s32| squares and
+  accumulates. Integer multiply-add is exact, so here contraction is a pure
+  saving.
+\end{description}
+
+\noindent After the four copies, the remainder loop handles the last
+$(L-1) \bmod 4$ values of $k$, and the outer loop over the 1024 sequences of
+a chunk closes:
+
+\lstinputlisting[style=asm, firstline=133, lastline=158]{\artgb/merit_sm75.ptx}
+
+\begin{description}
+\item[Line 134.] \px|.pragma "nounroll"| is a directive addressed to the
+  back end: do not unroll this loop. The compiler has just created the loop
+  as the remainder of its own unrolling, and tells \code{ptxas} not to
+  repeat the exercise.
+\item[Lines 135--149.] The body as in the source, one $k$ per iteration.
+  Here $2p$ is a shift (\px|shl.b32| by 1) and a subtraction; the same
+  expression was a \px|mad.lo| with $-2$ a few lines earlier. The compiler
+  chooses instruction by instruction.
+\item[Lines 152--155.] \code{((uint64\_t)energy << 40) | s} and the running
+  minimum. \code{if (v < best) best = v} has become \px|min.u64|: PTX has
+  minimum and maximum instructions for integer and floating types, and
+  the compiler recognizes the idiom. No branch, no select.
+\item[Lines 156--158.] Next sequence, loop while below the end of the
+  chunk.
+\end{description}
+
+The whole kernel contains five \px|popc.b64| in the \code{sm\_75} build
+(four unrolled, one remainder) and seven in the \code{sm\_121} build, which
+replaces the remainder loop by three straight-line copies guarded by
+branches. The \GB{} evaluates the $2^{26}$ sequences of length 27 in
+2.8\,ms (Chapter~\ref{ch:basic}); each of them passes 26 times through the
+dozen instructions listed above.
+
+\section{Shared memory, atomics and barriers: pdf and the tiled matmul}
+\label{sec:px04-shared}
+
+\subsection{A histogram per block}
+
+The \code{pdf} kernel of Chapter~\ref{ch:pdf} is the first in which threads
+cooperate. Each block accumulates a histogram of distances in shared memory
+and adds it to the global histogram at the end:
+
+\lstinputlisting[style=cuda, firstline=7, lastline=11]{\benchsrc/pdf.cpp}
+\lstinputlisting[style=cuda, firstline=16, lastline=26]{\benchsrc/pdf.cpp}
+
+\noindent The shared array is declared inside the entry, after the
+registers:
+
+\lstinputlisting[style=asm, firstline=27, lastline=28]{\artgb/pdf_sm75.ptx}
+
+\noindent \px|.shared| is the state space, \px|.align 4| the alignment,
+and the variable is an array of 4096 elements of type \px|.b8|: memory in
+PTX is declared in bytes, whatever the element type of the C++ array
+(1024 \code{unsigned}). The name is the mangled form of ``\code{sh} inside
+\code{pdf\_k}''. The comment \emph{demoted variable} is the compiler's
+remark that it moved the variable from module scope into the entry.
+
+The first loop of the source clears the histogram. Thread $t$ clears the
+bins $t$, $t+\code{blockDim.x}$, \ldots:
+
+\lstinputlisting[style=asm, firstline=40, lastline=56]{\artgb/pdf_sm75.ptx}
+
+\begin{description}
+\item[Line 42.] The address of the shared array is loaded into a
+  \emph{32-bit} register with \px|mov.u32|. Using the name of a variable as
+  an operand yields its address. The compiler keeps addresses of the shared
+  space in 32 bits (this is NVVM's choice; the LLVM back end of
+  Chapter~\ref{ch:llvm} uses 64-bit shared addresses); all address arithmetic for \code{sh} (lines 46--47) is
+  32-bit arithmetic, where global memory needs 64 bits.
+\item[Lines 45--52.] The loop: offset $4b$ by a shift, address, a store of
+  zero with \px|st.shared.u32|, step by \px|%ntid.x|, compare with 1024.
+\item[Line 56.] \px|bar.sync 0| is \code{\_\_syncthreads()}. The instruction
+  waits at barrier number 0 until all threads of the block have arrived. PTX
+  provides sixteen barriers per block; the compiler uses barrier 0 for
+  everything.
+\end{description}
+
+The second loop of the source is the pair loop. It is unrolled four times;
+this is its remainder loop, which contains one pair:
+
+\lstinputlisting[style=asm, firstline=89, lastline=111]{\artgb/pdf_sm75.ptx}
+
+\begin{description}
+\item[Lines 91--96.] Three single-precision loads through one pointer with
+  negative and zero offsets, \px|[%rd18+-8]|, \px|[%rd18+-4]|,
+  \px|[%rd18]|: the coordinates of atom $j$. The compiler has replaced the
+  index \code{3 * j} by a pointer that advances 12 bytes per iteration (line
+  108). The coordinates of atom $i$ were loaded once before the loop.
+\item[Lines 97--99.] $dx^2+dy^2+dz^2$ with one multiplication and two
+  \px|fma.rn.f32|: $dy\cdot dy$ first, then $dx\cdot dx$ plus that, then
+  $dz\cdot dz$ plus that. In the last bit this is not what a left-to-right
+  evaluation without fusing gives, and the host may compute differently; a
+  pair whose distance lies within one rounding error of a bin boundary could
+  land in the neighboring bin. The check value of \code{pdf} nevertheless
+  agrees on all devices (spread zero in \code{data/summary.txt}), so no
+  such pair moved the first moment of the histogram in its printed digits.
+\item[Line 100.] \px|sqrt.rn.f32|, a correctly rounded square root.
+\item[Lines 101--102.] Scaling, and the cast to \code{int}:
+  \px|cvt.rzi.s32.f32| converts to a signed 32-bit integer rounding toward
+  zero.
+\item[Lines 103--106.] The bin's address in shared memory and
+  \px|atom.shared.add.u32 %r40, [%r39], 1|: an atomic addition of 1 to the
+  word at that address. Like all atomics it returns the old value, here
+  into \px|%r40|, which nothing reads. The state space is part of the
+  opcode; an atomic on shared memory involves only the threads of one
+  block.
+\end{description}
+
+\noindent After a second \px|bar.sync 0| the third loop merges:
+
+\lstinputlisting[style=asm, firstline=199, lastline=213]{\artgb/pdf_sm75.ptx}
+
+\noindent A plain \px|ld.shared.u32| reads the bin (after the barrier no
+thread writes any more), the test \code{if (sh[b])} skips empty bins, and
+\px|atom.global.add.u32| adds the count to the global histogram, where it
+competes with the threads of all other blocks. The two \code{atomicAdd}
+calls of the source are told apart by their state space. The kernel has
+five shared atomics (four unrolled pairs and the remainder) and one global
+atomic in this build.
+
+\subsection{Barriers in a loop: the tiled matrix product}
+
+The tiled kernel of Chapter~\ref{ch:optimization} copies a $16\times16$ tile
+of each matrix into shared memory, synchronizes, and has every thread
+accumulate 16 products from the tiles:
+
+\lstinputlisting[style=cuda, firstline=20, lastline=34]{\benchsrc/matmul.cpp}
+
+\noindent Two shared arrays of 1024 bytes each are declared, and the tile
+loop is (\code{sm\_75} build, shortened in the middle):
+
+\lstinputlisting[style=asm, firstline=197, lastline=215]{\artgb/matmul_sm75.ptx}
+\lstinputlisting[style=asm, firstline=252, lastline=260]{\artgb/matmul_sm75.ptx}
+
+\begin{description}
+\item[Lines 198--205.] Each thread loads one element of $A$ and one of $B$
+  from global memory and stores it into its place in the tiles.
+  The address of the $A$ element is a pointer \px|%rd27| that advances by 64
+  bytes, 16 floats, per tile (line 257); the $B$ address needs a 64-bit
+  multiplication by $n$ every time (line 200).
+\item[Line 206.] The first barrier: no thread may read a tile before all
+  256 threads have written their elements.
+\item[Lines 207--254.] The inner loop over $k$ is fully unrolled, 16 times.
+  Each copy loads \code{sb[k][tx]} at offset $64k$ from \px|%r7| (a column:
+  one row of the tile is 64 bytes) and \code{sa[ty][k]} at offset $4k$ from
+  \px|%r6| (a row), and accumulates with \px|fma.rn.f32|. The sixteen
+  \px|fma| form one chain from \px|%f56| through \px|%f10|, \px|%f13|,
+  \ldots, back to \px|%f56|: again the source order.
+\item[Line 255.] The second barrier, so that no thread overwrites a tile
+  that another is still reading.
+\item[Lines 256--260.] Advance the row and the pointer, count the tile,
+  loop.
+\end{description}
+
+\noindent Between two barriers a thread executes 32 shared loads and 16
+fused multiply-adds, and per tile two global loads. This is the reduction of
+global-memory traffic by the tile size that Chapter~\ref{ch:optimization}
+describes, readable as a ratio of opcodes: 2 \px|ld.global| against 32
+\px|ld.shared|. The naive kernel in the same file has two global loads
+and one \px|fma| per term.
+
+\section{Local memory: fplan}
+
+The floorplanning kernel of Chapter~\ref{ch:floorplan} runs one annealing
+chain per thread. A chain needs private arrays: the two sequences of the
+sequence pair, an inverse permutation, and the coordinates of 20 blocks:
+
+\lstinputlisting[style=cuda, firstline=9, lastline=13]{\benchsrc/fplan.cpp}
+\lstinputlisting[style=cuda, firstline=35, lastline=39]{\benchsrc/fplan.cpp}
+
+\noindent Arrays that are indexed with values known only at run time cannot
+live in registers. They go to the \emph{local} state space, private memory
+of each thread, and the entry declares it first of all:
+
+\lstinputlisting[style=asm, firstline=22, lastline=32]{\artgb/fplan_sm75.ptx}
+
+\begin{description}
+\item[Line 23.] \px|.local .align 16 .b8 __local_depot0[240]|: one block of
+  240 bytes for all local arrays of the function, which the compiler lays
+  out itself (Fig.~\ref{fig:px04-depot}). Every thread of the launch has
+  its own copy.
+\item[Lines 24--25, 32.] Two more registers, \px|%SP| and \px|%SPL|, play
+  the role of a stack pointer; \px|%SPL| receives the address of the depot.
+  Arrays are then addressed as \px|%SPL| plus a constant, for instance
+  \px|add.u64 %rd35, %SPL, 212| in line 45.
+\item[Lines 26--29.] The register declarations give the size of the
+  function: \px|%p<88>|, \px|%rs<251>|, \px|%r<692>| and \px|%rd<1472>|,
+  that is 87 predicate, 250 16-bit, 691 32-bit and 1471 64-bit registers,
+  numbered from 1.
+\end{description}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\scriptsize, x=0.06cm, y=1cm]
+  \def\h{0.7}
+  \foreach \a/\b/\n/\c in {0/20/{pp}/memc, 32/112/{X[20] (int)}/devc, 112/192/{Y[20] (int)}/devc,
+                           192/212/{gp}/memc, 212/232/{gm}/memc} {
+    \draw[draw=black!70, fill=\c] (\a,0) rectangle (\b,\h);
+    \node at ({(\a+\b)/2},\h/2) {\code{\n}};
+  }
+  \foreach \a/\b in {20/32, 232/240} {
+    \draw[draw=black!70, pattern=north east lines, pattern color=black!35] (\a,0) rectangle (\b,\h);
+  }
+  \foreach \o in {0, 20, 32, 112, 192, 212} \node[note, anchor=north] at (\o,-0.02) {\o};
+  \node[note, anchor=north] at (229,-0.02) {232};
+  \node[note, anchor=north] at (242,-0.02) {240};
+  \node[note, anchor=south west] at (0,\h) {\code{\_\_local\_depot0}, offsets in bytes from \code{\%SPL}};
+\end{tikzpicture}
+\caption{Layout of the 240-byte local frame of \code{fplan\_k} in the
+\code{sm\_75} build, read off the instructions that add a constant to
+\code{\%SPL} and the loads and stores that use each address. Hatched bytes
+are padding.}
+\label{fig:px04-depot}
+\end{figure}
+
+Accesses to these arrays are loads and stores with the space \px|local|.
+The initialization \code{gp[i] = gm[i] = i} of the source shows a form we
+have not seen yet:
+
+\lstinputlisting[style=asm, firstline=45, lastline=52]{\artgb/fplan_sm75.ptx}
+
+\noindent \px|st.local.v4.u8 [%rd35], {%rs50, %rs49, %rs48, %rs47}| is a
+\emph{vector} store: the modifier \px|.v4| writes four values, here the
+bytes 0, 1, 2, 3, to consecutive addresses in one instruction. Five such
+stores per array initialize the 20 elements. Vector loads and stores of two
+or four elements are the only vector operations in our files; the
+parallelism of the machine is in its threads, not in wide registers.
+
+\subsection{Why this kernel is 2508 lines long}
+
+The source of the kernel is 65 lines; the PTX is 2508. Reading the file from
+top to bottom accounts for all of it (Table~\ref{tab:px04-fplan}).
+
+\begin{table}[tbp]\centering\small
+\caption{Where the lines of \code{fplan\_sm75.ptx} go.}
+\label{tab:px04-fplan}
+\begin{tabular}{lrl}
+\toprule
+Lines & Count & Source construct \\
+\midrule
+1--44 & 44 & header, declarations, parameters, index, bounds test \\
+45--743 & 699 & initialization and random start: 19 iterations, each with two \\
+ & & \code{mix64} calls, two remainders and two swaps, fully unrolled \\
+744--1610 & 867 & first inlined copy of \code{sp\_area} (initial area) \\
+1611--1657 & 47 & head of the move loop: one \code{mix64}, three remainders, two swaps \\
+1658--2443 & 786 & second inlined copy of \code{sp\_area} (area after the move) \\
+2444--2508 & 65 & threshold, 64-bit division, accept or undo, loop, store \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Three mechanisms multiply the code. The first is \emph{inlining}: there is no
+call instruction in the file. \code{mix64} appears 39 times (its
+multiplier \px|-4658895280553007687|, which is \code{0xBF58476D1CE4E5B9}
+printed as a signed decimal, occurs 39 times: 38 in the random start and one
+in the move loop), and \code{sp\_area} twice. The second is \emph{unrolling}:
+the start loop has a constant trip count of 19 and is replicated in full,
+and the loops of \code{sp\_area} over the 20 blocks are replicated in part.
+The third follows from the second: code that is replicated with constants
+gets specialized for each constant. One copy of the start iteration is 18
+lines, and it looks like this:
+
+\lstinputlisting[style=asm, firstline=77, lastline=94]{\artgb/fplan_sm75.ptx}
+
+\begin{description}
+\item[Lines 77--86.] \code{mix64(s++)} inlined: the seed is the chain number
+  shifted left by 32; an addition of the first constant, then twice shift,
+  exclusive or and \px|mul.lo.s64|, the low 64 bits of a product, and a last
+  shift and exclusive or.
+\item[Lines 87--90.] \code{\% (i + 1)} with $i=19$, a remainder by the
+  constant 20, without a division. \px|mul.hi.u64| returns the \emph{high}
+  64 bits of the 128-bit product with a precomputed reciprocal
+  (\px|-3689348814741910323| is \code{0xCCCCCCCCCCCCCCCD}), a shift by 4
+  completes the quotient, and a multiplication by 20 and a subtraction give
+  the remainder. Because the loop is unrolled, $i+1$ is a different constant
+  in every copy, and each copy gets its own treatment; a loop with a
+  variable divisor would have needed a real division.
+\item[Lines 91--94.] The swap of \code{gp[i]} and \code{gp[j]} in local
+  memory: the value of \code{gp[19]} is still in the register \px|%rs63|
+  from the initialization, so one \px|ld.local.u8| and two
+  \px|st.local.u8| suffice.
+\end{description}
+
+\noindent The move loop does contain a division that the compiler could not
+remove, the threshold \code{48ll * (moves - m) / moves} in 64 bits, and
+treats it with care:
+
+\lstinputlisting[style=asm, firstline=2444, lastline=2458]{\artgb/fplan_sm75.ptx}
+
+\noindent Lines 2447--2449 test whether both operands fit in 32 bits (their
+bitwise or has no bit in the upper half). If so, the kernel jumps to a
+\px|div.u32| and widens the quotient; only otherwise does it execute
+\px|div.s64|. The compiler inserts this test on its own, which says
+something about the relative cost of the two divisions. With the 2000 moves
+of our runs the operands always fit.
+
+Local memory is the price of this kernel's generality. Chapter~\ref{ch:floorplan}
+discusses what it costs at run time; in the PTX it is visible as 247
+\px|ld.local| and 138 \px|st.local| instructions, against 80 \px|ld.global|
+(the block dimensions \code{w} and \code{h}) and a single \px|st.global|
+for the result.
+
+\section{Two compilers, two targets}
+\label{sec:px04-versions}
+
+We have three PTX texts for five of the kernels and two for the other three.
+Comparing them separates what belongs to the language from what belongs to a
+compiler.
+
+\subsection{PTX 6.5 from CUDA 10.2 and PTX 9.0 from CUDA 13}
+
+The \code{triad} kernel as CUDA~10.2 wrote it on the Jetson for
+\code{sm\_30} (\code{triad\_tx2.ptx}), from the index computation on:
+
+\lstinputlisting[style=asm, firstline=34, lastline=57]{\arttx/triad_tx2.ptx}
+
+\noindent Compared with the \code{sm\_75} text of CUDA~13.0 in
+Section~\ref{sec:px04-triad}, the instructions are the same, with the same
+registers in the same order. The differences are all of this kind:
+\begin{itemize}
+\item the header: \px|.version 6.5|, \px|.target sm_30|, and the comment
+  ``Based on LLVM 3.4svn'' in place of ``Based on NVVM 7.0.1'';
+\item labels are \px|BB0_2| instead of \px|$L__BB0_2|;
+\item the operands of the commutative \px|mul.wide.u32| are exchanged;
+\item white space, and the empty parameter list of \code{empty\_k} printed
+  on three lines.
+\end{itemize}
+
+\noindent The other four kernels differ a little more, in decisions of the
+optimizer and not in the language. \code{collatz} is the same select loop
+with the predicate inverted (an extra \px|not.pred|). \code{lower} loads
+its bytes into 32-bit registers where the newer compiler uses 16-bit ones.
+\code{pi} is unrolled 16 times instead of 8, which is why the file has 169
+lines against 113, and its loop counter runs from $-16384$ up to zero;
+its floating-point instructions, including the \px|fma.rn.f64| for
+$x^2+1$ and the unmodified \px|add.f64| of the accumulation, are identical.
+\code{merit} has 222 lines against 211.
+
+The sets of opcodes of the two compilers for these five kernels differ only
+in the types of a few logical and compare instructions; neither uses an
+operation that the other lacks. We tested the compatibility in both
+directions with the hand-written file of Section~\ref{sec:px04-hand}: the
+\code{ptxas} of CUDA~10.2 refuses it with
+\lstinputlisting[style=text, firstline=2, lastline=2]{\arttx/px04_hand_tx2.txt}
+and assembles it without any other change once the two header lines say
+\px|.version 6.5| and \px|.target sm_30|
+(\code{artifacts/tx2/px04\_hand\_tx2.txt}). The version directive is a
+gate, as described; behind it, for code of this kind, the language did not
+change between 2019 and 2025.
+
+\subsection{sm\_75 and sm\_121 from the same nvcc}
+
+The larger differences are between the two outputs of one compiler.
+\code{nvcc}~13.0 contains two code generators, and the target selects
+between them; we tried only \code{sm\_75} and \code{sm\_121}, so which one
+serves the targets in between is not established here. The header of an \code{-arch=sm\_121} file says ``Based on
+NVVM 20.0.0'' where the default says ``NVVM 7.0.1''; we read these as the
+LLVM releases from which the two generators derive
+(Chapter~\ref{ch:llvm}), although the files do not say so. The entry of
+\code{triad} from the newer one:
+
+\lstinputlisting[style=asm, firstline=15, lastline=27]{\artgb/triad_sm121.ptx}
+
+\noindent Three things are new in the notation.
+\begin{description}
+\item[\code{.param .u64 .ptr .align 1}.] A pointer parameter is now marked as
+  a pointer, with the alignment that may be assumed for what it points to
+  (1, that is none). The \code{double} and the \code{size\_t} have no such
+  attribute. The older generator declared pointers as plain integers.
+\item[\code{.reg .b64 \%fd<5>}.] Floating-point registers are declared as
+  untyped bits of the right width; the type is carried by the instructions
+  alone. Likewise constants are moved with \px|mov.b32| and
+  \px|mov.b16| where the older text has \px|mov.u32| and \px|mov.u16|.
+\item[Layout.] No blank lines between basic blocks, which accounts for the
+  five lines by which the small files are shorter (68 against 63 for
+  \code{triad} and \code{collatz}).
+\end{description}
+
+\noindent The body of \code{triad} has the same 25 instructions in a
+slightly different order (all three address conversions first, and the
+operands of the \px|fma| exchanged). For the larger kernels the two
+generators make different optimization decisions, and the line counts move
+in both directions (Fig.~\ref{fig:px04-lines}).
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[ybar, bar width=6pt, width=0.98\textwidth, height=6.6cm,
+  ymode=log, log origin=infty, ymin=40, ymax=6000,
+  symbolic x coords={triad, collatz, lower, pi, merit, pdf, matmul, fplan},
+  xtick={triad, collatz, lower, pi, merit, pdf, matmul, fplan}, xticklabel style={font=\footnotesize\ttfamily},
+  ylabel={lines of PTX}, ylabel style={font=\footnotesize},
+  yticklabel style={font=\footnotesize},
+  enlarge x limits=0.08, ymajorgrids, grid style={black!12},
+  legend style={font=\footnotesize, at={(0.02,0.97)}, anchor=north west, draw=none, fill=none},
+  legend cell align=left,
+  nodes near coords, nodes near coords style={font=\tiny, rotate=90, anchor=west},
+  point meta=rawy]
+\addplot[fill=cpuone, draw=black!60] coordinates {(triad,70) (collatz,69) (lower,101) (pi,169) (merit,222)};
+\addplot[fill=series1, draw=black!60] coordinates {(triad,68) (collatz,68) (lower,102) (pi,113) (merit,211) (pdf,219) (matmul,276) (fplan,2508)};
+\addplot[fill=gpu, draw=black!60] coordinates {(triad,63) (collatz,63) (lower,98) (pi,107) (merit,184) (pdf,335) (matmul,748) (fplan,1910)};
+\legend{{CUDA 10.2, \code{sm\_30} (TX2)}, {CUDA 13.0, \code{sm\_75}}, {CUDA 13.0, \code{sm\_121}}}
+\end{axis}
+\end{tikzpicture}
+\caption{Length of the PTX of each kernel from three compiler
+configurations (logarithmic scale). The files for \code{pdf}, \code{matmul}
+and \code{fplan} were not generated on the Jetson.}
+\label{fig:px04-lines}
+\end{figure}
+
+\paragraph{matmul: 276 to 748 lines.} The reason is unrolling of loops that
+the older generator left alone. In the tiled kernel the inner loop over $k$
+is unrolled 16 times by both. The outer loop over the tiles, which contains
+the two barriers, is a single copy in the \code{sm\_75} text (two
+\px|bar.sync|, as listed above). The \code{sm\_121} text contains
+\emph{fourteen} \px|bar.sync|: the tile loop has been unrolled four times
+(lines 218 to 484, eight barriers), followed by a remainder of two tiles
+(four barriers) and a remainder of one (two barriers), selected by tests on
+the tile count modulo 4. Each of the seven copies carries its own two
+global loads, two shared stores and sixteen \px|fma|. The naive kernel is
+treated likewise: its $k$ loop is unrolled four times with a remainder loop
+in the \code{sm\_75} text and eight times with remainders of four, two and
+one in the \code{sm\_121} text. The count of \px|fma| instructions
+summarizes it: 21 in \code{matmul\_sm75.ptx} ($16+5$) and 127 in
+\code{matmul\_sm121.ptx} ($7\times16+15$).
+
+\paragraph{pdf: 219 to 335 lines.} The same cause. The two loops over the
+histogram bins, which the older generator emits as simple loops (lines 45
+to 52 and 199 to 213 above), are unrolled four times each by the newer one,
+with remainder loops and with an integer division \px|div.u32| by the block
+size to compute a trip count beforehand. There are five
+\px|atom.global.add| instead of one, and seven shared atomics instead of
+five.
+
+\paragraph{fplan: 2508 to 1910 lines.} Here the newer generator is the more
+economical one. It has 80 labels where the older has 129, initializes
+\code{gp} and \code{gm} with five 32-bit stores each instead of vector
+stores of bytes, and extracts bytes from a loaded word with \px|bfe.u32|
+(bit field extract), an instruction that the older text does not use. It
+declares \px|%rd<974>| instead of \px|%rd<1472>|, and its local frame is 224
+bytes instead of 240.
+
+\paragraph{collatz, merit.} Select against branch, as discussed above;
+\code{merit} shrinks from 211 to 184 lines with straight-line remainders.
+
+\begin{measured}[Measured: \GB{}, \code{sm\_75} build against \code{sm\_121} build (\code{data/raw/compilers.txt})]
+Run times in milliseconds, default build / \code{-arch=sm\_121}:
+\code{triad} 3.338 / 3.338, \code{lower} 1.089 / 1.100, \code{collatz}
+6.816 / 6.577, \code{merit} 2.806 / 2.830, \code{pi} 37.109 / 37.093,
+\code{matmul} naive 3.784 / 3.929, tiled 2.860 / 2.870, \code{pdf}
+3.265 / 3.301, \code{fplan} 25.660 / 22.366.
+\end{measured}
+
+\noindent The 472 additional lines of \code{matmul} buy nothing: the naive
+kernel is 3.8\,\% slower and the tiled one unchanged. The 116 additional
+lines of \code{pdf} cost 1.1\,\%. The shorter \code{fplan} is 12.8\,\%
+faster ($22.366/25.660=0.872$), the largest effect in the suite. Text length
+is not a measure of speed in either direction; but when a build is faster or
+slower than expected, the two texts side by side show what changed, and that
+is the use of this section. One caution applies to the comparison: the
+\code{sm\_75} text is not what the \GB{} executes directly. The driver
+compiles it for \code{sm\_121} at load time, so the two columns compare two
+front ends followed by the same kind of back end.
+
+\section{The vocabulary of our kernels}
+
+How much of PTX does one need to know to read the kernels of this book? We
+counted the instructions in all 21 files (eight kernels in two \GB{} builds
+and five from the Jetson, 7704 lines of text), by base mnemonic, with the
+script \code{artifacts/gb10/px04\_opcount.sh}; its output is
+\code{px04\_opcount.txt}. There are 6431 instructions: 2885 in the
+\code{sm\_75} files, 3125 in the \code{sm\_121} files and 421 in the Jetson
+files. They use 29 different mnemonics (Fig.~\ref{fig:px04-opcount}), and the
+first ten account for 5081 of the 6431, or 79\,\%. With modifiers and types
+included there are 117 distinct opcodes.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[xbar, bar width=5pt, width=0.86\textwidth, height=11.4cm,
+  xmin=0, xmax=1450, enlarge y limits=0.03,
+  symbolic y coords={neg, sqrt, atom, min, popc, bar, not, ret, selp, or, div, bfe, mad, cvta, sub, max, shl, fma, xor, and, setp, cvt, mov, shr, st, bra, mul, ld, add},
+  ytick=data, yticklabel style={font=\footnotesize\ttfamily},
+  xlabel={occurrences in 21 PTX files}, xlabel style={font=\footnotesize},
+  xticklabel style={font=\footnotesize},
+  xmajorgrids, grid style={black!12},
+  nodes near coords, nodes near coords style={font=\tiny, anchor=west},
+  point meta=rawx]
+\addplot[fill=gpu, draw=black!60] coordinates {
+ (7,neg) (12,sqrt) (18,atom) (18,min) (19,popc) (20,bar) (23,not) (26,ret) (27,selp) (34,or)
+ (37,div) (40,bfe) (45,mad) (85,cvta) (138,sub) (149,max) (192,shl) (207,fma) (253,xor) (254,and)
+ (282,setp) (301,cvt) (319,mov) (338,shr) (340,st) (381,bra) (494,mul) (1083,ld) (1289,add)};
+\end{axis}
+\end{tikzpicture}
+\caption{All 29 instruction mnemonics that occur in the PTX of the eight
+kernels (\code{sm\_75}, \code{sm\_121} and Jetson files together), with
+their counts. \code{add}, \code{ld} and \code{mul} are 45\,\% of all
+instructions; the two \code{fplan} files alone contribute 3963 of the
+6431.}
+\label{fig:px04-opcount}
+\end{figure}
+
+Table~\ref{tab:px04-ops} is the reference for these 29. The counts say
+something about the kernels as a whole: they are dominated by address
+arithmetic and memory access. \px|add| is first because every array access
+needs one (only 64 of the 1289 are floating-point additions), and \px|ld|
+second because \code{fplan} lives in local memory. The instructions that
+carry the actual computation of each kernel, \px|fma|, \px|popc|,
+\px|atom|, \px|sqrt|, \px|div|, are few, and they are the ones to look for
+first.
+
+\begin{table}[tbp]\centering\small
+\caption{The PTX instructions that occur in the kernels of this book, with
+their counts over all 21 files. $d$ is the destination, $a$, $b$, $c$ are
+sources, $p$ a predicate.}
+\label{tab:px04-ops}
+\begin{tabular}{@{}lrp{97mm}@{}}
+\toprule
+Instruction & Count & Meaning \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Data movement}} \\
+\code{mov}  & 319 & $d=a$; also reads a special register, a constant or the address of a variable \\
+\code{ld.}\emph{space} & 1083 & load from \code{param}, \code{global}, \code{shared} or \code{local}; \code{.v2}, \code{.v4} load vectors \\
+\code{st.}\emph{space} & 340 & store to \code{global}, \code{shared} or \code{local} \\
+\code{cvt}  & 301 & convert between types and widths; rounding modifier when floating point is involved \\
+\code{cvta.to.global} & 85 & convert a generic address to the global state space \\
+\multicolumn{3}{@{}l}{\emph{Arithmetic}} \\
+\code{add}, \code{sub}, \code{neg} & 1434 & $a+b$, $a-b$, $-a$; integer or floating point by type \\
+\code{mul} & 494 & integer \code{mul.lo}, \code{mul.hi}: low or high half of the product; \code{mul.wide}: full product, twice as wide as the operands; \code{mul.f32}, \code{mul.f64} (56 of the 494) \\
+\code{mad.lo} & 45 & low half of $a\cdot b$, plus $c$ \\
+\code{div} & 37 & quotient; 32 of the 37 are \code{div.rn.f64} in \code{pi} \\
+\code{min}, \code{max} & 167 & minimum, maximum \\
+\code{fma.rn} & 207 & floating-point $a\cdot b+c$ with one rounding \\
+\code{sqrt.rn} & 12 & square root \\
+\multicolumn{3}{@{}l}{\emph{Bits}} \\
+\code{and}, \code{or}, \code{xor}, \code{not} & 564 & bitwise; with type \code{.pred} on predicates \\
+\code{shl}, \code{shr} & 530 & shifts; \code{shr.s} is arithmetic, \code{shr.u} logical \\
+\code{popc} & 19 & number of one bits \\
+\code{bfe} & 40 & extract a bit field (position, length) \\
+\multicolumn{3}{@{}l}{\emph{Comparison and control}} \\
+\code{setp.}\emph{cmp} & 282 & $p=(a\ \mathit{cmp}\ b)$ with \code{eq}, \code{ne}, \code{lt}, \code{le}, \code{gt}, \code{ge} \\
+\code{selp} & 27 & $d=p\ ?\ a:b$ \\
+\code{bra} & 381 & branch, guarded by \code{@\%p}, or \code{bra.uni}: unconditional \\
+\code{ret} & 26 & end of the entry \\
+\multicolumn{3}{@{}l}{\emph{Cooperation}} \\
+\code{bar.sync} & 20 & wait at a barrier for all threads of the block \\
+\code{atom.}\emph{space}\code{.add} & 18 & atomic addition in \code{shared} or \code{global} memory; returns the old value \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+What the table does not contain is as informative. There is no \px|call|:
+everything was inlined. There is no \px|rem|: every remainder in these
+kernels is by a constant. There are no texture instructions, no
+\px|.const| or module-level \px|.global| variables, no floating-point
+comparison. PTX has many more instructions, among them \px|clz| (count
+leading zeros), \px|brev| (bit reversal), \px|rsqrt|, the compare-and-swap,
+exchange, minimum and maximum forms of \px|atom|, and \px|membar|. The
+other five kernels of the suite (\code{sort}, \code{apsp}, \code{los},
+\code{sar}, \code{power}) were not part of this count, and the reader now
+has the means to look (Exercise~\ref{ex:px04-other}).
+
+\section{Writing PTX by hand}
+\label{sec:px04-hand}
+
+PTX is an input language as much as an output format. To show it, we wrote
+a module in a text editor, with no compiler involved, assembled it, loaded
+it and ran it on the \GB{}. The module
+(\code{src/compilers/px04\_hand.ptx}) contains the \code{triad} kernel three
+times, differing only in how the multiplication and the addition are
+written, so that the experiment also tests the statement about rounding
+modifiers in Section~\ref{sec:px04-fp}. The header and the first entry:
+
+\lstinputlisting[style=asm, firstline=12, lastline=52]{\compsrc/px04_hand.ptx}
+
+\noindent It is the compiler's kernel with shorter names. Parameter names
+and labels are free identifiers (\px|pa|, \px|done|), and comments may be
+added. We left out the \px|cvta.to.global| conversions; the assembler
+accepts the parameter values as addresses for \px|ld.global| directly. The
+result is correct because on current hardware the generic and the global
+address of a buffer coincide, not because PTX defines it so. The
+second entry, \code{triad\_unfused}, replaces line 47 by
+\lstinputlisting[style=asm, firstline=85, lastline=86]{\compsrc/px04_hand.ptx}
+and the third, \code{triad\_default}, by the same two instructions without
+modifiers:
+\lstinputlisting[style=asm, firstline=124, lastline=125]{\compsrc/px04_hand.ptx}
+
+\subsection{Assembling}
+
+\code{ptxas} translates the file for a given architecture. With \code{-v}
+it reports on every entry:
+
+\begin{lstlisting}[style=shell]
+ptxas -arch=sm_121 -v px04_hand.ptx -o px04_hand.cubin
+\end{lstlisting}
+\lstinputlisting[style=text, firstline=2, lastline=7]{\artgb/px04_hand_run.txt}
+
+\noindent These lines are the report for \code{triad\_default}, which
+\code{ptxas} lists first (it reports the entries in reverse order). Its
+virtual registers (eleven of 64 bits, three of 32 bits and five
+floating-point ones are in use; \code{triad\_fused} above uses four) have
+become 12 machine registers; there is no stack frame and no barrier. The
+result is an ELF object with machine code for the \GB{}
+(Chapter~\ref{ch:sass} reads such files).
+
+The assembler checks types. Replacing the 32-bit operand \px|%r2| of the
+\px|mul.wide.u32| by the double \px|%fd1| in each of the three entries
+(lines 36, 74 and 113) gives three errors of which the first is
+\lstinputlisting[style=text, firstline=1, lastline=1]{\artgb/px04_bad_err.txt}
+and no output. The message names the line and the instruction and nothing
+more; PTX is a compiler's language, and its assembler is terse.
+
+\subsection{Loading and running}
+
+The runtime API of CUDA that the rest of the book uses has no call that
+accepts PTX. The lower layer on which it is built, the \emph{driver API}
+(header \code{cuda.h}, library \code{libcuda}), does:
+\code{cuModuleLoadData} takes a pointer to a module image, which may be a
+compiled object or PTX text terminated by a zero byte. Our program
+(\code{src/compilers/px04\_loadptx.cpp}, 106 lines) reads the file into a
+string and loads it:
+
+\lstinputlisting[style=cuda, firstline=54, lastline=66]{\compsrc/px04_loadptx.cpp}
+
+\noindent It then fills two arrays of $2^{20}$ random doubles in $[0,1)$,
+sets $s=1/3$ so that products are not exact, computes the result on the
+host twice, once with \code{std::fma} and once with a product forced
+through a \code{volatile} variable so that it is rounded before the
+addition, and launches each entry by name:
+
+\lstinputlisting[style=cuda, firstline=88, lastline=102]{\compsrc/px04_loadptx.cpp}
+
+\noindent \code{cuModuleGetFunction} looks up the \px|.visible .entry| name,
+and \code{cuLaunchKernel} takes the grid and block dimensions and an array
+of pointers to the arguments, whose sizes and order must match the
+\px|.param| list. The program is compiled by the host compiler alone,
+\begin{lstlisting}[style=shell]
+g++ -O2 -I/usr/local/cuda/include px04_loadptx.cpp -o px04_loadptx \
+    -L/usr/local/cuda/lib64 -lcuda
+./px04_loadptx px04_hand.ptx
+\end{lstlisting}
+so no part of \code{nvcc} is involved in the experiment.
+
+\begin{measured}[Measured: hand-written PTX on the \GB{} (\code{artifacts/gb10/px04\_hand\_run.txt})]
+\lstinputlisting[style=text, firstline=19, lastline=23, frame=none, backgroundcolor={}, basicstyle=\ttfamily\scriptsize]{\artgb/px04_hand_run.txt}
+
+\noindent With \code{CUDA\_CACHE\_DISABLE=1} the load takes 8.83, 8.88 and
+9.46\,ms in three runs; with the driver's compute cache enabled, 0.066 to
+0.130\,ms once the module has been seen.
+\end{measured}
+
+It worked at the first attempt, and the output answers three questions.
+
+\begin{enumerate}
+\item \emph{PTX text is a complete program for the device.} The driver
+  compiled 3331 bytes of hand-written text in about 9\,ms and ran three
+  kernels from it. With the cache enabled a later run loads in a tenth of a
+  millisecond: the driver keeps the compiled code on disk
+  (Chapter~\ref{ch:nvcc}).
+\item \emph{An explicit rounding modifier prevents fusing.} On the host, the
+  fused and unfused results differ in 111,778 of 1,048,576 elements,
+  10.7\,\%. The device's \code{triad\_fused} matches the host's
+  \code{std::fma} in every bit of every element, and \code{triad\_unfused},
+  written with \px|mul.rn| and \px|add.rn|, matches the host's two-step
+  computation in every bit. Double-precision arithmetic on the \GB{} GPU
+  and on its Arm cores agrees exactly when the same operations are
+  requested.
+\item \emph{Instructions without a rounding modifier are fused by the back
+  end.} \code{triad\_default}, written with \px|mul.f64| and \px|add.f64|,
+  gives the fused result in all elements. The disassembly of the object
+  file confirms it: \code{cuobjdump -sass} shows one \code{DFMA} in
+  \code{triad\_fused}, one \code{DFMA} in \code{triad\_default}, and a
+  \code{DMUL} followed by a \code{DADD} in \code{triad\_unfused}
+  (\code{artifacts/gb10/px04\_hand\_sass\_ops.txt}).
+\end{enumerate}
+
+\noindent The third point is the reason why the rounding modifiers matter
+to a reader of PTX: \px|add.f64| and \px|add.rn.f64| compute the same
+function when they stand alone and are different instructions when a
+multiplication precedes them.
+
+Writing PTX by hand is rarely the right way to program. It is useful for
+exactly what we did here: to find out what an instruction does by asking
+the machine, and to give the back end an input that no front end would
+produce. It also makes concrete what every code generator of the following
+chapters does at its end: it produces a text like this one and hands it to
+\code{ptxas} or to the driver.
+
+\section{Summary}
+
+\begin{enumerate}
+\item PTX is the text interface between all front ends and the two back
+  ends, \code{ptxas} and the driver. A module starts with \px|.version|,
+  \px|.target| and \px|.address_size|; an older tool refuses a newer
+  version by the header alone (PTX 9.0 on CUDA~10.2), and accepted the same
+  code under the older version number.
+\item A kernel is a \px|.visible .entry| with \px|.param| declarations.
+  Registers are virtual and declared in classes; in compiler output
+  \px|%r| is 32-bit, \px|%rd| 64-bit, \px|%rs| 16-bit, \px|%f| and
+  \px|%fd| floating point, \px|%p| a predicate. \px|%tid|, \px|%ntid| and
+  \px|%ctaid| are \code{threadIdx}, \code{blockDim} and \code{blockIdx}.
+\item The opcode carries the operation, modifiers and the operand type;
+  the destination comes first; loads and stores name their state space. The
+  spaces used by a kernel (\px|global|, \px|shared|, \px|local|) show where
+  its data lives.
+\item The first lines of an entry show how the thread index is formed:
+  \px|mad.lo.s32| for 32-bit arithmetic, \px|mul.wide.u32| when the source
+  widens before multiplying.
+\item Conditionals appear as selects (\px|selp|, \px|min|, \px|max|) or as
+  guarded branches; the same source gave a select for \code{sm\_75} and a
+  branch for \code{sm\_121}. Loops with constant trip counts are unrolled,
+  often completely; loops with variable trip counts are unrolled four or
+  eight times with remainder code, and remainder loops are marked
+  \px|.pragma "nounroll"|.
+\item \px|fma.rn| marks a contraction made by the front end. \px|add| and
+  \px|mul| without a rounding modifier may still be fused by the back end,
+  and with \px|.rn| they are not; we verified both on the \GB{} bit by bit.
+  Accumulation chains keep the source order in all our kernels.
+\item \code{\_\_shared\_\_} arrays are \px|.shared| byte arrays addressed
+  with 32-bit registers; \code{\_\_syncthreads()} is \px|bar.sync 0|;
+  \code{atomicAdd} is \px|atom.shared.add| or \px|atom.global.add|
+  depending on the address.
+\item Local arrays go into one \px|.local| depot addressed through
+  \px|%SPL|. The 2508 lines of \code{fplan} are 39 inlined \code{mix64}, two
+  inlined \code{sp\_area} and complete unrolling of the start loop; there
+  is no call in any of our kernels.
+\item The PTX of CUDA~10.2 and of CUDA~13 from the older code generator is
+  nearly identical. The two code generators inside \code{nvcc}~13 differ
+  more: \code{matmul} grows from 276 to 748 lines and \code{pdf} from 219
+  to 335 by additional unrolling, without a gain in speed; \code{fplan}
+  shrinks from 2508 to 1910 lines and runs 12.8\,\% faster.
+\item Our eight kernels use 29 mnemonics in 6431 instructions; ten of them
+  cover 79\,\%.
+\item A PTX file written by hand assembles with \code{ptxas} and loads with
+  \code{cuModuleLoadData}; the driver compiled ours in 9\,ms.
+\end{enumerate}
+
+\section{Exercises}
+
+\begin{enumerate}
+\item Generate the PTX of \code{triad.cpp} with and without
+  \code{-fmad=false} and compare the two files with \code{diff}. Which lines
+  differ? (\code{artifacts/gb10/px04\_triad\_nofmad.ptx} is the second
+  file.) Explain why the check value of \code{triad} is the same for both
+  builds.
+\item \label{ex:px04-lower} Rewrite \code{lower\_k} so that a thread loads
+  its eight bytes as one \code{uint64\_t} and converts them with 64-bit
+  logical operations and no loop. Inspect the PTX: how many \px|ld.global|
+  and \px|st.global| remain, and of which type? Measure both versions with
+  the suite's harness.
+\item In \code{collatz.cpp} replace the conditional expression by
+  \code{if}/\code{else} statements and compare the PTX for \code{sm\_75}
+  with the listing in this chapter. Does the select survive?
+\item Change the index computation of \code{pi\_k} to
+  \code{(size\_t)blockIdx.x * blockDim.x + threadIdx.x}. Which instructions
+  at the start of the entry change, and what becomes of the
+  \px|mul.wide.u32| by 16384?
+\item \label{ex:px04-other} Generate the PTX of \code{sort.cpp},
+  \code{apsp.cpp}, \code{los.cpp}, \code{sar.cpp} and \code{power.cpp},
+  count their instructions as \code{px04\_opcount.sh} does, and list the
+  mnemonics that do not occur in Table~\ref{tab:px04-ops}. Look each of
+  them up in the PTX manual.
+\item In \code{pdf.cpp} change \code{NB} from 1024 to 1000 and regenerate
+  the PTX. How does the declaration of \code{sh} change, and what happens to
+  the constant 1024 in the comparison instructions?
+\item Add a fourth entry to \code{px04\_hand.ptx} that computes
+  \code{a[i] = b[i] + s*c[i]} with \px|mul.rz.f64| and \px|add.rz.f64|, and
+  extend \code{px04\_loadptx.cpp} to count the elements in which it differs
+  from the unfused host result. Predict the fraction before running it.
+\item Assemble \code{px04\_hand.ptx} with \code{ptxas -arch=sm\_75} and
+  with \code{-arch=sm\_121} and compare the reports of \code{-v}. Then
+  change \px|.target| to \code{sm\_121} and try \code{-arch=sm\_75} again.
+\end{enumerate}

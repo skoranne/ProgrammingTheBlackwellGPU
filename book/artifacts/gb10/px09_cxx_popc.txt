@@ -1,0 +1,13 @@
+== nvcc -DA (__builtin_popcountll in a __host__ __device__ function)
+exit 0
+30:	popc.b64 	%r2, %rd5;
+== nvcc (__popcll in a __host__ __device__ function)
+pc.cu(7): error: calling a __device__ function("__popcll") from a __host__ __device__ function("pc") is not allowed
+    return __popcll(x);
+           ^
+1 error detected in the compilation of "pc.cu".
+== g++ -x c++ on merit-style source with __popcll
+pc2.cpp: In function ‘int pc(uint64_t)’:
+pc2.cpp:2:27: error: ‘__popcll’ was not declared in this scope
+    2 | int pc(uint64_t x){return __popcll(x);}
+      |                           ^~~~~~~~

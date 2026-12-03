@@ -1,0 +1,22 @@
+operation                             cases   same  equal differ
+coalesce                               3000   3000      0      0
+composition                            2690   2594     96      0
+complement                             3000   2012    988      0
+right_inverse                          3000   3000      0      0
+logical_divide                         2001   1854    147      0
+logical_product                        3000   3000      0      0
+zipped_divide                           252    176     76      0
+composition rejected (mine/pycute)    mine 244, pycute 208
+logical_divide rejected (mine/pycute)  mine 219, pycute 219
+pycute on selected worked examples:
+  (4,6,8,10):(2,3,5,7) o 6:12 = (2, 3):(9, 5)   mine (2,3):(9,5)
+  (8,64):(64,1) o ((4,4),4):((16,1),4) = ((4, 4), (2, 2)):((2, 64), (256, 1))   mine ((4,4),(2,2)):((2,64),(256,1))
+  (16,16):(16,1) o (8,8):(8,1) = ((2, 4), 8):((128, 1), 16)   mine ((2,4),8):((128,1),16)
+  (8,8):(8,1) o ((4,8),2):((16,1),8) = ((4, 8), 2):((2, 8), 1)   mine ((4,8),2):((2,8),1)
+  logical_divide((8,16):(20,1), <4, 8:2>) = ((4, 2), (8, 2)):((20, 80), (2, 1))
+  zipped_divide((8,16):(20,1), <4, 8:2>)  = ((4, 8), (2, 2)):((20, 2), (80, 1))
+  logical_product((3,4):(4,1), (2,5):(1,2)) = ((3, 4), (2, 5)):((4, 1), (12, 24))
+  complement(((2,2),(2,2)):((8,2),(64,256)), 4096) = (2, 2, 4, 2, 8):(1, 4, 16, 128, 512)
+  right_inverse((4,8):(8,1)) = (8, 4):(4, 1)
+  (4,2,8):(3,12,97) o 3:3 : pycute rejects it (assertion); mine gives 3:9
+compositions rejected by mine but returned by pycute: 732, of which wrong (size or values differ from A(B(i))): 732

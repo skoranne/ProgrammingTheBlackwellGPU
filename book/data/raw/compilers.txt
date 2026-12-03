@@ -1,0 +1,84 @@
+# Compiler, JIT, memory and profiler experiments, 2026-11-24. Sources: src/compilers/, artifacts in book/artifacts/{gb10,tx2}/.
+
+== nvcc target architecture on the GB10 (CUDA 13.0.88)
+nvcc default target is sm_75 (PTX ".version 9.0 / .target sm_75", "Based on NVVM 7.0.1"); with -arch=sm_121 the PTX header says
+"Based on NVVM 20.0.0", ".target sm_121".  nvcc --list-gpu-arch: compute_75 80 86 87 88 89 90 100 103 110 120 121.
+The default binary holds sm_75 ELF code plus PTX (cuobjdump -lelf -lptx: 2 sm_75 cubins + 1 sm_75 ptx); on the GB10 the
+driver compiles the PTX at first launch.
+All 13 kernels, default (sm_75) vs -arch=sm_121, GB10, seconds (artifacts/gb10/gpu_sm75_rerun.txt, gpu_sm121.txt):
+ triad 0.003338/0.003338  lower 0.001089/0.001100  collatz 0.006816/0.006577  merit 0.002806/0.002830  sort 0.015336/0.015425
+ apsp 0.049807/0.051877  pi 0.037109/0.037093  matmul 0.003784/0.003929  tiled 0.002860/0.002870  cublas 0.000427/0.000417
+ los 0.007183/0.006986  pdf 0.003265/0.003301  sar 0.002097/0.002095  fplan 0.025660/0.022366  power 0.019173/0.018207
+PTX line counts sm_75 / sm_121: collatz 68/63, triad 68/63, lower 102/98, pi 113/107, merit 211/184, pdf 219/335, matmul 276/748, fplan 2508/1910.
+
+== first launch (src/compilers/firstlaunch.cpp)
+GB10 sm_75 binary, CUDA_CACHE_DISABLE=1: context 0.185 s, first launch 23.0 ms (3 runs: 23.075, 22.910, 23.081), second launch 7-8 us
+GB10 sm_75 binary, compute cache on: first run 33.4 ms (compile + store), next run 0.377 ms
+GB10 sm_121 binary: first launch 0.225-0.296 ms, second 7 us
+TX2 (CUDA 10.2, nvcc default .target sm_30, PTX .version 6.5): context 0.197-0.217 s, first launch 0.122-0.124 ms, second 48-51 us
+   (cache disabled; where the PTX is compiled on the TX2 was not investigated)
+
+== memory kinds, triad 2^25 doubles (src/compilers/memkinds.cpp); seconds: upload of b,c (512 MB) / kernel / download or first host touch of a
+GB10 device+pageable   0.009091 / 0.003344 / 0.051645
+GB10 device+pinned     0.009085 / 0.003348 / 0.004517
+GB10 managed           0.140797 (first device use) / 0.004980 / 0.000142
+GB10 mapped (zero copy) 0.003752 (first) / 0.003738 / 0.000309
+TX2  device+pageable   0.518104 / 0.018815 / 0.160667
+TX2  device+pinned     0.098703 / 0.044605 / 0.049268
+TX2  managed           0.037121 / 0.040785 / 0.018506
+TX2  mapped            0.036170 / 0.033237 / 0.014483
+(TX2 kernel times vary 19-45 ms between the four cases in this single run; the suite's triad_gpu measured 24.1 ms)
+
+== block size and granularity sweeps, merit L=27 (src/compilers/blocksize.cpp), seconds
+block size (1024 sequences per thread):   1     2     4     8     16    32    64    128   256   512   1024
+ GB10  0.0820 0.0411 0.0208 0.0105 0.00542 0.00280 0.00280 0.00280 0.00301 0.00294 0.00389
+ TX2   3.050  1.525  0.763  0.382  0.191   0.0959  0.0961  0.0954  0.0935  0.0912  0.0890
+sequences per thread (block size 128):    1      4      16     64     256    1024   4096   16384  65536  262144 1048576
+ GB10  0.00272 0.00263 0.00259 0.00263 0.00265 0.00280 0.00336 0.00660 0.0259 0.1037 0.4146
+ TX2   0.1082  0.0985  0.0961  0.0956  0.0956  0.0954  0.0954  0.0954  0.0975 0.2122 0.8463
+(threads at granularity g: 2^26/g; GB10 at 1048576 per thread = 64 threads)
+
+== OpenMP target, OpenACC, CUDA Fortran on the GB10 (nvc++/nvfortran 26.1; src/compilers/omp_target.cpp, acc_kernels.cpp, cuda_fortran.f90)
+                               pi 2^29     triad 2^25   matmul 1536 (naive)   data-region entry (map 768 MB)
+nvc++ -mp=gpu                  0.052233    0.003334     0.006643              0.037912
+nvc++ -acc=gpu                 0.033001    0.003348     0.106225              0.037554
+nvc++ -mp=multicore (20 thr)   0.031448    0.008127     0.850891              -
+g++ 13.3 -fopenmp (host; no offload compiler installed: target regions run on the host)  0.037250  0.007509  0.372266
+nvfortran -cuda: hand-written CUDA Fortran triad kernel 0.003334 s; cublasSgemm from Fortran 0.000402 s
+-Minfo: OpenMP "Loop parallelized across teams and threads(128), schedule(static)"; OpenACC pi/triad "gang, vector(128)",
+ OpenACC matmul "gang collapse(2)" on (i,j) and "vector(128)" + implicit reduction on the k loop (this is the slow one).
+For comparison CUDA C++: pi 0.037108, triad 0.003371, matmul naive 0.003787, tiled 0.002862, cuBLAS 0.000433.
+No clang on the GB10; g++ 13.3 has no nvptx offload compiler installed.
+
+== nvfortran reports and memory models (src/Chapter12/iso_kernels.f90)
+-Minfo=all (artifacts/gb10/nvfortran_minfo.txt): DO CONCURRENT at lines 22, 33, 40 "Generating NVIDIA GPU code ... Loop parallelized
+ across CUDA thread blocks, CUDA threads(128)"; reduction(+:s) generated; nothing is reported for the MATMUL statement except
+ "Memory copy idiom, array assignment replaced by call to pgf90_mcopy4" (the intrinsic runs on the host).
+-gpu=keep leaves iso_kernels.n001.gpu (generated device source, 44 KB) and iso_kernels.n001.ptx (in artifacts/gb10/).
+-gpu=mem:separate  f_pi 0.032985  f_triad 0.016917  f_matmul 0.113810
+-gpu=mem:managed   f_pi 0.032985  f_triad 0.004891  f_matmul 0.114317
+-gpu=mem:unified   f_pi 0.032976  f_triad 0.004904  f_matmul 0.114299
+nvc++ -stdpar -Minfo: "std::transform_reduce with std::execution::par_unseq policy parallelized on GPU" (line 20), std::transform (36).
+
+== Julia / CUDA.jl compilation pipeline (src/compilers/julia_pipeline.jl); seconds
+                                   GB10 (Julia 1.13.4, CUDACore 6.5.1, LLVM 20)   TX2 (Julia 1.8.5, CUDA.jl 3.13.1)
+first @cuda call of triad_kernel!  0.331                                          3.20
+second call (same types)           0.0097                                         0.058
+first call with Float32 arrays     0.060                                          2.72
+first broadcast a .= b .+ 3 .* c   0.340-0.362                                    6.71
+second broadcast                   0.00182                                        0.0240
+launch of a compiled kernel object 2.01 us                                        23.2 us
+launch through @cuda (cache hit)   2.1 us                                         29.9 us
+Stage dumps for the GB10 in artifacts/gb10/: jl_triad_lowered.txt (39 lines), jl_triad_typed.txt (80), jl_triad_llvm_unopt.txt (99),
+jl_triad_llvm.txt (35), jl_triad_ptx.txt (53), jl_broadcast_llvm.txt (52). @device_code_sass produced an empty file.
+Julia compiles for "sm_121a / PTX 9.4 (LLVM: sm_121a / PTX 9.2)".
+
+== profilers on the GB10 (Nsight Systems 2025.6.1, Nsight Compute; outputs in artifacts/gb10/nsys_*.txt, ncu_*.txt)
+nsys sort_gpu (4 repetitions of 253 launches): 1,012 cudaLaunchKernel calls, 4.11 us average (median 3.12 us) in the API,
+ 1,012 instances of bitonic_k averaging 56.3 us on the GPU (min 30.7, max 169.9), cudaMalloc 173.8 ms (one call, includes context),
+ 8 cudaMemcpy averaging 7.15 ms.
+nsys apsp_gpu (3 x 2048 launches): 6,144 cudaLaunchKernel, average 15.1 us (median 2.37 us); fw_k 6,144 instances, average 28.4 us on the GPU.
+ncu mm_naive, n=1536: duration 4.74 ms under the profiler, SM frequency 2.14 GHz, memory throughput 93.06 %, L1/TEX cache throughput 91.64 %,
+ L2 cache throughput 29.22 %, compute (SM) throughput 93.06 %, 38 registers per thread, block 256, grid 9,216, 48 SMs, 32 waves per SM,
+ theoretical occupancy 100 %, achieved 96.67 % (46.4 of 48 warps per SM); block limits: registers 6, warps 6, shared memory 16, SM 24.
+Other ncu reports: ncu_mm_tiled.txt, ncu_collatz.txt, ncu_triad.txt, ncu_pi.txt, ncu_fplan.txt (read them for the numbers).

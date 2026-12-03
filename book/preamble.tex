@@ -1,0 +1,123 @@
+% preamble.tex : packages, colours and macros shared by all chapters
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[a4paper, inner=30mm, outer=25mm, top=28mm, bottom=30mm]{geometry}
+\usepackage{amsmath, amssymb}
+\usepackage{booktabs, array, longtable}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, positioning, shapes.geometric, shapes.misc, fit,
+  calc, backgrounds, decorations.pathreplacing, patterns, matrix, chains}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{adjustbox}
+\usepackage{fancyhdr}
+\usepackage[most]{tcolorbox}
+\usepackage[hidelinks]{hyperref}
+
+% ---- colours (figures use these names only) ---------------------------
+\definecolor{cpuone}{HTML}{BFD3E6}   % CPU, one thread
+\definecolor{cpuall}{HTML}{3B6FA0}   % CPU, all threads
+\definecolor{xeonc}{HTML}{8C6BB1}    % second CPU series
+\definecolor{gpu}{HTML}{5AAE61}      % GPU
+\definecolor{gpudark}{HTML}{1B7837}
+\definecolor{hostc}{HTML}{DCE6F2}    % host / CPU boxes in diagrams
+\definecolor{devc}{HTML}{DDF0DC}     % device / GPU boxes in diagrams
+\definecolor{memc}{HTML}{FBE9C6}     % memory boxes in diagrams
+\definecolor{accent}{HTML}{B2182B}
+\definecolor{series1}{HTML}{3B6FA0}
+\definecolor{series2}{HTML}{8C6BB1}
+\definecolor{series3}{HTML}{D6604D}
+\definecolor{series4}{HTML}{1B7837}
+\definecolor{codebg}{HTML}{F6F6F2}
+
+% ---- diagram styles ------------------------------------------------------
+\tikzset{
+  box/.style={draw=black!70, rounded corners=2pt, align=center,
+    font=\footnotesize, inner sep=4pt, minimum height=7mm},
+  host/.style={box, fill=hostc}, dev/.style={box, fill=devc},
+  mem/.style={box, fill=memc},
+  flow/.style={-{Stealth[length=2mm]}, thick, draw=black!70},
+  bus/.style={{Stealth[length=2mm]}-{Stealth[length=2mm]}, thick, draw=black!70},
+  note/.style={font=\scriptsize, align=center, text=black!70},
+}
+
+% ---- listings ------------------------------------------------------------
+\lstdefinelanguage{Julia}{morekeywords={function, end, if, else, elseif, for,
+  while, return, using, import, struct, mutable, const, let, do, begin, module,
+  true, false, nothing, in}, sensitive=true, morecomment=[l]\#,
+  morestring=[b]"}
+\lstdefinestyle{base}{basicstyle=\ttfamily\footnotesize, columns=fullflexible,
+  keepspaces=true, backgroundcolor=\color{codebg}, frame=single,
+  rulecolor=\color{black!20}, xleftmargin=2mm, xrightmargin=2mm,
+  keywordstyle=\color{series1}\bfseries, commentstyle=\color{black!55}\itshape,
+  stringstyle=\color{accent}, showstringspaces=false, breaklines=true,
+  aboveskip=8pt, belowskip=8pt, numbers=none, tabsize=2, upquote=true}
+\lstdefinestyle{cuda}{style=base, language=C++, morekeywords={__global__,
+  __device__, __host__, __shared__, uint64_t, uint32_t, uint16_t, uint8_t,
+  size_t, dim3, HD}}
+\lstdefinestyle{fortran}{style=base, language=[08]Fortran,
+  morekeywords={concurrent, reduce, real64, real32, int64}}
+\lstdefinestyle{julia}{style=base, language=Julia}
+\lstdefinestyle{shell}{style=base, language=bash, keywordstyle=\ttfamily}
+\lstdefinestyle{text}{style=base, language={}}
+\lstdefinestyle{vcode}{style=base, language={}}  % NESL part: VCODE listings
+\lstdefinestyle{nesl}{style=base, language={}}   % NESL part: NESL listings
+\newif\ifndpbook \ndpbooktrue   % shared NESL text (book/nesl): book variant
+\newcommand{\ndpwork}{part}
+\lstset{style=cuda}
+
+% sources of the benchmark suite, relative to book/
+\newcommand{\benchsrc}{../src/bench}
+\newcommand{\isosrc}{../src/Chapter12}
+\newcommand{\code}[1]{\texttt{#1}}
+
+% ---- measured figures and tables ----------------------------------------
+% \benchfig{kernel}{caption}  -> Figure, label fig:<kernel>
+\newcommand{\benchfig}[2]{\begin{figure}[tbp]\centering
+  \input{data/fig_#1.tex}\caption{#2}\label{fig:#1}\end{figure}}
+% \benchtab{kernel}{caption}  -> Table, label tab:<kernel>
+\newcommand{\benchtab}[2]{\begin{table}[tbp]\centering\small
+  \caption{#2}\label{tab:#1}\input{data/tab_#1.tex}\end{table}}
+
+% ---- "From the Cell to the GPU" box ------------------------------------
+\newtcolorbox{cellnote}[1][From the Cell to the GPU]{enhanced, breakable,
+  colback=hostc!40, colframe=series1, fonttitle=\bfseries\small, title={#1},
+  boxrule=0.5pt, arc=2pt, left=6pt, right=6pt, top=4pt, bottom=4pt,
+  fontupper=\small}
+\newtcolorbox{measured}[1][Measured]{enhanced, breakable, colback=devc!45,
+  colframe=gpudark, fonttitle=\bfseries\small, title={#1}, boxrule=0.5pt,
+  arc=2pt, left=6pt, right=6pt, top=4pt, bottom=4pt, fontupper=\small}
+
+% ---- names -----------------------------------------------------------------
+\newcommand{\GB}{GB10}
+\newcommand{\TX}{Tegra~X2}
+\newcommand{\cbe}{Cell Broadband Engine}
+
+
+% ---- compiler artifacts (book/artifacts) ----------------------------------
+\newcommand{\artgb}{artifacts/gb10}
+\newcommand{\arttx}{artifacts/tx2}
+\newcommand{\compsrc}{../src/compilers}
+\lstdefinestyle{asm}{style=base, language={}, basicstyle=\ttfamily\scriptsize,
+  morecomment=[l]{//}, morecomment=[l]{;}, commentstyle=\color{black!55}}
+\lstdefinestyle{llvm}{style=asm, morekeywords={define, declare, call, ret, br,
+  load, store, getelementptr, icmp, fcmp, add, sub, mul, fadd, fmul, fsub,
+  fdiv, phi, zext, sext, trunc, select, alloca, extractvalue, insertvalue,
+  inbounds, align, void, label, to, i1, i8, i32, i64, float, double, ptr,
+  addrspace, nuw, nsw}, keywordstyle=\color{series1}}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[LE]{\small\thepage\quad\nouppercase{\leftmark}}
+\fancyhead[RO]{\small\nouppercase{\rightmark}\quad\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\headheight}{14pt}
+\captionsetup{font=small, labelfont=bf}
+\setlength{\emergencystretch}{2em}

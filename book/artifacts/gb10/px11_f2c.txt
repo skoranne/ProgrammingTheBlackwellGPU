@@ -1,0 +1,13 @@
++ nvfortran -O3 -cuda px11_f2c.f90 px11_lib.o -c++libs -o px11_f2c
+px11_f2c.f90:
+px11_f2c.f90:
+/usr/bin/ld: px11_lib.o: in function `px11_context':
+tmpxft_000f85f1_00000000-6_px11_lib.cudafe1.cpp:(.text+0x19c): undefined reference to `cuCtxGetCurrent'
+pgacclnk: child process exit status 1: /usr/bin/ld
++ nvfortran -O3 -cuda px11_f2c.f90 px11_lib.o -c++libs -lcuda -o px11_f2c
+px11_f2c.f90:
+px11_f2c.f90:
++ ./px11_f2c
+pointer type seen by the C++ library: 2 (2 = device)
+context seen by the C++ library:     FD9D82AE0000
+RESULT kernel=f2c min=  2.00 max=  2.00 launch_error=0

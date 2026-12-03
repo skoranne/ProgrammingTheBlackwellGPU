@@ -1,0 +1,99 @@
+; PTX CompilerJob of MethodInstance for triad_kernel!(::CuDeviceVector{Float64, 1}, ::CuDeviceVector{Float64, 1}, ::CuDeviceVector{Float64, 1}, ::Float64) for sm_121a
+; Function Attrs: norecurse
+define ptx_kernel void @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0_({ ptr addrspace(1), i64, [1 x i64], i64 } %"a::CuDeviceArray", { ptr addrspace(1), i64, [1 x i64], i64 } %"b::CuDeviceArray", { ptr addrspace(1), i64, [1 x i64], i64 } %"c::CuDeviceArray", double %"s::Float64") local_unnamed_addr #1 {
+conversion:
+  %0 = alloca { ptr addrspace(1), i64, [1 x i64], i64 }, align 8
+  store { ptr addrspace(1), i64, [1 x i64], i64 } %"a::CuDeviceArray", ptr %0, align 8
+  %1 = alloca { ptr addrspace(1), i64, [1 x i64], i64 }, align 8
+  store { ptr addrspace(1), i64, [1 x i64], i64 } %"b::CuDeviceArray", ptr %1, align 8
+  %2 = alloca { ptr addrspace(1), i64, [1 x i64], i64 }, align 8
+  store { ptr addrspace(1), i64, [1 x i64], i64 } %"c::CuDeviceArray", ptr %2, align 8
+  br label %top
+
+top:                                              ; preds = %conversion
+  %pgcstack = call ptr @julia.get_pgcstack()
+  %"jl_global#5083" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_b4c9f52b3f244b78, align 8
+  %"jl_global#5084" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_ef7679269d67cf27, align 8
+  %3 = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x()
+  %4 = add i32 %3, 1
+  %"jl_global#5086" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_b6ea584ad8070242, align 8
+  %"jl_global#50841" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_ef7679269d67cf27, align 8
+  %5 = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.y()
+  %"jl_global#5088" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_ed95fa280cca3add, align 8
+  %"jl_global#50842" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_ef7679269d67cf27, align 8
+  %6 = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.z()
+  %7 = sext i32 %4 to i64
+  %8 = sub i64 %7, 1
+  %"jl_global#5090" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_812207bf878e6156, align 8
+  %"jl_global#50843" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_ef7679269d67cf27, align 8
+  %9 = call i32 @llvm.nvvm.read.ptx.sreg.ntid.x()
+  %"jl_global#5092" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_7ff181e1fc8c812e, align 8
+  %"jl_global#50844" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_ef7679269d67cf27, align 8
+  %10 = call i32 @llvm.nvvm.read.ptx.sreg.ntid.y()
+  %"jl_global#5094" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_668007e7d29b467f, align 8
+  %"jl_global#50845" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_ef7679269d67cf27, align 8
+  %11 = call i32 @llvm.nvvm.read.ptx.sreg.ntid.z()
+  %12 = sext i32 %9 to i64
+  %13 = mul i64 %8, %12
+  %"jl_global#5096" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_6c2575a0d21bc72, align 8
+  %"jl_global#50846" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_ef7679269d67cf27, align 8
+  %14 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x()
+  %15 = add i32 %14, 1
+  %"jl_global#5098" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_f9a6a6904f1da5b8, align 8
+  %"jl_global#50847" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_ef7679269d67cf27, align 8
+  %16 = call i32 @llvm.nvvm.read.ptx.sreg.tid.y()
+  %"jl_global#5100" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_7c887b2ee06bac9b, align 8
+  %"jl_global#50848" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_ef7679269d67cf27, align 8
+  %17 = call i32 @llvm.nvvm.read.ptx.sreg.tid.z()
+  %18 = sext i32 %15 to i64
+  %19 = add i64 %13, %18
+  %"a::CuDeviceArray.len_ptr" = getelementptr inbounds i8, ptr %0, i32 24
+  %"a::CuDeviceArray.len_ptr.unbox" = load i64, ptr %"a::CuDeviceArray.len_ptr", align 8
+  %20 = icmp sle i64 %19, %"a::CuDeviceArray.len_ptr.unbox"
+  %21 = xor i1 %20, true
+  br i1 %21, label %L78, label %L30
+
+L30:                                              ; preds = %top
+  br label %L40
+
+L40:                                              ; preds = %L30
+  %22 = sub i64 %19, 1
+  %"jl_global#5102" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_436f4d759fcf6ccb, align 8
+  %"jl_global#50849" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_ef7679269d67cf27, align 8
+  %"b::CuDeviceArray.unbox" = load ptr addrspace(1), ptr %1, align 8
+  %23 = getelementptr inbounds double, ptr addrspace(1) %"b::CuDeviceArray.unbox", i64 %22
+  %24 = load double, ptr addrspace(1) %23, align 8
+  br label %L45
+
+L45:                                              ; preds = %L40
+  br label %L55
+
+L55:                                              ; preds = %L45
+  %25 = sub i64 %19, 1
+  %"jl_global#510210" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_436f4d759fcf6ccb, align 8
+  %"jl_global#508411" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_ef7679269d67cf27, align 8
+  %"c::CuDeviceArray.unbox" = load ptr addrspace(1), ptr %2, align 8
+  %26 = getelementptr inbounds double, ptr addrspace(1) %"c::CuDeviceArray.unbox", i64 %25
+  %27 = load double, ptr addrspace(1) %26, align 8
+  br label %L60
+
+L60:                                              ; preds = %L55
+  %28 = fmul double %"s::Float64", %27
+  %29 = fadd double %24, %28
+  br label %L72
+
+L72:                                              ; preds = %L60
+  %30 = sub i64 %19, 1
+  %"jl_global#5105" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_49816f06a6edf557, align 8
+  %"jl_global#508413" = load ptr, ptr @_Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0__jl_global_ef7679269d67cf27, align 8
+  %"a::CuDeviceArray.unbox" = load ptr addrspace(1), ptr %0, align 8
+  %31 = getelementptr inbounds double, ptr addrspace(1) %"a::CuDeviceArray.unbox", i64 %30
+  store double %29, ptr addrspace(1) %31, align 8
+  br label %L77
+
+L77:                                              ; preds = %L72
+  br label %L78
+
+L78:                                              ; preds = %L77, %top
+  ret void
+}

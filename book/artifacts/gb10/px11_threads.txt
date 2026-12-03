@@ -1,0 +1,32 @@
++ echo '== default placement'
+== default placement
++ ./px11_threads
+# L=20000 launches per stream; times are best of 5
+# mode T  submit_s  total_s  launches_per_s  us_per_launch(submit)  counters_ok
+st  1  0.160194  0.171395      116690    8.01  yes
+mt  1  0.154554  0.163594      122254    7.73  yes
+st  2  0.170682  0.176405      226751    4.27  yes
+mt  2  0.190097  0.198053      201966    4.75  yes
+st  4  0.355735  0.365639      218795    4.45  yes
+mt  4  0.348426  0.366784      218112    4.36  yes
+st 10  0.546498  0.563665      354820    2.73  yes
+mt 10  0.647490  0.661755      302227    3.24  yes
+st 20  0.932856  0.946797      422477    2.33  yes
+mt 20  0.691904  0.700216      571253    1.73  yes
++ echo '== OMP_PROC_BIND=close, places: the ten X925 cores first, then the ten A725 cores'
+== OMP_PROC_BIND=close, places: the ten X925 cores first, then the ten A725 cores
++ OMP_PROC_BIND=close
++ OMP_PLACES='{5},{6},{7},{8},{9},{15},{16},{17},{18},{19},{0},{1},{2},{3},{4},{10},{11},{12},{13},{14}'
++ ./px11_threads
+# L=20000 launches per stream; times are best of 5
+# mode T  submit_s  total_s  launches_per_s  us_per_launch(submit)  counters_ok
+st  1  0.086785  0.091399      218821    4.34  yes
+mt  1  0.112530  0.119382      167529    5.63  yes
+st  2  0.266170  0.271678      147233    6.65  yes
+mt  2  0.279393  0.287505      139128    6.98  yes
+st  4  0.361788  0.384594      208011    4.52  yes
+mt  4  0.249885  0.257116      311144    3.12  yes
+st 10  0.535700  0.547108      365558    2.68  yes
+mt 10  0.690046  0.695940      287381    3.45  yes
+st 20  1.036508  1.040223      384533    2.59  yes
+mt 20  1.595676  1.602476      249614    3.99  yes

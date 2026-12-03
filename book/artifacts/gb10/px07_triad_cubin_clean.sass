@@ -1,0 +1,49 @@
+
+	code for sm_121a
+	.target	sm_121a
+
+		Function : _Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0_
+	.headerflags	@"EF_CUDA_ACCELERATORS EF_CUDA_SM121 EF_CUDA_VIRTUAL_SM(EF_CUDA_SM121)"
+/*0000*/                   LDC R1, c[0x0][0x37c] ;
+/*0010*/                   S2R R2, SR_TID.X ;
+/*0020*/                   S2UR UR4, SR_CTAID.X ;
+/*0030*/                   LDCU.64 UR6, c[0x0][0x3a8] ;
+/*0040*/                   HFMA2 R3, -RZ, RZ, 0, 0 ;
+/*0050*/                   LDC R5, c[0x0][0x360] ;
+/*0060*/                   IADD R2, R2, 0x1 ;
+/*0070*/                   IMAD.WIDE.U32 R2, R5, UR4, R2 ;
+/*0080*/                   ISETP.GT.S64.AND P0, PT, R2, UR6, PT ;
+/*0090*/               @P0 EXIT ;
+/*00a0*/                   LDCU.64 UR8, c[0x0][0x3d0] ;
+/*00b0*/                   SHF.L.U64.HI R3, R2.reuse, 0x3, R3 ;
+/*00c0*/                   IMAD.SHL.U32 R2, R2, 0x8, RZ ;
+/*00d0*/                   LDCU.64 UR6, c[0x0][0x3b0] ;
+/*00e0*/                   LDCU.64 UR4, c[0x0][0x358] ;
+/*00f0*/                   IADD.64 R6, R2.reuse, UR8 ;
+/*0100*/                   LDCU.64 UR8, c[0x0][0x390] ;
+/*0110*/                   IADD.64 R8, R2, UR6 ;
+/*0120*/                   LDCU.64 UR6, c[0x0][0x3f0] ;
+/*0130*/                   LDG.E.64 R6, desc[UR4][R6.64+-0x8] ;
+/*0140*/                   LDG.E.64 R4, desc[UR4][R8.64+-0x8] ;
+/*0150*/                   IADD.64 R2, R2, UR8 ;
+/*0160*/                   DFMA R4, R6, UR6, R4 ;
+/*0170*/                   STG.E.64 desc[UR4][R2.64+-0x8], R4 ;
+/*0180*/                   EXIT ;
+/*0190*/                   BRA 0x190;
+/*01a0*/                   NOP;
+/*01b0*/                   NOP;
+/*01c0*/                   NOP;
+/*01d0*/                   NOP;
+/*01e0*/                   NOP;
+/*01f0*/                   NOP;
+/*0200*/                   NOP;
+/*0210*/                   NOP;
+/*0220*/                   NOP;
+/*0230*/                   NOP;
+/*0240*/                   NOP;
+/*0250*/                   NOP;
+/*0260*/                   NOP;
+/*0270*/                   NOP;
+		..........
+
+

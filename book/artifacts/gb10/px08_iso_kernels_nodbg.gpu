@@ -1,0 +1,1008 @@
+target datalayout = "e-p:64:64:64-p3:32:32:32-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-i128:128:128-f32:32:32-f64:64:64-f128:128:128-v16:16:16-v32:32:32-v64:64:64-v128:128:128-n16:32:64-a:8:8"
+target triple = "nvptx64-nvidia-cuda"
+
+%struct.__hcomplex = type {i16, i16}
+%struct.__fcomplex = type {float, float}
+%struct.__dcomplex = type {double, double}
+
+define  ptx_kernel void @iso_kernels_22_gpu(i32 %lsym2__1, i8* noalias %lsym3__1, i8* noalias %lsym4__1, double %lsym6__1) nounwind !dbg !14 {
+_BB_VB0:
+    %lsym21__1_0 = alloca i8 addrspace(3)*
+    %lsym27__1_0 = alloca double
+    %lsym28__1_0 = alloca i8*
+    %lsym39__1_0 = alloca i32
+    %lsym40__1_0 = alloca i32
+    %lsym44__1_0 = alloca i32
+    %lsym48__1_0 = alloca i64
+    %lsym49__1_0 = alloca i64
+    %lsym2__1_p0 = alloca i32
+    store i32 %lsym2__1, i32* %lsym2__1_p0
+    %lsym3__1_p0 = alloca i8*
+    store i8* %lsym3__1, i8** %lsym3__1_p0
+    %lsym4__1_p0 = alloca i8*
+    store i8* %lsym4__1, i8** %lsym4__1_p0
+    %lsym6__1_p0 = alloca double
+    store double %lsym6__1, double* %lsym6__1_p0
+    br label %_BB_1
+_BB_1:
+
+    br label %_BB_2
+_BB_2:
+    br label %_BB_3
+_BB_3:
+    br label %_BB_4
+_BB_4:
+
+    store double 0.00000000000000000e+00, double* %lsym27__1_0 , align 8
+    %li8 = load i8*, i8** %lsym3__1_p0
+    store i8* %li8, i8** %lsym28__1_0 , align 8
+    %li10 = load i8*, i8** %lsym3__1_p0
+    %li11 = load i32, i32* %lsym2__1_p0
+
+    %li13 = mul   i32 %li11, 8
+    %li415 = sext    i32 %li13 to i64
+    %li14 = getelementptr i8, i8* %li10, i64 %li415
+    store i8* %li14, i8** %lsym3__1_p0 , align 8
+    br label %_BB_5
+_BB_5:
+    br label %_BB_9
+_BB_9:
+
+    store i64 536870912, i64* %lsym48__1_0 , align 8
+    %li408 = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x( )
+    %li417 = sext    i32 %li408 to i64
+
+    %li410 = mul   i64 %li417, 128
+    %li411 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+    %li419 = sext    i32 %li411 to i64
+    %li351 = add   i64 %li410, %li419
+    store i64 %li351, i64* %lsym49__1_0 , align 8
+    br label %_BB_10
+_BB_10:
+
+    %li358 = load i64, i64* %lsym49__1_0
+    %li360 = add   i64 -536870912, %li358
+    %li57_0 = icmp sge i64 %li360, 0
+    br i1 %li57_0, label %_BB_18, label %_BBFT_57
+_BBFT_57:
+    br label %_BB_17
+_BB_17:
+
+
+    %li361 = load i64, i64* %lsym49__1_0
+    %li65 = add   i64 1, %li361
+    %li66 = sitofp    i64 %li65 to double
+
+    %li68 = fsub   double %li66, 5.00000000000000000e-01
+    %li69 = load double, double* %lsym6__1_p0
+    %li70 = fmul   double %li68, %li69
+
+    %li73 = call double @llvm.fma.f64(double %li70, double %li70, double 1.00000000000000000e+00)
+    %li74 = fdiv   double 4.00000000000000000e+00, %li73
+    %li75 = load double, double* %lsym27__1_0
+    %li76 = fadd   double %li74, %li75
+    store double %li76, double* %lsym27__1_0 , align 8
+    br label %_BB_18
+_BB_18:
+    %li400 = call i32 @llvm.nvvm.read.ptx.sreg.nctaid.x( )
+    %li422 = sext    i32 %li400 to i64
+
+    %li402 = mul   i64 %li422, 128
+    %li348 = load i64, i64* %lsym48__1_0
+    %li349 = sub   i64 %li348, %li402
+    store i64 %li349, i64* %lsym48__1_0 , align 8
+    %li354 = load i64, i64* %lsym49__1_0
+    %li355 = add   i64 %li354, %li402
+    store i64 %li355, i64* %lsym49__1_0 , align 8
+    %li362 = load i64, i64* %lsym48__1_0
+    %li97_0 = icmp sgt i64 %li362, 0
+    br i1 %li97_0, label %_BB_10, label %_BBFT_97, !llvm.loop !21
+_BBFT_97:
+    br label %_BB_26
+_BB_26:
+    %li98 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+    %_0_tosas_S22_1 = bitcast [0 x double] addrspace(3)* @S22_1 to double addrspace(3)*
+    %_0_fromsas_S22_1 = addrspacecast double addrspace(3)* %_0_tosas_S22_1 to double*
+    %li100 = bitcast double* %_0_fromsas_S22_1 to i8*
+
+    %li225 = mul   i32 %li98, 8
+    %li424 = sext    i32 %li225 to i64
+    %li104 = getelementptr i8, i8* %li100, i64 %li424
+    %li104_1_fromsas = addrspacecast i8* %li104 to i8 addrspace(3)*
+    store i8 addrspace(3)* %li104_1_fromsas, i8 addrspace(3)** %lsym21__1_0 , align 8
+    %li106 = load double, double* %lsym27__1_0
+    %li107_0_0 = bitcast i8 addrspace(3)** %lsym21__1_0 to double addrspace(3)**
+    %li107 = load double addrspace(3)*, double addrspace(3)** %li107_0_0
+    store double %li106, double addrspace(3)* %li107
+
+    store i32 128, i32* %lsym40__1_0 , align 4
+    store i32 128, i32* %lsym39__1_0 , align 4
+    br label %_BB_27
+_BB_27:
+    call void @llvm.nvvm.barrier0()
+    %li113 = load i32, i32* %lsym39__1_0
+    %li311 = load i32, i32* %lsym40__1_0
+    store i32 %li311, i32* %lsym44__1_0 , align 4
+
+    %li116_0 = icmp sle i32 %li113, 64
+    br i1 %li116_0, label %_BB_31, label %_BBFT_116
+_BBFT_116:
+    br label %_BB_28
+_BB_28:
+    call void @llvm.nvvm.barrier0()
+    %li118 = load i32, i32* %lsym39__1_0
+
+    %li120 = add   i32 %li118, 1
+    %li122 = ashr   i32 %li120, 1
+    store i32 %li122, i32* %lsym39__1_0 , align 4
+    %li246 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+    %li125 = load i32, i32* %lsym39__1_0
+    %li126 = add   i32 %li246, %li125
+    %li318 = load i32, i32* %lsym44__1_0
+    %li129_0 = icmp sge i32 %li126, %li318
+    br i1 %li129_0, label %_BB_30, label %_BBFT_129
+_BBFT_129:
+    br label %_BB_29
+_BB_29:
+    %li130_0_0 = bitcast i8 addrspace(3)** %lsym21__1_0 to double addrspace(3)**
+    %li130 = load double addrspace(3)*, double addrspace(3)** %li130_0_0
+    %li226 = bitcast double addrspace(3)* %li130 to i8 addrspace(3)*
+
+    %li131 = load i32, i32* %lsym39__1_0
+    %li228 = mul   i32 %li131, 8
+    %li426 = sext    i32 %li228 to i64
+    %li130_2_0 = bitcast i8 addrspace(3)** %lsym21__1_0 to double addrspace(3)**
+    %li130_2 = load double addrspace(3)*, double addrspace(3)** %li130_2_0
+    %li132 = load double, double addrspace(3)* %li130_2
+    %li133 = getelementptr i8, i8 addrspace(3)* %li226, i64 %li426
+    %li134_t0 = bitcast i8 addrspace(3)* %li133 to double addrspace(3)*
+    %li134 = load double, double addrspace(3)* %li134_t0
+    %li135 = fadd   double %li132, %li134
+    %li130_3_0 = bitcast i8 addrspace(3)** %lsym21__1_0 to double addrspace(3)**
+    %li130_3 = load double addrspace(3)*, double addrspace(3)** %li130_3_0
+    store double %li135, double addrspace(3)* %li130_3
+    br label %_BB_30
+_BB_30:
+    %li137 = load i32, i32* %lsym39__1_0
+    store i32 %li137, i32* %lsym40__1_0 , align 4
+    br label %_BB_27
+    br label %_BB_31
+_BB_31:
+    call void @llvm.nvvm.barrier0()
+    %li247 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+
+    %li144_0 = icmp sge i32 %li247, 32
+    br i1 %li144_0, label %_BB_32, label %_BBFT_144
+_BBFT_144:
+    br label %_BB_33
+_BB_33:
+    %li145_0_0 = bitcast i8 addrspace(3)** %lsym21__1_0 to double addrspace(3)**
+    %li145 = load double addrspace(3)*, double addrspace(3)** %li145_0_0
+    %li229 = bitcast double addrspace(3)* %li145 to i8 addrspace(3)*
+
+    %li145_2_0 = bitcast i8 addrspace(3)** %lsym21__1_0 to double addrspace(3)**
+    %li145_2 = load double addrspace(3)*, double addrspace(3)** %li145_2_0
+    %li147 = load double, double addrspace(3)* %li145_2
+    %li148 = getelementptr i8, i8 addrspace(3)* %li229, i64 256
+    %li149_t0 = bitcast i8 addrspace(3)* %li148 to double addrspace(3)*
+    %li149 = load double, double addrspace(3)* %li149_t0
+    %li150 = fadd   double %li147, %li149
+    %li145_3_0 = bitcast i8 addrspace(3)** %lsym21__1_0 to double addrspace(3)**
+    %li145_3 = load double addrspace(3)*, double addrspace(3)** %li145_3_0
+    store double %li150, double addrspace(3)* %li145_3
+    call void @llvm.nvvm.membar.cta()
+    %li248 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+
+    %li156_0 = icmp sge i32 %li248, 16
+    br i1 %li156_0, label %_BB_32, label %_BBFT_156
+_BBFT_156:
+    br label %_BB_34
+_BB_34:
+    %li157_0_0 = bitcast i8 addrspace(3)** %lsym21__1_0 to double addrspace(3)**
+    %li157 = load double addrspace(3)*, double addrspace(3)** %li157_0_0
+    %li232 = bitcast double addrspace(3)* %li157 to i8 addrspace(3)*
+
+    %li157_2_0 = bitcast i8 addrspace(3)** %lsym21__1_0 to double addrspace(3)**
+    %li157_2 = load double addrspace(3)*, double addrspace(3)** %li157_2_0
+    %li159 = load double, double addrspace(3)* %li157_2
+    %li160 = getelementptr i8, i8 addrspace(3)* %li232, i64 128
+    %li161_t0 = bitcast i8 addrspace(3)* %li160 to double addrspace(3)*
+    %li161 = load double, double addrspace(3)* %li161_t0
+    %li162 = fadd   double %li159, %li161
+    %li157_3_0 = bitcast i8 addrspace(3)** %lsym21__1_0 to double addrspace(3)**
+    %li157_3 = load double addrspace(3)*, double addrspace(3)** %li157_3_0
+    store double %li162, double addrspace(3)* %li157_3
+    call void @llvm.nvvm.membar.cta()
+    %li249 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+
+    %li168_0 = icmp sge i32 %li249, 8
+    br i1 %li168_0, label %_BB_32, label %_BBFT_168
+_BBFT_168:
+    br label %_BB_35
+_BB_35:
+    %li169_0_0 = bitcast i8 addrspace(3)** %lsym21__1_0 to double addrspace(3)**
+    %li169 = load double addrspace(3)*, double addrspace(3)** %li169_0_0
+    %li235 = bitcast double addrspace(3)* %li169 to i8 addrspace(3)*
+
+    %li169_2_0 = bitcast i8 addrspace(3)** %lsym21__1_0 to double addrspace(3)**
+    %li169_2 = load double addrspace(3)*, double addrspace(3)** %li169_2_0
+    %li171 = load double, double addrspace(3)* %li169_2
+    %li172 = getelementptr i8, i8 addrspace(3)* %li235, i64 64
+    %li173_t0 = bitcast i8 addrspace(3)* %li172 to double addrspace(3)*
+    %li173 = load double, double addrspace(3)* %li173_t0
+    %li174 = fadd   double %li171, %li173
+    %li169_3_0 = bitcast i8 addrspace(3)** %lsym21__1_0 to double addrspace(3)**
+    %li169_3 = load double addrspace(3)*, double addrspace(3)** %li169_3_0
+    store double %li174, double addrspace(3)* %li169_3
+    call void @llvm.nvvm.membar.cta()
+    %li250 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+
+    %li180_0 = icmp sge i32 %li250, 4
+    br i1 %li180_0, label %_BB_32, label %_BBFT_180
+_BBFT_180:
+    br label %_BB_36
+_BB_36:
+    %li181_0_0 = bitcast i8 addrspace(3)** %lsym21__1_0 to double addrspace(3)**
+    %li181 = load double addrspace(3)*, double addrspace(3)** %li181_0_0
+    %li238 = bitcast double addrspace(3)* %li181 to i8 addrspace(3)*
+
+    %li181_2_0 = bitcast i8 addrspace(3)** %lsym21__1_0 to double addrspace(3)**
+    %li181_2 = load double addrspace(3)*, double addrspace(3)** %li181_2_0
+    %li183 = load double, double addrspace(3)* %li181_2
+    %li184 = getelementptr i8, i8 addrspace(3)* %li238, i64 32
+    %li185_t0 = bitcast i8 addrspace(3)* %li184 to double addrspace(3)*
+    %li185 = load double, double addrspace(3)* %li185_t0
+    %li186 = fadd   double %li183, %li185
+    %li181_3_0 = bitcast i8 addrspace(3)** %lsym21__1_0 to double addrspace(3)**
+    %li181_3 = load double addrspace(3)*, double addrspace(3)** %li181_3_0
+    store double %li186, double addrspace(3)* %li181_3
+    call void @llvm.nvvm.membar.cta()
+    %li251 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+
+    %li192_0 = icmp sge i32 %li251, 2
+    br i1 %li192_0, label %_BB_32, label %_BBFT_192
+_BBFT_192:
+    br label %_BB_37
+_BB_37:
+    %li193_0_0 = bitcast i8 addrspace(3)** %lsym21__1_0 to double addrspace(3)**
+    %li193 = load double addrspace(3)*, double addrspace(3)** %li193_0_0
+    %li241 = bitcast double addrspace(3)* %li193 to i8 addrspace(3)*
+
+    %li193_2_0 = bitcast i8 addrspace(3)** %lsym21__1_0 to double addrspace(3)**
+    %li193_2 = load double addrspace(3)*, double addrspace(3)** %li193_2_0
+    %li195 = load double, double addrspace(3)* %li193_2
+    %li196 = getelementptr i8, i8 addrspace(3)* %li241, i64 16
+    %li197_t0 = bitcast i8 addrspace(3)* %li196 to double addrspace(3)*
+    %li197 = load double, double addrspace(3)* %li197_t0
+    %li198 = fadd   double %li195, %li197
+    %li193_3_0 = bitcast i8 addrspace(3)** %lsym21__1_0 to double addrspace(3)**
+    %li193_3 = load double addrspace(3)*, double addrspace(3)** %li193_3_0
+    store double %li198, double addrspace(3)* %li193_3
+    call void @llvm.nvvm.membar.cta()
+    %li252 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+
+    %li204_0 = icmp sge i32 %li252, 1
+    br i1 %li204_0, label %_BB_32, label %_BBFT_204
+_BBFT_204:
+    br label %_BB_38
+_BB_38:
+    %li205_0_0 = bitcast i8 addrspace(3)** %lsym21__1_0 to double addrspace(3)**
+    %li205 = load double addrspace(3)*, double addrspace(3)** %li205_0_0
+    %li244 = bitcast double addrspace(3)* %li205 to i8 addrspace(3)*
+
+    %li205_2_0 = bitcast i8 addrspace(3)** %lsym21__1_0 to double addrspace(3)**
+    %li205_2 = load double addrspace(3)*, double addrspace(3)** %li205_2_0
+    %li207 = load double, double addrspace(3)* %li205_2
+    %li208 = getelementptr i8, i8 addrspace(3)* %li244, i64 8
+    %li209_t0 = bitcast i8 addrspace(3)* %li208 to double addrspace(3)*
+    %li209 = load double, double addrspace(3)* %li209_t0
+    %li210 = fadd   double %li207, %li209
+    %li205_3_0 = bitcast i8 addrspace(3)** %lsym21__1_0 to double addrspace(3)**
+    %li205_3 = load double addrspace(3)*, double addrspace(3)** %li205_3_0
+    store double %li210, double addrspace(3)* %li205_3
+    br label %_BB_11
+_BB_11:
+    %li412 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+    %li413_0 = icmp ne i32 %li412, 0
+    br i1 %li413_0, label %_BB_32, label %_BBFT_413
+_BBFT_413:
+    br label %_BB_39
+_BB_39:
+    %li212 = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x( )
+    %li214 = load i8*, i8** %lsym28__1_0
+
+    %li217 = mul   i32 %li212, 8
+    %li433 = sext    i32 %li217 to i64
+    %li218 = getelementptr i8, i8* %li214, i64 %li433
+    %li219_0_0 = bitcast i8 addrspace(3)** %lsym21__1_0 to double addrspace(3)**
+    %li219 = load double addrspace(3)*, double addrspace(3)** %li219_0_0
+    %li220 = load double, double addrspace(3)* %li219
+    %li221_t0 = bitcast i8* %li218 to double*
+    store double %li220, double* %li221_t0
+    br label %_BB_25
+_BB_25:
+    br label %_BB_23
+_BB_23:
+    br label %_BB_32
+_BB_32:
+    br label %_BB_40
+_BB_40:
+    ret void
+}
+
+
+define  ptx_kernel void @iso_kernels_22_gpu__red(i32 %lsym2__1, i8* noalias %lsym3__1, i8* noalias %lsym4__1, double %lsym6__1) nounwind !dbg !26 {
+_BB_VB0:
+    %lsym21__1_0 = alloca i8 addrspace(3)*
+    %lsym27__1_0 = alloca double
+    %lsym28__1_0 = alloca i8*
+    %lsym39__1_0 = alloca i32
+    %lsym40__1_0 = alloca i32
+    %lsym44__1_0 = alloca i32
+    %lsym48__1_0 = alloca i64
+    %lsym49__1_0 = alloca i64
+    %lsym51__1_0 = alloca i8 addrspace(3)*
+    %lsym53__1_0 = alloca i32
+    %lsym54__1_0 = alloca i32
+    %lsym55__1_0 = alloca double
+    %lsym59__1_0 = alloca i32
+    %lsym61__1_0 = alloca i32
+    %lsym2__1_p0 = alloca i32
+    store i32 %lsym2__1, i32* %lsym2__1_p0
+    %lsym3__1_p0 = alloca i8*
+    store i8* %lsym3__1, i8** %lsym3__1_p0
+    %lsym4__1_p0 = alloca i8*
+    store i8* %lsym4__1, i8** %lsym4__1_p0
+    %lsym6__1_p0 = alloca double
+    store double %lsym6__1, double* %lsym6__1_p0
+    br label %_BB_16
+_BB_16:
+
+    br label %_BB_8
+_BB_8:
+    br label %_BB_12
+_BB_12:
+    %li435 = load i8*, i8** %lsym3__1_p0
+    store i8* %li435, i8** %lsym28__1_0 , align 8
+    %li437 = load i8*, i8** %lsym3__1_p0
+    %li438 = load i32, i32* %lsym2__1_p0
+
+    %li440 = mul   i32 %li438, 8
+    %li1024 = sext    i32 %li440 to i64
+    %li441 = getelementptr i8, i8* %li437, i64 %li1024
+    store i8* %li441, i8** %lsym3__1_p0 , align 8
+    %li443 = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x( )
+
+    %li446_0 = icmp ne i32 %li443, 0
+    br i1 %li446_0, label %_BB_24, label %_BBFT_446
+_BBFT_446:
+    br label %_BB_22
+_BB_22:
+
+    store double 0.00000000000000000e+00, double* %lsym55__1_0 , align 8
+    %li449 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+    %li452 = load i32, i32* %lsym2__1_p0
+    %li454_0 = icmp sge i32 %li449, %li452
+    br i1 %li454_0, label %_BB_7, label %_BBFT_454
+_BBFT_454:
+    br label %_BB_21
+_BB_21:
+    %li455 = load i8*, i8** %lsym28__1_0
+    %li664 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+
+    %li458 = mul   i32 %li664, 8
+    %li1025 = sext    i32 %li458 to i64
+    %li459 = getelementptr i8, i8* %li455, i64 %li1025
+    %li460_t0 = bitcast i8* %li459 to double*
+    %li460 = load double, double* %li460_t0
+    store double %li460, double* %lsym55__1_0 , align 8
+
+    store i32 0, i32* %lsym61__1_0 , align 4
+    br label %_BB_19
+_BB_19:
+    %li861 = load i32, i32* %lsym61__1_0
+    %li933 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+    %li934 = call i32 @llvm.nvvm.read.ptx.sreg.ntid.x( )
+    %li863 = load i32, i32* %lsym2__1_p0
+    %li941 = sub   i32 %li934, %li863
+    %li942 = add   i32 %li941, %li933
+    %li943 = add   i32 %li942, %li861
+    %li469_0 = icmp sge i32 %li943, 0
+    br i1 %li469_0, label %_BB_7, label %_BBFT_469
+_BBFT_469:
+    br label %_BB_14
+_BB_14:
+    %li470 = load i8*, i8** %lsym28__1_0
+    %li935 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+    %li936 = call i32 @llvm.nvvm.read.ptx.sreg.ntid.x( )
+    %li866 = add   i32 %li935, %li936
+    %li867 = load i32, i32* %lsym61__1_0
+    %li471 = add   i32 %li866, %li867
+
+    %li473 = mul   i32 %li471, 8
+    %li1026 = sext    i32 %li473 to i64
+    %li475 = load double, double* %lsym55__1_0
+    %li476 = getelementptr i8, i8* %li470, i64 %li1026
+    %li477_t0 = bitcast i8* %li476 to double*
+    %li477 = load double, double* %li477_t0
+    %li478 = fadd   double %li475, %li477
+    store double %li478, double* %lsym55__1_0 , align 8
+    %li867_2 = load i32, i32* %lsym61__1_0
+    %li857 = add   i32 %li867_2, %li936
+    store i32 %li857, i32* %lsym61__1_0 , align 4
+    br label %_BB_19
+    br label %_BB_7
+_BB_7:
+    %_2_tosas_S22_1 = bitcast [0 x double] addrspace(3)* @S22_1 to double addrspace(3)*
+    %_2_fromsas_S22_1 = addrspacecast double addrspace(3)* %_2_tosas_S22_1 to double*
+    %li485 = bitcast double* %_2_fromsas_S22_1 to i8*
+
+    %li666 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+    %li643 = mul   i32 %li666, 8
+    %li1027 = sext    i32 %li643 to i64
+    %li489 = getelementptr i8, i8* %li485, i64 %li1027
+    %li489_3_fromsas = addrspacecast i8* %li489 to i8 addrspace(3)*
+    store i8 addrspace(3)* %li489_3_fromsas, i8 addrspace(3)** %lsym51__1_0 , align 8
+    %li491 = load double, double* %lsym55__1_0
+    %li492_0_0 = bitcast i8 addrspace(3)** %lsym51__1_0 to double addrspace(3)**
+    %li492 = load double addrspace(3)*, double addrspace(3)** %li492_0_0
+    store double %li491, double addrspace(3)* %li492
+    %li494 = call i32 @llvm.nvvm.read.ptx.sreg.ntid.x( )
+    store i32 %li494, i32* %lsym53__1_0 , align 4
+    %li497 = load i32, i32* %lsym2__1_p0
+    %li499_0 = icmp sle i32 %li494, %li497
+    br i1 %li499_0, label %_BB_41, label %_BBFT_499
+_BBFT_499:
+    br label %_BB_6
+_BB_6:
+    %li500 = load i32, i32* %lsym2__1_p0
+
+    %li502 = sub   i32 %li500, 1
+    %li506 = ashr   i32 %li502, 1
+    %li507 = or   i32 %li502, %li506
+    store i32 %li507, i32* %lsym53__1_0 , align 4
+
+    %li511 = ashr   i32 %li507, 2
+    %li512 = or   i32 %li507, %li511
+    store i32 %li512, i32* %lsym53__1_0 , align 4
+    %li514 = load i32, i32* %lsym53__1_0
+
+    %li516 = ashr   i32 %li514, 4
+    %li514_2 = load i32, i32* %lsym53__1_0
+    %li517 = or   i32 %li514_2, %li516
+    store i32 %li517, i32* %lsym53__1_0 , align 4
+    %li519 = load i32, i32* %lsym53__1_0
+
+    %li521 = ashr   i32 %li519, 8
+    %li519_2 = load i32, i32* %lsym53__1_0
+    %li522 = or   i32 %li519_2, %li521
+    store i32 %li522, i32* %lsym53__1_0 , align 4
+    %li524 = load i32, i32* %lsym53__1_0
+
+    %li526 = ashr   i32 %li524, 16
+    %li524_2 = load i32, i32* %lsym53__1_0
+    %li527 = or   i32 %li524_2, %li526
+    store i32 %li527, i32* %lsym53__1_0 , align 4
+    %li529 = load i32, i32* %lsym53__1_0
+    %li531 = add   i32 %li529, 1
+    store i32 %li531, i32* %lsym53__1_0 , align 4
+    br label %_BB_41
+_BB_41:
+    %li533 = load i32, i32* %lsym53__1_0
+    store i32 %li533, i32* %lsym54__1_0 , align 4
+    br label %_BB_42
+_BB_42:
+    %li535 = load i32, i32* %lsym53__1_0
+    %li835 = load i32, i32* %lsym54__1_0
+    store i32 %li835, i32* %lsym59__1_0 , align 4
+
+    %li538_0 = icmp sle i32 %li535, 64
+    br i1 %li538_0, label %_BB_46, label %_BBFT_538
+_BBFT_538:
+    br label %_BB_43
+_BB_43:
+    call void @llvm.nvvm.barrier0()
+    %li540 = load i32, i32* %lsym53__1_0
+
+    %li542 = add   i32 %li540, 1
+    %li544 = ashr   i32 %li542, 1
+    store i32 %li544, i32* %lsym53__1_0 , align 4
+    %li667 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+    %li547 = load i32, i32* %lsym53__1_0
+    %li548 = add   i32 %li667, %li547
+    %li842 = load i32, i32* %lsym59__1_0
+    %li551_0 = icmp sge i32 %li548, %li842
+    br i1 %li551_0, label %_BB_45, label %_BBFT_551
+_BBFT_551:
+    br label %_BB_44
+_BB_44:
+    %li552_0_0 = bitcast i8 addrspace(3)** %lsym51__1_0 to double addrspace(3)**
+    %li552 = load double addrspace(3)*, double addrspace(3)** %li552_0_0
+    %li644 = bitcast double addrspace(3)* %li552 to i8 addrspace(3)*
+
+    %li553 = load i32, i32* %lsym53__1_0
+    %li646 = mul   i32 %li553, 8
+    %li1029 = sext    i32 %li646 to i64
+    %li552_2_0 = bitcast i8 addrspace(3)** %lsym51__1_0 to double addrspace(3)**
+    %li552_2 = load double addrspace(3)*, double addrspace(3)** %li552_2_0
+    %li554 = load double, double addrspace(3)* %li552_2
+    %li555 = getelementptr i8, i8 addrspace(3)* %li644, i64 %li1029
+    %li556_t0 = bitcast i8 addrspace(3)* %li555 to double addrspace(3)*
+    %li556 = load double, double addrspace(3)* %li556_t0
+    %li557 = fadd   double %li554, %li556
+    %li552_3_0 = bitcast i8 addrspace(3)** %lsym51__1_0 to double addrspace(3)**
+    %li552_3 = load double addrspace(3)*, double addrspace(3)** %li552_3_0
+    store double %li557, double addrspace(3)* %li552_3
+    br label %_BB_45
+_BB_45:
+    %li559 = load i32, i32* %lsym53__1_0
+    store i32 %li559, i32* %lsym54__1_0 , align 4
+    br label %_BB_42
+    br label %_BB_46
+_BB_46:
+    call void @llvm.nvvm.barrier0()
+    %li668 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+
+    %li566_0 = icmp sge i32 %li668, 32
+    br i1 %li566_0, label %_BB_24, label %_BBFT_566
+_BBFT_566:
+    br label %_BB_48
+_BB_48:
+    %li567_0_0 = bitcast i8 addrspace(3)** %lsym51__1_0 to double addrspace(3)**
+    %li567 = load double addrspace(3)*, double addrspace(3)** %li567_0_0
+    %li647 = bitcast double addrspace(3)* %li567 to i8 addrspace(3)*
+
+    %li567_2_0 = bitcast i8 addrspace(3)** %lsym51__1_0 to double addrspace(3)**
+    %li567_2 = load double addrspace(3)*, double addrspace(3)** %li567_2_0
+    %li569 = load double, double addrspace(3)* %li567_2
+    %li570 = getelementptr i8, i8 addrspace(3)* %li647, i64 256
+    %li571_t0 = bitcast i8 addrspace(3)* %li570 to double addrspace(3)*
+    %li571 = load double, double addrspace(3)* %li571_t0
+    %li572 = fadd   double %li569, %li571
+    %li567_3_0 = bitcast i8 addrspace(3)** %lsym51__1_0 to double addrspace(3)**
+    %li567_3 = load double addrspace(3)*, double addrspace(3)** %li567_3_0
+    store double %li572, double addrspace(3)* %li567_3
+    call void @llvm.nvvm.membar.cta()
+    %li669 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+
+    %li578_0 = icmp sge i32 %li669, 16
+    br i1 %li578_0, label %_BB_24, label %_BBFT_578
+_BBFT_578:
+    br label %_BB_49
+_BB_49:
+    %li579_0_0 = bitcast i8 addrspace(3)** %lsym51__1_0 to double addrspace(3)**
+    %li579 = load double addrspace(3)*, double addrspace(3)** %li579_0_0
+    %li650 = bitcast double addrspace(3)* %li579 to i8 addrspace(3)*
+
+    %li579_2_0 = bitcast i8 addrspace(3)** %lsym51__1_0 to double addrspace(3)**
+    %li579_2 = load double addrspace(3)*, double addrspace(3)** %li579_2_0
+    %li581 = load double, double addrspace(3)* %li579_2
+    %li582 = getelementptr i8, i8 addrspace(3)* %li650, i64 128
+    %li583_t0 = bitcast i8 addrspace(3)* %li582 to double addrspace(3)*
+    %li583 = load double, double addrspace(3)* %li583_t0
+    %li584 = fadd   double %li581, %li583
+    %li579_3_0 = bitcast i8 addrspace(3)** %lsym51__1_0 to double addrspace(3)**
+    %li579_3 = load double addrspace(3)*, double addrspace(3)** %li579_3_0
+    store double %li584, double addrspace(3)* %li579_3
+    call void @llvm.nvvm.membar.cta()
+    %li670 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+
+    %li590_0 = icmp sge i32 %li670, 8
+    br i1 %li590_0, label %_BB_24, label %_BBFT_590
+_BBFT_590:
+    br label %_BB_50
+_BB_50:
+    %li591_0_0 = bitcast i8 addrspace(3)** %lsym51__1_0 to double addrspace(3)**
+    %li591 = load double addrspace(3)*, double addrspace(3)** %li591_0_0
+    %li653 = bitcast double addrspace(3)* %li591 to i8 addrspace(3)*
+
+    %li591_2_0 = bitcast i8 addrspace(3)** %lsym51__1_0 to double addrspace(3)**
+    %li591_2 = load double addrspace(3)*, double addrspace(3)** %li591_2_0
+    %li593 = load double, double addrspace(3)* %li591_2
+    %li594 = getelementptr i8, i8 addrspace(3)* %li653, i64 64
+    %li595_t0 = bitcast i8 addrspace(3)* %li594 to double addrspace(3)*
+    %li595 = load double, double addrspace(3)* %li595_t0
+    %li596 = fadd   double %li593, %li595
+    %li591_3_0 = bitcast i8 addrspace(3)** %lsym51__1_0 to double addrspace(3)**
+    %li591_3 = load double addrspace(3)*, double addrspace(3)** %li591_3_0
+    store double %li596, double addrspace(3)* %li591_3
+    call void @llvm.nvvm.membar.cta()
+    %li671 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+
+    %li602_0 = icmp sge i32 %li671, 4
+    br i1 %li602_0, label %_BB_24, label %_BBFT_602
+_BBFT_602:
+    br label %_BB_51
+_BB_51:
+    %li603_0_0 = bitcast i8 addrspace(3)** %lsym51__1_0 to double addrspace(3)**
+    %li603 = load double addrspace(3)*, double addrspace(3)** %li603_0_0
+    %li656 = bitcast double addrspace(3)* %li603 to i8 addrspace(3)*
+
+    %li603_2_0 = bitcast i8 addrspace(3)** %lsym51__1_0 to double addrspace(3)**
+    %li603_2 = load double addrspace(3)*, double addrspace(3)** %li603_2_0
+    %li605 = load double, double addrspace(3)* %li603_2
+    %li606 = getelementptr i8, i8 addrspace(3)* %li656, i64 32
+    %li607_t0 = bitcast i8 addrspace(3)* %li606 to double addrspace(3)*
+    %li607 = load double, double addrspace(3)* %li607_t0
+    %li608 = fadd   double %li605, %li607
+    %li603_3_0 = bitcast i8 addrspace(3)** %lsym51__1_0 to double addrspace(3)**
+    %li603_3 = load double addrspace(3)*, double addrspace(3)** %li603_3_0
+    store double %li608, double addrspace(3)* %li603_3
+    call void @llvm.nvvm.membar.cta()
+    %li672 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+
+    %li614_0 = icmp sge i32 %li672, 2
+    br i1 %li614_0, label %_BB_24, label %_BBFT_614
+_BBFT_614:
+    br label %_BB_52
+_BB_52:
+    %li615_0_0 = bitcast i8 addrspace(3)** %lsym51__1_0 to double addrspace(3)**
+    %li615 = load double addrspace(3)*, double addrspace(3)** %li615_0_0
+    %li659 = bitcast double addrspace(3)* %li615 to i8 addrspace(3)*
+
+    %li615_2_0 = bitcast i8 addrspace(3)** %lsym51__1_0 to double addrspace(3)**
+    %li615_2 = load double addrspace(3)*, double addrspace(3)** %li615_2_0
+    %li617 = load double, double addrspace(3)* %li615_2
+    %li618 = getelementptr i8, i8 addrspace(3)* %li659, i64 16
+    %li619_t0 = bitcast i8 addrspace(3)* %li618 to double addrspace(3)*
+    %li619 = load double, double addrspace(3)* %li619_t0
+    %li620 = fadd   double %li617, %li619
+    %li615_3_0 = bitcast i8 addrspace(3)** %lsym51__1_0 to double addrspace(3)**
+    %li615_3 = load double addrspace(3)*, double addrspace(3)** %li615_3_0
+    store double %li620, double addrspace(3)* %li615_3
+    call void @llvm.nvvm.membar.cta()
+    %li673 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+
+    %li626_0 = icmp sge i32 %li673, 1
+    br i1 %li626_0, label %_BB_24, label %_BBFT_626
+_BBFT_626:
+    br label %_BB_53
+_BB_53:
+    %li627_0_0 = bitcast i8 addrspace(3)** %lsym51__1_0 to double addrspace(3)**
+    %li627 = load double addrspace(3)*, double addrspace(3)** %li627_0_0
+    %li662 = bitcast double addrspace(3)* %li627 to i8 addrspace(3)*
+
+    %li627_2_0 = bitcast i8 addrspace(3)** %lsym51__1_0 to double addrspace(3)**
+    %li627_2 = load double addrspace(3)*, double addrspace(3)** %li627_2_0
+    %li629 = load double, double addrspace(3)* %li627_2
+    %li630 = getelementptr i8, i8 addrspace(3)* %li662, i64 8
+    %li631_t0 = bitcast i8 addrspace(3)* %li630 to double addrspace(3)*
+    %li631 = load double, double addrspace(3)* %li631_t0
+    %li632 = fadd   double %li629, %li631
+    %li627_3_0 = bitcast i8 addrspace(3)** %lsym51__1_0 to double addrspace(3)**
+    %li627_3 = load double addrspace(3)*, double addrspace(3)** %li627_3_0
+    store double %li632, double addrspace(3)* %li627_3
+    %li635_0_0 = bitcast i8** %lsym4__1_p0 to double**
+    %li635 = load double*, double** %li635_0_0
+    %li636 = load double, double* %li635
+    %li627_4_0 = bitcast i8 addrspace(3)** %lsym51__1_0 to double addrspace(3)**
+    %li627_4 = load double addrspace(3)*, double addrspace(3)** %li627_4_0
+    %li637 = load double, double addrspace(3)* %li627_4
+    %li638 = fadd   double %li636, %li637
+    %li635_2_0 = bitcast i8** %lsym4__1_p0 to double**
+    %li635_2 = load double*, double** %li635_2_0
+    store double %li638, double* %li635_2
+    br label %_BB_24
+_BB_24:
+    br label %_BB_15
+_BB_15:
+    ret void
+}
+
+
+define  ptx_kernel void @iso_kernels_33_gpu(double* noalias %lsym2__2, double* noalias %lsym4__2, i64 %lsym6__2, i64 %lsym7__2) nounwind !dbg !33 {
+_BB_VB0:
+    %lsym34__2_0 = alloca i64
+    %lsym35__2_0 = alloca i64
+    %lsym2__2_p0 = alloca double*
+    store double* %lsym2__2, double** %lsym2__2_p0
+    %lsym4__2_p0 = alloca double*
+    store double* %lsym4__2, double** %lsym4__2_p0
+    %lsym6__2_p0 = alloca i64
+    store i64 %lsym6__2, i64* %lsym6__2_p0
+    %lsym7__2_p0 = alloca i64
+    store i64 %lsym7__2, i64* %lsym7__2_p0
+    br label %_BB_1
+_BB_1:
+
+    br label %_BB_2
+_BB_2:
+    br label %_BB_3
+_BB_3:
+    br label %_BB_5
+_BB_5:
+    br label %_BB_9
+_BB_9:
+
+    store i64 33554432, i64* %lsym34__2_0 , align 8
+
+    store i64 0, i64* %lsym35__2_0 , align 8
+    br label %_BB_10
+_BB_10:
+
+    %li195 = load i64, i64* %lsym35__2_0
+    %li260 = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x( )
+    %li278 = sext    i32 %li260 to i64
+
+    %li262 = mul   i64 %li278, 128
+    %li263 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+    %li280 = sext    i32 %li263 to i64
+    %li196 = add   i64 %li262, %li280
+    %li197 = add   i64 %li196, %li195
+    %li199 = add   i64 -33554432, %li197
+    %li34_0 = icmp sge i64 %li199, 0
+    br i1 %li34_0, label %_BB_11, label %_BBFT_34
+_BBFT_34:
+    br label %_BB_23
+_BB_23:
+    %li264 = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x( )
+    %li282 = sext    i32 %li264 to i64
+
+    %li266 = mul   i64 %li282, 128
+    %li267 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+    %li284 = sext    i32 %li267 to i64
+    %li200 = add   i64 %li266, %li284
+    %li201 = load i64, i64* %lsym35__2_0
+    %li37 = add   i64 %li200, %li201
+
+    %li42 = and   i64 %li37, 1023
+    %li43 = sitofp    i64 %li42 to double
+    %li44_0_0 = bitcast double** %lsym2__2_p0 to i8**
+    %li44 = load i8*, i8** %li44_0_0
+    %li205 = load i64, i64* %lsym6__2_p0
+    %li230 = sub   i64 %li200, %li205
+    %li201_2 = load i64, i64* %lsym35__2_0
+    %li231 = add   i64 %li230, %li201_2
+
+    %li272 = mul   i64 %li231, 8
+
+    %li52 = add   i64 %li272, 8
+    %li53 = getelementptr i8, i8* %li44, i64 %li52
+    %li54_t0 = bitcast i8* %li53 to double*
+    store double %li43, double* %li54_t0
+
+    %li62_0 = zext    i32 3 to i64
+    %li62 = lshr   i64 %li37, %li62_0
+
+    %li64 = and   i64 %li62, 255
+    %li65 = sitofp    i64 %li64 to double
+    %li66_0_0 = bitcast double** %lsym4__2_p0 to i8**
+    %li66 = load i8*, i8** %li66_0_0
+    %li214 = load i64, i64* %lsym7__2_p0
+    %li238 = sub   i64 %li200, %li214
+    %li201_3 = load i64, i64* %lsym35__2_0
+    %li239 = add   i64 %li238, %li201_3
+    %li274 = mul   i64 %li239, 8
+
+    %li74 = add   i64 %li274, 8
+    %li75 = getelementptr i8, i8* %li66, i64 %li74
+    %li76_t0 = bitcast i8* %li75 to double*
+    store double %li65, double* %li76_t0
+    br label %_BB_11
+_BB_11:
+    %li252 = call i32 @llvm.nvvm.read.ptx.sreg.nctaid.x( )
+    %li289 = sext    i32 %li252 to i64
+
+    %li254 = mul   i64 %li289, 128
+    %li170 = load i64, i64* %lsym34__2_0
+    %li171 = sub   i64 %li170, %li254
+    store i64 %li171, i64* %lsym34__2_0 , align 8
+    %li176 = load i64, i64* %lsym35__2_0
+    %li177 = add   i64 %li176, %li254
+    store i64 %li177, i64* %lsym35__2_0 , align 8
+    %li218 = load i64, i64* %lsym34__2_0
+    %li96_0 = icmp sgt i64 %li218, 0
+    br i1 %li96_0, label %_BB_10, label %_BBFT_96, !llvm.loop !42
+_BBFT_96:
+    br label %_BB_27
+_BB_27:
+    ret void
+}
+
+
+define  ptx_kernel void @iso_kernels_40_gpu(double* noalias %lsym2__3, double* noalias %lsym4__3, double* noalias %lsym6__3, i64 %lsym8__3, i64 %lsym9__3, i64 %lsym10__3) nounwind !dbg !46 {
+_BB_VB0:
+    %lsym38__3_0 = alloca i64
+    %lsym39__3_0 = alloca i64
+    %lsym2__3_p0 = alloca double*
+    store double* %lsym2__3, double** %lsym2__3_p0
+    %lsym4__3_p0 = alloca double*
+    store double* %lsym4__3, double** %lsym4__3_p0
+    %lsym6__3_p0 = alloca double*
+    store double* %lsym6__3, double** %lsym6__3_p0
+    %lsym8__3_p0 = alloca i64
+    store i64 %lsym8__3, i64* %lsym8__3_p0
+    %lsym9__3_p0 = alloca i64
+    store i64 %lsym9__3, i64* %lsym9__3_p0
+    %lsym10__3_p0 = alloca i64
+    store i64 %lsym10__3, i64* %lsym10__3_p0
+    br label %_BB_1
+_BB_1:
+
+    br label %_BB_2
+_BB_2:
+    br label %_BB_3
+_BB_3:
+    br label %_BB_5
+_BB_5:
+    br label %_BB_9
+_BB_9:
+
+    store i64 33554432, i64* %lsym38__3_0 , align 8
+
+    store i64 0, i64* %lsym39__3_0 , align 8
+    br label %_BB_10
+_BB_10:
+
+    %li199 = load i64, i64* %lsym39__3_0
+    %li270 = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x( )
+    %li292 = sext    i32 %li270 to i64
+
+    %li272 = mul   i64 %li292, 128
+    %li273 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+    %li294 = sext    i32 %li273 to i64
+    %li200 = add   i64 %li272, %li294
+    %li201 = add   i64 %li200, %li199
+    %li203 = add   i64 -33554432, %li201
+    %li34_0 = icmp sge i64 %li203, 0
+    br i1 %li34_0, label %_BB_11, label %_BBFT_34
+_BBFT_34:
+    br label %_BB_23
+_BB_23:
+    %li35_0_0 = bitcast double** %lsym2__3_p0 to i8**
+    %li35 = load i8*, i8** %li35_0_0
+    %li274 = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x( )
+    %li296 = sext    i32 %li274 to i64
+
+    %li276 = mul   i64 %li296, 128
+    %li277 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x( )
+    %li298 = sext    i32 %li277 to i64
+    %li204 = add   i64 %li276, %li298
+    %li205 = load i64, i64* %lsym8__3_p0
+    %li231 = sub   i64 %li204, %li205
+    %li208 = load i64, i64* %lsym39__3_0
+    %li232 = add   i64 %li231, %li208
+
+    %li284 = mul   i64 %li232, 8
+
+    %li43 = add   i64 %li284, 8
+    %li44 = getelementptr i8, i8* %li35, i64 %li43
+    %li45_t0 = bitcast i8* %li44 to double*
+    %li45 = load double, double* %li45_t0
+
+    %li48_0_0 = bitcast double** %lsym4__3_p0 to i8**
+    %li48 = load i8*, i8** %li48_0_0
+    %li210 = load i64, i64* %lsym9__3_p0
+    %li239 = sub   i64 %li204, %li210
+    %li208_2 = load i64, i64* %lsym39__3_0
+    %li240 = add   i64 %li239, %li208_2
+    %li286 = mul   i64 %li240, 8
+
+    %li56 = add   i64 %li286, 8
+    %li57 = getelementptr i8, i8* %li48, i64 %li56
+    %li58_t0 = bitcast i8* %li57 to double*
+    %li58 = load double, double* %li58_t0
+    %li59 = call double @llvm.fma.f64(double %li45, double 3.00000000000000000e+00, double %li58)
+    %li60_0_0 = bitcast double** %lsym6__3_p0 to i8**
+    %li60 = load i8*, i8** %li60_0_0
+    %li215 = load i64, i64* %lsym10__3_p0
+    %li247 = sub   i64 %li204, %li215
+    %li208_3 = load i64, i64* %lsym39__3_0
+    %li248 = add   i64 %li247, %li208_3
+    %li288 = mul   i64 %li248, 8
+
+    %li68 = add   i64 %li288, 8
+    %li69 = getelementptr i8, i8* %li60, i64 %li68
+    %li70_t0 = bitcast i8* %li69 to double*
+    store double %li59, double* %li70_t0
+    br label %_BB_11
+_BB_11:
+    %li263 = call i32 @llvm.nvvm.read.ptx.sreg.nctaid.x( )
+    %li305 = sext    i32 %li263 to i64
+
+    %li265 = mul   i64 %li305, 128
+    %li175 = load i64, i64* %lsym38__3_0
+    %li176 = sub   i64 %li175, %li265
+    store i64 %li176, i64* %lsym38__3_0 , align 8
+    %li181 = load i64, i64* %lsym39__3_0
+    %li182 = add   i64 %li181, %li265
+    store i64 %li182, i64* %lsym39__3_0 , align 8
+    %li219 = load i64, i64* %lsym38__3_0
+    %li90_0 = icmp sgt i64 %li219, 0
+    br i1 %li90_0, label %_BB_10, label %_BBFT_90, !llvm.loop !52
+_BBFT_90:
+    br label %_BB_26
+_BB_26:
+    ret void
+}
+
+; Begin User structs
+
+%struct.cudaFuncAttributes = type { i64, i64, i64, i32, i32, i32, i32, i32, i32, i32, i8, i8, i8, i8 }
+; End User structs
+
+; Begin module variables
+@S22_1 = external addrspace(3) global [0 x double]
+; Begin global objects variables
+; Begin gblvar defs variables
+; Begin used variables
+; End module variables
+
+
+declare i32 @llvm.nvvm.read.ptx.sreg.ntid.x() nounwind
+declare void @llvm.nvvm.membar.cta() nounwind
+declare void @llvm.nvvm.barrier0() nounwind
+declare i32 @llvm.nvvm.read.ptx.sreg.nctaid.x() nounwind
+declare double @llvm.fma.f64(double, double, double) nounwind
+declare i32 @llvm.nvvm.read.ptx.sreg.tid.x() nounwind
+declare i32 @llvm.nvvm.read.ptx.sreg.ctaid.x() nounwind
+
+; Named metadata
+!llvm.module.flags = !{ !1, !2 }
+!llvm.dbg.cu = !{ !10 }
+!nvvm.annotations = !{ !53, !54, !55, !56, !57, !58, !59, !60 }
+!nvvmir.version = !{ !61 }
+
+; Metadata
+!1 = !{ i32 2, !"Dwarf Version", i32 2 }
+!2 = !{ i32 2, !"Debug Info Version", i32 3 }
+!3 = !DIFile(filename: "iso_kernels.f90", directory: "/home/skoranne/blackwell_bench/Chapter12")
+; !4 = !DIFile(tag: DW_TAG_file_type, pair: !3)
+!4 = !{ i32 41, !3 }
+!5 = !{  }
+!6 = !{  }
+!7 = !{ !14, !26, !33, !46 }
+!8 = !{  }
+!9 = !{  }
+!10 = distinct !DICompileUnit(file: !3, language: DW_LANG_Fortran90, producer: " NVFORTRAN 26.1-0", enums: !5, retainedTypes: !6, globals: !8, emissionKind: DebugDirectivesOnly, imports: !9)
+!11 = !{ null, !18, !18 }
+!12 = !DISubroutineType(types: !11, cc: 2)
+!13 = !{  }
+!14 = distinct !DISubprogram(file: !3, scope: !10, name: "iso_kernels_22_gpu", linkageName: "iso_kernels_22_gpu", line: 22, type: !12, spFlags: 264, unit: !10, scopeLine: 22)
+!15 = !DILocation(line: 22, column: 1, scope: !14)
+!16 = !DILexicalBlock(file: !3, scope: !14, line: 22, column: 1)
+!17 = !DILocation(line: 22, column: 1, scope: !16)
+!18 = !DIBasicType(tag: DW_TAG_base_type, name: "double precision", size: 64, align: 64, encoding: DW_ATE_float)
+!19 = !DILocation(line: 23, column: 1, scope: !16)
+!20 = !DILocation(line: 24, column: 1, scope: !16)
+!21 = !{ !21, !22 }
+!22 = !{ !"llvm.loop.unroll.disable" }
+!23 = !{ null, !18, !18 }
+!24 = !DISubroutineType(types: !23, cc: 2)
+!25 = !{  }
+!26 = distinct !DISubprogram(file: !3, scope: !10, name: "iso_kernels_22_gpu__red", linkageName: "iso_kernels_22_gpu__red", line: 22, type: !24, spFlags: 264, unit: !10, scopeLine: 22)
+!27 = !DILocation(line: 22, column: 1, scope: !26)
+!28 = !DILexicalBlock(file: !3, scope: !26, line: 22, column: 1)
+!29 = !DILocation(line: 22, column: 1, scope: !28)
+!30 = !{ null, !37, !37, !38, !38 }
+!31 = !DISubroutineType(types: !30, cc: 2)
+!32 = !{  }
+!33 = distinct !DISubprogram(file: !3, scope: !10, name: "iso_kernels_33_gpu", linkageName: "iso_kernels_33_gpu", line: 33, type: !31, spFlags: 264, unit: !10, scopeLine: 33)
+!34 = !DILocation(line: 33, column: 1, scope: !33)
+!35 = !DILexicalBlock(file: !3, scope: !33, line: 33, column: 1)
+!36 = !DILocation(line: 33, column: 1, scope: !35)
+!37 = !DIDerivedType(tag: DW_TAG_pointer_type, size: 64, align: 64, baseType: !18, dwarfAddressSpace: 12)
+!38 = !DIBasicType(tag: DW_TAG_base_type, name: "integer*8", size: 64, align: 64, encoding: DW_ATE_signed)
+!39 = !DILocation(line: 34, column: 1, scope: !35)
+!40 = !DILocation(line: 35, column: 1, scope: !35)
+!41 = !DILocation(line: 36, column: 1, scope: !35)
+!42 = !{ !42, !22 }
+!43 = !{ null, !37, !37, !37, !38, !38, !38 }
+!44 = !DISubroutineType(types: !43, cc: 2)
+!45 = !{  }
+!46 = distinct !DISubprogram(file: !3, scope: !10, name: "iso_kernels_40_gpu", linkageName: "iso_kernels_40_gpu", line: 40, type: !44, spFlags: 264, unit: !10, scopeLine: 40)
+!47 = !DILocation(line: 40, column: 1, scope: !46)
+!48 = !DILexicalBlock(file: !3, scope: !46, line: 40, column: 1)
+!49 = !DILocation(line: 40, column: 1, scope: !48)
+!50 = !DILocation(line: 41, column: 1, scope: !48)
+!51 = !DILocation(line: 42, column: 1, scope: !48)
+!52 = !{ !52, !22 }
+!53 = !{ void (double*, double*, double*, i64, i64, i64)* @iso_kernels_40_gpu, !"kernel", i32 1 }
+!54 = !{ void (double*, double*, double*, i64, i64, i64)* @iso_kernels_40_gpu, !"maxntidx", i32 128, !"maxntidy", i32 1, !"maxntidz", i32 1 }
+!55 = !{ void (double*, double*, i64, i64)* @iso_kernels_33_gpu, !"kernel", i32 1 }
+!56 = !{ void (double*, double*, i64, i64)* @iso_kernels_33_gpu, !"maxntidx", i32 128, !"maxntidy", i32 1, !"maxntidz", i32 1 }
+!57 = !{ void (i32, i8*, i8*, double)* @iso_kernels_22_gpu__red, !"kernel", i32 1 }
+!58 = !{ void (i32, i8*, i8*, double)* @iso_kernels_22_gpu__red, !"maxntidx", i32 256, !"maxntidy", i32 1, !"maxntidz", i32 1 }
+!59 = !{ void (i32, i8*, i8*, double)* @iso_kernels_22_gpu, !"kernel", i32 1 }
+!60 = !{ void (i32, i8*, i8*, double)* @iso_kernels_22_gpu, !"maxntidx", i32 128, !"maxntidy", i32 1, !"maxntidz", i32 1 }
+!61 = !{ i32 2, i32 0, i32 3, i32 0 }

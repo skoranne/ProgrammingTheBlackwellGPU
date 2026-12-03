@@ -1,0 +1,427 @@
+\chapter{The Four Machines: A Measurement Report}
+\label{app:machines}
+
+This appendix is the reference for every measurement in the book: the four
+computers, their processors, graphics processors and compilers, the method,
+and the complete results. The files it quotes are in \code{book/sysinfo}; the
+raw output of the programs is in \code{book/data/raw}.
+
+\section{Overview}
+
+Table~\ref{tab:appA-machines} lists the machines. They were not chosen to be
+comparable; they are the computers on the author's network, and they happen to
+span the period from the Haswell server (2014) and the Tegra~X2 (2017) to the
+GB10 (2025). Figure~\ref{fig:appA-machines} draws them to the same scheme:
+cores, caches, memory and, where there is one, the GPU and its path to memory.
+
+\begin{table}[tbp]
+\centering\footnotesize\setlength{\tabcolsep}{4pt}
+\caption{The four machines. ``Threads used'' is the largest OpenMP thread
+count in the main tables.}\label{tab:appA-machines}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lllll@{}}
+\toprule
+ & MacBook Pro & Xeon workstation & Jetson TX2 & DGX Spark \\
+\midrule
+Host name & (local) & 10.0.0.102 & JN6-TX2 & spark-bc08 \\
+Processor & Core i9-9880H & 2$\times$ Xeon E5-2680 v3 & Cortex-A57 & Cortex-X925 + A725 \\
+ & & & (+2 Denver, isolated) & (NVIDIA GB10) \\
+Architecture & x86-64, AVX2, FMA & x86-64, AVX2, FMA & ARMv8.0, NEON & ARMv9.2, SVE2 \\
+Cores / threads & 8 / 16 & 24 / 48 & 4 (of 6) / 4 & 10 + 10 / 20 \\
+Threads used & 8 & 24 & 4 & 20 \\
+Max.\ clock & 2.3 GHz nominal & 3.3 GHz & 2.04 GHz & 4.0 / 2.86 GHz \\
+L1d / L2 per core & 32 KB / 256 KB & 32 KB / 256 KB & 32 KB / 2 MB shared & 64 KB / 2 MB, 0.5 MB \\
+L3 & 16 MB & 30 MB per socket & none & 2$\times$12 MB \\
+Memory & 64 GB & 128 GB, 2 NUMA nodes & 8 GB, shared with GPU & 128 GB, shared with GPU \\
+Operating system & macOS 26.5.1 & RHEL 8.5, Linux 4.18 & Ubuntu 18.04, L4T R32.5.2 & Ubuntu 24.04, Linux 7.0 \\
+C++ compiler & Apple clang 21 + libomp & g++ 8.5.0 & g++ 7.5.0 & g++ 13.3.0 \\
+\midrule
+CUDA GPU & none usable & Quadro K600 & Tegra X2 & GB10 (Blackwell) \\
+CUDA cores & -- & 192 (1 SM) & 256 (2 SM) & 6144 (48 SM) \\
+Compute capability & -- & 3.0 & 6.2 & 12.1 \\
+GPU memory & -- & 979 MB & 7850 MB (unified) & 122,570 MB (unified) \\
+CUDA toolkit & -- & 10.2 (driver 470.103) & 10.2 & 13.0 (driver 580.178) \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm, font=\scriptsize, scale=0.9, transform shape]
+  % --- MacBook
+  \node[font=\footnotesize\bfseries, anchor=west] at (0, 5.9) {MacBook Pro (2019)};
+  \foreach \i in {0,...,7} \node[host, minimum width=5.5mm, minimum height=5.5mm, inner sep=0pt] at (0.3+\i*0.62, 5.3) {};
+  \node[mem, minimum width=4.9cm, minimum height=4.5mm] at (2.47, 4.7) {L3 16 MB};
+  \node[mem, minimum width=4.9cm, minimum height=4.5mm] (mm) at (2.47, 4.1) {64 GB DDR4};
+  % --- Xeon
+  \node[font=\footnotesize\bfseries, anchor=west] at (6.6, 5.9) {Xeon workstation (2014) + Quadro K600};
+  \foreach \s in {0,1} {
+    \foreach \i in {0,...,11} \node[host, minimum width=2.2mm, minimum height=5.5mm, inner sep=0pt] at (6.8+\s*3.6+\i*0.26, 5.3) {};
+    \node[mem, minimum width=3.1cm, minimum height=4.5mm] at (8.23+\s*3.6, 4.7) {L3 30 MB};
+    \node[mem, minimum width=3.1cm, minimum height=4.5mm] (xm\s) at (8.23+\s*3.6, 4.1) {64 GB DDR4};
+  }
+  \node[dev, minimum height=5.5mm] (k6) at (7.6, 3.2) {K600, 1 SM};
+  \node[mem, minimum height=5.5mm] (k6m) at (10.4, 3.2) {1 GB DDR3};
+  \draw[bus] (k6) -- (k6m);
+  \draw[bus] (7.6, 3.87) -- (k6.north) node[midway, right] {PCIe};
+  % --- TX2
+  \node[font=\footnotesize\bfseries, anchor=west] at (0, 2.4) {Jetson TX2 (2017)};
+  \foreach \i in {0,...,3} \node[host, minimum width=5.5mm, minimum height=5.5mm, inner sep=0pt] at (0.3+\i*0.62, 1.8) {};
+  \foreach \i in {4,5} \node[box, fill=black!8, minimum width=5.5mm, minimum height=5.5mm, inner sep=0pt] at (0.4+\i*0.62, 1.8) {};
+  \node[note, anchor=west] at (3.9, 1.8) {2 Denver cores\\not used};
+  \foreach \i in {0,1} \node[dev, minimum width=11.5mm, minimum height=5.5mm, inner sep=0pt] at (0.6+\i*1.3, 1.05) {SM};
+  \node[mem, minimum width=4.9cm, minimum height=4.5mm] at (2.47, 0.35) {8 GB LPDDR4, 128-bit, shared};
+  % --- GB10
+  \node[font=\footnotesize\bfseries, anchor=west] at (6.6, 2.4) {DGX Spark, GB10 (2025)};
+  \foreach \i in {0,...,9} \node[host, minimum width=3.0mm, minimum height=5.5mm, inner sep=0pt] at (6.85+\i*0.36, 1.8) {};
+  \foreach \i in {0,...,9} \node[host, fill=cpuone, minimum width=3.0mm, minimum height=5.5mm, inner sep=0pt] at (10.6+\i*0.36, 1.8) {};
+  \foreach \r in {0,1} \foreach \i in {0,...,23} \node[dev, minimum width=2.4mm, minimum height=2.6mm, inner sep=0pt] at (6.83+\i*0.305, 1.2-\r*0.32) {};
+  \node[note, anchor=west] at (14.15, 1.8) {10 X925\\+ 10 A725};
+  \node[note, anchor=west] at (14.15, 1.04) {48 SM};
+  \node[mem, minimum width=7.3cm, minimum height=4.5mm] at (10.35, 0.35) {128 GB LPDDR5X, 256-bit, shared};
+\end{tikzpicture}
+\caption{The four machines drawn to one scheme: CPU cores (blue), streaming
+multiprocessors (green), memory (yellow). Only the Quadro K600 has memory of
+its own behind a PCI Express link; the two NVIDIA systems-on-chip share one
+memory between CPU and GPU.}\label{fig:appA-machines}
+\end{figure}
+
+\section{The processors}
+
+\paragraph{MacBook Pro, Intel Core i9-9880H.} Eight Coffee Lake cores with
+two hardware threads each, AVX2 and FMA, 32~KB + 256~KB private caches and a
+16~MB shared L3, 64~GB of memory. The compiler is Apple clang 21.0.0 with the
+Homebrew \code{libomp} runtime (\code{g++-15} from Homebrew is installed but
+failed to link against the macOS SDK). The machine has an AMD Radeon Pro
+5500M, which CUDA cannot use, so the MacBook contributes CPU numbers only.
+\emph{It was busy:} other jobs kept the load average near 40 for the whole
+measurement. The tables use the first run (\code{data/raw/mac\_cpu\_run1.txt};
+\code{mac\_cpu.txt} is the two runs concatenated). A second, partial run under
+the same load (30 measurements, from Floyd--Warshall on eight threads onward)
+is kept in \code{data/raw/mac\_cpu\_run2\_unused.txt}; 10 of the 27 kernel
+times the two runs have in common differ by 25 to 77\,\%, so the MacBook columns are lower bounds on
+what the processor can do.
+
+\paragraph{Linux workstation, 2$\times$ Intel Xeon E5-2680 v3.} Two Haswell-EP
+sockets with twelve cores each (48 hardware threads), AVX2 and FMA, 30~MB of
+L3 per socket, 128~GB in two NUMA nodes.
+RHEL~8.5 with GCC~8.5.0. Runs use 24 threads spread over both sockets
+(\code{OMP\_PROC\_BIND=spread}); the scaling plots also show 48.
+
+\paragraph{Jetson TX2.} A Tegra~X2 (``Parker'') system-on-chip: four
+Cortex-A57 cores at up to 2.04~GHz and two NVIDIA Denver~2 cores. The L4T
+kernel on this board boots with \code{isolcpus=1-2}, which removes the Denver
+cores from the scheduler, so \code{nproc} reports four and all runs use the
+four A57 cores. 8~GB of LPDDR4 is shared with the GPU. Ubuntu~18.04 with
+GCC~7.5.0, Linux for Tegra R32.5.2 (JetPack~4.5), CUDA~10.2, which is the
+last toolkit released for this board.
+
+\paragraph{DGX Spark, NVIDIA GB10.} Ten Cortex-X925 cores (4.0~GHz maximum,
+2~MB of L2 each) and ten Cortex-A725 cores (2.86~GHz, 512~KB of L2 each) in two
+clusters of five plus five, each cluster with a 12~MB L3. All cores implement
+SVE2. The kernel exposes the difference as a CPU capacity of 1024 against
+about 720. 128~GB of LPDDR5X is shared with the GPU. Ubuntu~24.04 with
+GCC~13.3.0, CUDA~13.0 (\code{nvcc} 13.0.88) and the NVIDIA HPC SDK~26.1
+(\code{nvfortran}, \code{nvc++}). During the measurements a language-model
+server held 23~GB of GPU memory but was idle (0\,\% utilization), and the
+load average was about 2.
+
+\section{The graphics processors}
+
+Table~\ref{tab:appA-gpus} compares the three CUDA devices using the output of
+NVIDIA's \code{deviceQuery} sample, which is reproduced in full below. The
+last three rows are arithmetic on the rows above them, not measurements: the
+memory interface rate is clock times bus width, and the single-precision
+figure counts one fused multiply-add per core per clock.
+
+\begin{table}[tbp]
+\centering\small
+\caption{The three GPUs according to \code{deviceQuery}, with the highest
+rates we measured on each.}\label{tab:appA-gpus}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+ & Quadro K600 & Tegra X2 & GB10 \\
+\midrule
+Introduced & 2013 & 2017 & 2025 \\
+Architecture & Kepler & Pascal & Blackwell \\
+Compute capability & 3.0 & 6.2 & 12.1 \\
+Multiprocessors $\times$ cores & 1 $\times$ 192 & 2 $\times$ 128 & 48 $\times$ 128 \\
+CUDA cores & 192 & 256 & 6144 \\
+GPU clock (MHz) & 876 & 1300 & 2418 \\
+Global memory (MB) & 979 & 7850 & 122,570 \\
+Memory clock (MHz) / bus (bits) & 891 / 128 & 1300 / 128 & 8533 / 256 \\
+L2 cache & 256 KB & 512 KB & 24 MB \\
+Registers per block & 65,536 & 32,768 & 65,536 \\
+Shared memory per block & 48 KB & 48 KB & 48 KB \\
+Threads per multiprocessor & 2048 & 2048 & 1536 \\
+Integrated, shares host memory & no & yes & yes \\
+CUDA driver / runtime & 11.4 / 10.2 & 10.2 / 10.2 & 13.0 / 13.1 \\
+\midrule
+Clock $\times$ bus width (GB/s) & 14.3 & 20.8 & 273 \\
+Measured triad (GB/s) & 25.7 & 33.5 & 239--247 \\
+Cores $\times$ clock $\times$ 2 (GFLOP/s) & 336 & 666 & 29,712 \\
+Measured cuBLAS SGEMM (GFLOP/s) & 162 & 523 & 16,738--19,825 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Two remarks on the table. First, the ``memory clock'' that the driver reports
+for the two older devices understates their interface (their measured triad
+rate is above clock times width, so the reported clock is not the data rate);
+only for the GB10 does the product, 273~GB/s, bound what we measure, and the
+triad kernel reaches 87 to 90\,\% of it. Second, in eight years the number of
+cores grew by a factor of 24 and the clock by 1.9, a factor of 45 together;
+the measured ratios between the two devices in Figure~\ref{fig:appA-gpugen}
+lie between 7 (memory-bound triad) and 132 (the radar filter).
+
+\paragraph{Device query, GB10.}
+\lstinputlisting[style=text, basicstyle=\ttfamily\scriptsize, firstline=7, lastline=41]{sysinfo/spark/DQ_CUDA13_1.txt}
+
+\paragraph{Device query, Tegra X2.}
+\lstinputlisting[style=text, basicstyle=\ttfamily\scriptsize, firstline=7, lastline=40]{sysinfo/tx2/DQ.txt}
+
+\paragraph{Device query, Quadro K600.}
+\lstinputlisting[style=text, basicstyle=\ttfamily\scriptsize, firstline=7, lastline=40]{sysinfo/xeon/DQ.txt}
+
+\paragraph{\code{nvidia-smi}.} The GB10 and the Quadro report through
+\code{nvidia-smi}; the outputs below were taken on the day of the
+measurements. On the GB10 the memory fields read ``Not Supported'' because
+the device has no frame buffer of its own. Linux for Tegra R32 has no
+\code{nvidia-smi} (the board is monitored with \code{tegrastats}), so for the
+Tegra~X2 the device query above is the complete record.
+
+\lstinputlisting[style=text, basicstyle=\ttfamily\scriptsize]{sysinfo/spark/NVIDIA_SMI_2026_11_23.txt}
+\lstinputlisting[style=text, basicstyle=\ttfamily\scriptsize]{sysinfo/xeon/NVIDIA_SMI.txt}
+
+\section{Compilers and flags}
+
+\begin{table}[tbp]
+\centering\footnotesize
+\caption{How the programs were built.}\label{tab:appA-build}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}lll@{}}
+\toprule
+Machine & CPU program & GPU program \\
+\midrule
+MacBook Pro & \code{clang++ -O3 -march=native -Xpreprocessor -fopenmp -lomp} & -- \\
+Xeon & \code{g++ -O3 -march=native -fopenmp} (8.5.0) & \code{nvcc -O3 -arch=sm\_30} (10.2) \\
+Jetson TX2 & \code{g++ -O3 -mcpu=native -fopenmp} (7.5.0) & \code{nvcc -O3} (10.2) \\
+DGX Spark & \code{g++ -O3 -march=native -fopenmp} (13.3.0) & \code{nvcc -O3} (13.0) \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+All programs are C++11 (Table~\ref{tab:appA-build}). No fast-math option is
+used on either side. The GPU programs link \code{cuBLAS} for one variant of
+the matrix multiply; on the Jetson the library came from a Julia artifact
+because the board's CUDA installation does not include it. The ISO-language
+programs of Chapter~\ref{ch:iso} were built with \code{nvfortran} and
+\code{nvc++} 26.1 and run under Julia 1.13.4 (GB10) and Julia 1.8.5 with
+CUDA.jl 3.13.1 (Jetson).
+
+\section{Method}
+
+Each kernel is one source file that contains a core function, an OpenMP
+driver and a CUDA driver. The program prints one line per measurement with
+the wall time, the amount of work done (bytes, steps, updates, \ldots) and a
+check value computed from the result.
+
+\begin{itemize}
+\item \emph{Time} is the best of two to five repetitions, measured with
+  \code{std::chrono::steady\_clock}. For the GPU it covers the kernel launches
+  and the copy of the result to the host; it does not include device
+  allocation or the upload of the input. The triad, matrix-multiply,
+  lower-case and SAR kernels leave the result on the device and end with
+  \code{cudaDeviceSynchronize}; their copy back follows the timed loop.
+\item \emph{Sizes} are the same on every device, with one exception: the
+  Quadro K600 runs the triad with $2^{24}$ instead of $2^{25}$ elements
+  because it has 1~GB of memory. Rates (work per second) are therefore the
+  quantity to compare for that row.
+\item \emph{Threads}: one thread and all cores (8, 24, 4, 20), with
+  \code{OMP\_PROC\_BIND=spread} (on the GB10 this puts the single thread on an
+  A725 core, see below); four kernels were also run with intermediate
+  counts for the scaling plots of Chapters~\ref{ch:cpu}
+  and~\ref{ch:foundations}.
+\item \emph{Checks}: the check values of all runs of a kernel are compared
+  (Table~\ref{tab:appA-checks}).
+\end{itemize}
+
+\begin{table}[tbp]
+\centering\small
+\caption{Agreement of the results over all runs of each kernel (CPU runs at
+every thread count, three GPUs).}\label{tab:appA-checks}
+\input{data/tab_checks.tex}
+\end{table}
+
+The comparison found one defect. The four-thread run of the line-of-sight
+kernel on the Jetson counted 328{,}169 visible cells, 11.7\,\% fewer than the
+371{,}765 of every other run, and fewer steps (from our notes; the output of
+that run was not kept): with
+g++~7.5 an OpenMP \code{reduction} on variables captured by reference in a
+lambda lost updates. Making the reduction variables local to the lambda
+removed the difference (Chapter~\ref{ch:los}); the table shows the state
+after the fix.
+
+\section{Results}
+
+Table~\ref{tab:allms} gives the time of every kernel on every configuration.
+The per-kernel charts and tables are in the chapters that discuss the
+kernels; Table~\ref{tab:cpubw} and Table~\ref{tab:gpumisc} have the memory
+and launch measurements.
+
+\begin{table}[tbp]
+\centering\footnotesize\setlength{\tabcolsep}{3.5pt}
+\caption{Wall time in milliseconds of the thirteen kernels on the eleven
+device configurations (columns: number of threads, or GPU). The Quadro K600
+triad entry is for half the problem size.}\label{tab:allms}
+\input{data/tab_all_ms.tex}
+\end{table}
+
+\subsection*{The four CPUs}
+
+Figure~\ref{fig:appA-cpusingle} compares one thread of each processor with
+one Cortex-A57 thread of the Jetson. The GB10 appears twice, because its two kinds of core differ and the
+one-thread runs landed on the slower kind: with
+\code{OMP\_PROC\_BIND=spread} a single thread is placed on CPU~0, a
+Cortex-A725. All ``1 thread'' entries for the GB10 in this book are
+therefore A725 times. The suite was run again on one thread pinned to an
+X925 core (\code{taskset -c 5}); Table~\ref{tab:appA-x925} has both.
+
+An A725 core is 2.3 to 21 times faster than the A57 of the Jetson, and an
+X925 core 3.7 to 56 times. The X925 is 1.4 to 2.7 times faster than the A725
+on every kernel except the triad, where both run at the same 43~GB/s, and it
+is faster than a Haswell Xeon core on all thirteen kernels (by 1.7 to 8.2).
+The largest ratios over the A57 are for the kernels limited by memory
+(lower 15, Floyd--Warshall 16) and by floating-point throughput
+($\pi$ 28, pair distribution 56). With all cores
+the picture changes: 24 Xeon cores are faster than the 20 cores of the GB10
+on the matrix multiply (29.0 against 63.5~ms) and the merit search, and about
+equal on sorting and power estimation, while the GB10 moves three times as
+much memory (113 against 38~GB/s).
+
+\begin{figure}[tbp]
+\centering
+\input{data/fig_cpu_single.tex}
+\caption{Single-thread speed relative to one Cortex-A57 core of the Jetson
+TX2, with the two core types of the GB10 shown separately. The MacBook was
+loaded.}
+\label{fig:appA-cpusingle}
+\end{figure}
+
+\begin{table}[tbp]
+\centering\small
+\caption{One thread on the two core types of the GB10, one Xeon core for
+comparison, and the GB10 GPU relative to the X925 core.}\label{tab:appA-x925}
+\input{data/tab_x925.tex}
+\end{table}
+
+\subsection*{The three GPUs}
+
+\begin{figure}[tbp]
+\centering
+\input{data/fig_gpu_generations.tex}
+\caption{Speed of the Tegra~X2 and GB10 GPUs relative to the Quadro K600
+(work per second; logarithmic scale).}\label{fig:appA-gpugen}
+\end{figure}
+
+Figure~\ref{fig:appA-gpugen} shows the three GPUs on the same programs. The
+Tegra~X2 is 1.2 to 5.6 times faster than the K600. The GB10 is 7 to 132
+times faster than the Tegra~X2: least on the triad, where both devices are
+limited by their memory interface, and most on the kernels that are
+arithmetic in registers (matrix multiply 101, pair distribution 123, radar
+filter 132).
+
+\subsection*{The GB10 GPU against everything else}
+
+\begin{figure}[tbp]
+\centering
+\input{data/fig_gb10_speedup.tex}
+\caption{Speed-up of the GB10 GPU over one and twenty threads of its own
+CPU, over 24 Xeon threads and over the Tegra~X2 GPU (logarithmic
+scale).}\label{fig:gb10speedup}
+\end{figure}
+
+\begin{table}[tbp]
+\centering\small
+\caption{The data of Figure~\ref{fig:gb10speedup}: time on the named
+configuration divided by time on the GB10 GPU.}\label{tab:gb10speedup}
+\input{data/tab_gb10_speedup.tex}
+\end{table}
+
+Figure~\ref{fig:gb10speedup} and Table~\ref{tab:gb10speedup} divide the time
+of four other configurations by the time of the GB10 GPU. Against a single
+A725 core of its own CPU the GPU is between 5.6 (triad) and 893 times faster
+(merit search); against an X925 core between 5.6 and 429
+(Table~\ref{tab:appA-x925}). Against all twenty cores the range is 1.2 to 49. The kernels
+fall into three groups:
+
+\begin{itemize}
+\item \emph{Arithmetic on independent items} (merit, Floyd--Warshall, radar,
+  line of sight, Collatz, matrix multiply, pair distribution): 16 to 49 times
+  the twenty cores.
+\item \emph{Bound by something other than arithmetic} (triad 2.1, lower 4.9,
+  sort 3.4, power 6.5): memory bandwidth, the $n \log^2 n$ work of the
+  sorting network (its 253 launches cost about 3\,\% of its time), or a
+  per-thread window that lives in memory rather than registers.
+\item \emph{Poorly suited as written} ($\pi$ 1.2, floorplan annealing 3.1):
+  double-precision division, and long data-dependent loops with arrays local
+  to each thread.
+\end{itemize}
+
+The Floyd--Warshall entry needs a comment. Its 20-thread time on the GB10
+(1.54~s) is hardly better than its one-thread time, because the loop streams
+a 16~MB matrix through every core for each of 2048 pivots and synchronizes
+after each; ten threads bound to the X925 cores take 0.18~s
+(\code{data/raw/spark\_big10.txt}; an earlier run of 0.12~s,
+Chapter~\ref{ch:graphs}, was not archived). Against that run the GPU is 3.6
+times faster, not 31.
+
+\subsection*{Larger problems on the GB10}
+
+Times of a few milliseconds are short compared with the cost of launching
+kernels and reading a clock, so the GB10 was also run on problems 8 to 256
+times larger, with twenty CPU threads for comparison
+(Table~\ref{tab:scale}).
+
+\begin{table}[tbp]
+\centering\small
+\caption{Larger problems on the GB10: twenty CPU threads and the GPU. Size is
+the first program argument (elements, sequence length, matrix dimension,
+lines, chains or words); the line-of-sight run uses 64 observers on the
+$2048^2$ terrain.}\label{tab:scale}
+\input{data/tab_scale.tex}
+\end{table}
+
+The rates stay close to those of the small runs where the kernel is one
+launch (triad 247 against 239~GB/s, merit 666 against 621, Collatz 411
+against 395), which says that the small runs were not dominated by overhead.
+They change where the algorithm does: the bitonic sort does $\log^2 n$
+passes and falls from 260 to 88 million keys per second, below the merge
+sort on twenty cores; the naive matrix multiply drops from 1914 to
+1279~GFLOP/s when the matrices are far larger than the device's 24~MB L2
+cache, while
+cuBLAS rises to 19.8~TFLOP/s; and the pair-distribution kernel more than
+doubles its rate (164 to 384) because its small launch, 256 blocks on 48 SMs,
+does not fill the device (19.5\,\% achieved occupancy) and the larger one,
+2048 blocks, does (Chapter~\ref{ch:pdf}).
+
+\section{Limitations}
+
+\begin{itemize}
+\item One run of each configuration on machines in use. Times are the best of
+  a few repetitions, not means with confidence intervals. The MacBook was
+  heavily loaded.
+\item No power or energy was measured.
+\item The CPU programs are straightforward OpenMP loops compiled with
+  \code{-O3}; they use no vector intrinsics and no tuned libraries (no CPU
+  BLAS, no library sort). The GPU programs are equally plain, with the
+  exception of the cuBLAS variant.
+\item The profilers of the CUDA toolkit were used at the standard sizes
+  (Chapter~\ref{ch:profiling}, \code{artifacts/gb10/ncu\_*.txt},
+  \code{px12\_*}); the large runs of Table~\ref{tab:scale} were not
+  profiled, and explanations of their rates rest on the measurements shown and
+  on arithmetic, not on hardware counters.
+\item The Tegra~X2 is limited to CUDA~10.2, so the same source is compiled by
+  two compilers six years apart (CUDA 10.2 of 2019 and 13.0 of 2025); differences in generated code are part of
+  what is measured.
+\end{itemize}

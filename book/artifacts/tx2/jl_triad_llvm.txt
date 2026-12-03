@@ -1,0 +1,37 @@
+; PTX CompilerJob of kernel #triad_kernel!(CuDeviceVector{Float64, 1}, CuDeviceVector{Float64, 1}, CuDeviceVector{Float64, 1}, Float64) for sm_62
+define ptx_kernel void @_Z24julia_triad_kernel__442213CuDeviceArrayI7Float64Li1ELi1EES_IS0_Li1ELi1EES_IS0_Li1ELi1EES0_([1 x i64] %state, { i8 addrspace(1)*, i64, [1 x i64], i64 } %0, { i8 addrspace(1)*, i64, [1 x i64], i64 } %1, { i8 addrspace(1)*, i64, [1 x i64], i64 } %2, double %3) local_unnamed_addr #1 {
+conversion:
+  %.fca.3.extract12 = extractvalue { i8 addrspace(1)*, i64, [1 x i64], i64 } %0, 3
+  %4 = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x()
+  %5 = zext i32 %4 to i64
+  %6 = call i32 @llvm.nvvm.read.ptx.sreg.ntid.x()
+  %7 = zext i32 %6 to i64
+  %8 = mul nuw nsw i64 %7, %5
+  %9 = call i32 @llvm.nvvm.read.ptx.sreg.tid.x()
+  %10 = add nuw nsw i32 %9, 1
+  %11 = zext i32 %10 to i64
+  %12 = add nuw nsw i64 %8, %11
+  %.not = icmp sgt i64 %12, %.fca.3.extract12
+  br i1 %.not, label %L111, label %L55
+
+L55:                                              ; preds = %conversion
+  %.fca.0.extract = extractvalue { i8 addrspace(1)*, i64, [1 x i64], i64 } %2, 0
+  %.fca.0.extract1 = extractvalue { i8 addrspace(1)*, i64, [1 x i64], i64 } %1, 0
+  %.fca.0.extract9 = extractvalue { i8 addrspace(1)*, i64, [1 x i64], i64 } %0, 0
+  %13 = add nsw i64 %12, -1
+  %14 = bitcast i8 addrspace(1)* %.fca.0.extract1 to double addrspace(1)*
+  %15 = getelementptr inbounds double, double addrspace(1)* %14, i64 %13
+  %16 = load double, double addrspace(1)* %15, align 8
+  %17 = bitcast i8 addrspace(1)* %.fca.0.extract to double addrspace(1)*
+  %18 = getelementptr inbounds double, double addrspace(1)* %17, i64 %13
+  %19 = load double, double addrspace(1)* %18, align 8
+  %20 = fmul double %19, %3
+  %21 = fadd double %16, %20
+  %22 = bitcast i8 addrspace(1)* %.fca.0.extract9 to double addrspace(1)*
+  %23 = getelementptr inbounds double, double addrspace(1)* %22, i64 %13
+  store double %21, double addrspace(1)* %23, align 8
+  br label %L111
+
+L111:                                             ; preds = %L55, %conversion
+  ret void
+}

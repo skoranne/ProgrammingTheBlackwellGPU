@@ -1,0 +1,339 @@
+\chapter{Structure Determination using PDF}
+\label{ch:pdf}
+
+This chapter takes up the determination of an atomic structure from its
+pair distribution function (PDF), the list of all interatomic distances
+without the information of which pair produced which distance. The search
+for the structure is an annealing loop; its cost function is a histogram of
+$N(N-1)/2$ distances, and that histogram is the kernel we move to the GPU
+and measure (\code{pdf.cpp}).
+
+\begin{cellnote}
+The original chapter was the most elaborate program of the book: a
+PlayStation~3 acted as a compute server, a workstation showed the evolving
+structure through OpenGL and let the user pin atoms with the mouse, sockets
+connected the two, and four SPUs each annealed the structure with a
+three-way SIMD distance loop.
+\begin{itemize}\setlength{\itemsep}{0pt}
+\item \emph{The SIMD inner loop} (three coordinates of a difference vector
+  in one register) becomes \emph{one GPU thread per atom}, which loops over
+  the partners of that atom in scalar code.
+\item \emph{Per-SPU partial results returned by DMA} become \emph{a
+  histogram per thread block in shared memory}, merged into the global
+  histogram with \code{atomicAdd}.
+\item \emph{The local store limit} on the number of atoms disappears: the
+  coordinates of 262{,}144 atoms are 3\,MB.
+\item \emph{The remote-procedure-call layer and the OpenGL viewer} are not
+  converted. They were a way to give a headless console a display; a GPU
+  workstation has one, and visualization is outside the scope of this
+  book.
+\end{itemize}
+\end{cellnote}
+
+\section{The problem of nano-structure determination}
+
+Diffraction and scattering experiments on nano-scale samples (clusters,
+quantum dots, disordered materials) do not yield atomic coordinates. What
+they yield, after a Fourier transform of the measured intensity, is a
+function $G(r)$ whose peaks say how many pairs of atoms lie at distance $r$
+from each other. The assignment of distances to pairs is lost. With
+sub-angstrom resolution now routine, such distance lists are available for
+many structures, and small changes in bond length or angle are known to
+change material properties out of proportion. The question is whether the
+coordinates can be recovered from the distances alone.
+
+In its cleanest form the data is a multiset of distances. For ten atoms
+there are $10\cdot9/2 = 45$ pairs, and an experiment might report
+\[
+  \text{PDF} = \{\,25^{15},\ 50^{16},\ 75^{6},\ 100^{2},\ 125^{4},\ 150^{2}\,\},
+\]
+read as: fifteen pairs at distance 25, sixteen at distance 50, and so on.
+Because measurements have finite resolution and may miss pairs, the data is
+a \emph{partial} distance function; for our purpose it is a histogram
+$g_b$, the number of pairs whose distance falls in bin $b$.
+
+The \emph{ab-initio} problem is then an optimization: find coordinates
+$x_1,\dots,x_N\in\mathbb{R}^3$ whose own distance histogram matches the
+measured one,
+\begin{equation}
+  \min_{x}\ E(x) = \sum_{b} \bigl(h_b(x)-g_b\bigr)^2,\qquad
+  h_b(x) = \bigl|\{\,i<j : \lfloor \lVert x_i-x_j\rVert / \Delta r\rfloor = b\,\}\bigr| ,
+  \label{ch17:eq:energy}
+\end{equation}
+where $\Delta r$ is the bin width. $E$ is called the energy of the
+configuration by analogy with the annealing method used to minimize it.
+Figure~\ref{ch17:fig:concept} shows the two views of a structure that the
+energy compares.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+  % atoms
+  \begin{scope}
+    \coordinate (a) at (0,0);
+    \coordinate (b) at (1.5,0);
+    \coordinate (c) at (1.5,1.5);
+    \coordinate (d) at (0,1.5);
+    \coordinate (e) at (3.0,0.75);
+    \foreach \p/\q in {a/b,b/c,c/d,d/a} \draw[series1, thick] (\p) -- (\q);
+    \foreach \p/\q in {a/c,b/d} \draw[series3, thick, dashed] (\p) -- (\q);
+    \foreach \p/\q in {b/e,c/e} \draw[gpudark, thick, densely dotted] (\p) -- (\q);
+    \foreach \p/\q in {a/e,d/e} \draw[black!45, thin] (\p) -- (\q);
+    \foreach \p in {a,b,c,d,e} \fill[black!80] (\p) circle (3pt);
+    \node[note] at (1.5,-0.55) {5 atoms, 10 pair distances};
+  \end{scope}
+  \draw[flow] (3.6,0.75) -- node[note, above] {bin} (5.0,0.75);
+  % histogram
+  \begin{scope}[shift={(5.6,-0.2)}]
+    \draw[black!70] (0,0) -- (5.2,0);
+    \draw[black!70] (0,0) -- (0,2.4);
+    \node[note, rotate=90] at (-0.45,1.2) {pairs $h_b$};
+    \node[note] at (2.6,-0.75) {distance $r$};
+    \fill[series1] (0.8,0) rectangle (1.3,2.0);
+    \fill[gpudark] (1.7,0) rectangle (2.2,1.0);
+    \fill[series3] (2.8,0) rectangle (3.3,1.0);
+    \fill[black!45] (4.2,0) rectangle (4.7,1.0);
+    \foreach \y/\l in {0.5/1,1.0/2,1.5/3,2.0/4} {\draw[black!60] (-0.06,\y) -- (0.06,\y); \node[note] at (-0.2,\y) {\l};}
+    \node[note] at (1.05,-0.25) {1.50};
+    \node[note] at (1.95,-0.25) {1.68};
+    \node[note] at (3.05,-0.25) {2.12};
+    \node[note] at (4.45,-0.25) {3.09};
+  \end{scope}
+\end{tikzpicture}
+\caption{A structure and its pair distribution function. Every pair of
+atoms contributes one count to the bin of its distance; the labels of the
+atoms are lost. Structure determination runs this arrow backward.}
+\label{ch17:fig:concept}
+\end{figure}
+
+\section{The ab-initio PDF method}
+
+The original program attacked \eqref{ch17:eq:energy} with the simulated
+annealing framework built for graph partitioning in the earlier chapters.
+The pieces are these.
+\begin{enumerate}
+\item \emph{State}: the coordinates of all atoms. Atoms that the user has
+  pinned are excluded from moves.
+\item \emph{Move}: displace one randomly chosen free atom by a random
+  vector whose length shrinks with the temperature.
+\item \emph{Cost}: the energy $E$ of \eqref{ch17:eq:energy}.
+\item \emph{Acceptance}: the Metropolis rule, or the integer threshold
+  rule that we use in Chapter~\ref{ch:floorplan} to keep CPU and GPU
+  results identical.
+\end{enumerate}
+Every step needs $E$, and $E$ needs the histogram $h$. Computing $h$ from
+scratch touches all $N(N-1)/2$ pairs. After a single-atom move only the
+$N-1$ distances to that atom change, so an annealer updates $h$
+incrementally: subtract the atom's old distances, add the new ones. Both
+forms have the same inner operation, which the next section isolates:
+\emph{take two points, compute the distance, find the bin, add one}.
+
+Two ways of putting this on a GPU follow from the two forms.
+\begin{itemize}
+\item \emph{Parallel inside the cost function.} One annealing chain runs on
+  the host and the GPU evaluates the histogram, in full at the start and
+  after each batch of accepted moves as a guard against drift, or
+  incrementally ($N-1$ distances) per move. The full evaluation is the
+  kernel measured in this chapter.
+\item \emph{Parallel over chains.} For small structures (tens to a few
+  hundred atoms, as in the original's examples) the incremental update is
+  only a few hundred distances, too little work for a kernel launch. It is
+  then better to give every GPU thread its own annealing chain, exactly as
+  the floorplanner of Chapter~\ref{ch:floorplan} does with sequence pairs,
+  and to keep the best result.
+\end{itemize}
+We implemented and measured the first; the second is a design that reuses
+a measured pattern, and we did not run it for this problem.
+
+\section{Algorithms and data structures}
+
+\subsection{The pair kernel}
+
+Coordinates are stored as an array of \code{float} triples. The function
+shared by the CPU and GPU programs is five lines:
+
+\lstinputlisting[style=cuda, linerange={5-11}]{\benchsrc/pdf.cpp}
+
+The histogram has 1024 bins that cover the longest possible distance, the
+space diagonal of the box. There is no cutoff radius and no periodic
+boundary: every pair is binned.
+
+\subsection{CPU: a private histogram per thread}
+
+The CPU program parallelizes the outer loop over atom $i$; the inner loop
+runs over $j>i$. Incrementing a shared histogram from many threads would
+need a lock or atomic operations on every pair, so each thread fills a
+private histogram and adds it to the shared one at the end, inside a
+critical section that is entered once per thread.
+
+\lstinputlisting[style=cuda, linerange={48-59}]{\benchsrc/pdf.cpp}
+
+Row $i$ of the triangle has $N-1-i$ pairs, so the rows are of very unequal
+length. The \code{dynamic} schedule with chunks of 64 rows keeps the
+threads evenly loaded.
+
+\subsection{GPU: a histogram per block in shared memory}
+
+The same idea, one level down the hierarchy, gives the GPU kernel. One
+thread handles one atom $i$ and loops over its partners. The private
+histogram cannot be per thread (1024 counters for each of 32{,}768 threads
+is too much), so it is per \emph{block}: 128 threads share a 4\,KB
+histogram in the block's shared memory, the on-chip scratch store that
+Chapter~\ref{ch:gpu} compares to the SPE's local store. The device query
+reports 48\,KB of shared memory per block on both the \TX\ and the \GB.
+
+\lstinputlisting[style=cuda, linerange={14-26}]{\benchsrc/pdf.cpp}
+
+The kernel has three phases separated by \code{\_\_syncthreads()}
+(Figure~\ref{ch17:fig:hist}).
+\begin{enumerate}
+\item The threads of the block clear the shared histogram together, thread
+  $t$ taking bins $t, t+128, t+256,\dots$
+\item Every thread walks its row of the pair triangle and increments the
+  shared bins with \code{atomicAdd}. The atomic operation is needed because
+  two threads of the block may hit the same bin at the same time; it acts
+  on shared memory, which is local to the multiprocessor.
+\item The threads flush the non-zero bins to the global histogram, again
+  with \code{atomicAdd}. A block performs at most 1024 atomic updates on
+  global memory, however many million pairs it has binned.
+\end{enumerate}
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+  \node[mem, minimum width=34mm] (pos) at (0,0) {positions \code{p[3n]}\\(global memory)};
+  \node[dev, minimum width=40mm, minimum height=24mm] (b0) at (-3.2,-2.6) {};
+  \node[dev, minimum width=40mm, minimum height=24mm] (b1) at (3.2,-2.6) {};
+  \node[note, anchor=north] at ([yshift=-1mm]b0.north) {block 0: atoms 0--127};
+  \node[note, anchor=north] at ([yshift=-1mm]b1.north) {block $k$: 128 atoms};
+  \node[note] at (-3.2,-2.5) {128 threads, \code{atomicAdd}};
+  \node[note] at (3.2,-2.5) {128 threads, \code{atomicAdd}};
+  \node[mem, minimum width=26mm] (s0) at (-3.2,-3.25) {\code{sh[1024]}};
+  \node[mem, minimum width=26mm] (s1) at (3.2,-3.25) {\code{sh[1024]}};
+  \node[note] at (0,-2.6) {$\cdots$};
+  \draw[flow] (pos.south) -- ++(0,-4mm) -| (b0.north);
+  \draw[flow] (pos.south) -- ++(0,-4mm) -| (b1.north);
+  \node[mem, minimum width=36mm] (g) at (0,-5.4) {\code{hist[1024]}\\(global memory)};
+  \draw[flow] (b0.south) |- node[note, pos=0.25, left] {flush} (g.west);
+  \draw[flow] (b1.south) |- node[note, pos=0.25, right] {flush} (g.east);
+  \node[host] (h) at (0,-7.0) {host};
+  \draw[flow] (g) -- node[note, right] {4\,KB} (h);
+\end{tikzpicture}
+\caption{Two-level histogram on the GPU. Pairs are binned into a histogram
+in each block's shared memory; a block touches the global histogram only
+once, when it flushes its non-zero bins. Only the final 1024 counters are
+copied to the host.}
+\label{ch17:fig:hist}
+\end{figure}
+
+Two properties of this kernel are worth stating because they differ from
+the kernels of earlier chapters.
+
+\emph{The blocks are unequal.} Block~0 holds the atoms with the longest
+rows and block $N/128-1$ those with almost none. The GPU's scheduler starts
+a new block whenever one finishes, so the imbalance costs nothing except at
+the very end of the launch.
+
+\emph{The counters are 32-bit.} With 1024 bins this is safe as long as no
+bin receives more than $2^{32}$ pairs. Our largest run bins
+$3.4\times10^{10}$ pairs, an average of $3.4\times10^7$ per bin. The bound
+is set by the fullest bin, not the average, and near the peak a bin holds
+a few times the mean; a problem some tens of times larger would need 64-bit
+global counters (the per-block counters could stay 32-bit).
+
+\section{Measurements}
+
+The benchmark places $N=32{,}768$ atoms uniformly at random in a cube of
+side 100 and bins the 536{,}854{,}528 pair distances. We did not have an
+experimental data set to ship with the book; the cost of the kernel does
+not depend on where the atoms are, but the histogram does, and the
+program's report
+\begin{lstlisting}[style=text]
+pdf: 32768 atoms, 536854528 pairs, peak at r=67.41
+\end{lstlisting}
+should be read accordingly: the single broad peak at $r=67.41$ is the
+distribution of the distance between two random points of a cube, a
+property of the box. A real sample would show sharp peaks at its bond
+lengths.
+
+\benchfig{pdf}{Pair distribution function of 32{,}768 atoms: rate in
+$10^9$ pairs per second.}
+
+\benchtab{pdf}{Pair distribution function, 32{,}768 atoms (536{,}854{,}528
+pairs, 1024 bins). The last column is the speed-up over one thread of the
+same machine; for a GPU, over one thread of its host.}
+
+\begin{measured}
+\begin{itemize}\setlength{\itemsep}{0pt}
+\item The \GB\ GPU bins the 537 million pairs in 3.27\,ms
+  ($164\times10^9$ pairs per second): 299 times one A725 thread of the same
+  chip (975\,ms), 112 times one X925 thread (365\,ms,
+  Table~\ref{tab:appA-x925}) and 16 times its 20 threads (52.4\,ms).
+\item At 262{,}144 atoms ($3.4\times10^{10}$ pairs,
+  Table~\ref{tab:scale}) the \GB\ GPU takes 89.5\,ms against 2.41\,s for 20
+  CPU threads, a factor of 27.0. The rate rises to $384\times10^9$ pairs
+  per second. The fixed costs of launch, clearing and copy-back are tens of
+  microseconds, about 1\,\% of 3.27\,ms, and do not explain this. The
+  small launch is too small for the device: $32{,}768/128 = 256$ blocks on
+  48 SMs is 0.44 waves, and Nsight Compute reports an achieved occupancy of
+  19.5\,\% (\code{artifacts/gb10/px12\_ncufull\_pdf.txt},
+  Chapter~\ref{ch:profiling}). With the triangular workload the blocks of
+  the longest rows finish last while most SMs idle. At $2^{18}$ atoms the
+  launch has 2048 blocks and the tail is a smaller share of the run.
+\item The \TX\ GPU takes 401\,ms, 51 times faster than one Cortex-A57
+  thread (20.5\,s) and 14.6 times faster than four (5.85\,s). The \GB\ GPU
+  is 123 times faster than the \TX\ GPU.
+\item The Quadro~K600 (1.34\,s) is slower than its host: 24 Xeon threads
+  need 110\,ms.
+\item The histograms agree exactly on all eleven configurations; the check
+  value (the mean bin index, 391.2095) has zero spread.
+\end{itemize}
+\end{measured}
+
+Three remarks on these numbers.
+
+The Cortex-A57 is the outlier among the CPUs: one thread is 21 times slower
+than one A725 thread of the \GB\ on this kernel, against a factor of 2 to 13
+on the other kernels (Table~\ref{tab:allms}); against one X925 thread the
+factors are 56 and 3.7 to 28 (Table~\ref{tab:appA-x925}). The pair kernel is a square root followed
+by a float-to-integer conversion and an indirect increment; we did not
+profile the A57 to say which of these it handles poorly.
+
+The exact agreement of a floating-point kernel across machines was not
+guaranteed. A compiler is free to contract $dx\cdot dx + dy\cdot dy$ into a
+fused multiply-add, and a pair whose distance lies within one rounding
+error of a bin boundary would then move to the neighboring bin. On the GPU
+it did: the PTX of the kernel computes the sum of squares with two
+\code{fma.rn.f32} instructions (\code{artifacts/gb10/pdf\_sm121.ptx},
+lines 127--128; \code{nvcc} contracts by default), while the CPU builds may
+or may not have. With $5\times10^8$ pairs and 1024 boundaries a pair could
+have changed bins; for this data the histograms still agreed. A production code that must be
+reproducible should not rely on that, and can bin the squared distance in
+integer arithmetic on quantized coordinates.
+
+The K600 result is a reminder that the two-level histogram depends on fast
+atomic operations in shared memory. We did not investigate that device
+further.
+
+\section{Visualization}
+
+A third of the original chapter was an OpenGL client with picking, through
+which the user watched the annealing and pinned atoms that looked right.
+We do not convert it. The reasons are practical: the client existed to give
+a display to a console running as a server, its code was fixed-function
+OpenGL that current drivers support only in compatibility mode, and
+nothing in it concerns GPU computing as this book understands the term.
+The interaction it provided, freezing a subset of atoms, needs only a mask
+array on the device: a thread whose atom is pinned proposes no move for it.
+
+\section{Conclusions}
+
+The pair distribution function is the textbook $O(N^2)$ kernel, and it maps
+to the GPU with one idea beyond the obvious loop over atoms: results that
+many threads must combine are accumulated first in the block's shared
+memory and only then in global memory. The same two-level pattern appeared
+with counters in Chapter~\ref{ch:los}. On the \GB\ the full histogram of a
+quarter of a million atoms takes 89.5\,ms, so an annealing search can
+afford to recompute it from scratch thousands of times. We measured the
+cost function only; the search built on it, and the many-chain variant for
+small structures, remain to be run.

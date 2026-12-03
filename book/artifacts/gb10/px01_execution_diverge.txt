@@ -1,0 +1,27 @@
+# px01_execution_diverge.cpp on the GB10, 2026-11-24: nvcc 13.0.88 -O3 -std=c++14 -arch=sm_121 -x cu, ./px01_diverge (400 iterations).
+# One run of the program; every point is the best of 5 launches.  2^21 threads, block size 256; collatz: 2^24 start values.
+RESULT exp=diverge k=0 mixed=0.007657 grouped=0.007652 ratio=1.001
+RESULT exp=diverge k=1 mixed=0.014832 grouped=0.007757 ratio=1.912
+RESULT exp=diverge k=2 mixed=0.014988 grouped=0.007747 ratio=1.935
+RESULT exp=diverge k=3 mixed=0.015143 grouped=0.008446 ratio=1.793
+RESULT exp=diverge k=4 mixed=0.014966 grouped=0.007775 ratio=1.925
+RESULT exp=diverge k=8 mixed=0.015143 grouped=0.007811 ratio=1.939
+RESULT exp=diverge k=12 mixed=0.015142 grouped=0.007811 ratio=1.939
+RESULT exp=diverge k=16 mixed=0.015143 grouped=0.007811 ratio=1.939
+RESULT exp=diverge k=20 mixed=0.015142 grouped=0.007811 ratio=1.939
+RESULT exp=diverge k=24 mixed=0.015144 grouped=0.007811 ratio=1.939
+RESULT exp=diverge k=28 mixed=0.015143 grouped=0.007812 ratio=1.938
+RESULT exp=diverge k=29 mixed=0.015143 grouped=0.007812 ratio=1.938
+RESULT exp=diverge k=30 mixed=0.015143 grouped=0.007812 ratio=1.938
+RESULT exp=diverge k=31 mixed=0.015142 grouped=0.007812 ratio=1.938
+RESULT exp=diverge k=32 mixed=0.007812 grouped=0.007812 ratio=1.000
+RESULT exp=collatz n=16777216 total_steps=2694985024
+RESULT exp=collatz order=natural  seconds=0.006110 warp_lane_steps=4474905024 useful=0.6022 block_lane_steps=5746109440 warp_over_block=0.7788
+RESULT exp=collatz order=sorted   seconds=0.003583 warp_lane_steps=2694996512 useful=1.0000 block_lane_steps=2695086592 warp_over_block=1.0000
+RESULT exp=collatz order=shuffled seconds=0.007201 warp_lane_steps=5224817600 useful=0.5158 block_lane_steps=6460926208 warp_over_block=0.8087
+RESULT exp=collatz order=natural blocksize=32 seconds=0.006380
+RESULT exp=collatz order=natural blocksize=64 seconds=0.006185
+RESULT exp=collatz order=natural blocksize=128 seconds=0.006065
+RESULT exp=collatz order=natural blocksize=256 seconds=0.006081
+RESULT exp=collatz order=natural blocksize=512 seconds=0.006120
+RESULT exp=collatz order=natural blocksize=1024 seconds=0.007246

@@ -1,0 +1,46 @@
+== NEG=1
+px09_cxx_neg.cu(12): error: device code does not support exception handling
+    try { if (i == 7) throw 1; } catch (int) { return 0; }
+    ^
+px09_cxx_neg.cu(12): error: device code does not support exception handling
+    try { if (i == 7) throw 1; } catch (int) { return 0; }
+                      ^
+2 errors detected in the compilation of "px09_cxx_neg.cu".
+== NEG=2
+px09_cxx_neg.cu(20): error: The operator 'typeid' is not allowed in device code
+    return typeid(*b) == typeid(D) ? i : 0;
+           ^
+px09_cxx_neg.cu(20): error: The operator 'typeid' is not allowed in device code
+    return typeid(*b) == typeid(D) ? i : 0;
+                         ^
+2 errors detected in the compilation of "px09_cxx_neg.cu".
+== NEG=3
+px09_cxx_neg.cu(24): error: calling a __host__ function("std::vector<unsigned int, ::std::allocator<unsigned int> > ::vector(unsigned long, const unsigned int &
+px09_cxx_neg.cu(24): error: identifier "std::vector<unsigned int, ::std::allocator<unsigned int> > ::vector" is undefined in device code
+px09_cxx_neg.cu(24): error: calling a __host__ function("std::allocator<unsigned int> ::allocator()") from a __device__ function("f") is not allowed
+px09_cxx_neg.cu(24): error: identifier "std::allocator<unsigned int> ::allocator" is undefined in device code
+px09_cxx_neg.cu(24): error: calling a __host__ function("std::allocator<unsigned int> ::~allocator()") from a __device__ function("f") is not allowed
+px09_cxx_neg.cu(24): error: identifier "std::allocator<unsigned int> ::~allocator" is undefined in device code
+px09_cxx_neg.cu(25): error: calling a __host__ function("std::vector<unsigned int, ::std::allocator<unsigned int> > ::operator [](unsigned long)") from a __devi
+px09_cxx_neg.cu(25): error: identifier "std::vector<unsigned int, ::std::allocator<unsigned int> > ::operator []" is undefined in device code
+== NEG=4
+px09_cxx_neg.cu(29): error: calling a __host__ function("host_only(unsigned int)") from a __device__ function("f") is not allowed
+px09_cxx_neg.cu(29): error: identifier "host_only" is undefined in device code
+2 errors detected in the compilation of "px09_cxx_neg.cu".
+== NEG=5
+compiles; construct 5  runs: no error  checksum 491520
+== NEG=6
+compiles; construct 6  runs: no error  checksum 6537216
+== NEG=7
+compiles; construct 7  runs: no error  checksum 3014656
+== NEG=8
+px09_cxx_neg.cu(47): warning #20208-D: 'long double' is treated as 'double' in device code
+    long double x = (long double)i * 0.5L;
+    ^
+px09_cxx_neg.cu(47): warning #20208-D: 'long double' is treated as 'double' in device code
+    long double x = (long double)i * 0.5L;
+                     ^
+px09_cxx_neg.cu(47): warning #20208-D: 'long double' is treated as 'double' in device code
+compiles; construct 8  runs: no error  checksum 229376
+== NEG=9
+compiles; construct 9  runs: no error  checksum 753664

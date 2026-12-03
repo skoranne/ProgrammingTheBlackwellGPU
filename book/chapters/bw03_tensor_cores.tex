@@ -1,0 +1,1765 @@
+\chapter{Tensor Cores and Low-Precision Formats: FP8, FP6, FP4, NVFP4}\label{ch:bwtensor}
+% bw03_tensor_cores.tex -- part "Inside Blackwell", chapter 3
+\providecommand{\bwsrc}{../src/bw}
+\providecommand{\bwart}{artifacts/gb10/bw}
+\providecommand{\px}{\lstinline[style=text, basicstyle=\ttfamily]}
+\providecommand{\tfs}{\,TFLOP/s}
+% let file names and URLs of this chapter break after _ and - (restored at the end of the chapter)
+\let\bwSavedUrlBreaks\UrlBreaks
+\expandafter\def\expandafter\UrlBreaks\expandafter{\UrlBreaks\do\_\do\-}
+
+A tensor core is a matrix unit inside each streaming multiprocessor (SM) that computes a
+small matrix product per instruction instead of one fused multiply-add per thread. On the
+\GB{} a single warp-level instruction multiplies a $16\times 64$ tile of 4-bit numbers by a
+$64\times 8$ tile, applies a scale factor to every group of 16 products, and adds the result
+to a $16\times 8$ tile of FP32 accumulators: 16\,384 floating-point operations, issued by one
+warp, finished about 29 clock cycles later. This chapter explains what tensor cores compute,
+how their instruction interface changed from Volta to the two branches of Blackwell, which
+thread of a warp holds which matrix element, and what the low-precision number formats
+(FP8, FP6, FP4 and the block-scaled MX and NVFP4 formats) can and cannot represent. We
+then measure the tensor cores of the \GB{} with our own microbenchmark, quantify the
+accuracy of the 8-, 6- and 4-bit formats on the book's data, and run the block-scaled
+GEMMs of cuBLASLt. The datacenter-only mechanisms of Blackwell (tensor memory and the
+\code{tcgen05} instructions) are explained from the CUTLASS sources and the Modular
+article series and shown as code that compiles for \code{sm\_100a}; the \GB{} does not have
+them, and nothing about them in this chapter is measured.
+
+Throughout, ``generation'' means the compute capability that a mechanism belongs to:
+Hopper (\code{sm\_90a}), datacenter Blackwell (\code{sm\_100a} for B200, \code{sm\_103a}
+for B300) and consumer/edge Blackwell (\code{sm\_120} for the RTX~50 series GB20x chips,
+\code{sm\_121} for the \GB). Chapter~\ref{ch:bwchip} describes the SM of the \GB{} and
+Chapter~\ref{ch:bwdata} the data movement (TMA, \code{mbarrier}, clusters) that feeds the
+tensor cores; Chapter~\ref{ch:bwgemm} builds a complete matrix multiplication from the
+pieces described here.
+
+\begin{cellnote}
+The Synergistic Processing Element (SPE) of the \cbe{} had a 128-bit SIMD unit: four
+single-precision multiply-adds per cycle, the widest arithmetic step one instruction could
+take. Its programmer moved data with DMA commands into a 256\,KB local store, grouped the
+transfers under tag numbers and waited on a tag mask before touching the data. A Blackwell
+tensor core takes a step three orders of magnitude wider per clock (4096 FP4 operations per
+clock and SM on the \GB, measured in Section~\ref{sec:bw03-mmabench}), and the datacenter
+Blackwell SM again pairs it with an explicitly managed 256\,KB on-chip memory:
+\emph{tensor memory}, which a program allocates by columns, fills by asynchronous matrix
+instructions, and reads only after an \code{mbarrier} that plays the part of the SPE's tag
+group has completed. The difference is that the SPE's local store held everything (code,
+data, stack), while tensor memory holds only accumulators, operands and scale factors of
+the matrix unit.
+\end{cellnote}
+
+%======================================================================
+\section{What a tensor core computes}\label{sec:bw03-what}
+
+Every tensor-core instruction evaluates
+\begin{equation}
+  D = A \times B + C,
+  \qquad A\in\mathbb{F}_a^{M\times K},\; B\in\mathbb{F}_b^{K\times N},\;
+  C, D\in\mathbb{F}_c^{M\times N},
+  \label{eq:bw03-mma}
+\end{equation}
+where $\mathbb{F}_a$ and $\mathbb{F}_b$ are input formats (FP16, BF16, TF32, FP8, FP6,
+FP4, 8-bit integers) and $\mathbb{F}_c$ is the accumulator format (FP32, FP16 or INT32).
+The shape is written $mMnNkK$; a PTX \code{mma.m16n8k16} has $M=16$, $N=8$, $K=16$
+(Figure~\ref{fig:bw03-tile}). One instruction performs $MNK$ multiply-adds, which by the
+usual convention count as $2MNK$ floating-point operations (FLOP): 4096 for m16n8k16.
+A GEMM of size $m\times n\times k$ is cut into such tiles; the $k$ loop of the GEMM
+becomes a chain of instructions that reuse the same accumulator $C$, and the $m$ and $n$
+loops become independent tiles spread across warps and SMs.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=0.27cm,y=0.27cm]
+  % A 16x16
+  \draw[fill=hostc] (0,0) rectangle (16,-16);
+  \foreach \i in {1,...,15} { \draw[black!15] (\i,0) -- (\i,-16); \draw[black!15] (0,-\i) -- (16,-\i); }
+  \draw[thick] (0,0) rectangle (16,-16);
+  \node at (8,1.3) {\small $A$: $16\times 16$};
+  \draw[decorate,decoration={brace,amplitude=4pt}] (-0.6,-16) -- (-0.6,0) node[midway,left=4pt,font=\scriptsize] {$M=16$};
+  \draw[decorate,decoration={brace,amplitude=4pt,mirror}] (0,-16.6) -- (16,-16.6) node[midway,below=4pt,font=\scriptsize] {$K=16$};
+  % B 16x8
+  \begin{scope}[shift={(19,0)}]
+  \draw[fill=memc] (0,0) rectangle (8,-16);
+  \foreach \i in {1,...,7} \draw[black!15] (\i,0) -- (\i,-16);
+  \foreach \i in {1,...,15} \draw[black!15] (0,-\i) -- (8,-\i);
+  \draw[thick] (0,0) rectangle (8,-16);
+  \node at (4,1.3) {\small $B$: $16\times 8$};
+  \draw[decorate,decoration={brace,amplitude=4pt,mirror}] (0,-16.6) -- (8,-16.6) node[midway,below=4pt,font=\scriptsize] {$N=8$};
+  \end{scope}
+  \node at (17.5,-8) {$\times$};
+  \node at (28.5,-8) {$+$};
+  % C
+  \begin{scope}[shift={(30,0)}]
+  \draw[fill=devc] (0,0) rectangle (8,-16);
+  \foreach \i in {1,...,7} \draw[black!15] (\i,0) -- (\i,-16);
+  \foreach \i in {1,...,15} \draw[black!15] (0,-\i) -- (8,-\i);
+  \draw[thick] (0,0) rectangle (8,-16);
+  \node at (4,1.3) {\small $C$: $16\times 8$};
+  \end{scope}
+  \node at (39.5,-8) {$=$};
+  \begin{scope}[shift={(41,0)}]
+  \draw[fill=gpu!45] (0,0) rectangle (8,-16);
+  \foreach \i in {1,...,7} \draw[black!15] (\i,0) -- (\i,-16);
+  \foreach \i in {1,...,15} \draw[black!15] (0,-\i) -- (8,-\i);
+  \draw[thick] (0,0) rectangle (8,-16);
+  \node at (4,1.3) {\small $D$: $16\times 8$};
+  \draw[fill=accent!60] (5,-3) rectangle (6,-4);
+  \end{scope}
+  % highlight row and column
+  \draw[accent,thick] (0,-3) rectangle (16,-4);
+  \draw[accent,thick] (24,0) rectangle (25,-16);
+  \draw[accent,-{Stealth[length=1.6mm]}] (16.2,-3.5) .. controls (20,-1.5) and (40,-1.5) .. (46,-3.2);
+  \node[note,text width=7cm,anchor=north] at (24.5,-19.5) {$d_{3,5} = c_{3,5} + \sum_{k=0}^{15} a_{3,k}\, b_{k,5}$;\quad
+  $16\cdot 8 \cdot 16 = 2048$ multiply-adds $=4096$\,FLOP per instruction};
+\end{tikzpicture}
+\caption{The tile product of one PTX \code{mma.sync.m16n8k16} instruction. A warp of 32
+threads supplies $A$, $B$ and $C$ from registers and receives $D$ in registers. For FP8 the
+same instruction shape has $K=32$, for packed FP4 $K=64$; the number of bytes of $A$ and
+$B$ per instruction stays the same.}
+\label{fig:bw03-tile}
+\end{figure}
+
+The reason for a matrix unit is operand reuse. With per-thread fused multiply-adds (FFMA),
+each multiply-add needs two operands from registers. In a $16\times 8\times 16$ tile the 384
+input values of $A$ and $B$ are used for 2048 multiply-adds, more than five times each, and
+the reuse happens inside the unit without passing through the register file again. The
+register-file bandwidth that limits FFMA throughput therefore limits tensor-core throughput
+far less. On the \GB{} the FP32 FFMA peak is $48\times128\times2\times2.418\,\text{GHz}
+=29.7$\tfs{} (Chapter~\ref{ch:bwchip}); cuBLAS SGEMM reaches 16.7--19.8\tfs{} and our tiled
+\code{matmul.cpp} kernel 2.5\tfs{} (\code{data/summary.txt}). The FP16 tensor-core rate we
+measure below is 123\tfs, and the packed-FP4 rate 492\tfs.
+
+Two properties of tensor-core arithmetic matter for numerical work. First, the products
+$a_{ik}b_{kj}$ of narrow formats are exact in the wider accumulator, but the order and
+internal precision of the summation inside the unit are not specified by NVIDIA; results can
+differ in the last bits from a sequential FP32 loop. Our correctness tests below therefore
+use inputs whose sums are exactly representable, so that any deviation is an error and not
+rounding. Second, the accumulator format bounds the precision of the whole dot product: an
+FP16 accumulator (offered for FP16 and FP8 inputs) loses information in long $k$ chains,
+which is why GEMM libraries accumulate in FP32.
+
+%======================================================================
+\section{Five generations of tensor-core instructions}\label{sec:bw03-history}
+
+The arithmetic of Equation~\eqref{eq:bw03-mma} has not changed since Volta; what changed is
+who issues the instruction, where the operands live, and how large the tile is.
+Table~\ref{tab:bw03-gen} lists the PTX forms (all present in the CUTLASS~4.4 sources,
+\code{cute/arch/mma\_sm70.hpp} to \code{mma\_sm120.hpp}), and Figure~\ref{fig:bw03-gens}
+draws the operand paths.
+
+\begin{table}[tbp]\centering\footnotesize
+\caption{Tensor-core instruction interfaces by generation. ``Issue'' is the group of threads
+that executes one instruction together; shapes are the largest dense FP16 form unless stated.
+Sources: PTX forms in CUTLASS~4.4 \code{cute/arch}; Hopper and datacenter Blackwell shapes
+from the CUTLASS tcgen05 guide and the Modular series; \GB{} availability from our
+\code{ptxas}~13.0 probe (\nolinkurl{artifacts/gb10/bw/bw_feature_probe.txt}).}
+\label{tab:bw03-gen}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lllll@{}}
+\toprule
+Generation & Instruction & Issue & $A$, $B$ from & Accum. \\
+\midrule
+Volta (\code{sm\_70}) & \code{mma.sync.m8n8k4} & warp & registers & reg. \\
+Turing (\code{sm\_75}) & \code{mma.sync.m16n8k8} & warp & registers & reg. \\
+Ampere (\code{sm\_80}) & \code{mma.sync.m16n8k16} & warp & registers & reg. \\
+Ada (\code{sm\_89}) & \code{mma.sync.m16n8k32} (FP8) & warp & registers & reg. \\
+Hopper (\code{sm\_90a}) & \code{wgmma.mma\_async} $64{\times}256{\times}16$ & 4 warps & $A$ reg./SMEM, $B$ SMEM & reg. \\
+DC Blackwell (\code{sm\_100a}) & \code{tcgen05.mma} $128{\times}256{\times}16$ & 1 thread & $A$ SMEM/TMEM, $B$ SMEM & TMEM \\
+\quad 2-SM pair & \code{cta\_group::2} $256{\times}256{\times}16$ & 1 thread & SMEM of 2 SMs & TMEM \\
+Edge Bl.\ (\code{sm\_12xa}) & \code{mma.sync.kind::mxf4nvf4}, \ldots & warp & registers & reg. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Volta to Ada: the warp-synchronous \code{mma.sync}.} From Volta to Ada a warp
+executes the instruction collectively: every thread contributes a few registers of $A$,
+$B$ and $C$ and receives a few registers of $D$ (the \emph{fragments}, Section~\ref{sec:bw03-frag}).
+The instruction is synchronous in the sense that the destination registers are ready when
+a dependent instruction reads them; the hardware stalls the dependent instruction
+otherwise. Turing doubled the shape to m16n8k8, Ampere to m16n8k16 and added BF16 and
+TF32 inputs and structured sparsity (\code{mma.sp}), Ada (\code{sm\_89}) added the two FP8
+formats with $K=32$.
+
+\paragraph{Hopper: asynchronous warpgroup MMA.} Hopper's \code{wgmma.mma\_async} is
+executed by a \emph{warpgroup} of four consecutive warps. The $B$ operand (and optionally
+$A$) is read directly from shared memory through a 64-bit matrix descriptor, so the
+operands no longer pass through registers; the accumulator, up to $64\times256$ FP32
+values per warpgroup, still lives in the registers of the 128 threads. The instruction is
+asynchronous: a program issues several, commits them as a group and waits for the group,
+overlapping the MMA with the next tile's loads. The Modular series quotes $64\times256\times16$
+as the largest Hopper shape. Neither the \GB{} nor the datacenter Blackwell targets accept
+\code{wgmma} (our probe: \code{ptxas} reports ``Instruction 'wgmma.fence' not supported''
+for \code{sm\_100a}, \code{sm\_120a} and \code{sm\_121a}).
+
+\paragraph{Datacenter Blackwell: one thread and tensor memory.} On B200 and B300 the
+instruction family is \code{tcgen05} (``tensor core generation~5''). One thread issues
+\code{tcgen05.mma}; $A$ comes from shared memory or tensor memory, $B$ from shared memory,
+and the accumulator lives in \emph{tensor memory} (TMEM), a 256\,KB per-SM array that is
+neither registers nor shared memory (Section~\ref{sec:bw03-tmem}). The largest single-SM
+shape is $128\times256\times16$ for FP16, and two SMs of a cluster can execute one MMA of
+$256\times256\times16$ together (\code{cta\_group::2}). Taking the accumulator out of the
+register file is what allows the tile to grow: a $128\times 256$ FP32 accumulator is
+128\,KB, half the 256\,KB register file of an SM.
+
+\paragraph{Consumer and edge Blackwell: \code{mma.sync} with block scaling.} The RTX~50
+chips (\code{sm\_120}) and the \GB{} (\code{sm\_121}) have neither \code{wgmma} nor
+\code{tcgen05}. They keep the warp-level \code{mma.sync} of Ampere and add new
+\code{kind} qualifiers: \code{kind::f8f6f4} (FP8, FP6 and FP4 inputs in 8-bit
+containers), \code{kind::mxf8f6f4} (the same with one E8M0 scale per 32 elements),
+\code{kind::mxf4} and \code{kind::mxf4nvf4} (packed FP4, two values per byte, with E8M0
+or E4M3 scales per 32 or 16 elements). These are the instructions we can run. They
+compile only for the architecture-specific targets \code{sm\_120a}/\code{sm\_121a} and
+the family targets \code{sm\_120f}/\code{sm\_121f}; for plain \code{sm\_121}
+\code{ptxas} rejects them (``Feature '.kind::mxf4nvf4' not supported on .target
+'sm\_121'''), and PTX for \code{sm\_120a} cannot be compiled for \code{sm\_121a}
+(\nolinkurl{artifacts/gb10/bw/bw03_target_suffix.txt}). FP8 \code{mma.sync} with the Ada syntax
+compiles for plain \code{sm\_121}. Conversely, the block-scaled \code{mma.sync} does not
+exist on \code{sm\_100a} (probe: ``Instruction 'mma with block scale' not supported''); there
+block scaling is a property of \code{tcgen05.mma}.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \tikzset{lab/.style={font=\scriptsize\bfseries, anchor=west}, unit/.style={box, fill=gpu!35, minimum width=1.7cm}}
+  % row 1: Ampere / edge Blackwell
+  \node[lab] at (-0.2,0.9) {Ampere \ldots{} Ada, and \code{sm\_120}/\code{sm\_121} (\GB): \code{mma.sync}};
+  \node[mem, minimum width=1.6cm] (s1) at (0.8,0) {SMEM};
+  \node[host, minimum width=2.4cm] (r1) at (4.4,0) {registers of\\32 threads};
+  \node[unit] (t1) at (7.9,0) {tensor core};
+  \draw[flow] (s1) -- node[above]{\code{ldmatrix}} (r1);
+  \draw[flow] ([yshift=2mm]r1.east) -- node[above]{$A,B,C$} ([yshift=2mm]t1.west);
+  \draw[flow] ([yshift=-2mm]t1.west) -- node[below]{$D$} ([yshift=-2mm]r1.east);
+  \node[note, anchor=west, text width=4.0cm] at (9.0,0) {issued by a warp; operands and accumulator in registers};
+  % row 2: Hopper
+  \node[lab] at (-0.2,-1.1) {Hopper (\code{sm\_90a}): \code{wgmma.mma\_async}};
+  \node[mem, minimum width=1.6cm] (s2) at (0.8,-2.0) {SMEM};
+  \node[host, minimum width=2.4cm] (r2) at (4.4,-2.0) {registers of\\128 threads};
+  \node[unit] (t2) at (7.9,-2.0) {tensor core};
+  \draw[flow] (s2.south east) to[out=-25,in=-155] node[below]{$B$ (and $A$) by descriptor} (t2.south west);
+  \draw[flow] ([yshift=2mm]r2.east) -- node[above]{$C$, opt.\ $A$} ([yshift=2mm]t2.west);
+  \draw[flow] ([yshift=-2mm]t2.west) -- node[below,pos=0.3]{$D$} ([yshift=-2mm]r2.east);
+  \node[note, anchor=west, text width=4.0cm] at (9.0,-2.0) {issued by a warpgroup; asynchronous (commit / wait group)};
+  % row 3: DC Blackwell
+  \node[lab] at (-0.2,-3.9) {datacenter Blackwell (\code{sm\_100a}, \code{sm\_103a}): \code{tcgen05.mma}};
+  \node[mem, minimum width=1.6cm] (s3) at (0.8,-4.8) {SMEM};
+  \node[unit] (t3) at (3.9,-4.8) {tensor core};
+  \node[mem, fill=accent!15, minimum width=2.2cm] (m3) at (7.3,-4.8) {tensor memory\\(TMEM)};
+  \node[host, minimum width=2.0cm] (r3) at (11.6,-4.8) {registers};
+  \draw[flow] (s3) -- node[above]{$A$, $B$} (t3);
+  \draw[flow] ([yshift=2mm]t3.east) -- node[above]{$D$} ([yshift=2mm]m3.west);
+  \draw[flow] ([yshift=-2mm]m3.west) -- node[below]{$C$, opt.\ $A$} ([yshift=-2mm]t3.east);
+  \draw[flow] (m3) -- node[above]{\code{tcgen05.ld}} (r3);
+  \node[note, anchor=north, text width=11cm] at (6.0,-5.6) {issued by one thread; completion signalled through \code{tcgen05.commit} to an \code{mbarrier}; the \GB{} does not have this path};
+\end{tikzpicture}
+\caption{Operand paths of the three instruction families. The arithmetic unit is drawn
+the same; NVIDIA does not publish how the units differ internally.}
+\label{fig:bw03-gens}
+\end{figure}
+
+%======================================================================
+\section{Fragments: which thread holds which element}\label{sec:bw03-frag}
+
+For \code{mma.sync} the PTX ISA fixes, for every shape and type, which register of which
+lane holds which matrix element. The layouts are given in the PTX ISA (sections ``Matrix
+Fragments for mma.m16n8k16'' and following) and in CuTe's \code{MMA\_Traits}
+(\code{cute/atom/mma\_traits\_sm80.hpp}, \code{mma\_traits\_sm120.hpp}), where they are
+written as CuTe layouts from (thread, value) to (row, column); Chapter~\ref{ch:cute}
+explains that notation. We derived the formulas below from the CuTe layouts and verified
+every one of them on the \GB{} (Section~\ref{sec:bw03-mmabench}): a host program packs
+operands according to the formulas, a single warp executes one instruction, and the result
+must equal a double-precision reference exactly.
+
+All layouts use the same two coordinates of a lane $\ell\in[0,32)$:
+\begin{equation}
+  g = \lfloor \ell/4 \rfloor \;(\text{the ``group'', } 0..7), \qquad
+  t = \ell \bmod 4 \;(\text{the thread in the group, } 0..3).
+\end{equation}
+The group $g$ selects a row of $A$ and $C$ and a column of $B$; the thread $t$ selects
+which part of the $K$ (or $N$) dimension the lane holds.
+
+\paragraph{m16n8k16, FP16 and BF16.} $A$ ($16\times16$) occupies four 32-bit registers per
+lane, each holding two 16-bit values adjacent in $K$; $B$ ($16\times 8$) two registers; the
+FP32 accumulator four registers:
+\begin{align}
+  a_i &: \text{row } g + 8\lfloor (i \bmod 4)/2\rfloor,\quad
+         \text{col } 2t + (i\bmod 2) + 8\lfloor i/4 \rfloor, && i=0..7,\\
+  b_i &: \text{row } 2t + (i \bmod 2) + 8\lfloor i/2\rfloor,\quad \text{col } g, && i=0..3,\\
+  c_i &: \text{row } g + 8\lfloor i/2\rfloor,\quad \text{col } 2t + (i\bmod 2), && i=0..3.
+\end{align}
+Figures~\ref{fig:bw03-fragA} and~\ref{fig:bw03-fragBC} draw these maps. Each lane holds
+8 of the 256 elements of $A$, 4 of the 128 of $B$, and 4 of the 128 of $C$; the 32 lanes
+together hold every element exactly once. The row-major $A$ and column-major $B$
+(\code{.row.col}) are the only orientation for the 8- and 4-bit types.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+  \def\w{0.62}\def\h{0.44}
+  \foreach \r in {0,...,15} {
+    \foreach \c in {0,...,15} {
+      \pgfmathtruncatemacro{\lane}{4*mod(\r,8)+int(mod(\c,8)/2)}
+      \pgfmathtruncatemacro{\idx}{mod(\c,2)+2*int(\r/8)+4*int(\c/8)}
+      \pgfmathtruncatemacro{\reg}{int(\idx/2)}
+      \ifcase\reg \def\fc{hostc}\or \def\fc{devc}\or \def\fc{memc}\or \def\fc{cpuone}\fi
+      \fill[\fc] (\c*\w,-\r*\h) rectangle ++(\w,-\h);
+      \node[font=\fontsize{4.6}{4.9}\selectfont, align=center, inner sep=0pt] at (\c*\w+0.5*\w,-\r*\h-0.5*\h) {T\lane\\a\idx};
+    }
+    \node[font=\tiny, anchor=east] at (-0.05,-\r*\h-0.5*\h) {\r};
+  }
+  \foreach \c in {0,...,15} \node[font=\tiny] at (\c*\w+0.5*\w,0.2) {\c};
+  \foreach \i in {0,...,16} \draw[black!30] (\i*\w,0) -- (\i*\w,-16*\h);
+  \foreach \i in {0,...,16} \draw[black!30] (0,-\i*\h) -- (16*\w,-\i*\h);
+  \draw[thick] (0,0) rectangle (16*\w,-16*\h);
+  \draw[very thick, black!70] (8*\w,0) -- (8*\w,-16*\h);
+  \draw[very thick, black!70] (0,-8*\h) -- (16*\w,-8*\h);
+  \node[font=\scriptsize] at (8*\w,0.55) {column $k$ of $A$};
+  \node[font=\scriptsize, rotate=90] at (-0.55,-8*\h) {row $m$ of $A$};
+  % legend
+  \begin{scope}[shift={(16*\w+0.4,-1.0)}]
+    \foreach \fc/\t [count=\j from 0] in {hostc/{reg 0: $a_0,a_1$}, devc/{reg 1: $a_2,a_3$}, memc/{reg 2: $a_4,a_5$}, cpuone/{reg 3: $a_6,a_7$}} {
+      \fill[\fc] (0,-\j*0.55) rectangle ++(0.45,-0.35); \draw[black!40] (0,-\j*0.55) rectangle ++(0.45,-0.35);
+      \node[font=\scriptsize, anchor=west] at (0.55,-\j*0.55-0.17) {\t};
+    }
+    \node[note, anchor=north west, text width=2.9cm] at (0,-2.4) {T$\ell$\,a$i$: lane $\ell$ holds $a_i$. Lane 5 ($g=1$, $t=1$) holds rows 1 and 9, columns 2,\,3 and 10,\,11.};
+  \end{scope}
+\end{tikzpicture}
+\caption{Ownership of the $A$ fragment of \code{mma.m16n8k16} with 16-bit inputs. Each
+32-bit register holds two elements adjacent in $K$ (lower $k$ in the low half). Verified on
+the \GB{} with FP16 and BF16 (\nolinkurl{artifacts/gb10/bw/bw03_mma_run1.txt}).}
+\label{fig:bw03-fragA}
+\end{figure}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+  \def\w{0.62}\def\h{0.46}
+  % B: 16 x 8, rows k, cols n
+  \foreach \r in {0,...,15} {
+    \foreach \c in {0,...,7} {
+      \pgfmathtruncatemacro{\lane}{4*\c+int(mod(\r,8)/2)}
+      \pgfmathtruncatemacro{\idx}{mod(\r,2)+2*int(\r/8)}
+      \pgfmathtruncatemacro{\reg}{int(\idx/2)}
+      \ifcase\reg \def\fc{hostc}\or \def\fc{devc}\fi
+      \fill[\fc] (\c*\w,-\r*\h) rectangle ++(\w,-\h);
+      \node[font=\fontsize{4.6}{4.9}\selectfont, align=center, inner sep=0pt] at (\c*\w+0.5*\w,-\r*\h-0.5*\h) {T\lane\\b\idx};
+    }
+    \node[font=\tiny, anchor=east] at (-0.05,-\r*\h-0.5*\h) {\r};
+  }
+  \foreach \c in {0,...,7} \node[font=\tiny] at (\c*\w+0.5*\w,0.2) {\c};
+  \foreach \i in {0,...,8} \draw[black!30] (\i*\w,0) -- (\i*\w,-16*\h);
+  \foreach \i in {0,...,16} \draw[black!30] (0,-\i*\h) -- (8*\w,-\i*\h);
+  \draw[thick] (0,0) rectangle (8*\w,-16*\h);
+  \node[font=\scriptsize] at (4*\w,0.55) {$B$: rows $k$, columns $n$};
+  % C: 16 x 8
+  \begin{scope}[shift={(8*\w+1.4,0)}]
+  \foreach \r in {0,...,15} {
+    \foreach \c in {0,...,7} {
+      \pgfmathtruncatemacro{\lane}{4*mod(\r,8)+int(\c/2)}
+      \pgfmathtruncatemacro{\idx}{mod(\c,2)+2*int(\r/8)}
+      \pgfmathtruncatemacro{\reg}{int(\r/8)}
+      \ifcase\reg \def\fc{devc!70}\or \def\fc{memc}\fi
+      \fill[\fc] (\c*\w,-\r*\h) rectangle ++(\w,-\h);
+      \node[font=\fontsize{4.6}{4.9}\selectfont, align=center, inner sep=0pt] at (\c*\w+0.5*\w,-\r*\h-0.5*\h) {T\lane\\c\idx};
+    }
+    \node[font=\tiny, anchor=east] at (-0.05,-\r*\h-0.5*\h) {\r};
+  }
+  \foreach \c in {0,...,7} \node[font=\tiny] at (\c*\w+0.5*\w,0.2) {\c};
+  \foreach \i in {0,...,8} \draw[black!30] (\i*\w,0) -- (\i*\w,-16*\h);
+  \foreach \i in {0,...,16} \draw[black!30] (0,-\i*\h) -- (8*\w,-\i*\h);
+  \draw[thick] (0,0) rectangle (8*\w,-16*\h);
+  \node[font=\scriptsize] at (4*\w,0.55) {$C$, $D$ (FP32): rows $m$, columns $n$};
+  \end{scope}
+\end{tikzpicture}
+\caption{Ownership of the $B$ fragment (left; two 32-bit registers per lane, $b_0,b_1$ in
+the first, $b_2,b_3$ in the second) and of the FP32 accumulator (right; one register per
+element) of \code{mma.m16n8k16}. The accumulator layout is the same for every \code{mma.sync}
+with $M=16$, $N=8$ and FP32 accumulation, including the FP8 and FP4 kinds.}
+\label{fig:bw03-fragBC}
+\end{figure}
+
+\paragraph{m16n8k32, 8-bit inputs.} For E4M3, E5M2, INT8, and the FP6/FP4 values of
+\code{kind::f8f6f4} (one value per byte), each 32-bit register holds four consecutive $K$
+elements, and the $K$ extent doubles to 32 with the same register count:
+\begin{align}
+  \text{register } r \text{ of } A\;(r=0..3)&: \text{row } g + 8(r \bmod 2),\quad
+     \text{cols } 4t + 16\lfloor r/2\rfloor + \{0,1,2,3\},\\
+  \text{register } r \text{ of } B\;(r=0,1)&: \text{rows } 4t + 16r + \{0,1,2,3\},\quad \text{col } g,
+\end{align}
+with the lowest $k$ in the lowest byte (Figure~\ref{fig:bw03-frag8}). In \code{kind::f8f6f4}
+a 4-bit E2M1 value sits in bits 5..2 of its byte; CUTLASS shifts FP4 data left by two bits
+after \code{ldmatrix} for this reason (\code{fp4\_shift\_A} in
+\code{mma\_traits\_sm120.hpp}), and our test packs it the same way.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+  \def\w{1.2}\def\h{0.36}
+  \foreach \r in {0,...,15} {
+    \foreach \c in {0,...,7} {
+      \pgfmathtruncatemacro{\lane}{4*mod(\r,8)+mod(\c,4)}
+      \pgfmathtruncatemacro{\reg}{int(\r/8)+2*int(\c/4)}
+      \ifcase\reg \def\fc{hostc}\or \def\fc{devc}\or \def\fc{memc}\or \def\fc{cpuone}\fi
+      \fill[\fc] (\c*\w,-\r*\h) rectangle ++(\w,-\h);
+      \node[font=\fontsize{5}{6}\selectfont] at (\c*\w+0.5*\w,-\r*\h-0.5*\h) {T\lane{} a\reg};
+    }
+    \node[font=\tiny, anchor=east] at (-0.05,-\r*\h-0.5*\h) {\r};
+  }
+  \foreach \c in {0,...,7} {
+    \pgfmathtruncatemacro{\ka}{4*\c}\pgfmathtruncatemacro{\kb}{4*\c+3}
+    \node[font=\tiny] at (\c*\w+0.5*\w,0.2) {\ka..\kb};
+  }
+  \foreach \i in {0,...,8} \draw[black!30] (\i*\w,0) -- (\i*\w,-16*\h);
+  \foreach \i in {0,...,16} \draw[black!30] (0,-\i*\h) -- (8*\w,-\i*\h);
+  \draw[thick] (0,0) rectangle (8*\w,-16*\h);
+  \draw[very thick, black!70] (4*\w,0) -- (4*\w,-16*\h);
+  \draw[very thick, black!70] (0,-8*\h) -- (8*\w,-8*\h);
+  \node[font=\scriptsize] at (4*\w,0.55) {column $k$ of $A$ (4 bytes per cell)};
+  % byte inset
+  \begin{scope}[shift={(8*\w+0.4,-1.2)}]
+    \node[font=\scriptsize, anchor=west] at (0,0.5) {lane 5, register $a_0$:};
+    \foreach \b/\k in {0/4,1/5,2/6,3/7} \draw[fill=hostc] (\b*0.75,0) rectangle ++(0.75,-0.4) node[midway,font=\tiny] {$a_{1,\k}$};
+    \node[font=\tiny] at (0.375,-0.6) {bits 7..0}; \node[font=\tiny] at (2.625,-0.6) {31..24};
+    \node[note, anchor=north west, text width=2.9cm] at (0,-0.9) {row $g=1$, $k=4t..4t{+}3$ with $t=1$; FP8 or INT8, one value per byte};
+  \end{scope}
+\end{tikzpicture}
+\caption{Ownership of the $A$ fragment of \code{mma.m16n8k32} with 8-bit elements, drawn
+per 32-bit register (each cell is four consecutive $k$). Verified on the \GB{} with E4M3,
+INT8 and \code{kind::f8f6f4} E2M1.}
+\label{fig:bw03-frag8}
+\end{figure}
+
+\paragraph{m16n8k64, packed FP4 with block scales.} In \code{kind::mxf4} and
+\code{kind::mxf4nvf4} two E2M1 values share a byte, so a register holds eight consecutive
+$K$ elements (lowest $k$ in the low nibble) and $K$ doubles again to 64:
+\begin{align}
+  \text{register } r \text{ of } A&: \text{row } g + 8(r \bmod 2),\quad
+     \text{cols } 8t + 32\lfloor r/2\rfloor + \{0..7\},\\
+  \text{register } r \text{ of } B&: \text{rows } 8t + 32r + \{0..7\},\quad \text{col } g.
+\end{align}
+The block-scaled instruction takes two more 32-bit operands, \code{scale-a} and
+\code{scale-b}, each with a pair of 16-bit selectors (a byte selector and a thread
+selector). With both selectors zero, as CUTLASS uses them, the four bytes of a lane's
+\code{scale-a} register are the scale factors of row $g + 8(\ell \bmod 2)$ of $A$ for the
+four $K$ blocks (16 elements each for \code{scale\_vec::4X}, 32 for \code{2X}), and the four
+bytes of \code{scale-b} are those of column $g$ of $B$ (CuTe \code{SFALayout} and
+\code{SFBLayout}; lanes with $\ell \bmod 4 \ge 2$ duplicate their neighbours). Our test
+uses different scales for every row, column and block, so a wrong assignment would show.
+Figure~\ref{fig:bw03-frag4} combines the element and scale ownership. The other selector
+values let a warp keep scale factors of several instructions in one register; we did not
+test them.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+  \def\w{0.9}\def\h{0.36}\def\sw{0.8}
+  \foreach \r in {0,...,15} {
+    \foreach \c in {0,...,7} {
+      \pgfmathtruncatemacro{\lane}{4*mod(\r,8)+mod(\c,4)}
+      \pgfmathtruncatemacro{\reg}{int(\r/8)+2*int(\c/4)}
+      \ifcase\reg \def\fc{hostc}\or \def\fc{devc}\or \def\fc{memc}\or \def\fc{cpuone}\fi
+      \fill[\fc] (\c*\w,-\r*\h) rectangle ++(\w,-\h);
+      \node[font=\fontsize{5}{6}\selectfont] at (\c*\w+0.5*\w,-\r*\h-0.5*\h) {T\lane{} a\reg};
+    }
+    \node[font=\tiny, anchor=east] at (-0.05,-\r*\h-0.5*\h) {\r};
+    % scale owners
+    \pgfmathtruncatemacro{\sl}{4*mod(\r,8)+int(\r/8)}
+    \pgfmathtruncatemacro{\slb}{\sl+2}
+    \foreach \j in {0,...,3} {
+      \fill[accent!12] (8*\w+0.4+\j*\sw,-\r*\h) rectangle ++(\sw,-\h);
+      \node[font=\fontsize{4.6}{5}\selectfont] at (8*\w+0.4+\j*\sw+0.5*\sw,-\r*\h-0.5*\h) {T\sl{} b\j};
+    }
+    \node[font=\fontsize{4.6}{5}\selectfont, anchor=west] at (8*\w+0.4+4*\sw+0.05,-\r*\h-0.5*\h) {(=T\slb)};
+  }
+  \foreach \c in {0,...,7} {
+    \pgfmathtruncatemacro{\ka}{8*\c}\pgfmathtruncatemacro{\kb}{8*\c+7}
+    \node[font=\tiny] at (\c*\w+0.5*\w,0.2) {$\ka..\kb$};
+  }
+  \foreach \i in {0,...,8} \draw[black!30] (\i*\w,0) -- (\i*\w,-16*\h);
+  \foreach \i in {0,...,16} \draw[black!30] (0,-\i*\h) -- (8*\w,-\i*\h);
+  \draw[thick] (0,0) rectangle (8*\w,-16*\h);
+  \foreach \j in {2,4,6} \draw[accent, very thick] (\j*\w,0) -- (\j*\w,-16*\h);
+  \foreach \j in {0,...,4} \draw[black!30] (8*\w+0.4+\j*\sw,0) -- (8*\w+0.4+\j*\sw,-16*\h);
+  \draw[black!30] (8*\w+0.4,0) -- (8*\w+0.4+4*\sw,0);
+  \draw[black!30] (8*\w+0.4,-16*\h) -- (8*\w+0.4+4*\sw,-16*\h);
+  \foreach \j in {0,...,3} \node[font=\tiny] at (8*\w+0.4+\j*\sw+0.5*\sw,0.2) {blk \j};
+  \node[font=\scriptsize] at (4*\w,0.6) {$A$ elements by $k$ (8 nibbles per cell)};
+  \node[font=\scriptsize] at (8*\w+0.4+2*\sw,0.6) {scale-a bytes};
+  \foreach \j in {0,...,3} {
+    \pgfmathtruncatemacro{\ka}{16*\j}\pgfmathtruncatemacro{\kb}{16*\j+15}
+    \node[font=\tiny, text=accent] at (2*\j*\w+\w,-16*\h-0.22) {$k=\ka..\kb$};
+  }
+\end{tikzpicture}
+\caption{\code{mma.sync.m16n8k64.kind::mxf4nvf4.block\_scale.scale\_vec::4X} on the \GB:
+ownership of the packed E2M1 elements of $A$ (left) and of the UE4M3 scale factors (right,
+byte $j$ of the \code{scale-a} register of lane T$\ell$; the lane two higher holds the same
+bytes). Red lines separate the four 16-element scale blocks along $K$. $B$ follows the same
+pattern with column $g$ and \code{scale-b}. Verified on the \GB{} with distinct scales per
+row and block (\nolinkurl{artifacts/gb10/bw/bw03_mma_run1.txt}).}
+\label{fig:bw03-frag4}
+\end{figure}
+
+The host code that packs the operands is the executable form of these formulas
+(\nolinkurl{../src/bw/bw03_mma_bench.cu}):
+
+\lstinputlisting[style=cuda, linerange={191-228}, basicstyle=\ttfamily\scriptsize]{\bwsrc/bw03_mma_bench.cu}
+
+In a GEMM kernel the fragments are not assembled element by element. \code{ldmatrix} loads
+$8\times8$ tiles of 16-bit elements (and corresponding 8- and 4-bit forms) from shared
+memory directly into this distribution, up to four tiles per instruction;
+Chapter~\ref{ch:cute} shows how CuTe derives the matching shared-memory layouts and
+swizzles, and Chapter~\ref{ch:bwgemm} uses them.
+
+%======================================================================
+\section{Number formats}\label{sec:bw03-formats}
+
+A binary floating-point format $\mathrm{E}x\mathrm{M}y$ has one sign bit $s$, an exponent
+field $e$ of $x$ bits with bias $b$, and a mantissa (fraction) field $m$ of $y$ bits. For
+$e>0$ the value is $(-1)^s\,2^{e-b}(1+m/2^y)$ (a normal number); for $e=0$ it is
+$(-1)^s\,2^{1-b}(m/2^y)$ (a subnormal number, including zero). Formats differ in which
+encodings they reserve for infinity and NaN (not a number). The number of mantissa bits
+sets the relative precision, $2^{-(y+1)}$ for round-to-nearest; the number of exponent
+bits sets the dynamic range. Figure~\ref{fig:bw03-bits} draws the formats that Blackwell
+tensor cores read, and Table~\ref{tab:bw03-fmt} lists their properties.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+  \def\bwu{0.33}
+  \newcommand{\bwbits}[6]{% y, name, sign, exp, mant, note
+    \pgfmathsetmacro{\xa}{#3*\bwu}\pgfmathsetmacro{\xb}{(#3+#4)*\bwu}\pgfmathsetmacro{\xc}{(#3+#4+#5)*\bwu}
+    \node[anchor=east,font=\scriptsize] at (-0.15,#1) {#2};
+    \ifnum#3>0 \fill[accent!35] (0,#1-0.2) rectangle (\xa,#1+0.2); \fi
+    \fill[series1!30] (\xa,#1-0.2) rectangle (\xb,#1+0.2);
+    \ifnum#5>0 \fill[gpu!35] (\xb,#1-0.2) rectangle (\xc,#1+0.2); \fi
+    \pgfmathtruncatemacro{\nb}{#3+#4+#5-1}
+    \ifnum\nb>0 \foreach \q in {1,...,\nb} \draw[black!25] (\q*\bwu,#1-0.2) -- (\q*\bwu,#1+0.2); \fi
+    \draw[black!70] (0,#1-0.2) rectangle (\xc,#1+0.2);
+    \node[font=\tiny] at ({(\xa+\xb)/2},#1) {E#4};
+    \ifnum#5>0 \node[font=\tiny] at ({(\xb+\xc)/2},#1) {M#5}; \fi
+    \node[anchor=west,font=\tiny,text=black!70] at (\xc+0.1,#1) {#6};
+  }
+  \bwbits{0}{FP32}{1}{8}{23}{bias 127}
+  % TF32: 1/8/10 used + 13 ignored
+  \bwbits{-0.6}{TF32}{1}{8}{10}{}
+  \fill[black!8] (19*\bwu,-0.8) rectangle (32*\bwu,-0.4); \draw[black!40] (19*\bwu,-0.8) rectangle (32*\bwu,-0.4);
+  \node[font=\tiny,text=black!60] at (25.5*\bwu,-0.6) {13 bits not used};
+  \bwbits{-1.2}{BF16}{1}{8}{7}{bias 127, range of FP32}
+  \bwbits{-1.8}{FP16}{1}{5}{10}{bias 15, max 65504}
+  \bwbits{-2.6}{FP8 E4M3}{1}{4}{3}{bias 7, max 448, NaN only}
+  \bwbits{-3.2}{FP8 E5M2}{1}{5}{2}{bias 15, max 57344, inf + NaN}
+  \bwbits{-4.0}{FP6 E2M3}{1}{2}{3}{bias 1, max 7.5}
+  \bwbits{-4.6}{FP6 E3M2}{1}{3}{2}{bias 3, max 28}
+  \bwbits{-5.4}{FP4 E2M1}{1}{2}{1}{bias 1, max 6}
+  \bwbits{-6.2}{E8M0 (scale)}{0}{8}{0}{$2^{e-127}$, 0xFF = NaN, no zero}
+  \bwbits{-6.8}{UE4M3 (scale)}{1}{4}{3}{E4M3 with sign 0}
+  \fill[black!10] (0,-7.0) rectangle (\bwu,-6.6);\draw[black!70] (0,-7.0) rectangle (\bwu,-6.6);
+  \node[font=\tiny] at (0.5*\bwu,-6.8) {0};
+  \draw[decorate,decoration={brace,amplitude=3pt}] (-2.3,-3.35) -- (-2.3,-2.45) node[midway,left=3pt,font=\tiny,align=right] {OCP\\FP8};
+  \draw[decorate,decoration={brace,amplitude=3pt}] (-2.3,-5.55) -- (-2.3,-3.85) node[midway,left=3pt,font=\tiny,align=right] {OCP MX\\elements};
+  \draw[decorate,decoration={brace,amplitude=3pt}] (-2.3,-6.95) -- (-2.3,-6.05) node[midway,left=3pt,font=\tiny,align=right] {block\\scales};
+  \foreach \q/\l in {0/31, 8/23, 16/15, 24/7, 31/0} \node[font=\tiny,text=black!50] at (\q*\bwu+0.5*\bwu,0.38) {\l};
+  \node[font=\tiny,anchor=west] at (0,-7.55) {\tikz\fill[accent!35] (0,0) rectangle (0.25,0.15); sign\quad \tikz\fill[series1!30] (0,0) rectangle (0.25,0.15); exponent\quad \tikz\fill[gpu!35] (0,0) rectangle (0.25,0.15); mantissa};
+\end{tikzpicture}
+\caption{Bit layouts of the formats read by Blackwell tensor cores, most significant bit on
+the left. FP8 encodings follow the OCP 8-bit floating point specification; FP6, FP4 and
+E8M0 the OCP Microscaling specification v1.0. In \code{kind::f8f6f4} operands every FP6
+or FP4 value occupies one byte; the packed FP4 kinds (\code{kind::mxf4}, \code{mxf4nvf4})
+hold two values per byte.}
+\label{fig:bw03-bits}
+\end{figure}
+
+\begin{table}[tbp]\centering\footnotesize
+\caption{Properties of the element and scale formats. Max = largest finite value;
+min normal / min subnormal = smallest positive normal / subnormal value; precision =
+relative spacing $2^{-y}$ of consecutive normal values. FP8, FP6, FP4 and E8M0 rows: OCP MX
+specification v1.0, Tables~2, 4, 5 and~7; UE4M3: cuBLAS \code{library\_types.h} defines it
+as an alias of E4M3 (the sign bit is zero), confirmed by our scale tests.}
+\label{tab:bw03-fmt}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrrrl@{}}
+\toprule
+Format & bits & max & min norm. & min subn. & precision & inf / NaN \\
+\midrule
+FP32 & 32 & $3.4\cdot10^{38}$ & $2^{-126}$ & $2^{-149}$ & $2^{-23}$ & IEEE \\
+TF32 (in 32) & 19 & $3.4\cdot10^{38}$ & $2^{-126}$ & -- & $2^{-10}$ & as FP32 \\
+BF16 & 16 & $3.4\cdot10^{38}$ & $2^{-126}$ & $2^{-133}$ & $2^{-7}$ & IEEE-like \\
+FP16 & 16 & 65504 & $2^{-14}$ & $2^{-24}$ & $2^{-10}$ & IEEE \\
+FP8 E4M3 & 8 & 448 & $2^{-6}$ & $2^{-9}$ & $2^{-3}$ & no inf; NaN S.1111.111 \\
+FP8 E5M2 & 8 & 57344 & $2^{-14}$ & $2^{-16}$ & $2^{-2}$ & inf S.11111.00, NaN S.11111.xx \\
+FP6 E2M3 & 6 & 7.5 & 1 & 0.125 & $2^{-3}$ & none \\
+FP6 E3M2 & 6 & 28 & 0.25 & 0.0625 & $2^{-2}$ & none \\
+FP4 E2M1 & 4 & 6 & 1 & 0.5 & $2^{-1}$ & none \\
+E8M0 & 8 & $2^{127}$ & $2^{-127}$ & -- & $2^n$ only & NaN 0xFF; no zero \\
+UE4M3 & 8 & 448 & $2^{-6}$ & $2^{-9}$ & $2^{-3}$ & NaN 0x7F \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{The 32- and 16-bit formats}
+FP32 is IEEE binary32. TF32 (``TensorFloat-32'', introduced with Ampere) is not a storage
+format: a TF32 operand is a 32-bit register of which the tensor core uses the sign, the
+8-bit exponent and the top 10 fraction bits, i.e.\ FP32 range with FP16 precision. A
+program converts with \code{cvt.rna.tf32.f32} (round to nearest) or passes FP32 data
+directly and accepts truncation. BF16 (``brain float'') keeps the 8-bit exponent of FP32
+and 7 fraction bits, so every FP32 number converts without overflow; FP16 has 5 exponent
+bits and 10 fraction bits, three more bits of precision than BF16 but a maximum of 65504.
+This is the classical trade: FP16 needs scaling of the data (loss scaling in training),
+BF16 does not but rounds more coarsely.
+
+\subsection{FP8: E4M3 and E5M2}
+The two FP8 formats of the OCP 8-bit floating point specification (adopted by the OCP MX
+specification, which reproduces its tables) split the 7 non-sign bits differently. E5M2
+is a truncated FP16: same exponent range, IEEE-style infinities and NaNs, 2 fraction bits.
+E4M3 gains one bit of precision by giving up infinities: only the all-ones pattern
+S.1111.111 is NaN, so S.1111.110 is a finite number, $2^{8}\times1.75=448$. The
+specification defines two conversion modes for values beyond the range: \emph{saturate}
+(clamp to $\pm448$ or $\pm57344$) and \emph{overflow} (E4M3: NaN; E5M2: infinity). The
+common practice, which the CUDA conversion \code{\_\_nv\_cvt\_float\_to\_fp8(x,
+\_\_NV\_SATFINITE, \_\_NV\_E4M3)} that our test uses implements, is to saturate. E4M3 is
+used for weights and activations, E5M2 historically for gradients, whose range is wider.
+Spacing is the important property for accuracy: between 1 and 2 E4M3 has 8 values
+($1, 1.125, \ldots, 1.875$), E5M2 only 4.
+
+\subsection{FP6 and FP4}
+The OCP MX specification defines two 6-bit formats and one 4-bit format, all without
+infinities or NaN, all with subnormals, all with round-to-nearest-even conversion and
+saturation to the largest magnitude. E2M3 (max 7.5) has the precision of E4M3 within a
+range of $0.125\ldots7.5$; E3M2 (max 28) has the precision of E5M2 within $0.0625\ldots28$.
+FP4 E2M1 has only 16 encodings, listed completely in Table~\ref{tab:bw03-e2m1} and drawn
+in Figure~\ref{fig:bw03-e2m1}: zero, one subnormal value (0.5), and the normal values 1,
+1.5, 2, 3, 4 and 6, each with both signs (there is a negative zero). Between 4 and 6 lies
+nothing; an input of 5 rounds to 4 (tie to the even code), an input of 5.1 to 6. The
+relative rounding error of a single value is up to 25\,\% (for inputs near 2.5 or 5), which
+is why FP4 is never used without a scale factor that maps a small block of data onto this
+grid.
+
+\begin{table}[tbp]\centering\footnotesize
+\caption{All 16 encodings of FP4 E2M1 (OCP MX v1.0, Table~5; bias 1). The same table is
+the decoder of our host reference, \code{kE2M1} in \nolinkurl{../src/bw/bw03_mma_bench.cu}.}
+\label{tab:bw03-e2m1}
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{@{}l*{8}{c}@{}}
+\toprule
+code (S=0) & 0000 & 0001 & 0010 & 0011 & 0100 & 0101 & 0110 & 0111 \\
+fields E.M & 00.0 & 00.1 & 01.0 & 01.1 & 10.0 & 10.1 & 11.0 & 11.1 \\
+value & $0$ & $0.5$ (sub) & $1$ & $1.5$ & $2$ & $3$ & $4$ & $6$ \\
+\midrule
+code (S=1) & 1000 & 1001 & 1010 & 1011 & 1100 & 1101 & 1110 & 1111 \\
+value & $-0$ & $-0.5$ & $-1$ & $-1.5$ & $-2$ & $-3$ & $-4$ & $-6$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1.05cm]
+  \draw[-{Stealth[length=2mm]}, thick] (-6.6,0) -- (6.8,0);
+  \foreach \v in {-6,-4,-3,-2,-1.5,-1,-0.5,0,0.5,1,1.5,2,3,4,6} {
+    \draw[thick] (\v,-0.12) -- (\v,0.12);
+    \fill[gpudark] (\v,0) circle (2pt);
+  }
+  \foreach \v/\l in {-6/$-6$,-4/$-4$,-3/$-3$,-2/$-2$,-1/$-1$,0/$0$,1/$1$,2/$2$,3/$3$,4/$4$,6/$6$}
+    \node[font=\scriptsize] at (\v,-0.38) {\l};
+  \foreach \v/\l in {-1.5/$-1.5$,-0.5/$-.5$,0.5/$.5$,1.5/$1.5$}
+    \node[font=\tiny] at (\v,0.36) {\l};
+  % rounding intervals for positive values
+  \foreach \a/\b/\c/\t in {0/0.25/hostc/0, 0.25/0.75/devc/.5, 0.75/1.25/hostc/1, 1.25/1.75/devc/1.5, 1.75/2.5/hostc/2, 2.5/3.5/devc/3, 3.5/5/hostc/4, 5/6.6/devc/6} {
+    \fill[\c] (\a,-0.75) rectangle (\b,-1.0);
+    \node[font=\tiny] at ({(\a+\b)/2},-0.875) {\t};
+  }
+  \draw[black!40] (0,-0.75) rectangle (6.6,-1.0);
+  \node[font=\tiny, anchor=east, align=right] at (-0.1,-0.875) {inputs $x\ge0$ that round to each value:};
+  \draw[accent, decorate, decoration={brace, amplitude=3pt}] (4,0.25) -- (6,0.25) node[midway, above=3pt, font=\tiny, text=accent] {gap of 2};
+\end{tikzpicture}
+\caption{The 15 distinct values of FP4 E2M1 on the real line, and the intervals that round
+to each positive value (ties go to the even code: 2.5 rounds to 2, 3.5 to 4, 5 to 4).
+Everything above 5 saturates to 6.}
+\label{fig:bw03-e2m1}
+\end{figure}
+
+\subsection{Scale formats}
+Block-scaled formats store a scale factor per block in one of two 8-bit formats. E8M0,
+defined by the OCP MX specification, is an exponent alone: 8 bits, bias 127, value
+$2^{e-127}$ for $e=0..254$ and NaN for \code{0xFF}; it has no sign, no zero, and no
+fraction, and its range ($2^{-127}\ldots2^{127}$) covers that of FP32. UE4M3 is an E4M3
+number with the sign bit forced to zero; cuBLAS defines \code{CUDA\_R\_8F\_UE4M3} as the
+same type code as \code{CUDA\_R\_8F\_E4M3}. It can represent non-power-of-two scales
+($1.125, 1.25, \ldots$) but covers only $2^{-9}\ldots448$, about 18 binades. Our
+correctness tests use the UE4M3 codes \code{0x38} (1.0), \code{0x3C} (1.5), \code{0x30}
+(0.5) and \code{0x41} (2.25), and the E8M0 codes 125 to 130 ($2^{-2}\ldots2^{3}$); the
+tensor core applied all of them exactly as these definitions predict.
+
+%======================================================================
+\section{Block scaling: the MX formats and NVFP4}\label{sec:bw03-blockscale}
+
+A block-scaled format stores a vector as blocks of $k$ elements of a narrow type, each
+block with one shared scale $X$; element $i$ of a block represents $X\cdot P_i$. The OCP
+Microscaling (MX) specification v1.0 (Rouhani et al., 2023; authors from AMD, Arm, Intel,
+Meta, Microsoft, NVIDIA and Qualcomm) defines four concrete formats, all with $k=32$ and an
+E8M0 scale: MXFP8 (E4M3 or E5M2 elements), MXFP6 (E2M3 or E3M2), MXFP4 (E2M1) and MXINT8.
+The cost of the scale is $8/32 = 0.25$ bit per element. The specification also fixes the
+semantics of a dot product of two MX vectors, which is what the block-scaled tensor-core
+instructions compute:
+\begin{equation}
+  \mathrm{Dot}(A,B) = X^{(A)}X^{(B)} \sum_{i=1}^{k} P_i^{(A)} P_i^{(B)},
+\end{equation}
+and of a long dot product as the sum of such block dot products; the internal precision
+and order of the summation are implementation-defined. Since the scales factor out of each
+block sum, the tensor core multiplies narrow elements and applies one scale product per
+block and output element.
+
+\paragraph{Conversion.} Section~6.3 of the MX specification recommends (``should'') the
+following conversion of a block $V$: set $X$ to the largest power of two not exceeding
+$\max_i |V_i|$, divided by the largest power of two representable in the element format;
+quantize $V_i/X$ to the element format with round-to-nearest-even, clamping normal values
+that exceed the maximum. For E2M1 the largest power of two is $4 = 2^2$, so
+\begin{equation}
+  X = 2^{\lfloor \log_2 \max_i|V_i| \rfloor - 2},
+  \qquad \frac{\max_i |V_i|}{X} \in [4, 8).
+  \label{eq:bw03-mxscale}
+\end{equation}
+The largest element of the block is mapped into $[4,8)$, but the largest E2M1 value is 6:
+any block whose maximum lies in $[6X, 8X)$ has its largest elements clamped to 6, an error
+of up to 25\,\% on the most important values of the block. The specification explicitly
+allows other conversion algorithms; rounding the scale up instead,
+$X = 2^{\lceil \log_2(\max|V_i|/6)\rceil}$, avoids the clamping at the price of using only
+$(3,6]$ of the grid for the block maximum (Figure~\ref{fig:bw03-clip}). We measure both
+below.
+
+\paragraph{NVFP4.} NVIDIA's NVFP4, described in the NVIDIA technical blog post
+\emph{Introducing NVFP4 for Efficient and Accurate Low-Precision Inference} (June 2025),
+changes two parameters and adds a level. The block is 16 elements, not 32; the block scale
+is UE4M3, not E8M0; and the tensor carries one more FP32 scale $s_t$. An element
+represents
+\begin{equation}
+  x = s_t \cdot s_b \cdot p, \qquad p \in \text{E2M1},\; s_b \in \text{UE4M3},\; s_t \in \text{FP32}.
+\end{equation}
+The blog states the storage cost as 4.5 bits per value (one FP8 scale per 16 values),
+against 4.25 for MXFP4, and an approximate memory reduction of $3.5\times$ relative to FP16
+and $1.8\times$ relative to FP8. The author of this book calls the format ``NV4''; we keep
+NVIDIA's name. Figure~\ref{fig:bw03-blocks} compares the layouts.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \def\ew{0.205}
+  % MXFP4
+  \node[anchor=west, font=\scriptsize\bfseries] at (-0.1,0.65) {MXFP4 (OCP): 32 elements E2M1 + 1 scale E8M0 = 136 bits, 4.25 bit/element};
+  \foreach \i in {0,...,31} \draw[fill=gpu!30] (\i*\ew,0) rectangle ++(\ew,0.35);
+  \draw[fill=series1!35] (32*\ew+0.1,0) rectangle ++(8*\ew,0.35) node[midway] {E8M0};
+  \node[anchor=west] at (40*\ew+0.25,0.17) {$x_i = 2^{e-127}\cdot p_i$};
+  \draw[decorate,decoration={brace,amplitude=3pt,mirror}] (0,-0.05) -- (32*\ew,-0.05) node[midway,below=3pt] {32 $\times$ 4 bits};
+  % NVFP4
+  \node[anchor=west, font=\scriptsize\bfseries] at (-0.1,-1.0) {NVFP4 (NVIDIA): 16 elements E2M1 + 1 scale UE4M3 = 72 bits, 4.5 bit/element};
+  \foreach \b in {0,1} {
+    \pgfmathsetmacro{\x}{\b*(16*\ew+8*\ew+0.25)}
+    \foreach \i in {0,...,15} \draw[fill=gpu!30] (\x+\i*\ew,-1.65) rectangle ++(\ew,0.35);
+    \draw[fill=accent!25] (\x+16*\ew+0.05,-1.65) rectangle ++(8*\ew,0.35) node[midway] {UE4M3};
+  }
+  \draw[fill=memc] ({2*(24*\ew+0.25)+0.1},-1.65) rectangle ++(3.0,0.35) node[midway] {$s_t$: FP32, one per tensor};
+  \node[anchor=west] at (0,-2.15) {$x_i = s_t \cdot s_b \cdot p_i$; \quad $s_t = \dfrac{\max|T|}{448\cdot 6}$ maps the tensor maximum onto the largest $s_b\cdot p$};
+  % MXFP8
+  \node[anchor=west, font=\scriptsize\bfseries] at (-0.1,-2.95) {MXFP8 / MXFP6: 32 elements E4M3, E5M2 (E2M3, E3M2) + E8M0: 8.25 (6.25) bit/element};
+  \foreach \i in {0,...,31} \draw[fill=hostc] (\i*\ew*1.3,-3.6) rectangle ++(\ew*1.3,0.35);
+  \draw[fill=series1!35] (32*\ew*1.3+0.1,-3.6) rectangle ++(8*\ew,0.35) node[midway] {E8M0};
+\end{tikzpicture}
+\caption{Block layouts of the microscaling formats. The OCP MX specification does not
+prescribe where the scales are stored; tensor-core kernels keep them in separate arrays
+(in cuBLASLt, padded to $128\times4$ tiles) and pass them to the instruction as the
+\code{scale-a}/\code{scale-b} registers (\code{mma.sync}) or through tensor memory
+(\code{tcgen05.mma}).}
+\label{fig:bw03-blocks}
+\end{figure}
+
+\paragraph{Why two levels.} A UE4M3 scale has three fraction bits, so it can place the
+block maximum within about $\pm6\,\%$ of the top of the E2M1 grid instead of within a factor
+of two; with round-to-nearest of the ideal scale $\max|V|/6$, the block maximum lands in
+roughly $[6/1.0625,\,6/0.9375] = [5.65, 6.4]$, i.e.\ it uses the full grid and is clamped
+by at most about 6\,\% (Figure~\ref{fig:bw03-clip}). The price is range: UE4M3 spans
+$2^{-9}\ldots448$, so block scales alone could only represent data whose block maxima lie
+between about $0.012$ and $2688$ ($6\times2^{-9}$ and $6\times448$). Real tensors have
+arbitrary magnitudes; activations of different layers differ by many orders of magnitude.
+The per-tensor FP32 scale $s_t$ shifts the whole tensor so that its largest block uses the
+top of the UE4M3 range, and the block scales of all other blocks then have 18 binades
+below it before they underflow. NVIDIA's blog describes this second level as adjusting the
+tensor's distribution so that the micro-block scales fit the E4M3 range. MXFP4 does not
+need it, because E8M0 covers the FP32 range, but it pays with power-of-two scales. The
+second consequence of the design is the block size: 16 elements track local changes of
+magnitude twice as finely as 32, at the cost of 0.25 bit per element. Section~\ref{sec:bw03-quant}
+separates the two effects experimentally.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1.2cm, font=\scriptsize]
+  \tikzset{grid/.style={gpudark}}
+  % row 1: MX floor
+  \node[anchor=east, align=right] at (-0.3,0) {MXFP4,\\OCP rule};
+  \draw[thick] (0,0) -- (8.3,0);
+  \foreach \v in {0,0.5,1,1.5,2,3,4,6} \fill[grid] (\v,0) circle (1.8pt);
+  \fill[series1!30] (4,0.12) rectangle (8,0.32);
+  \fill[accent!45] (6,0.12) rectangle (8,0.32);
+  \node at (5,0.5) {block max $\in[4,6)$};
+  \node[text=accent] at (7.2,0.85) {$[6,8)$: clamped to 6};
+  \foreach \v in {0,1,2,3,4,5,6,7,8} \node[font=\tiny] at (\v,-0.22) {\v};
+  % row 2: MX ceil
+  \node[anchor=east, align=right] at (-0.3,-1.2) {MXFP4,\\scale rounded up};
+  \draw[thick] (0,-1.2) -- (8.3,-1.2);
+  \foreach \v in {0,0.5,1,1.5,2,3,4,6} \fill[grid] (\v,-1.2) circle (1.8pt);
+  \fill[series1!30] (3,-1.08) rectangle (6,-0.88);
+  \node at (4.5,-0.7) {block max $\in(3,6]$, never clamped};
+  \foreach \v in {0,1,2,3,4,5,6,7,8} \node[font=\tiny] at (\v,-1.42) {\v};
+  % row 3: NVFP4
+  \node[anchor=east, align=right] at (-0.3,-2.4) {NVFP4,\\UE4M3 scale};
+  \draw[thick] (0,-2.4) -- (8.3,-2.4);
+  \foreach \v in {0,0.5,1,1.5,2,3,4,6} \fill[grid] (\v,-2.4) circle (1.8pt);
+  \fill[series1!30] (5.65,-2.28) rectangle (6,-2.08);
+  \fill[accent!45] (6,-2.28) rectangle (6.4,-2.08);
+  \node at (6.0,-1.9) {block max $\in[5.65,6.4]$};
+  \foreach \v in {0,1,2,3,4,5,6,7,8} \node[font=\tiny] at (\v,-2.62) {\v};
+  \node[note, anchor=north west, text width=9.5cm] at (0,-2.85) {Axis: block maximum divided by the block scale ($|V|_{\max}/X$). Dots: the E2M1 grid. Blue: where the block maximum lands; red: values clamped to 6.};
+\end{tikzpicture}
+\caption{Where the largest element of a block lands on the E2M1 grid under three scale
+choices. The OCP power-of-two rule (Equation~\ref{eq:bw03-mxscale}) clamps whenever the
+mantissa of the block maximum exceeds 1.5; rounding the power of two up never clamps but
+leaves the top of the grid unused for half of the blocks; a UE4M3 scale puts the maximum
+close to 6 always.}
+\label{fig:bw03-clip}
+\end{figure}
+
+\paragraph{A worked example.} Take 32 consecutive values along $K$ whose first 16 are of
+order one and whose last 16 are the same numbers divided by ten (Table~\ref{tab:bw03-example};
+computed with the quantizers of \nolinkurl{../src/bw/bw03_quant.py}). MXFP4 has one scale for
+all 32: the block maximum 2.71 gives $X = 2^{\lfloor\log_2 2.71\rfloor-2} = 0.5$, so the
+grid is $\{0, 0.25, 0.5, 0.75, 1, 1.5, 2, 3\}$. The large half is represented with 8.8\,\%
+error; in the small half every value below 0.125 becomes zero and the others become
+$\pm0.25$, an error of 55\,\%. NVFP4 splits the same values into two blocks of 16. With the
+tensor scale $s_t = 2.71/(448\cdot6) = 1.008\cdot10^{-3}$ the first block gets $s_b = 448$
+(exactly representable), i.e.\ an effective scale of 0.452 and a block maximum mapped to
+exactly 6; the second gets the ideal $s_b = 44.8$, rounded to the UE4M3 value 44, an
+effective scale of 0.0444. Both halves are now represented with about 9\,\% error. The
+example shows the two NVFP4 ingredients at work: the smaller block isolates the
+small-magnitude half, and the non-power-of-two scale places each block maximum at the top
+of the grid.
+
+\begin{table}[tbp]\centering\footnotesize
+\caption{One 32-element block quantized to MXFP4 (one E8M0 scale) and to NVFP4 (two
+UE4M3 scales and one FP32 tensor scale). Eight of the 16 values of each half are shown;
+the error is $\lVert Q(x)-x\rVert/\lVert x\rVert$ over the 16 values of the half.}
+\label{tab:bw03-example}
+\setlength{\tabcolsep}{3.4pt}
+\begin{tabular}{@{}l*{8}{r}r@{}}
+\toprule
+ & \multicolumn{8}{c}{first eight values of the half} & error \\
+\midrule
+$x$, first half & 0.31 & $-1.12$ & 0.07 & 2.71 & $-0.45$ & 0.88 & $-2.05$ & 0.16 & \\
+MXFP4 ($X=0.5$) & 0.25 & $-1.00$ & 0 & 3.00 & $-0.50$ & 1.00 & $-2.00$ & 0.25 & 8.8\,\% \\
+NVFP4 ($s_ts_b=0.452$) & 0.226 & $-0.903$ & 0 & 2.71 & $-0.452$ & 0.903 & $-1.81$ & 0.226 & 8.3\,\% \\
+\midrule
+$x$, second half & 0.031 & $-0.112$ & 0.007 & 0.271 & $-0.045$ & 0.088 & $-0.205$ & 0.016 & \\
+MXFP4 ($X=0.5$) & 0 & 0 & 0 & 0.25 & 0 & 0 & $-0.25$ & 0 & 54.5\,\% \\
+NVFP4 ($s_ts_b=0.0444$) & 0.022 & $-0.133$ & 0 & 0.266 & $-0.044$ & 0.089 & $-0.177$ & 0.022 & 9.1\,\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{What the tensor core sees.} The block-scaled instructions of the \GB{} accept
+both conventions: \code{kind::mxf4nvf4} with \code{scale\_vec::2X} and E8M0 scales is MXFP4
+(two 32-element blocks along $K=64$), with \code{scale\_vec::4X} and UE4M3 scales it is
+NVFP4 (four 16-element blocks), and \code{kind::mxf8f6f4} with \code{scale\_vec::1X} is
+MXFP8/MXFP6/MXFP4 with 8-bit containers ($K=32$, one block). The per-tensor scale $s_t$ of
+NVFP4 is not an operand of the instruction: a GEMM applies $s_t^{(A)}s_t^{(B)}$ in its
+epilogue, as the \code{alpha} factor of cuBLASLt.
+
+%======================================================================
+\section{Tensor memory and \code{tcgen05} (datacenter Blackwell only)}\label{sec:bw03-tmem}
+
+This section describes \code{sm\_100a}/\code{sm\_103a} (B200, B300). The \GB{} has none of
+it: \code{ptxas}~13.0 rejects every \code{tcgen05} instruction for \code{sm\_120a} and
+\code{sm\_121a} (``Instruction 'tcgen05.alloc' not supported on .target 'sm\_121a''',
+\nolinkurl{artifacts/gb10/bw/bw03_tcgen05_sm121a_reject.txt}). Our sources are the CUTLASS~4.7 guide
+\emph{tcgen05 MMA Programming} (CuTe Python DSL), the four-part Modular series
+\emph{Matrix Multiplication on NVIDIA's Blackwell}, the CUTLASS~4.4 C++ sources
+(\code{cute/arch/mma\_sm100\_umma.hpp}, \code{mma\_sm100\_desc.hpp}, \code{copy\_sm100.hpp},
+\code{tmem\_allocator\_sm100.hpp}, \code{cutlass/arch/barrier.h}), and \code{ptxas} itself,
+which we use to check instruction syntax and operand limits for \code{sm\_100a}. The PTX ISA
+chapter on \code{tcgen05} could not be retrieved in full for this chapter; where a rule is
+known to us only from code that follows it, we say so.
+
+\subsection{Tensor memory}
+Tensor memory is a per-SM on-chip array of 256\,KB (stated in Modular part~1 and in
+NVIDIA's Blackwell Ultra blog post). Modular part~2 describes it as 128 \emph{lanes} by 512
+\emph{columns} of 32-bit cells ($128\times512\times4\,\text{B} = 256\,\text{KB}$). An address
+is a 32-bit value with the lane in the upper and the column in the lower 16 bits; the
+Modular epilogue code and our example add \code{(32*warp) << 16} to select a warp's lanes.
+A $128\times N$ FP32 accumulator of an $M=128$ MMA occupies lanes $0..127$ and $N$ columns:
+row $m$ of the tile in lane $m$, column $n$ in column $n$ (Figure~\ref{fig:bw03-tmem}).
+
+Tensor memory is allocated dynamically, in columns. One warp executes
+\begin{lstlisting}[style=asm]
+tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [addr], ncols;
+\end{lstlisting}
+and the hardware writes the base address into the shared-memory word \code{addr}. \code{ptxas}
+enforces that \code{ncols} is a power of two between 32 and 512 (``value must be power of
+2'' for 48 and 96, ``expected to be in range [32..512]'' for 16 and 1024,
+\nolinkurl{artifacts/gb10/bw/bw03_tmem_alloc_ncols.txt}). After its allocations a CTA executes
+\code{tcgen05.relinquish\_alloc\_permit}, which tells the hardware that it will not
+allocate again, and before exit \code{tcgen05.dealloc} returns the columns; CUTLASS's
+\code{TmemAllocator1Sm} wraps exactly these three instructions. Modular part~2 allocates all
+512 columns; part~4 splits them into two 256-column accumulator stages that the MMA warp
+and the epilogue warps use alternately.
+
+A warp does not see all 128 lanes. The Modular kernels assign warp $w$ of a warpgroup the lanes $32(w \bmod 4)\ldots32(w\bmod4)+31$, which is why an
+epilogue on datacenter Blackwell always uses a multiple of four warps: four warps cover the
+128 lanes of an accumulator. (Modular part~2 speaks of 16 lanes per warp for its
+\code{16x256b} load shape; with the \code{32x32b} shape each thread of the warp reads one
+lane.)
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \def\cw{0.0175}\def\lh{0.035}
+  % TMEM rectangle 512 columns x 128 lanes
+  \fill[accent!8] (0,0) rectangle (512*\cw,-128*\lh);
+  \fill[gpu!30] (0,0) rectangle (256*\cw,-128*\lh);
+  \fill[gpu!15] (256*\cw,0) rectangle (512*\cw,-128*\lh);
+  \foreach \q in {1,2,3} \draw[dashed, black!50] (0,-32*\q*\lh) -- (512*\cw,-32*\q*\lh);
+  \foreach \c in {32,64,...,480} \draw[black!12] (\c*\cw,0) -- (\c*\cw,-128*\lh);
+  \draw[thick] (0,0) rectangle (512*\cw,-128*\lh);
+  \draw[very thick] (256*\cw,0) -- (256*\cw,-128*\lh);
+  \node at (128*\cw,-64*\lh) {\begin{tabular}{c}accumulator stage 0\\$128\times256$ FP32\\columns 0--255\end{tabular}};
+  \node at (384*\cw,-64*\lh) {\begin{tabular}{c}accumulator stage 1\\columns 256--511\end{tabular}};
+  \foreach \q in {0,1,2,3} {
+    \pgfmathtruncatemacro{\la}{32*\q}\pgfmathtruncatemacro{\lb}{32*\q+31}
+    \node[anchor=east, font=\tiny] at (-0.1,-32*\q*\lh-16*\lh) {lanes \la--\lb{} (warps $\equiv\q$ mod 4)};
+  }
+  \foreach \c in {0,128,256,384,512} \node[font=\tiny] at (\c*\cw,0.2) {\c};
+  \node[font=\scriptsize] at (256*\cw,0.55) {columns (32-bit cells); allocated in powers of two, 32 to 512};
+  % address word
+  \begin{scope}[shift={(0,-128*\lh-0.9)}]
+    \draw[fill=series1!25] (0,0) rectangle (3,0.4) node[midway] {lane (bits 31..16)};
+    \draw[fill=gpu!25] (3,0) rectangle (6,0.4) node[midway] {column (bits 15..0)};
+    \node[anchor=west] at (6.1,0.2) {TMEM address (\code{tcgen05.alloc})};
+  \end{scope}
+  % ld arrow
+  \draw[flow] (512*\cw+0.1,-48*\lh) -- ++(0.4,0) node[right, align=left, font=\tiny] {\code{tcgen05.ld}\\\code{.32x32b.x8}:\\thread $i$ of\\warp 1 reads\\lane $32+i$}; 
+\end{tikzpicture}
+\caption{Tensor memory of one datacenter Blackwell SM (B200/B300), as described in the
+Modular series: 128 lanes $\times$ 512 columns of 32 bits. The double-buffered allocation
+of Modular part~4 is shown: the MMA warp accumulates into one 256-column stage while the
+four epilogue warps drain the other, each from its quarter of the lanes.}
+\label{fig:bw03-tmem}
+\end{figure}
+
+\subsection{The instructions}
+Table~\ref{tab:bw03-tcgen05} lists the \code{tcgen05} family as it appears in the CUTLASS
+sources. The instructions of our example (\code{alloc}, \code{relinquish\_alloc\_permit},
+\code{mma.kind::f16}, \code{commit}, \code{fence}, \code{ld.32x32b}, \code{wait::ld},
+\code{dealloc}) compile with \code{ptxas}~13.0 for \code{sm\_100a}; the others we took from
+CUTLASS without compiling them ourselves.
+
+\begin{table}[tbp]\centering\footnotesize
+\caption{The \code{tcgen05} instructions used by a GEMM (datacenter Blackwell,
+\code{sm\_100a}/\code{sm\_103a}). Syntax as in CUTLASS~4.4; shapes from the CUTLASS
+\code{static\_assert}s and the CUTLASS tcgen05 guide.}
+\label{tab:bw03-tcgen05}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}p{3.6cm}p{10.3cm}@{}}
+\toprule
+Instruction & Function \\
+\midrule
+\code{tcgen05.alloc}, \code{.dealloc} & allocate / free TMEM columns (one warp; power of two, 32--512); \code{.relinquish\_alloc\_permit} ends a CTA's allocations \\
+\code{tcgen05.mma} & \code{.cta\_group::\{1,2\}.kind::K}: $D_{\text{TMEM}} \mathrel{(+)}= A_{\text{SMEM/TMEM}}\,B_{\text{SMEM}}$, one thread; \code{K} $\in$ \{\code{f16}, \code{tf32}, \code{f8f6f4}, \code{i8}, \code{mxf8f6f4}, \code{mxf4}, \code{mxf4nvf4}\} (the last three \code{.block\_scale}); \code{.sp} for 2:4 sparsity \\
+\quad shapes, \code{cta\_group::1} & $M\in\{64,128\}$, $N = 8..256$ in steps of 8 (FP16/TF32 from SMEM); \code{mxf4}: $M=128$ \\
+\quad shapes, \code{cta\_group::2} & $M\in\{128,256\}$ over two SMs, $N=16..256$ in steps of 16 \\
+\quad $K$ per instruction & 32 bytes of $A$ per row: 16 (FP16), 32 (FP8), 64 (packed FP4) \\
+\code{tcgen05.commit} & \code{.mbarrier::arrive::one}: arrive on an \code{mbarrier} when all previously issued \code{tcgen05} operations of the thread are complete; \code{.multicast::cluster} signals several CTAs \\
+\code{tcgen05.ld}, \code{tcgen05.st} & TMEM $\leftrightarrow$ registers, warp-wide; shapes \code{.32x32b}, \code{.16x64b}, \code{.16x128b}, \code{.16x256b}, \code{.16x32bx2}, repetition \code{.x1}..\code{.x128} \\
+\code{tcgen05.wait} & \code{::ld}, \code{::st}: wait for the warp's outstanding \code{tcgen05.ld} / \code{st} \\
+\code{tcgen05.cp} & SMEM $\to$ TMEM copy (scale factors of block-scaled MMAs), shapes \code{128x256b}, \code{4x256b}, \code{32x128b.warpx4}, \ldots \\
+\code{tcgen05.fence} & \code{::before\_thread\_sync}, \code{::after\_thread\_sync}: order \code{tcgen05} operations with respect to \code{bar.sync} and \code{mbarrier} waits \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The MMA has the operand list \code{[d\_tmem], a\_desc, b\_desc, idesc, enable\_input\_d}
+(plus an optional mask of disabled output lanes, which CUTLASS passes as four or eight
+zero words). \code{a\_desc} and \code{b\_desc} are 64-bit shared-memory matrix descriptors,
+\code{idesc} a 32-bit instruction descriptor, and the predicate \code{enable\_input\_d}
+selects $D = AB$ (first $K$ step) or $D = AB + D$. Figure~\ref{fig:bw03-desc} shows the
+bit fields as CUTLASS defines them in \code{UMMA::SmemDescriptor} and
+\code{UMMA::InstrDescriptor}. The shared-memory descriptor plays the part that a CuTe
+layout plays in software: start address, the byte distance between core matrices along
+the leading (LBO) and the strided (SBO) dimension, and one of the swizzle modes that the
+TMA also produces (Chapters~\ref{ch:bwdata} and~\ref{ch:cute}). The instruction descriptor
+carries the formats of $A$, $B$ and $D$, the majorness (K- or MN-major) of $A$ and $B$,
+optional negation, and $M/16$ and $N/8$.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\tiny]
+  \def\bw{0.43}
+  \newcommand{\fld}[5]{% y, lo, hi(excl), label, colour
+    \draw[fill=#5] ({(32-#3)*\bw},#1) rectangle ({(32-#2)*\bw},#1+0.55);
+    \node[align=center] at ({(32-(#2+#3)/2)*\bw},#1+0.275) {#4};
+  }
+  \node[anchor=west, font=\scriptsize\bfseries] at (0,0.8) {instruction descriptor (32 bits), \code{UMMA::InstrDescriptor}};
+  \fld{0}{30}{32}{max\\shift}{black!8}
+  \fld{0}{29}{30}{}{white}
+  \fld{0}{24}{29}{$M/16$}{series1!30}
+  \fld{0}{23}{24}{}{white}
+  \fld{0}{17}{23}{$N/8$}{series1!30}
+  \fld{0}{16}{17}{B\\maj}{memc}
+  \fld{0}{15}{16}{A\\maj}{memc}
+  \fld{0}{14}{15}{neg\\B}{black!8}
+  \fld{0}{13}{14}{neg\\A}{black!8}
+  \fld{0}{10}{13}{B format}{gpu!30}
+  \fld{0}{7}{10}{A format}{gpu!30}
+  \fld{0}{6}{7}{}{white}
+  \fld{0}{4}{6}{D fmt}{accent!20}
+  \fld{0}{3}{4}{sat}{black!8}
+  \fld{0}{2}{3}{sp}{black!8}
+  \fld{0}{0}{2}{sp id}{black!8}
+  \foreach \b in {0,4,7,10,13,17,24,29,31} \node at ({(31.5-\b)*\bw},-0.18) {\b};
+  \node[anchor=west, text width=13.5cm] at (0,-0.55) {A/B format: E4M3 0, E5M2 1, E2M3 3, E3M2 4, E2M1 5 (\code{f8f6f4}); F16 0, BF16 1, TF32 2 (\code{f16}/\code{tf32}). D format: F16 0, F32 1, S32 2. Major: 0 = K-major, 1 = MN-major (not for FP6/FP4).};
+  % smem descriptor
+  \node[anchor=west, font=\scriptsize\bfseries] at (0,-1.35) {shared-memory matrix descriptor (64 bits), \code{UMMA::SmemDescriptor}; upper word left, lower word right};
+  \def\bwb{0.215}
+  \newcommand{\fldb}[5]{%
+    \draw[fill=#5] ({(64-#3)*\bwb},#1) rectangle ({(64-#2)*\bwb},#1+0.55);
+    \node[align=center] at ({(64-(#2+#3)/2)*\bwb},#1+0.275) {#4};
+  }
+  \fldb{-2.2}{61}{64}{swz}{accent!20}
+  \fldb{-2.2}{53}{61}{}{white}
+  \fldb{-2.2}{52}{53}{}{black!8}
+  \fldb{-2.2}{49}{52}{base}{black!8}
+  \fldb{-2.2}{46}{49}{ver}{black!8}
+  \fldb{-2.2}{32}{46}{SBO $\gg4$}{series1!30}
+  \fldb{-2.2}{30}{32}{}{white}
+  \fldb{-2.2}{16}{30}{LBO $\gg4$}{series1!30}
+  \fldb{-2.2}{14}{16}{}{white}
+  \fldb{-2.2}{0}{14}{start address $\gg4$}{gpu!30}
+  \foreach \b in {0,14,16,30,32,46,49,52,61} \node at ({(63.5-\b)*\bwb},-2.38) {\b};
+  \node[anchor=west, text width=13.5cm] at (0,-2.75) {swizzle (bits 61--63): none 0, 128\,B 2, 64\,B 4, 32\,B 6, 128\,B with 32\,B base 1. LBO / SBO: byte distance between adjacent $8\times16$\,B core matrices along the leading / strided dimension, in units of 16 bytes.};
+\end{tikzpicture}
+\caption{Descriptors of \code{tcgen05.mma}, transcribed from the bit-field definitions in
+CUTLASS \code{cute/arch/mma\_sm100\_desc.hpp} (datacenter Blackwell only). The version
+field and the meaning of the base offset are taken from the same file without further
+explanation; NVIDIA documents them in the PTX ISA.}
+\label{fig:bw03-desc}
+\end{figure}
+
+\subsection{The life cycle of one MMA}
+Our compile-only example \nolinkurl{../src/bw/bw03_tcgen05_sm100.cu} goes through the life
+cycle once: allocate 128 columns, issue one $D = AB$, commit, wait, read the accumulator
+into registers, free. The kernel compiles with \code{nvcc -arch=sm\_100a -cubin}; the
+descriptors are kernel parameters, so it cannot be run meaningfully without a host program
+that builds shared-memory tiles, and it was never run on any machine.
+
+\lstinputlisting[style=cuda, linerange={11-64}, basicstyle=\ttfamily\scriptsize]{\bwsrc/bw03_tcgen05_sm100.cu}
+
+The SASS that \code{ptxas}~13.0 produces for \code{sm\_100a}
+(\nolinkurl{artifacts/gb10/bw/bw03_tcgen05_sm100_sass.txt}) shows the new instruction classes. Each
+PTX instruction maps to one SASS instruction with a uniform-register operand, issued under
+an \code{ELECT} predicate (one thread):
+
+\begin{lstlisting}[style=asm]
+UTCATOMSWS.FIND_AND_SET.ALIGN UP0, UR4, UR4 ;      // tcgen05.alloc (search for free columns)
+@UP1 UTCHMMA gdesc[UR12], gdesc[UR14], tmem[UR6], tmem[UR4], idesc[UR5], !UPT ;  // tcgen05.mma kind::f16
+@UP0 UTCBAR [UR7], URZ ;                            // tcgen05.commit -> mbarrier
+SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [UR7], R2 ;      // mbarrier.try_wait.parity
+LDTM.x8 R4, tmem[UR7] ;                             // tcgen05.ld.32x32b.x8
+UTCATOMSWS.AND URZ, UR4 ;                           // tcgen05.dealloc
+\end{lstlisting}
+
+The MMA operands appear as \code{gdesc} (the two shared-memory descriptors),
+\code{tmem} (accumulator address) and \code{idesc}, all in uniform registers: the
+instruction is issued once per CTA, not per thread, which is the change from \code{mma.sync}
+that the instruction's single-thread semantics expresses. The SASS mnemonics are not
+documented by NVIDIA; the comments give our reading of the correspondence.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\scriptsize, x=0.555cm]
+  \tikzset{op/.style={draw=black!60, rounded corners=1pt, minimum height=4.2mm, inner sep=1pt, font=\tiny}}
+  \foreach \y/\l in {0/{TMA warp (1 thread)}, -0.9/{MMA warp (1 thread)}, -1.8/{epilogue warps 0--3}} \node[anchor=east] at (-0.2,\y) {\l};
+  \foreach \y in {0,-0.9,-1.8} \draw[black!15] (0,\y) -- (21.0,\y);
+  % TMA loads stages
+  \foreach \k/\x in {0/0,1/1.6,2/3.2,3/4.8,4/6.4,5/9.6,6/11.2,7/12.8,8/14.4} \node[op, fill=memc, minimum width=1.4*0.555cm, anchor=west] at (\x,0) {load $k_{\k}$};
+  % MMA
+  \foreach \k/\x in {0/1.6,1/3.2,2/4.8,3/6.4,4/8.0} \node[op, fill=gpu!40, minimum width=1.4*0.555cm, anchor=west] at (\x,-0.9) {mma $k_{\k}$};
+  \node[op, fill=accent!30, anchor=west] at (9.75,-0.9) {commit};
+  \foreach \k/\x in {5/11.2,6/12.8,7/14.4,8/16.0} \node[op, fill=gpu!20, minimum width=1.4*0.555cm, anchor=west] at (\x,-0.9) {mma $k_{\k}$};
+  % epilogue
+  \node[op, fill=hostc, minimum width=5.5*0.555cm, anchor=west] at (11.0,-1.8) {\code{tcgen05.ld} stage 0, convert, store};
+  \node[op, fill=hostc!50, minimum width=3.0*0.555cm, anchor=west] at (17.6,-1.8) {stage 1 \ldots};
+  % arrows
+  \draw[flow, accent] (10.4,-1.05) -- (11.0,-1.62);
+  \node[accent, font=\tiny, anchor=north] at (10.3,-2.15) {\code{mbarrier} accum\_full};
+  \foreach \x in {1.4,3.0,4.6,6.2} \draw[-{Stealth[length=1.2mm]}, black!50] (\x+0.05,-0.15) -- (\x+0.25,-0.75);
+  \draw[decorate, decoration={brace, amplitude=3pt}] (0,0.32) -- (8.0,0.32) node[midway, above=2pt] {SMEM ring of stages ($A$, $B$ tiles), \code{mbarrier} full/empty per stage};
+  \node[note, anchor=west, text width=4.3cm] at (11.0,0.6) {tile 1 accumulates into TMEM stage 1 while the epilogue drains stage 0};
+\end{tikzpicture}
+\caption{Warp specialization of a datacenter Blackwell GEMM, after Modular parts~3 and~4:
+one thread loads tiles with TMA into a ring of shared-memory stages, one thread issues
+\code{tcgen05.mma} as soon as a stage is full, \code{tcgen05.commit} signals the epilogue
+when an accumulator tile is complete, and four warps read it from TMEM. The registers of
+the MMA thread are not involved in the arithmetic at all. Schematic; durations not to scale.}
+\label{fig:bw03-pipe}
+\end{figure}
+
+\subsection{Warp specialization and the pipeline}
+Because the MMA no longer occupies the issuing warp's registers, a Blackwell GEMM
+separates roles completely (Figure~\ref{fig:bw03-pipe}). Modular part~3 describes a kernel
+with one TMA warp, one MMA warp and four epilogue warps; a five-stage ring of $A$ and $B$
+tiles in about 160\,KB of shared memory; and three kinds of \code{mbarrier} (tile loaded,
+MMA done, epilogue done). Part~4 adds a persistent schedule (cluster launch control) and
+double-buffered accumulators in TMEM. The barrier protocol is that of
+Chapter~\ref{ch:bwdata}: the TMA warp arms a barrier with the expected byte count, the MMA
+thread waits on it, and \code{tcgen05.commit} is the MMA's counterpart of the TMA's
+\code{complete\_tx}: it arrives on a barrier when the hardware has finished the MMAs issued
+before it. This replaces Hopper's \code{wgmma.commit\_group}/\code{wait\_group}, which
+tracked completion per warpgroup, by the same \code{mbarrier} mechanism that tracks the
+data movement.
+
+\subsection{Two SMs, one MMA: \code{cta\_group::2}}
+With \code{cta\_group::2} the two CTAs of a cluster pair (ranks $2i$ and $2i+1$) execute
+one MMA on two SMs (Figure~\ref{fig:bw03-2sm}). Modular part~3 and the CUTLASS guide
+describe the split: the $M$ dimension (128 or 256) is divided evenly, each CTA holds
+its half of $A$ and the matching half of the accumulator in its own TMEM, and $B$ (up to
+256 columns) is shared, each CTA loading half of it into its own shared memory. Only the
+even (``leader'') CTA issues the instruction; the barriers of both CTAs are signalled with
+the multicast form of \code{tcgen05.commit}, and TMEM is allocated with
+\code{tcgen05.alloc.cta\_group::2}. The gain is operand traffic: for a $256\times256$ tile
+each SM reads its own 128 rows of $A$ but only half of $B$ from its shared memory, so the
+shared-memory bytes per FLOP for $B$ halve. Modular part~3 reports that adding TMA
+multicast and the 2-SM MMA raised their kernel from 294 to 360\tfs, and part~4 that the
+complete pipeline reaches 1773\tfs{} on a B200 at $4096^3$ (BF16), against 1763\tfs{} for
+cuBLAS and a peak they quote as 2250\tfs. None of these numbers can be reproduced on the
+\GB.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \foreach \s/\x/\nm/\half/\ax/\bx in {0/0/{SM $2i$ (leader CTA)}/{rows 0--127}/1.45/4.45, 1/7.0/{SM $2i{+}1$ (peer CTA)}/{rows 128--255}/4.45/1.45} {
+    \begin{scope}[shift={(\x,0)}]
+      \draw[rounded corners, fill=devc!50] (0,0) rectangle (5.9,-4.6);
+      \node[font=\scriptsize\bfseries] at (2.95,-0.25) {\nm};
+      \node[mem, minimum width=2.3cm, minimum height=1.1cm] (a\s) at (\ax,-1.2) {SMEM: $A$\\\half};
+      \node[mem, minimum width=2.3cm, minimum height=1.1cm] (b\s) at (\bx,-1.2) {SMEM:\\half of $B$};
+      \node[box, fill=gpu!40, minimum width=5.3cm] (t\s) at (2.95,-2.6) {tensor core};
+      \node[box, fill=accent!15, minimum width=5.3cm] (m\s) at (2.95,-3.8) {TMEM: $D$ \half{} $\times$ 256 columns};
+      \draw[flow] (a\s) -- (a\s |- t\s.north);
+      \draw[flow] (b\s) -- (b\s |- t\s.north);
+      \draw[flow] (t\s) -- (m\s);
+    \end{scope}
+  }
+  \draw[bus, accent, thick] (b0.east) -- (b1.west);
+  \node[font=\tiny, text=accent, align=center] at (6.45,-1.95) {$B$\\shared};
+  \node[box, fill=accent!25, font=\tiny] (iss) at (6.45,0.75) {one thread of the leader: \code{tcgen05.mma.cta\_group::2}, $M{=}256$, $N{=}256$};
+  \draw[flow] (iss.west) -| (2.95,0);
+  \draw[flow, dashed] (iss.east) -| (9.95,0);
+\end{tikzpicture}
+\caption{The 2-SM MMA of datacenter Blackwell (\code{cta\_group::2}), after Modular part~3
+and the CUTLASS tcgen05 guide: the leader CTA issues one $256\times256\times16$ MMA, each
+SM supplies half of $A$ and half of $B$ and keeps half of $D$. How the operands of $B$
+travel between the two SMs is not documented in our sources; the red arrow marks only that
+both halves feed both tensor cores.}
+\label{fig:bw03-2sm}
+\end{figure}
+
+\subsection{Block scaling on datacenter Blackwell}
+The block-scaled kinds of \code{tcgen05.mma} take the scale factors from tensor memory,
+not from registers: the CUTLASS guide copies them from shared memory into TMEM with
+\code{tcgen05.cp} (\code{Cp4x32x128bOp}) before each MMA, and passes their TMEM addresses
+as two further operands. Shapes follow the dense ones with $K$ = 32 (FP8/FP6 in 8-bit
+containers) or 64 (packed FP4); the CUTLASS guide's examples are $128\times256\times32$ for
+MXFP8 and $128\times256\times64$ for NVFP4. The format semantics are those of
+Section~\ref{sec:bw03-blockscale}; the \GB{} executes the same formats through
+\code{mma.sync} with register scales.
+
+%======================================================================
+\section{Experiment 1: \code{mma.sync} throughput on the \GB}\label{sec:bw03-mmabench}
+
+The program \nolinkurl{../src/bw/bw03_mma_bench.cu} measures every tensor-core
+instruction form the \GB{} accepts. It has two parts. The \emph{correctness} part runs
+one instruction per format in one warp, with operands packed on the host according to
+Section~\ref{sec:bw03-frag}, and compares the 128 outputs with a double-precision
+reference; the inputs are small multiples of powers of two, so every product and sum is
+exact and the comparison tolerates no error. The \emph{throughput} part runs a loop of
+\code{iters} iterations, each issuing \code{ILP} instructions on independent accumulators.
+With $\code{ILP}=1$ every instruction depends on the previous one (a dependent chain), so
+one warp per SM measures the latency; with more warps or more chains it measures the
+issue rate. Each format is one small \code{struct} with an inline-PTX \code{step}:
+
+\lstinputlisting[style=cuda, linerange={75-82}, basicstyle=\ttfamily\scriptsize]{\bwsrc/bw03_mma_bench.cu}
+
+\lstinputlisting[style=cuda, linerange={112-130}, basicstyle=\ttfamily\scriptsize]{\bwsrc/bw03_mma_bench.cu}
+
+The kernel reads the SM clock counter (\code{clock64}) around the loop, so the result is
+available both as wall-clock TFLOP/s (from CUDA events) and as FLOP per clock and SM
+(from the counter), the second being independent of the clock frequency, which varied
+between runs on the shared machine.
+
+\begin{measured}[Conditions of Experiment 1 (GB10, spark-bc08)]
+Built with \code{nvcc}~13.0.88, \code{-O3 -gencode arch=compute\_121a,code=sm\_121a};
+driver 580.178.04. First run at 8 and 16 iterations under \code{compute-sanitizer --tool
+memcheck}: 0 errors. Four full runs (\code{iters}${}=4096$) between 14:57 and 15:06 PST on
+2026-11-25 (\nolinkurl{artifacts/gb10/bw/bw03_mma_run1.txt} \ldots{} \code{run4}), plus
+the warp sweep (\code{bw03\_mma\_sweep.txt}); each configuration is the fastest of 3--5
+launches, and the table reports the fastest of the four runs. Other GPU processes during
+the runs (from \code{nvidia-smi}): \code{vx-cpp} (39.8\,GB), \code{MAGPARSER.exe}
+(4.7\,GB), two Python jobs (2.0 and 3.8\,GB) and other chapters' probes; reported GPU
+utilization before the runs 61--96\,\%. Each full run takes under one second. The
+effective SM clock, from \code{clock64} cycles over event time, was 2.33--2.51\,GHz (the
+device attribute reports 2.418\,GHz).
+\end{measured}
+
+\paragraph{Correctness.} All nine formats pass with zero error
+(Table~\ref{tab:bw03-mma}, last column): FP16, BF16, TF32 (m16n8k8), E4M3, INT8, E2M1 in
+8-bit containers (\code{kind::f8f6f4}), MXFP4 in containers (\code{kind::mxf8f6f4},
+E8M0 scales), MXFP4 packed (\code{kind::mxf4nvf4}, \code{scale\_vec::2X}, E8M0) and NVFP4
+packed (\code{scale\_vec::4X}, UE4M3). Since the block-scaled tests use a different scale
+for every row of $A$, every column of $B$ and every $K$ block, they also confirm the
+scale-register layout of Figure~\ref{fig:bw03-frag4} and the decoding of UE4M3 and E8M0.
+
+\paragraph{Instructions in SASS.} \code{cuobjdump -sass} of the binary shows one SASS
+instruction per PTX \code{mma} and four instruction classes
+(\nolinkurl{artifacts/gb10/bw/bw03_mma_sass_kone.txt}):
+
+\begin{lstlisting}[style=asm]
+HMMA.16816.F32 R12, R12, R10, RZ ;                      // f16 x f16 -> f32
+HMMA.16816.F32.BF16 R12, R12, R10, RZ ;                 // bf16
+HMMA.1688.F32.TF32 R12, R12, R10, RZ ;                  // tf32, m16n8k8
+IMMA.16832.S8.S8 R12, R12.ROW, R10.COL, RZ ;            // int8
+QMMA.16832.F32.E4M3.E4M3 R12, R12, R10, RZ ;            // fp8
+QMMA.16832.F32.E2M1.E2M1 R12, R12, R10, RZ ;            // kind::f8f6f4 with fp4
+QMMA.SF.16832.F32.E2M1.E2M1.E8 R16, R16, R14, RZ, R6, R9, URZ ;          // kind::mxf8f6f4
+OMMA.SF.16864.F32.E2M1.E2M1.E8 R16, R16, R14, RZ, R6, R9, URZ ;          // mxf4nvf4, 2X, ue8m0
+OMMA.SF.16864.F32.E2M1.E2M1.UE4M3.4X R16, R16, R14, RZ, R6, R9, URZ ;    // mxf4nvf4, 4X, ue4m3
+\end{lstlisting}
+
+The number in the mnemonic is the shape (\code{16816} = m16n8k16). \code{HMMA} handles
+16- and 19-bit floating-point inputs, \code{IMMA} integers, \code{QMMA} every 8-bit
+container (FP8, and FP6/FP4 in \code{kind::f8f6f4}), and \code{OMMA} the packed 4-bit
+kinds with $K=64$; \code{.SF} marks the scale-factor variants, whose two extra register
+operands (\code{R6}, \code{R9}) are the \code{scale-a} and \code{scale-b} registers.
+The names suggest ``quarter'' and ``octal'' precision relative to 32 bits; NVIDIA does not
+document SASS, so this is our reading. In the throughput kernel the compiler emits the
+independent \code{OMMA}s back to back, each followed by a \code{NOP}
+(\nolinkurl{artifacts/gb10/bw/bw03_mma_sass_nvfp4_loop.txt}).
+
+\begin{table}[tbp]\centering\footnotesize
+\caption{\code{mma.sync} on the \GB{} (48 SMs, \code{sm\_121a}): fastest of four runs with
+8 independent chains and 16 warps per SM, and the issue-to-issue latency of a dependent
+chain (one warp per SM). FLOP/clk/SM from the SM clock counter. INT8 counts integer
+operations. Summary: \nolinkurl{artifacts/gb10/bw/bw03_mma_summary.txt}.}
+\label{tab:bw03-mma}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}llrrrrc@{}}
+\toprule
+PTX kind / types & shape & TFLOP/s & per SM & FLOP/clk/SM & latency [clk] & check \\
+\midrule
+f16 $\to$ f32 & m16n8k16 & 123.1 & 2.57 & 1024 & 29.1 & pass \\
+f16 $\to$ f16 & m16n8k16 & 123.2 & 2.57 & 1024 & 29.1 & -- \\
+bf16 $\to$ f32 & m16n8k16 & 123.2 & 2.57 & 1024 & 29.1 & pass \\
+tf32 $\to$ f32 & m16n8k8 & 61.6 & 1.28 & 512 & 29.1 & pass \\
+e4m3 $\to$ f32 & m16n8k32 & 246.4 & 5.13 & 2048 & 29.1 & pass \\
+e4m3 $\to$ f16 & m16n8k32 & 246.4 & 5.13 & 2048 & 29.1 & -- \\
+s8 $\to$ s32 & m16n8k32 & 246.5 & 5.13 & 2048 & 27.1 & pass \\
+\code{f8f6f4} e2m1 $\to$ f32 & m16n8k32 & 246.4 & 5.13 & 2048 & 29.1 & pass \\
+\code{mxf8f6f4} e2m1, ue8m0/32 & m16n8k32 & 245.8 & 5.12 & 2048 & 29.1 & pass \\
+\code{mxf4nvf4} e2m1, ue8m0/32 (MXFP4) & m16n8k64 & 491.6 & 10.24 & 4096 & 29.1 & pass \\
+\code{mxf4nvf4} e2m1, ue4m3/16 (NVFP4) & m16n8k64 & 491.6 & 10.24 & 4096 & 29.1 & pass \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Throughput.} Table~\ref{tab:bw03-mma} gives the result, and it has a simple
+structure. Every form, whatever its type, issues at the same rate: one instruction per 4
+clocks per SM. Since NVIDIA states four tensor cores per SM for GB202 and B300, we read this
+as one instruction every 16 clocks on each of the four SM sub-partitions; the warp sweep
+below supports the four-way split. The work per instruction is what differs: $K=8$ for
+TF32, 16 for FP16/BF16, 32 for every 8-bit container, 64 for packed FP4, so the
+throughput doubles with each halving of the operand width: 512, 1024, 2048 and 4096
+FLOP per clock and SM, or 61.6, 123, 246 and 492\tfs{} at about 2.5\,GHz. Three
+consequences:
+\begin{enumerate}
+\item On the \GB, FP16 accumulation is not faster than FP32 accumulation, for FP16 and for
+FP8 inputs alike. This differs from the GeForce GB202, where NVIDIA's whitepaper lists the
+FP32-accumulate rates at half the FP16-accumulate rates (Section~\ref{sec:bw03-vendor}).
+\item FP6 and FP4 in 8-bit containers (\code{kind::f8f6f4}, \code{kind::mxf8f6f4}) run at
+the FP8 rate. Only the packed FP4 kinds double it. MXFP6 therefore saves memory and
+bandwidth but no arithmetic time.
+\item Block scaling is free: \code{mxf8f6f4} runs at the rate of \code{f8f6f4}, and NVFP4
+with 16-element UE4M3 blocks at the rate of MXFP4 with 32-element E8M0 blocks.
+\end{enumerate}
+
+\paragraph{Latency and occupancy.} A dependent chain issues one instruction every 29.1
+clocks (27.1 for INT8), for every format. To keep a sub-partition's tensor core busy, a
+warp scheduler therefore needs about $29/16 \approx 2$ independent MMAs in flight: two
+chains in one warp, or two warps. Figure~\ref{fig:bw03-sweep} confirms this with one
+block per SM and 1 to 32 warps. With one chain per warp the throughput grows linearly up to
+8 warps (two per sub-partition) and is flat after; with two chains per warp, 4 warps (one
+per sub-partition) reach 89\,\% of the peak. The dip at 6 warps with two chains is a
+load-balance effect: two of the four sub-partitions hold two warps, and the kernel ends
+when the busiest one finishes. For a GEMM kernel this means that a warp must keep at least
+two independent $16\times8$ accumulator tiles in flight, which every tiled kernel does
+(a warp tile of $64\times64$ has 32 of them).
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[width=12cm, height=6.4cm, xmode=log, log basis x=2, xtick={1,2,4,8,16,32},
+  xticklabels={1,2,4,8,16,32}, xlabel={warps per SM (one block per SM, 48 blocks)},
+  ylabel={TFLOP/s (48 SMs)}, ymin=0, ymax=520, grid=major, grid style={black!10},
+  legend columns=3, legend style={font=\scriptsize, at={(0.5,-0.22)}, anchor=north}, tick label style={font=\scriptsize},
+  label style={font=\small}]
+\addplot[mark=*, mark size=1.5pt, series1] coordinates {(1,16.1)(2,32.4)(3,48.5)(4,64.6)(6,87.0)(8,116.6)(12,118.2)(16,120.2)(24,120.5)(32,121.6)};
+\addplot[mark=o, mark size=1.5pt, series1, dashed] coordinates {(1,27.2)(2,54.5)(3,80.8)(4,106.9)(6,90.2)(8,120.2)(12,121.6)(16,121.6)(24,122.1)(32,122.7)};
+\addplot[mark=square*, mark size=1.5pt, series2] coordinates {(1,32.4)(2,64.2)(3,97.1)(4,129.6)(6,174.4)(8,232.1)(12,239.0)(16,239.8)(24,241.3)(32,243.2)};
+\addplot[mark=triangle*, mark size=2pt, series3] coordinates {(1,64.1)(2,130.0)(3,193.7)(4,256.5)(6,348.7)(8,466.6)(12,477.3)(16,478.9)(24,484.6)(32,486.6)};
+\addplot[mark=triangle, mark size=2pt, series3, dashed] coordinates {(1,108.8)(2,219.1)(3,320.8)(4,436.5)(6,361.1)(8,482.6)(12,485.1)(16,486.1)(24,489.4)(32,490.3)};
+\legend{FP16 m16n8k16\, 1 chain, FP16\, 2 chains, E4M3 m16n8k32\, 1 chain, NVFP4 m16n8k64\, 1 chain, NVFP4\, 2 chains}
+\end{axis}
+\end{tikzpicture}
+\caption{Tensor-core throughput of the \GB{} against the number of warps per SM, with one
+or two independent accumulator chains per warp (\nolinkurl{artifacts/gb10/bw/bw03_mma_sweep.txt}).
+One chain saturates at 8 warps per SM, two chains nearly at 4: the dependent-chain
+latency (29 clocks) is about twice the issue interval per sub-partition (16 clocks).}
+\label{fig:bw03-sweep}
+\end{figure}
+
+\paragraph{Comparison with the GeForce GB202.} NVIDIA publishes per-format peak rates for
+the RTX~5090 (GB202, \code{sm\_120}, 170 SMs at a boost clock of 2407\,MHz) in the RTX
+Blackwell architecture whitepaper, Appendix~A. Dividing the dense rates by $170\times
+2.407\,\text{GHz}$ gives FLOP per clock and SM, which we compare with our measurement in
+Figure~\ref{fig:bw03-perclk}. The FP4, FP8-with-FP16-accumulation, FP16-with-FP16-accumulation
+and INT8 rates per SM and clock are identical on the two chips. The rates with FP32
+accumulation (and TF32) are half as high on GB202 as on the \GB. Since the instruction set
+is the same, the likely explanation is product segmentation of the GeForce part rather
+than a different tensor core, but NVIDIA does not say so, and we have not measured a GB202.
+The vendor peak of the \GB{} itself (``up to 1 PFLOP FP4'' on the DGX Spark product page)
+is footnoted there as theoretical FP4 performance with sparsity; our dense 492\tfs{}
+at 2.5\,GHz is consistent with half of it.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[ybar, bar width=7pt, width=13cm, height=6cm, ymin=0, ymax=5200,
+  symbolic x coords={FP16/f32, FP16/f16, BF16/f32, TF32, FP8/f32, FP8/f16, INT8, FP4},
+  xtick=data, ylabel={FLOP per clock and SM (dense)}, tick label style={font=\scriptsize},
+  label style={font=\small}, legend style={font=\scriptsize, at={(0.02,0.97)}, anchor=north west},
+  nodes near coords, nodes near coords style={font=\tiny, rotate=90, anchor=west}, enlarge x limits=0.08,
+  grid=major, grid style={black!10}]
+\addplot[fill=gpu, draw=gpudark] coordinates {(FP16/f32,1024)(FP16/f16,1024)(BF16/f32,1024)(TF32,512)(FP8/f32,2048)(FP8/f16,2048)(INT8,2048)(FP4,4096)};
+\addplot[fill=series2!60, draw=series2] coordinates {(FP16/f32,512)(FP16/f16,1024)(BF16/f32,512)(TF32,256)(FP8/f32,1024)(FP8/f16,2048)(INT8,2048)(FP4,4096)};
+\legend{GB10 measured (\code{mma.sync}), GB202 / RTX 5090 from NVIDIA's peak rates}
+\end{axis}
+\end{tikzpicture}
+\caption{Tensor-core work per clock and SM: measured on the \GB{} (Table~\ref{tab:bw03-mma})
+and derived from the dense peak rates that NVIDIA's RTX Blackwell whitepaper lists for the
+RTX~5090 (e.g.\ FP16 with FP32 accumulation 209.5\tfs{} $/(170\times2.407\,\text{GHz}) =
+512$). The format label gives the input type and the accumulator.}
+\label{fig:bw03-perclk}
+\end{figure}
+
+%======================================================================
+\section{Experiment 2: quantization accuracy}\label{sec:bw03-quant}
+
+The throughput of a format is useless if its error is too large for the application.
+\nolinkurl{../src/bw/bw03_quant.py} (Python with NumPy only) quantizes the two operands
+of a GEMM, $A$ ($M\times K$) and $B$ ($K\times N$), along $K$ (the direction in which
+the tensor-core block scales run), dequantizes them, multiplies in float64, and reports
+\begin{equation}
+  \varepsilon = \frac{\lVert Q(A)\,Q(B) - AB\rVert_F}{\lVert AB \rVert_F}.
+\end{equation}
+The quantizers implement the definitions of Section~\ref{sec:bw03-formats}: value grids
+generated from the ExMy definition, round-to-nearest with ties to the even code,
+saturation. FP8 uses one FP32 scale per tensor that maps the tensor maximum to 448 (E4M3)
+or 57344 (E5M2). The MX formats follow the conversion of the MX specification
+(Equation~\ref{eq:bw03-mxscale}); ``MXFP4 ceil'' rounds the power-of-two scale up instead.
+NVFP4 uses $s_t = \max|A|/(448\cdot6)$, rounds the ideal block scale
+$\max_{\text{block}}|x|/(6 s_t)$ to UE4M3, and quantizes the elements to E2M1. This is the
+recipe that NVIDIA's blog describes in words; the exact rounding of the scale in NVIDIA's
+own software may differ. Two ablations separate the ingredients of NVFP4: FP4 with 16-element
+blocks and power-of-two scales (``FP4/16/E8M0'', scale rounded up), and FP4 with 32-element
+blocks and UE4M3 scales (``FP4/32/E4M3''). ``NVFP4 no $s_t$'' omits the tensor scale.
+Because Experiment~1 showed that the tensor core decodes these formats exactly, the
+dequantized products computed here are what the hardware would accumulate, up to the
+summation order.
+
+The data sets:
+\begin{itemize}
+\item \emph{Gaussian}: $1024\times1024$ matrices with independent $N(0,1)$ entries;
+\item \emph{Uniform}: entries uniform in $[-0.5,0.5)$, the distribution that
+\code{src/bench/matmul.cpp} uses for its inputs;
+\item \emph{Outlier channels}: Gaussian $A$ with 1\,\% of its columns multiplied by 50,
+the pattern of activation outliers reported for large language models;
+\item \emph{Student-$t$ (3)}: heavy-tailed entries with three degrees of freedom;
+\item \emph{Gaussian $\times10^{-4}$}: the Gaussian matrices scaled down, to test range;
+\item \emph{SAR matched filter}: the range compression of Chapter~19's \code{sar.cpp} written
+as a GEMM: $A$ holds the 769 sliding windows of 256 complex samples (interleaved real and
+imaginary parts, $K=512$) of four range lines, each with five point targets spanning
+40\,dB plus receiver noise; $B$ ($512\times2$) holds the linear-FM chirp so that the two
+output columns are the real and imaginary parts of the correlation.
+\end{itemize}
+
+\begin{table}[tbp]\centering\footnotesize
+\caption{Relative Frobenius error of the GEMM $Q(A)Q(B)$ against $AB$ (Experiment~2;
+host computation, \nolinkurl{artifacts/gb10/bw/bw03_quant.txt}). Bits per element include
+the block scales; the FP32 tensor scales are not counted.}
+\label{tab:bw03-quant}
+\setlength{\tabcolsep}{3.6pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Format & bit/el. & Gaussian & Uniform & Outliers & Student-$t$ & Gauss.\,$10^{-4}$ & SAR \\
+\midrule
+BF16 & 16 & 0.0023 & 0.0021 & 0.0024 & 0.0024 & 0.0023 & 0.0015 \\
+FP16 & 16 & 0.0003 & 0.0003 & 0.0003 & 0.0003 & 0.0003 & 0.0002 \\
+FP8 E4M3 (tensor scale) & 8 & 0.037 & 0.036 & 0.037 & 0.038 & 0.037 & 0.021 \\
+FP8 E5M2 (tensor scale) & 8 & 0.074 & 0.072 & 0.075 & 0.074 & 0.074 & 0.047 \\
+MXFP8 E4M3 & 8.25 & 0.042 & 0.075 & 0.049 & 0.049 & 0.044 & 0.024 \\
+MXFP8 E4M3 ceil & 8.25 & 0.038 & 0.033 & 0.037 & 0.037 & 0.037 & 0.021 \\
+MXFP6 E2M3 & 6.25 & 0.040 & 0.039 & 0.052 & 0.049 & 0.040 & 0.022 \\
+MXFP6 E3M2 & 6.25 & 0.076 & 0.090 & 0.079 & 0.080 & 0.077 & 0.042 \\
+MXFP4 & 4.25 & 0.162 & 0.221 & 0.189 & 0.201 & 0.167 & 0.088 \\
+MXFP4 ceil & 4.25 & 0.163 & 0.141 & 0.176 & 0.213 & 0.164 & 0.084 \\
+FP4/16/E8M0 (ceil) & 4.5 & 0.159 & 0.141 & 0.164 & 0.187 & 0.160 & 0.084 \\
+FP4/32/E4M3 & 4.25 & 0.144 & 0.152 & 0.134 & 0.152 & 0.144 & 0.091 \\
+NVFP4 & 4.5 & \textbf{0.134} & 0.145 & \textbf{0.115} & \textbf{0.129} & \textbf{0.134} & 0.086 \\
+NVFP4 without $s_t$ & 4.5 & 0.134 & 0.145 & 0.115 & 0.129 & \textbf{1.000} & 0.094 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[ybar, bar width=4.2pt, width=13.6cm, height=6.4cm, ymin=0, ymax=0.25,
+  symbolic x coords={Gaussian, Uniform, Outliers, Student-t, Gauss 1e-4, SAR},
+  xtick=data, ylabel={relative GEMM error $\varepsilon$}, tick label style={font=\scriptsize},
+  label style={font=\small}, legend columns=4, legend style={font=\tiny, at={(0.5,1.02)}, anchor=south},
+  enlarge x limits=0.09, grid=major, grid style={black!10}, scaled y ticks=false,
+  yticklabel style={/pgf/number format/fixed}]
+\addplot[fill=series1!70, draw=series1] coordinates {(Gaussian,0.0375)(Uniform,0.0361)(Outliers,0.0374)(Student-t,0.0376)(Gauss 1e-4,0.0374)(SAR,0.0211)};
+\addplot[fill=hostc, draw=series1] coordinates {(Gaussian,0.0402)(Uniform,0.0393)(Outliers,0.0523)(Student-t,0.0487)(Gauss 1e-4,0.0402)(SAR,0.0220)};
+\addplot[fill=accent!40, draw=accent] coordinates {(Gaussian,0.1624)(Uniform,0.2213)(Outliers,0.1889)(Student-t,0.2007)(Gauss 1e-4,0.1669)(SAR,0.0878)};
+\addplot[fill=accent!15, draw=accent] coordinates {(Gaussian,0.1629)(Uniform,0.1412)(Outliers,0.1760)(Student-t,0.2125)(Gauss 1e-4,0.1640)(SAR,0.0844)};
+\addplot[fill=memc, draw=black!60] coordinates {(Gaussian,0.1592)(Uniform,0.1411)(Outliers,0.1639)(Student-t,0.1867)(Gauss 1e-4,0.1596)(SAR,0.0842)};
+\addplot[fill=series2!40, draw=series2] coordinates {(Gaussian,0.1435)(Uniform,0.1522)(Outliers,0.1336)(Student-t,0.1524)(Gauss 1e-4,0.1436)(SAR,0.0913)};
+\addplot[fill=gpu, draw=gpudark] coordinates {(Gaussian,0.1344)(Uniform,0.1452)(Outliers,0.1149)(Student-t,0.1287)(Gauss 1e-4,0.1342)(SAR,0.0865)};
+\legend{FP8 E4M3, MXFP6 E2M3, MXFP4 (OCP rule), MXFP4 ceil, FP4/16/E8M0, FP4/32/E4M3, NVFP4}
+\end{axis}
+\end{tikzpicture}
+\caption{GEMM error of the 8-, 6- and 4-bit formats on six data sets (Table~\ref{tab:bw03-quant}).
+The 4-bit formats are 3.5--5 times less accurate than FP8; among them NVFP4 is the most
+accurate on every data set except Uniform and SAR, where the variants are within a few
+percent of each other.}
+\label{fig:bw03-quant}
+\end{figure}
+
+Table~\ref{tab:bw03-quant} and Figure~\ref{fig:bw03-quant} give the results. We read them
+as follows.
+
+\paragraph{Errors add in quadrature.} For independent random data the GEMM error is close
+to $\sqrt2$ times the element error of one operand (for Gaussian data 0.026 element error
+in E4M3, 0.037 GEMM error; the element errors are in the artifact). The SAR GEMM has
+smaller relative errors because $B$, the chirp, has unit-modulus entries with little
+dynamic range, and because the matched filter concentrates the energy of each target into
+a peak that dominates $\lVert AB\rVert_F$.
+
+\paragraph{FP8.} With one scale per tensor, E4M3 gives 3.7\,\% on all random sets: its
+18-binade range absorbs the tails of the Student-$t$ distribution and the outlier columns
+without block scaling. E5M2 is twice as inaccurate, as its one-bit-shorter mantissa
+predicts. MXFP8 with the OCP conversion is \emph{worse} than per-tensor FP8, 4.2--7.5\,\%;
+the cause is clamping: Equation~\eqref{eq:bw03-mxscale} maps the block maximum into
+$[256, 512)$ while E4M3 ends at 448. On uniform data, where many blocks have a maximum
+mantissa above 1.75, this costs half the accuracy. With the scale rounded up (``MXFP8
+ceil'') MXFP8 matches or slightly beats per-tensor FP8.
+
+\paragraph{FP6.} MXFP6 E2M3 has the precision of E4M3 (three mantissa bits) with a
+range that a per-block scale makes sufficient: its error, 3.9--5.2\,\%, is close to FP8 at
+6.25 instead of 8 bits per element. On the \GB{} it runs at the FP8 rate
+(Experiment~1), so its benefit is memory and bandwidth.
+
+\paragraph{FP4.} All 4-bit formats give 11--22\,\% GEMM error on random matrices, 8--9\,\%
+on the SAR problem. NVFP4 is the most accurate on the Gaussian, outlier and heavy-tailed
+sets (0.134, 0.115, 0.129 against 0.162, 0.189, 0.201 for MXFP4). The ablations show where
+the gain comes from: the UE4M3 scale alone (FP4/32/E4M3) recovers most of it, the smaller
+block alone (FP4/16/E8M0) much less; the combination is best, and the advantage is largest
+for the data with outliers, where a 16-element block confines an outlier's influence to
+fewer neighbours. The OCP conversion of MXFP4 is particularly poor on uniform data (0.221)
+because of clamping; rounding the scale up repairs this (0.141) but hurts the heavy-tailed
+set, where it wastes grid range. The memory cost of the better accuracy is
+$4.5/4.25 = 1.06$, and on the \GB{} the arithmetic cost is zero.
+
+\paragraph{The tensor scale.} Without the FP32 tensor scale, NVFP4 is indistinguishable
+from NVFP4 on data of order one, and fails completely on data of order $10^{-4}$: every
+block scale $\max|x|/6 \approx 6\cdot10^{-5}$ lies below the smallest UE4M3 value
+$2^{-9}\approx 0.002$, rounds to zero, and the GEMM returns zero ($\varepsilon=1$). MXFP4
+handles this data because E8M0 reaches $2^{-127}$. This is the range argument of
+Section~\ref{sec:bw03-blockscale} in one number.
+
+These results are for random and synthetic matrices, not for a trained network, and the
+relative Frobenius error is only one of many accuracy measures. NVIDIA's blog reports
+DeepSeek-R1-0528 benchmark accuracies with NVFP4 within one percentage point of FP8 on
+most tasks; such end-to-end results depend on which tensors are quantized and are not
+comparable to a single-GEMM error.
+
+%======================================================================
+\section{Experiment 3: block-scaled GEMM in cuBLASLt}\label{sec:bw03-cublaslt}
+
+cuBLASLt, the lightweight GEMM interface of cuBLAS, accepts FP8 and FP4 operands with
+block scales. The relevant settings are:
+\begin{lstlisting}[style=text, basicstyle=\ttfamily\scriptsize]
+operand types     CUDA_R_8F_E4M3, CUDA_R_4F_E2M1
+scale mode        CUBLASLT_MATMUL_DESC_A_SCALE_MODE / _B_SCALE_MODE =
+                    CUBLASLT_MATMUL_MATRIX_SCALE_VEC16_UE4M3  (NVFP4)
+                    CUBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0  (MXFP4, MXFP8)
+scale arrays      CUBLASLT_MATMUL_DESC_A_SCALE_POINTER / _B_SCALE_POINTER
+\end{lstlisting}
+FP8 and FP4 GEMMs require the ``TN'' form, $A$ transposed and both operands contiguous
+along $K$.
+\nolinkurl{../src/bw/bw03_cublaslt.cu} runs square GEMMs from $256^3$ to $8192^3$ in BF16,
+E4M3 and NVFP4 with FP32 output, tries every algorithm the heuristic returns (up to
+eight), and checks 256 sampled outputs against a host reference (inputs from the E2M1
+value set, all block scales 1.0, so the results are exact).
+
+\begin{measured}[Conditions of Experiment 3 (GB10, spark-bc08)]
+cuBLASLt version 130101 (cuBLAS 13.1.1 of the CUDA 13.0 installation), \code{nvcc}~13.0,
+\code{-arch=sm\_121a}. First run at $256^3$--$512^3$ under \code{compute-sanitizer}: 0
+errors. Three runs, 15:00--15:06 PST on 2026-11-25
+(\nolinkurl{artifacts/gb10/bw/bw03_cublaslt_run1.txt} to \code{run3}); reported is the
+fastest of 5--7 repetitions $\times$ 3 runs per size and format. GPU shared with the same
+processes as in Experiment~1; utilization 92--96\,\% before runs 1 and 3. Largest GPU
+allocation 576\,MB ($8192^3$ BF16 operands and FP32 output). All outputs checked: pass.
+\end{measured}
+
+\paragraph{Support.} NVFP4 (16-element UE4M3 scales) is supported on \code{sm\_121} by this
+cuBLASLt; MXFP4 (32-element E8M0 scales with E2M1 operands) is not: the heuristic returns
+status 7, \code{CUBLAS\_STATUS\_NOT\_SUPPORTED}, for FP32, BF16 and FP16 outputs at every
+size. The
+tensor core executes MXFP4 (Experiment~1), so this is a library limitation of the version
+we used, not a hardware one.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[width=12cm, height=6.6cm, xmode=log, log basis x=2,
+  xtick={256,512,1024,2048,4096,8192}, xticklabels={256,512,1024,2048,4096,8192},
+  xlabel={$M=N=K$}, ylabel={TFLOP/s}, ymin=0, ymax=540, grid=major, grid style={black!10},
+  legend style={font=\scriptsize, at={(0.02,0.98)}, anchor=north west}, tick label style={font=\scriptsize},
+  label style={font=\small}]
+\addplot[mark=*, series1, thick] coordinates {(256,7.8)(512,31.3)(1024,62.3)(2048,87.3)(4096,94.2)(8192,72.7)};
+\addplot[mark=square*, series2, thick] coordinates {(256,7.7)(512,41.9)(1024,115.1)(2048,138.3)(4096,172.1)(8192,179.9)};
+\addplot[mark=triangle*, series3, thick] coordinates {(256,5.1)(512,35.1)(1024,139.5)(2048,203.4)(4096,275.3)(8192,295.8)};
+\addplot[series1, dashed, domain=256:8192] {123.2};
+\addplot[series2, dashed, domain=256:8192] {246.4};
+\addplot[series3, dashed, domain=256:8192] {491.6};
+\legend{BF16, FP8 E4M3, NVFP4}
+\node[font=\tiny, text=series3, anchor=north east] at (axis cs:8192,491.6) {NVFP4 \code{mma.sync} peak};
+\node[font=\tiny, text=series2, anchor=north east] at (axis cs:8192,246.4) {E4M3 peak};
+\node[font=\tiny, text=series1, anchor=south east] at (axis cs:4096,123.2) {BF16 peak};
+\end{axis}
+\end{tikzpicture}
+\caption{cuBLASLt GEMM throughput on the \GB{} (fastest of three runs,
+\nolinkurl{artifacts/gb10/bw/bw03_cublaslt_summary.txt}) with the \code{mma.sync} peaks of
+Experiment~1 as dashed lines. FP32 output in all three cases.}
+\label{fig:bw03-cublaslt}
+\end{figure}
+
+\paragraph{Throughput.} Figure~\ref{fig:bw03-cublaslt} shows the result. At $4096^3$
+cuBLASLt reaches 94\tfs{} in BF16 (76\,\% of the \code{mma.sync} peak), 172\tfs{} in E4M3
+(70\,\%) and 275\tfs{} in NVFP4 (56\,\%); at $8192^3$ NVFP4 reaches 296\tfs{} (60\,\%),
+while BF16 drops to 73\tfs{}, which we attribute to the operand traffic of the largest
+case (three 128\,MB BF16 operands and output against a 24\,MB L2) and to the shared GPU;
+the BF16 time at $8192^3$ varied between 15.1 and 25.2\,ms over the three runs. The gain
+from BF16 to NVFP4 is $3.1\times$ at $4096^3$ against the $4\times$ of the instruction
+rates: the narrower the format, the more the GEMM is limited by everything except the
+tensor core (moving and converting scale factors, the epilogue, shared-memory bandwidth).
+For comparison, an earlier CUTLASS profiler run recorded on this machine
+(\code{\textasciitilde/SYSTEM\_INFORMATION/CUTLASS\_PROFILER.md}) reports 45\tfs{} for
+Ampere-style BF16 tensor-op kernels (\code{cutlass\_tensorop\_s16816gemm\_bf16\_256x128},
+$1024^3$) and 19--21\tfs{} for the SIMT SGEMM at $4352\times4096\times4096$. Chapter~\ref{ch:bwgemm}
+writes its own GEMM for the \GB{} and returns to these numbers.
+
+\paragraph{A roofline for narrow formats.} Narrow formats raise the arithmetic peak faster
+than they reduce the bytes a GEMM must move, and the FP32 output does not shrink at all.
+Figure~\ref{fig:bw03-roof} places the cuBLASLt results on a roofline of the \GB{}, with the
+memory roof at the 246.6\,GB/s that the book's STREAM triad reaches on the GPU
+(\code{data/summary.txt}) and the four instruction peaks of Experiment~1 as flat roofs. The
+arithmetic intensity is that of the compulsory DRAM traffic: both operands read once
+(including 1/16 byte of scale per FP4 element) and the FP32 result written once,
+$I = 2n^3 / \bigl(2n^2(b + b_s) + 4n^2\bigr)$. The ridge point, where the two roofs meet,
+lies at 500\,FLOP/byte for BF16, 1000 for FP8 and 2000 for NVFP4. At $n=4096$ the NVFP4
+GEMM has $I=1598$ and is bounded by memory at 394\tfs{} even with perfect reuse; BF16 at
+the same size ($I=1024$) is far right of its ridge. The narrower the format, the larger a
+problem must be (or the narrower its output) before the tensor core rather than DRAM sets
+the limit.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[width=11.5cm, height=6.6cm, xmode=log, ymode=log, xmin=50, xmax=10000, ymin=10, ymax=800,
+  xlabel={arithmetic intensity $I$ [FLOP/byte of compulsory DRAM traffic]}, ylabel={TFLOP/s},
+  ytick={10,30,100,300}, yticklabels={10,30,100,300}, xtick={100,1000,10000}, xticklabels={100,1000,10000},
+  grid=major, grid style={black!10}, tick label style={font=\scriptsize}, label style={font=\small},
+  legend style={font=\scriptsize, at={(0.98,0.03)}, anchor=south east}]
+\addplot[black!70, thick, domain=50:10000, samples=60, forget plot] {min(0.2466*x,491.6)};
+\addplot[series1, dashed, domain=499.6:10000, forget plot] {123.2};
+\addplot[series2, dashed, domain=999.2:10000, forget plot] {246.4};
+\addplot[series1!50, dashed, domain=249.8:10000, forget plot] {61.6};
+\addplot[only marks, mark=*, series1] coordinates {(1024,94.2)(2048,72.7)};
+\addplot[only marks, mark=square*, series2] coordinates {(1365,172.1)(2731,179.9)};
+\addplot[only marks, mark=triangle*, mark size=3pt, series3] coordinates {(1598,275.3)(3197,295.8)};
+\legend{BF16 (cuBLASLt), FP8 E4M3, NVFP4}
+\node[font=\tiny, anchor=south west, rotate=33] at (axis cs:80,21) {246.6\,GB/s (STREAM triad, GPU)};
+\node[font=\tiny, anchor=south east] at (axis cs:9500,491.6) {NVFP4 / MXFP4 peak 492};
+\node[font=\tiny, anchor=north east] at (axis cs:9500,246.4) {FP8 peak 246};
+\node[font=\tiny, anchor=south west] at (axis cs:520,123.2) {FP16/BF16 peak 123};
+\node[font=\tiny, anchor=south west] at (axis cs:260,61.6) {TF32 peak 62};
+\node[font=\tiny, anchor=west] at (axis cs:1598,275.3) {\;$4096^3$};
+\node[font=\tiny, anchor=west] at (axis cs:3197,295.8) {\;$8192^3$};
+\end{axis}
+\end{tikzpicture}
+\caption{Roofline of the \GB{} tensor cores with the cuBLASLt GEMMs of
+Figure~\ref{fig:bw03-cublaslt} at $4096^3$ and $8192^3$ (FP32 output). Flat roofs: the
+\code{mma.sync} peaks of Experiment~1; slanted roof: the measured GPU memory bandwidth. The
+intensity counts only compulsory traffic, so the true kernels sit further left.}
+\label{fig:bw03-roof}
+\end{figure}
+
+%======================================================================
+\section{Vendor-stated throughput of the Blackwell chips}\label{sec:bw03-vendor}
+
+Table~\ref{tab:bw03-vendor} collects the rates NVIDIA states for the Blackwell chips next to
+our measurement. They are different chips with different SM counts, clocks and power limits,
+and the sources state dense and sparse rates differently; the rows must not be transferred
+from one chip to another. ``Sparse'' rates assume 2:4 structured sparsity and are twice the
+dense rates.
+
+\begin{table}[tbp]\centering\footnotesize
+\caption{Tensor-core peak rates of Blackwell chips. GB10: our dense measurement
+(\code{mma.sync}, about 2.5\,GHz). RTX~5090: NVIDIA RTX Blackwell GPU architecture
+whitepaper v1.1, Table~3 (dense / sparse, at the 2407\,MHz boost clock). B200 and B300:
+NVIDIA blog \emph{Inside NVIDIA Blackwell Ultra}, Table~2 (columns ``Blackwell'' and
+``Blackwell Ultra''; dense $|$ sparse) and text; BF16 for B200 as quoted by Modular part~1.}
+\label{tab:bw03-vendor}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lllll@{}}
+\toprule
+ & GB10 & RTX 5090 (GB202) & B200 & B300 \\
+\midrule
+SMs & 48 & 170 & 148 (Modular) & 160 \\
+TMEM per SM & none & none & 256\,KB (Modular) & 256\,KB \\
+FP4 (NVFP4) & 492 TFLOP/s & 1676 / 3352 TFLOP/s & 10 $|$ 20 PF/s & 15 $|$ 20 PF/s \\
+FP8, FP32 acc. & 246 & 419 / 838 & 5 $|$ 10 PF/s & 5 $|$ 10 PF/s \\
+FP8, FP16 acc. & 246 & 838 / 1676 & -- & -- \\
+FP16/BF16, FP32 acc. & 123 & 209.5 / 419 & 2.25 PF/s (Modular) & -- \\
+FP16, FP16 acc. & 123 & 419 / 838 & -- & -- \\
+TF32 & 61.6 & 104.8 / 209.5 & -- & -- \\
+INT8 & 246 TOPS & 838 / 1676 TOPS & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Three observations. First, per SM and clock the \GB{} and the GB202 have the same FP4,
+FP8 (FP16 accumulation) and INT8 rates, as Figure~\ref{fig:bw03-perclk} showed. Second,
+the datacenter parts are in another class: 10 PFLOP/s of dense NVFP4 on 148 SMs is
+68\tfs{} per SM, against 10.2\tfs{} per SM on the \GB, a factor of about 6.6 per SM at
+clocks that the sources do not state; the \code{tcgen05} interface, with its
+$128\times256$ tiles, tensor memory and 2-SM mode, is what feeds such a unit. NVIDIA's
+NVFP4 blog post shows other values for B200 and B300 in one of its figures than the
+Blackwell Ultra post's table; we quote the table. Third, NVIDIA states that Blackwell Ultra
+raises dense NVFP4 by $1.5\times$ over Blackwell while keeping FP8 unchanged, and doubles
+the throughput of the special-function unit's exponential (5 to 10.7 tera-exponentials per
+second) for the softmax of attention: on the newest parts the tensor core is no longer the
+only unit whose rate decides the speed of a transformer layer.
+
+%======================================================================
+\section{Summary}\label{sec:bw03-summary}
+
+\begin{enumerate}
+\item A tensor-core instruction computes $D = AB + C$ on a small tile. From Volta to Ada and
+on the consumer/edge Blackwell chips (\code{sm\_120}, \code{sm\_121}: the \GB) it is the
+warp-wide \code{mma.sync} with operands and accumulators in registers; Hopper's
+\code{wgmma} reads operands from shared memory per warpgroup; datacenter Blackwell's
+\code{tcgen05.mma} is issued by one thread and accumulates in tensor memory, optionally over
+two SMs. The \GB{} has neither \code{wgmma} nor \code{tcgen05}.
+\item The fragment layouts of \code{mma.sync} follow one pattern: lane $\ell$ with
+$g=\ell/4$, $t=\ell\bmod4$ holds rows $g$ and $g+8$ of $A$ and $C$, column $g$ of $B$, and
+a $K$ slice selected by $t$ whose width in elements doubles as the element width halves.
+Our test verified every layout and the block-scale register layout on the \GB.
+\item On the \GB{} every \code{mma.sync} form issues once per 4 clocks per SM; the work per
+instruction gives 512 (TF32), 1024 (FP16/BF16), 2048 (FP8, INT8, FP6/FP4 in bytes) and
+4096 (packed FP4) FLOP per clock and SM: 61.6, 123, 246 and 492\tfs{} at 2.5\,GHz. FP16
+accumulation is not faster than FP32, block scaling costs nothing, and only packed FP4
+doubles the FP8 rate.
+\item The dependent-chain latency is 29 clocks for every format: two independent MMAs per
+sub-partition saturate the unit.
+\item E4M3 has 3 mantissa bits and a range of $2^{-9}\ldots448$; E2M1 has 15 distinct
+values and needs a scale per small block. MX formats use 32-element blocks with
+power-of-two E8M0 scales; NVFP4 uses 16-element blocks with UE4M3 scales and a per-tensor
+FP32 scale, which restores the range that UE4M3 lacks.
+\item On our data NVFP4 is the most accurate 4-bit format (GEMM error 0.115--0.145 on random
+data against 0.162--0.221 for MXFP4 with the OCP conversion); without its tensor scale it
+fails on small-magnitude data. FP8 E4M3 is about four times more accurate than any FP4
+format, and MXFP6 E2M3 is close to FP8.
+\item cuBLASLt~13.1 on the \GB{} runs NVFP4 GEMMs (up to 296\tfs, 60\,\% of the
+instruction peak) and FP8 GEMMs (180\tfs), but not MXFP4.
+\end{enumerate}
+
+%======================================================================
+\section{Exercises}\label{sec:bw03-exercises}
+
+\begin{enumerate}
+\item Extend \nolinkurl{../src/bw/bw03_mma_bench.cu} with the E5M2 forms of
+\code{mma.sync.m16n8k32} (types \code{.e5m2.e5m2} and the mixed \code{.e4m3.e5m2}).
+Check them against the host reference and confirm in the SASS which \code{QMMA} variant
+the compiler selects. Do they run at the E4M3 rate?
+\item Add FP6 to the correctness test: \code{kind::f8f6f4} with \code{e2m3} and
+\code{e3m2} operands. Find out from the result in which bits of its byte a 6-bit value must
+be placed (the test fails for wrong placements), and compare with CUTLASS's
+\code{fp4\_shift\_A}.
+\item Use the thread selector of the \code{scale-a} operand: keep the scale factors of two
+consecutive NVFP4 instructions in one register and select them with
+\code{tidA}/\code{bidA} values other than zero. Verify with distinct scales which lanes
+supply which bytes.
+\item Write a complete NVFP4 GEMM for the \GB{} from the pieces of this chapter: a
+shared-memory tile of packed E2M1 data, \code{ldmatrix} (or plain loads) into the fragment
+layout of Figure~\ref{fig:bw03-frag4}, scales loaded per 16 elements, \code{mma.sync}
+\code{kind::mxf4nvf4}. Compare it with cuBLASLt (Experiment~3) and with the
+\code{matmul.cpp} kernel of the benchmark suite.
+\item Modify \nolinkurl{../src/bw/bw03_quant.py} to quantize the scale of NVFP4 by
+rounding up instead of to nearest. How often does the block maximum then clamp, and how does
+the GEMM error change? Do the same for MXFP8 and explain the result with
+Figure~\ref{fig:bw03-clip}.
+\item Quantize the operands of the SAR matched filter (Chapter~19) to NVFP4 and run the
+actual range compression with cuBLASLt on the \GB. Measure the peak-to-sidelobe ratio of
+the compressed point targets, a radar-specific accuracy measure, for BF16, FP8 and NVFP4.
+\item In \nolinkurl{../src/bw/bw03_tcgen05_sm100.cu}, change the allocation to 256 columns
+and two accumulator stages as in Figure~\ref{fig:bw03-tmem}, compile for \code{sm\_100a},
+and find the changes in the SASS. Then compile the same file for \code{sm\_121a} and read
+the error messages: which of the instructions would a port to the \GB{} have to replace,
+and by what?
+\end{enumerate}
+
+%======================================================================
+\section*{Sources}\addcontentsline{toc}{section}{Sources}\label{sec:bw03-sources}
+\begin{itemize}\small\sloppy
+\item NVIDIA, \emph{NVIDIA RTX Blackwell GPU Architecture}, whitepaper v1.1,
+\url{https://images.nvidia.com/aem-dam/Solutions/geforce/blackwell/nvidia-rtx-blackwell-gpu-architecture.pdf}
+(GB202 configuration and Appendix~A peak rates).
+\item NVIDIA Technical Blog, \emph{Inside NVIDIA Blackwell Ultra: The Chip Powering the AI
+Factory Era},
+\url{https://developer.nvidia.com/blog/inside-nvidia-blackwell-ultra-the-chip-powering-the-ai-factory-era/}
+(Table~2, SM and tensor-core counts, TMEM size).
+\item NVIDIA Technical Blog, \emph{Introducing NVFP4 for Efficient and Accurate Low-Precision
+Inference}, June 2025,
+\url{https://developer.nvidia.com/blog/introducing-nvfp4-for-efficient-and-accurate-low-precision-inference/}.
+\item NVIDIA, DGX Spark product page, \url{https://www.nvidia.com/en-us/products/workstations/dgx-spark/}
+(``up to 1 PFLOP FP4'', with sparsity).
+\item B.~Darvish Rouhani et al.\ (AMD, Arm, Intel, Meta, Microsoft, NVIDIA, Qualcomm),
+\emph{OCP Microscaling Formats (MX) Specification}, version 1.0, Open Compute Project,
+September 2023,
+\url{https://www.opencompute.org/documents/ocp-microscaling-formats-mx-v1-0-spec-final-pdf}.
+\item B.~Darvish Rouhani et al., \emph{Microscaling Data Formats for Deep Learning},
+arXiv:2310.10537.
+\item NVIDIA, \emph{CUTLASS 4.7: tcgen05 MMA Programming Guide} (CuTe DSL),
+\url{https://docs.nvidia.com/cutlass/4.7.0/media/docs/pythonDSL/guides/mma/tcgen05_programming.html}.
+\item NVIDIA, CUTLASS~4.4 sources (\code{include/cute/arch/mma\_sm70.hpp} \ldots{}
+\code{mma\_sm120.hpp}, \code{mma\_sm100\_umma.hpp}, \code{mma\_sm100\_desc.hpp},
+\code{copy\_sm100.hpp}, \code{tmem\_allocator\_sm100.hpp}, \code{cute/atom/mma\_traits\_sm80.hpp},
+\code{mma\_traits\_sm120.hpp}, \code{cutlass/arch/barrier.h}),
+\url{https://github.com/NVIDIA/cutlass}.
+\item Modular, \emph{Matrix Multiplication on NVIDIA's Blackwell}, parts 1--4 (August--September
+2025), \url{https://www.modular.com/blog/matrix-multiplication-on-nvidias-blackwell-part-1-introduction}
+and the following parts.
+\item NVIDIA, \emph{Parallel Thread Execution ISA} (matrix fragments of \code{mma}, block
+scaling, \code{tcgen05}), \url{https://docs.nvidia.com/cuda/parallel-thread-execution/};
+NVIDIA, cuBLAS documentation (cuBLASLt block-scaling modes), \url{https://docs.nvidia.com/cuda/cublas/}.
+\item Our measurements: \nolinkurl{artifacts/gb10/bw/bw03_*} (sources in
+\nolinkurl{../src/bw/bw03_*}); earlier CUTLASS profiler runs on spark-bc08,
+\code{\textasciitilde/SYSTEM\_INFORMATION/CUTLASS\_PROFILER.md}.
+\end{itemize}
+\let\UrlBreaks\bwSavedUrlBreaks

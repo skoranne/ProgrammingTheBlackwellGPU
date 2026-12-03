@@ -1,0 +1,59 @@
+# px11_session_log.txt : terminal output of the first interactive runs of the chapter's
+# experiments on the GB10 (2026-11-24, about 08:25-08:37), copied from the session log.
+# These runs were made before the machine became heavily loaded by other jobs; the
+# scripted run that wrote px11_sgemm.txt, px11_mix.txt, px11_threads.txt and
+# px11_ccall.txt came later (load average 10-15) and has longer times.
+# From 08:42 no CUDA context could be created on the machine, so nothing could be repeated.
+
+== (a) px11_omp_sgemm / px11_acc_sgemm, three alternating runs
+RESULT kernel=omp_cublas_sgemm seconds=0.000431 check=-9.809926e+00
+RESULT kernel=acc_cublas_sgemm seconds=0.000434 check=-9.809926e+00
+RESULT kernel=omp_cublas_sgemm seconds=0.000441 check=-9.809926e+00
+RESULT kernel=acc_cublas_sgemm seconds=0.000445 check=-9.809926e+00
+RESULT kernel=omp_cublas_sgemm seconds=0.000439 check=-9.809926e+00
+RESULT kernel=acc_cublas_sgemm seconds=0.000434 check=-9.809926e+00
+
+== (b) px11_mix (default memory model of nvfortran -stdpar=gpu), nvcc 13.0 object
+mode=managed pointer=0xf45ba0000000 type=3 (0 unregistered, 1 host, 2 device, 3 managed)
+first step 0.009079 s, Fortran call 0.003822 s, second Fortran call 0.002171 s, last step 0.002161 s
+RESULT kernel=mix_managed wrong=0 of 67108864  a[5]=16.0 a[n-1]=3070.0
+mode=device pointer=0x32ee00000 type=2 (0 unregistered, 1 host, 2 device, 3 managed)
+first step 0.003522 s, Fortran call 0.003731 s, second Fortran call 0.002273 s, last step 0.002234 s
+RESULT kernel=mix_device wrong=0 of 67108864  a[5]=16.0 a[n-1]=3070.0
+mode=host pointer=0xece959a066c0 type=0 (0 unregistered, 1 host, 2 device, 3 managed)
+first step 0.019278 s, Fortran call 0.004343 s, second Fortran call 0.002469 s, last step 0.020860 s
+RESULT kernel=mix_host wrong=0 of 67108864  a[5]=16.0 a[n-1]=3070.0
+
+== (b) px11_mix_sep (-gpu=mem:separate)
+mode=managed pointer=0xffbb60000000 type=3 (0 unregistered, 1 host, 2 device, 3 managed)
+first step 0.002318 s, Fortran call 0.003649 s, second Fortran call 0.002164 s, last step 0.002144 s
+RESULT kernel=mix_managed wrong=0 of 67108864  a[5]=16.0 a[n-1]=3070.0
+mode=device pointer=0x32ee00000 type=2 (0 unregistered, 1 host, 2 device, 3 managed)
+after allocation             context=0xe169b0840000  free=48670.9 MB
+after the nvcc kernel        context=0xe169b0840000  free=48670.9 MB
+after the Fortran call       context=0xe169b0840000  free=48397.3 MB
+first step 0.003506 s, Fortran call 0.017346 s, second Fortran call 0.006868 s, last step 0.002439 s
+RESULT kernel=mix_device wrong=0 of 67108864  a[5]=16.0 a[n-1]=3070.0
+mode=host pointer=0xe709464049c0 type=0 (0 unregistered, 1 host, 2 device, 3 managed)
+after allocation             context=0xe70b64210000  free=48442.1 MB
+after the nvcc kernel        context=0xe70b64210000  free=48442.1 MB
+after the Fortran call       context=0xe70b64210000  free=48179.1 MB
+first step 0.019225 s, Fortran call 0.025092 s, second Fortran call 0.014226 s, last step 0.019284 s
+RESULT kernel=mix_host wrong=0 of 67108864  a[5]=16.0 a[n-1]=3070.0
+
+== (c) px11_ccall.jl, first complete run (n = 2^24 in that version of the script)
+launch cost: ccall into the library 1.80 us, Julia kernel object 1.92 us
+
+== (d) px11_threads, first run (best of 3 repetitions in that version; default thread placement)
+# L=20000 launches per stream; times are best of 3
+# mode T  submit_s  total_s  launches_per_s  us_per_launch(submit)  counters_ok
+st  1  0.045375  0.047451      421490    2.27  yes
+mt  1  0.051487  0.054309      368262    2.57  yes
+st  2  0.127032  0.132239      302482    3.18  yes
+mt  2  0.123195  0.128103      312249    3.08  yes
+st  4  0.264762  0.275844      290019    3.31  yes
+mt  4  0.283562  0.300471      266248    3.54  yes
+st 10  0.467313  0.479345      417236    2.34  yes
+mt 10  0.889034  0.902517      221603    4.45  yes
+st 20  0.852436  0.852442      469240    2.13  yes
+mt 20  1.147158  1.160452      344693    2.87  yes

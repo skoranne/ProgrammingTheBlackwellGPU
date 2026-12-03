@@ -1,0 +1,38 @@
+KERNELS broadcast: ["gpu_broadcast_kernel_linear"]
+KERNELS mapreduce: ["gpu_mapreduce_1d_kernel!", "gpu_mapreduce_1d_kernel!"]
+  gpu_mapreduce_1d_kernel! : 11 arguments
+  gpu_mapreduce_1d_kernel! : 11 arguments
+RESULT kernel=jl_pi first_after_compile=0.011742 best_of_5=0.009104 value=3.141592653589794
+RESULT triad_broadcast elapsed_no_sync=0.000002368 elapsed_sync=0.004224 CUDA_elapsed=0.001675
+Base.@time (no sync):   0.000049 seconds (10 allocations: 384 bytes)
+CUDA.@time:             0.002732 seconds (29 CPU allocations: 928 bytes)
+---- CUDA.@profile
+Profiler ran for 207.24 ms, capturing 129 events.
+
+Host-side activity: calling CUDA APIs took 1.46 ms (0.70% of the trace)
+ Time (%) | Total time | Calls | Time distribution                    | Name
+----------+------------+-------+------------------------------
+    0.62% |    1.28 ms |     1 |                                      | cuModuleLoadDataEx
+    0.06% |  118.42 us |    21 |   5.64 us +- 10.08  (  2.11 .. 42.18)  | cuLaunchKernelEx
+    0.01% |   30.69 us |     1 |                                      | cuModuleGetFunction
+    0.00% |    4.14 us |     1 |                                      | cuCtxRecordEvent
+    0.00% |     3.7 us |    21 |  176.0 ns +- 335.92 (  32.0 .. 1424.0) | cuStreamIsCapturing
+    0.00% |    3.66 us |     1 |                                      | cuEventQuery
+    0.00% |    2.53 us |     1 |                                      | cuEventCreate
+    0.00% |    1.39 us |     1 |                                      | cuCtxGetFlags
+    0.00% |   896.0 ns |     1 |                                      | cuEventSynchronize
+    0.00% |   256.0 ns |     2 |  128.0 ns +- 90.51  (  64.0 .. 192.0)  | cuThreadExchangeStreamCaptureMode
+
+Device-side activity: GPU was busy for 93.12 ms (44.93% of the trace)
+ Time (%) | Total time | Calls | Time distribution                  | Name
+----------+------------+-------+------------------------------
+   44.13% |   91.45 ms |    20 |   4.57 ms +- 2.0    (  1.74 .. 9.91) | gpu_broadcast_kernel_linear(CompilerMeta
+    0.80% |    1.67 ms |     1 |                                    | triad_kernel_(CuDeviceArray<Float64, 1, 1>
+
+device_code_sass bytes: 0
+device_code_native defined: false
+---- @device_code_warntype of k_global is in px07_warntype.txt
+
+real	0m12.017s
+user	0m9.903s
+sys	0m2.160s

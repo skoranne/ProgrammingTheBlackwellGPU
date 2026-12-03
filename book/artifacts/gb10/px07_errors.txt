@@ -1,0 +1,77 @@
+thread 1 of block 1
+thread 2 of block 1
+ERROR: a BoundsError was thrown during kernel execution on thread (65, 1, 1) in block (1, 1, 1).
+Out-of-bounds array access
+Stacktrace not available, launch the kernel with `@cuda debug_level=2` or run Julia with -g2 for more details.
+
+┌ Warning: linking module flags 'Dwarf Version': IDs have conflicting values ('i32 4' from globals with 'i32 2' from start)
+└ @ LLVM ~/.julia/packages/LLVM/JAJT6/src/core/context.jl:231
+=== kernel returns a value
+GPU compilation of MethodInstance for k_returns(::CuDeviceVector{Float64, 1}, ::CuDeviceVector{Float64, 1}) failed
+KernelError: kernel returns a value of type `Float64`
+
+Make sure your kernel function ends in `return`, `return nothing` or `nothing`.
+
+
+=== host Array as argument
+ArgumentError: cannot use a CPU array (Vector{Float64}) in a CUDA kernel.
+Convert it to a GPU array first, e.g. using `CuArray(x)`.
+
+=== non-constant global (dynamic dispatch)
+InvalidIRError: compiling MethodInstance for k_global(::CuDeviceVector{Float64, 1}, ::CuDeviceVector{Float64, 1}, ::CuDeviceVector{Float64, 1}) resulted in invalid LLVM IR
+Reason: unsupported use of a non-constant global (Main.scale)
+Stacktrace:
+ [1] k_global
+   @ ~/blackwell_bench/x_px07_julia_jit/px07_errors.jl:45
+Reason: unsupported dynamic function invocation (call to *)
+Julia code (likely): *(::Any, ::Float64)
+Stacktrace:
+ [1] k_global
+   @ ~/blackwell_bench/x_px07_julia_jit/px07_errors.jl:45
+Reason: unsupported dynamic function invocation (call to +)
+Julia code (likely): +(::Float64, ::Any)
+Stacktrace:
+ [1] k_global
+[... 9 more lines]
+
+=== two-element array literal in the kernel (the optimizer removes it)
+(no error)
+
+=== array of run-time length allocated in the kernel
+InvalidIRError: compiling MethodInstance for k_alloc2(::CuDeviceVector{Float64, 1}, ::CuDeviceVector{Float64, 1}, ::CuDeviceVector{Float64, 1}) resulted in invalid LLVM IR
+Reason: unsupported call to an unknown function (call to julia.get_pgcstack)
+Reason: unsupported call to an unknown function (call to jl_alloc_genericmemory_unchecked)
+Stacktrace:
+ [1] GenericMemory
+   @ ./boot.jl:588
+ [2] Array
+   @ ./boot.jl:648
+ [3] Array
+   @ ./boot.jl:661
+ [4] Array
+   @ ./baseext.jl:36
+ [5] zeros
+   @ ./array.jl:626
+ [6] zeros
+   @ ./array.jl:622
+ [7] k_alloc2
+   @ ~/blackwell_bench/x_px07_julia_jit/px07_errors.jl:66
+[... 1 more lines]
+
+=== println in a kernel
+InvalidIRError: compiling MethodInstance for k_print(::CuDeviceVector{Float64, 1}) resulted in invalid LLVM IR
+Reason: unsupported dynamic function invocation (call to unsafe_write)
+Julia code (likely): unsafe_write(::IO, ::Ptr{UInt8}, ::UInt64)
+Stacktrace:
+ [1] write
+   @ ./strings/io.jl:239
+ [2] multiple call sites
+   @ unknown:0
+[... 180 more lines]
+
+=== @cuprintln in a kernel
+(no error)
+
+=== out-of-bounds store at run time
+KernelException: exception thrown during kernel execution on device NVIDIA GB10
+

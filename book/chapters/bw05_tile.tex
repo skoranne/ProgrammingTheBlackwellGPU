@@ -1,0 +1,1697 @@
+\chapter{Tile Programming: CUDA Tile IR and cuTile}\label{ch:tile}
+% bw05: tile programming.  Sources: src/bw/bw05_*; outputs: artifacts/gb10/bw/bw05_*.
+\providecommand{\tfs}{\,TFLOP/s}
+\providecommand{\gbs}{\,GB/s}
+\providecommand{\ct}[1]{\code{ct.#1}}
+\providecommand{\bwfive}{artifacts/gb10/bw}
+\providecommand{\bwfcite}[1]{[\ref{bw05_tile-src-#1}]}
+\lstdefinestyle{py}{style=base, language=Python, morekeywords={with, as, assert, lambda, yield, None, True, False}}
+
+Every kernel in this book so far has been written in the SIMT model: the
+programmer writes the program of one thread, computes its indices from
+\code{threadIdx} and \code{blockIdx}, stages data through shared memory by hand
+and places the barriers. The Blackwell GPU still runs threads, but the units that
+deliver most of its performance do not belong to one thread. A tensor core
+instruction is issued by a warp and consumes fragments spread over 32 lanes; the
+Tensor Memory Accelerator (TMA) copies a whole multi-dimensional box of a tensor
+on the request of a single thread and signals completion on a barrier in shared
+memory (Chapter~\ref{ch:bwdata}). A second programming model has grown up around
+these units, in which the programmer writes what one \emph{block} does with whole
+arrays, called \emph{tiles}, and a compiler decides which thread holds which
+element, which memory a tile lives in and which instructions move and multiply it.
+
+This chapter is about that model in NVIDIA's version: \emph{CUDA Tile IR}, an
+intermediate representation for tile programs, and \emph{cuTile}, the Python
+language that produces it. We describe the model, the IR as its designers
+present it, and the Python API; we follow four of the book's kernels (the triad,
+the midpoint rule for $\pi$, the matrix multiply and the Gold correlation of
+Chapter~\ref{ch:gold}) from Python source to the SASS that runs on the \GB, time
+them against the book's CUDA versions, cuBLAS and Triton, and profile two of them.
+The last section uses these measurements to say which kinds of kernels suit the
+tile model and which do not, as a guide for the later chapters that will use cuTile
+for scientific kernels.
+
+\begin{cellnote}
+On the \cbe{} a Synergistic Processing Element (SPE) could not load from main
+memory at all: its program asked the Memory Flow Controller to copy a block
+(up to 16~KB per command) into its 256~KB local store, tagged the request with one
+of 32 tag groups, and later waited on the tag mask. Fast SPE code was always
+double-buffered by hand: compute on buffer~0 while the DMA for buffer~1 is in
+flight, then swap. Its data path was the 128-bit SIMD unit, so the programmer also
+chose a data layout that filled four lanes.
+
+A cuTile kernel is what an SPE program would look like if the compiler wrote the
+DMA code. \ct{load} of a tile is a request for a block of a tensor, like
+\code{mfc\_get}; the compiler turns it into a TMA copy into shared memory with a
+completion barrier (the analogue of the tag group) and, as we shall see in the
+SASS, into a double-buffered producer/consumer pipeline. What the programmer
+gives up is the choice the SPE programmer had to make: where the tile lives,
+how big the buffers are and who waits for whom. What remains is the choice
+of tile shape, which, as on the Cell, decides whether the data fits.
+\end{cellnote}
+
+% =====================================================================
+\section{Two programming models}\label{sec:bw05_tile-models}
+
+\subsection{What SIMT asks of the programmer}
+
+The SIMT version of the triad in \code{src/bench/triad.cpp} is three lines:
+each thread computes a global index \code{i}, tests it against \code{n} and
+updates one element. For the triad the model costs nothing, because the
+work of one element is independent of every other and the hardware coalesces
+the 32 neighbouring accesses of a warp into a few memory transactions. The tiled
+matrix multiply of \code{src/bench/matmul.cpp} shows the price for anything with
+reuse. To compute a $16\times16$ block of $C$ its 256 threads cooperatively copy
+a $16\times16$ block of $A$ and of $B$ into shared memory, synchronize, each
+thread computes a 16-term partial dot product from shared memory, and synchronize
+again before the next copy. The programmer decides the block shape, the shared
+arrays, the ownership of every element by a thread, and both barriers. On the
+\GB{} this kernel reaches 2.5\tfs{} in single precision against 16.7--19.8\tfs{}
+for cuBLAS SGEMM (\code{data/summary.txt}): the step from there to a kernel that
+uses tensor cores and TMA, double-buffers, and specializes warps into producers and
+consumers is a rewrite, not a change of parameters, and each new GPU generation has
+changed the instructions involved (\code{mma.sync}, Hopper's \code{wgmma}, datacenter
+Blackwell's \code{tcgen05.mma}; Chapter~\ref{ch:bwtensor}).
+
+Springer and Chelini, who designed CUDA Tile IR, give three reasons why SIMT and
+its ISA, PTX, fit the newer units poorly~\bwfcite{tileir}: tensor cores need
+several threads to cooperate on one tile, with barriers and fences between them;
+TMA is a separate unit driven by special instructions with a predefined access
+pattern; and the architecture-specific features (the ``a'' in \code{sm\_100a}) mean
+that code written for one generation may not compile for the next. Their stated
+goals for the tile IR are a higher level of abstraction than PTX and forward
+compatibility: the same program should run on future architectures.
+
+\subsection{The tile model}
+
+In the tile model the unit of programming is the block. A kernel is a function
+executed once per block of a grid, like a CUDA kernel, but inside it there is
+conceptually one thread of control (Tile IR calls it a \emph{tile thread}) whose
+values are tiles: arrays with a static shape known at compile time, such as a
+$1024$-element vector of doubles or a $128\times64$ matrix of FP16 values. The
+program loads tiles from global arrays, computes with them by whole-tile
+operations (element-wise arithmetic, broadcasts, reductions, matrix
+multiply-accumulate) and stores them back. Figure~\ref{fig:bw05_tile-simt-tile}
+contrasts the two programs for the triad.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
+  % SIMT column
+  \node[font=\small\bfseries] at (35,62) {SIMT: program of one thread};
+  \node[draw=black!60, fill=codebg, align=left, text width=62mm, inner sep=3pt] (s) at (35,47)
+    {\ttfamily i = blockIdx.x*blockDim.x + threadIdx.x;\\
+     \ttfamily if (i < n) a[i] = b[i] + s*c[i];};
+  \foreach \k in {0,...,7} {
+    \draw[fill=hostc] (6+\k*7.5,26) rectangle ++(6.5,6);
+    \node at (9.25+\k*7.5,29) {t\k};
+  }
+  \node[note] at (35,22) {256 threads per block, one element each;};
+  \node[note] at (35,18.5) {the programmer computes \texttt{i} and the bounds test};
+  \draw[flow] (s.south) -- (35,33);
+  % tile column
+  \node[font=\small\bfseries] at (110,62) {Tile: program of one block};
+  \node[draw=black!60, fill=codebg, align=left, text width=62mm, inner sep=3pt] (t) at (110,47)
+    {\ttfamily tb = ct.load(b, index=(bid,), shape=(T,))\\
+     \ttfamily tc = ct.load(c, index=(bid,), shape=(T,))\\
+     \ttfamily ct.store(a, index=(bid,), tile=tb + s*tc)};
+  \draw[fill=devc] (80,26) rectangle (140,32);
+  \foreach \k in {1,...,15} \draw[black!25] (80+\k*3.75,26) -- ++(0,6);
+  \node at (110,29) {one tile of $T$ elements (block \texttt{bid})};
+  \node[note] at (110,22) {the compiler chooses threads, vector width,};
+  \node[note] at (110,18.5) {loads (\texttt{LDG.128} or TMA) and predication};
+  \draw[flow] (t.south) -- (110,33);
+  % bottom: grid
+  \draw[black!50, dashed] (72.5,14) -- (72.5,64);
+  \foreach \k in {0,...,11} {\draw[fill=memc] (8+\k*11,4) rectangle ++(10,6);}
+  \node[note] at (73,1) {the same grid of blocks over the arrays \texttt{a}, \texttt{b}, \texttt{c} in both models};
+\end{tikzpicture}
+\caption{The triad in the two models. In SIMT (left) the kernel is the program of
+one thread and the index arithmetic is explicit; in the tile model (right,
+\code{src/bw/bw05\_triad.py}) the kernel is the program of one block and its
+values are whole tiles.}
+\label{fig:bw05_tile-simt-tile}
+\end{figure}
+
+What the programmer no longer writes is everything below the block: the mapping of
+tile elements to threads and registers, the staging buffers in shared memory, the
+barriers, the choice between ordinary loads, \code{cp.async} and TMA, and the
+decomposition of a large matrix product into the fixed shapes of the tensor core
+instructions. This is the division of labour that Triton introduced in
+2019~\bwfcite{triton}; Zhou sums it up by saying that a Triton programmer only
+has to know that the kernel is split into blocks~\bwfcite{zhou}. What stays with
+the programmer is the decomposition of the problem into blocks and tiles, the tile
+shapes, and the algorithm inside the block.
+
+The model has costs that the rest of the chapter measures. The compiler, not the
+programmer, now decides how many warps a block has, whether a tile spills out of the
+register file and how deep the copy pipeline is; if it decides badly, the source
+gives no handle to correct it except the tile shape and a few hints. And
+operations that are natural for one thread but not for an array (a data-dependent
+loop per element, a pointer chase, a scalar recurrence) have to be recast as
+array operations or are not expressible at all.
+
+\subsection{The landscape of tile languages}
+
+cuTile is the newest of several tile languages. Zhou's survey of tile-based
+programming models for AI~\bwfcite{zhou} places them between two older
+approaches: thread-level programming (CUDA, with the full and growing
+specification of every unit) and fully automatic transformation of loop nests
+(polyhedral compilers, which need a sophisticated compiler and do not optimize
+custom fused code well). A tile language asks the programmer to divide the
+work explicitly into tiles, keeps fine control over the algorithm, and leaves a
+small enough space of choices (mostly tile shapes) that a simple autotuner can
+search it. His list: Triton (NVIDIA, AMD and Intel GPUs and some accelerators), cuTile
+(NVIDIA), NKI (AWS Trainium and Inferentia), and the research systems
+ThunderKittens and TileLang. We add NVIDIA's CuTe DSL, the Python form of the CuTe
+layout algebra of Chapter~\ref{ch:cute}, which sits one level lower, and note that
+Modular's Mojo, used in Modular's series on Blackwell matrix multiplication, is
+another language in this space that we do not cover. Table~\ref{tab:bw05_tile-langs}
+compares the three that matter for this book.
+
+\begin{table}[tbp]\centering\small
+\caption{Three ways to write a tensor-core kernel in Python, compared with CUDA C++
+SIMT. The last row says what we ran on the \GB{} in this chapter.}
+\label{tab:bw05_tile-langs}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{20mm}>{\raggedright\arraybackslash}p{29mm}>{\raggedright\arraybackslash}p{28mm}>{\raggedright\arraybackslash}p{29mm}>{\raggedright\arraybackslash}p{27mm}@{}}
+\toprule
+ & CUDA C++ (SIMT) & Triton & cuTile & CuTe DSL \\
+\midrule
+Unit of code & one thread & one program (block) & one block (tile thread) & one thread, with layouts for groups \\
+Values & scalars, arrays in registers or shared memory & blocks (tensors) with static shape & tiles with static shape & tensors = pointer + CuTe layout \\
+Memory spaces & explicit (global, shared, registers) & automatic & automatic, never exposed & explicit (gmem, smem, rmem, tmem) \\
+Data layout & by hand & compiler layouts (\code{blocked}, \code{mma}) & hidden & CuTe layouts, by hand \\
+Tensor cores & \code{wmma}, \code{mma.sync}, \code{wgmma}, \code{tcgen05} by hand & \code{tl.dot} & \ct{mma}, \ct{matmul} & MMA atoms, by hand \\
+TMA, pipelining & by hand & compiler passes, TMA descriptors & compiler, from \ct{load} & TMA atoms, pipelines by hand \\
+IR below & NVVM IR $\to$ PTX & TTIR $\to$ TTGIR $\to$ LLVM IR $\to$ PTX & Tile IR bytecode $\to$ SASS & MLIR $\to$ PTX \\
+Targets (as stated by the sources) & NVIDIA GPUs & NVIDIA, AMD, Intel GPUs~\bwfcite{zhou} & Tile IR: Ampere to Blackwell~\bwfcite{tileir}; cuTile 1.1: Blackwell only~\bwfcite{yadav} & NVIDIA GPUs (CUTLASS~4) \\
+Run here & yes (book kernels) & yes (Triton 3.6.0) & yes (\code{cuda.tile} 1.2.0) & no (Chapter~\ref{ch:cute}) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Two differences in the table matter for what follows. First, Triton and CuTe
+DSL compile through PTX and \code{ptxas}, so the PTX chapter's tools apply to them
+(Chapter~\ref{ch:ptx}); cuTile does not. Its compiler, \code{tileiras}, reads the
+Tile IR bytecode and writes SASS directly, and the cubin carries no PTX. Second, Triton
+exposes its layouts in its GPU dialect (TTGIR, where a tensor type carries a
+\code{\#blocked} or \code{\#mma} encoding that says which thread holds which
+element) and lets the programmer set the number of warps and pipeline stages per
+kernel; cuTile exposes none of this.
+The Triton compiler's main passes, as Zhou lists them, are layout-conversion
+removal, a matmul pass that gives dot operands tensor-core-compatible layouts,
+automatic warp specialization and software pipelining of loops~\bwfcite{zhou};
+we will find the same kinds of transformation in the SASS that \code{tileiras}
+produces from our matmul.
+
+% =====================================================================
+\section{CUDA Tile IR}\label{sec:bw05_tile-ir}
+
+\subsection{Where it sits}
+
+CUDA Tile IR is an MLIR dialect (\code{cuda\_tile}) with its own versioned
+bytecode. NVIDIA has published the dialect and its tools as open source
+(\code{cuda-tile-opt}, \code{cuda-tile-translate}, \code{cuda-tile-optimize});
+the optimizing compiler \code{tileiras} that turns bytecode into a cubin is
+closed, and Springer and Chelini compare it to \code{ptxas}~\bwfcite{tileir}.
+The front ends that produce Tile IR named in their talk are cuTile (Python), a C++ path
+through \code{nvcc}, Rust, and a Triton back end. Figure~\ref{fig:bw05_tile-stack} shows
+the stack and the stages we can keep on the \GB{}; Section~\ref{sec:bw05_tile-lowering}
+goes through them with our kernels.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize,
+  st/.style={box, minimum width=44mm, minimum height=7mm, font=\scriptsize},
+  lab/.style={font=\tiny, text=black!70, align=left, anchor=west}]
+  % cuTile column
+  \node[font=\small\bfseries] at (30,104) {cuTile (this chapter)};
+  \node[st, fill=hostc] (py)  at (30,96) {Python kernel \code{@ct.kernel}};
+  \node[st, fill=hostc] (ast) at (30,84) {AST $\to$ cuTile IR (typed)};
+  \node[st, fill=hostc] (cti) at (30,72) {cuTile IR passes\\(constants, tokens, aliasing)};
+  \node[st, fill=memc]  (bc)  at (30,59) {Tile IR bytecode \code{.tileirbc}};
+  \node[st, fill=devc]  (tis) at (30,46) {\code{tileiras --gpu-name=sm\_121}};
+  \node[st, fill=devc]  (cub) at (30,34) {cubin: SASS only, no PTX};
+  \node[st, fill=devc]  (ld)  at (30,22) {\code{cuLibraryLoadFromFile},\\\code{cuLaunchKernel}};
+  \foreach \a/\b in {py/ast, ast/cti, cti/bc, bc/tis, tis/cub, cub/ld} \draw[flow] (\a) -- (\b);
+  \node[lab] at (53,84) {\code{CUDA\_TILE\_LOGS=CUTILEIR}};
+  \node[lab] at (53,63) {\code{CUDA\_TILE\_LOGS=TILEIR}\\(MLIR text: not public)};
+  \node[lab] at (53,57) {\code{CUDA\_TILE\_DUMP\_BYTECODE=dir}};
+  \node[lab] at (53,47) {also \code{--gpu-name=sm\_100}\\(B200): compile only here};
+  \node[lab] at (53,34) {\code{CUDA\_TILE\_TEMP\_DIR=dir},\\\code{CUDA\_TILE\_CACHE\_DIR=dir}};
+  \node[lab] at (53,27) {\code{cuobjdump -sass -res-usage}};
+  % other front ends
+  \node[box, fill=white, font=\tiny, minimum width=13mm] (rs)  at (-9,67) {Rust};
+  \node[box, fill=white, font=\tiny, minimum width=13mm] (cpp) at (-9,59) {C++ (\code{nvcc})};
+  \node[box, fill=white, font=\tiny, minimum width=13mm] (trb) at (-9,51) {Triton back end};
+  \foreach \a in {cpp, rs, trb} \draw[flow, black!45] (\a.east) -- (bc.west);
+  \node[note] at (-9,43) {other\\front ends};
+  % PTX column
+  \node[font=\small\bfseries] at (112,104) {SIMT and Triton};
+  \node[st, fill=hostc, minimum width=36mm] (cu)  at (112,96) {CUDA C++ / Triton};
+  \node[st, fill=hostc, minimum width=36mm] (nv)  at (112,84) {NVVM IR / TTIR, TTGIR,\\LLVM IR};
+  \node[st, fill=memc,  minimum width=36mm] (ptx) at (112,66) {PTX (documented ISA)};
+  \node[st, fill=devc,  minimum width=36mm] (pa)  at (112,46) {\code{ptxas}};
+  \node[st, fill=devc,  minimum width=36mm] (sa)  at (112,34) {cubin (SASS, may embed PTX)};
+  \foreach \a/\b in {cu/nv, nv/ptx, ptx/pa, pa/sa} \draw[flow] (\a) -- (\b);
+  \draw[black!40, dashed] (90,16) -- (90,106);
+  \node[note, text width=38mm] at (112,22) {Chapters~\ref{ch:nvcc}--\ref{ch:sass}:\\every stage readable};
+  \node[note, text width=50mm] at (30,12) {forward compatibility is promised for the bytecode, not for the text form};
+\end{tikzpicture}
+\caption{The CUDA Tile IR stack as used by cuTile, with the environment variables
+of \code{cuda.tile} 1.2.0 that keep each stage (read from the package sources) and
+the tools that read them. Right: the PTX path of CUDA C++ and Triton for
+comparison. Other Tile IR front ends after Springer and Chelini~\bwfcite{tileir}.}
+\label{fig:bw05_tile-stack}
+\end{figure}
+
+\subsection{Types: tiles, views and tokens}
+
+Every value in a \code{cuda\_tile} program is a tile, a view or a token
+(Table~\ref{tab:bw05_tile-types}). A \emph{tile} has the semantics of an MLIR
+\code{tensor}: it is a value, not a buffer; it has no address, cannot alias, and
+its shape is fully static. Where it lives is deliberately unspecified: registers,
+shared memory, distributed shared memory of a cluster or the tensor memory of
+datacenter Blackwell, chosen per architecture by the compiler, which may also
+materialize only parts of it or none if it is dead. The programmer cannot choose
+the memory, and the designers add, ``we won't tell you''~\bwfcite{tileir}.
+A \emph{tensor view} is the only handle on global memory: a pointer with a shape and
+strides (dynamic or static), deliberately with a smaller interface than MLIR's
+\code{memref} (no offset, no slicing) so that the information needed to build a TMA
+descriptor is always at hand. A \emph{partition view} adds tiling to a tensor view:
+it says ``this tensor, cut into tiles of $64\times64$'', and a load names a tile by
+its index in that tile space (Figure~\ref{fig:bw05_tile-tilespace}). A \emph{token}
+exists only at compile time and orders memory operations (Section~\ref{sec:bw05_tile-tokens}).
+
+\begin{table}[tbp]\centering\small
+\caption{The value types of CUDA Tile IR, after Springer and Chelini~\bwfcite{tileir}.}
+\label{tab:bw05_tile-types}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{42mm}>{\raggedright\arraybackslash}p{22mm}>{\raggedright\arraybackslash}p{74mm}@{}}
+\toprule
+Type (example) & MLIR & Meaning \\
+\midrule
+\code{i8}, \code{f32}, \code{f4E2M1FN} & same & scalar element types (a subset of MLIR's) \\
+\code{ptr<f8E5M2>} & \code{!ptr.ptr} & pointer; the pointee must be a number type \\
+\code{tile<128x8xf32>} & \code{tensor} & value with static shape, no aliasing, memory space chosen by the compiler \\
+\code{tensor\_view<?x?xf16,}\newline\code{\ \ strides=[?,1]>} & \code{memref} & pointer into global memory with shape and strides; sub-byte types densely packed \\
+\code{partition\_view<}\newline\code{\ \ tile=(64x64), \ldots>} & none & tensor view plus tile shape: the input of TMA descriptor generation \\
+\code{token} & \code{!async.token} & compile-time only; orders effects, cannot be waited on \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
+  \def\tw{10}\def\th{7}
+  \foreach \i in {0,...,5} \foreach \j in {0,...,7} {
+     \pgfmathsetmacro{\x}{\j*\tw}\pgfmathsetmacro{\y}{-\i*\th}
+     \draw[black!40, fill=white] (\x,\y) rectangle ++(\tw,-\th);
+  }
+  \foreach \j in {0,...,7} {\pgfmathsetmacro{\x}{\j*\tw}
+     \draw[fill=devc, draw=black!60] (\x,-2*\th) rectangle ++(\tw,-\th);
+     \node[font=\tiny] at (\x+\tw/2,-2.5*\th) {(2,\j)};}
+  \draw[fill=gpu!60, draw=black] (3*\tw,-2*\th) rectangle ++(\tw,-\th);
+  \node[font=\tiny] at (3.5*\tw,-2.5*\th) {\bfseries (2,3)};
+  \foreach \j in {0,...,7} \node[black!55] at (\j*\tw+\tw/2,3) {\j};
+  \foreach \i in {0,...,5} \node[black!55] at (-3,-\i*\th-\th/2) {\i};
+  \node[black!70] at (40,8) {tile index along axis 1 ($k$) $\rightarrow$};
+  \node[black!70, rotate=90] at (-8,-21) {axis 0 (\code{bm})};
+  \draw[decorate, decoration={brace, amplitude=3pt}] (8*\tw+1,0) -- (8*\tw+1,-\th) node[midway, right=2pt, align=left] {$t_m=128$};
+  \draw[decorate, decoration={brace, amplitude=3pt, mirror}] (0,-6*\th-1) -- (\tw,-6*\th-1) node[midway, below=2pt] {$t_k=64$};
+  \node[align=left, anchor=north west, text width=44mm] at (94,-4)
+     {\code{a = ct.load(A, index=(bm, k),}\\ \code{\ \ \ \ \ \ \ \ \ \ \ \ shape=(128, 64))}\\[2pt]
+      returns \code{A[128*bm + x, 64*k + y]}\\ for $0\le x<128$, $0\le y<64$.\\[3pt]
+      The array $A$ ($768\times512$ here) and the tile shape define a $6\times8$
+      tile space. A partial tile at an edge is padded
+      (\code{padding\_mode}) or undefined.};
+\end{tikzpicture}
+\caption{The tile space of a load. The tile shape partitions the array; the index
+picks one tile. The block with \code{bm}~$=2$ of the matrix multiply walks along the
+highlighted row, $k=0,\dots,7$; the dark tile is its fourth load. In Tile IR this
+is a \code{partition\_view} of a \code{tensor\_view} and a \code{load\_view\_tko}.}
+\label{fig:bw05_tile-tilespace}
+\end{figure}
+
+\subsection{Two kinds of loads}
+
+Tile IR has two ways to read memory~\bwfcite{tileir}. The \emph{view-based} load
+(\code{load\_view\_tko}) names a tile of a partition view by its tile coordinates; all
+the structure (base, shape, strides, tile size, which dimension is contiguous) is in
+the types. The \emph{pointer-based} load (\code{load\_ptr\_tko}) takes a tile of
+pointers, built by the program from \code{iota}, \code{broadcast} and
+\code{offset}, and loads the element behind each pointer, as Triton's \code{tl.load}
+does. The second is a gather and can express any access; the first is what TMA
+needs. Recovering a rectangular box with known alignment from pointer arithmetic is
+fragile and hard to explain to the user when it fails, so the designers recommend
+view loads plus alignment assumptions for performance-critical code and leave the
+compiler to decide between TMA and ordinary thread loads; structured views over
+pattern matching is the second of their lessons~\bwfcite{tileir}. In cuTile
+\ct{load} and \ct{store} produce view loads and stores, \ct{gather} and \ct{scatter}
+pointer-based ones.
+
+\subsection{Tokens and the memory model}\label{sec:bw05_tile-tokens}
+
+Inside a tile thread, two memory operations without a dependence between them
+may execute in any order and in parallel, even if they touch the same addresses:
+Tile IR has a weak memory model. Ordering is expressed with tokens. Every load
+and store takes an optional token and returns a new one; if operation~2 consumes
+the token of operation~1, then within the block all effects of~1 are complete
+before~2 starts. The compiler inserts barriers and fences only where a token
+chain demands it. Springer and Chelini illustrate this with a 64-element store
+followed by a load of the same pointers (Figure~\ref{fig:bw05_tile-tokens}): without
+the token the lowering may let thread~0 load element~0 before thread~63 has stored
+it; with the token it must place a barrier between the two. Loads and stores also
+carry a semantic (\code{weak}, \code{acquire}, \code{release}) and a scope (tile
+block, device, system) for communication between blocks, the same
+acquire/release vocabulary as the PTX memory model. Tile IR has no asynchronous
+operations of its own: overlapping copies, arithmetic and tensor core work is the
+compiler's task~\bwfcite{tileir}.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
+  \tikzset{op/.style={draw=black!60, minimum height=5mm, minimum width=24mm, inner sep=1pt, font=\tiny}}
+  \node[anchor=west, font=\small\bfseries] at (0,60) {(a) no token between store and load};
+  \node[anchor=west, font=\tiny] at (0,54) {\code{tk1 = store\_ptr\_tko weak \%p, \%cst}\qquad \code{\%d, tk2 = load\_ptr\_tko weak \%p}};
+  \foreach \t/\x in {T0/14, T31/42, T32/70, T63/98} \node at (\x,47) {\t};
+  \node[op, fill=memc] at (14,41) {ld [0]};
+  \node[op, fill=memc] at (42,41) {ld [31]};
+  \node[op, fill=hostc] at (70,41) {st [0]};
+  \node[op, fill=hostc] at (98,41) {st [31]};
+  \node[op, fill=memc] at (14,35) {ld [32]};
+  \node[op, fill=memc] at (42,35) {ld [63]};
+  \node[op, fill=hostc] at (70,35) {st [32]};
+  \node[op, fill=hostc] at (98,35) {st [63]};
+  \node[note, anchor=west] at (113,38) {legal: loads may run\\before or with stores};
+  \node[anchor=west, font=\small\bfseries] at (0,25) {(b) the load consumes the store's token};
+  \node[anchor=west, font=\tiny] at (0,19) {\code{tk1 = store\_ptr\_tko weak \%p, \%cst}\qquad \code{\%d, tk2 = load\_ptr\_tko weak \%p token=tk1}};
+  \node[op, fill=hostc] at (14,12) {st [0]};   \node[op, fill=memc] at (14,0) {ld [63]};
+  \node[op, fill=hostc] at (42,12) {st [31]};  \node[op, fill=memc] at (42,0) {ld [32]};
+  \node[op, fill=hostc] at (70,12) {st [32]};  \node[op, fill=memc] at (70,0) {ld [31]};
+  \node[op, fill=hostc] at (98,12) {st [63]};  \node[op, fill=memc] at (98,0) {ld [0]};
+  \draw[accent, very thick] (1,6) -- (111,6);
+  \node[accent, anchor=west] at (113,6) {\code{bar.sync}, inserted};
+  \node[note, anchor=west] at (113,1) {because of the token};
+\end{tikzpicture}
+\caption{Tokens order memory effects inside a tile thread. Two possible lowerings
+of a 64-element store followed by a load of the same addresses onto 64 SIMT
+threads, after the example of Springer and Chelini~\bwfcite{tileir}. In (b)
+thread~$i$ loads element $63-i$, which another thread stored, hence the barrier.}
+\label{fig:bw05_tile-tokens}
+\end{figure}
+
+cuTile generates the tokens itself. In the cuTile IR of our matmul (below) every
+\ct{load} becomes a \code{tile\_load\_token\_ordered} that consumes the kernel's
+initial token, so two loads in the loop body are unordered with respect to each
+other, and a store is ordered after the loads it depends on through the data. A
+program that reads what it wrote through the same array in the same kernel is
+ordered by cuTile's alias analysis (the package has an \code{alias\_analysis} pass and a
+\code{CUDA\_TILE\_TESTING\_DISABLE\_TOKEN\_ORDER} switch for testing).
+
+\subsection{Assumptions, hints and the matrix product}
+
+Many fast paths need facts the compiler cannot prove: TMA needs a 16-byte aligned
+base and strides; vector loads need divisibility; index arithmetic must not
+overflow. Tile IR does not put these facts into the types. An \code{assume}
+operation attaches them to a value (\code{div\_by<16>}, \code{bounded<0, 42>},
+\code{same\_elements}), and a dataflow analysis propagates them; the designers
+chose this over a richer type system because it keeps types simple and lets facts
+compose, at the cost of an analysis that may be incomplete~\bwfcite{tileir}.
+cuTile generates the assumptions from the actual arguments. In the cuTile IR of
+our FP16 matmul launched with $256\times256$ matrices every array argument arrives
+as a pointer, two sizes and a stride, each wrapped:
+
+\begin{lstlisting}[style=text, basicstyle=\ttfamily\tiny]
+$4: Tile[PointerTy(float16),()] = assume_div_by(x=A_0, divisor=16)
+$5: Tile[int32,()] = assume_bounded(x=A_1, lower_bound=0, upper_bound=None)
+$6: Tile[int32,()] = assume_div_by(x=$5, divisor=16)
+...
+A{$4, $6, $8, $10, A_4}: Array[float16,(?,?):(?,1)] = make_tensor_view(base_ptr=$4,
+                                         shape=($6, $8), dynamic_strides=($10))
+\end{lstlisting}
+
+The kernel is therefore specialized for the alignment and divisibility of the
+arrays it is called with, as Triton specializes on pointers divisible by 16
+(the \code{tt.divisibility} attribute in Zhou's TTIR example~\bwfcite{zhou}).
+The full IR is in \code{\bwfive/bw05\_cutileir\_matmul.txt}.
+
+Matrix products are one operation, \code{mmaf} (and \code{mmai} for integers,
+\code{mmaf\_scaled} for the block-scaled FP8/FP4 formats of Blackwell), on tiles of
+any size. The compiler picks the tensor core instruction shape supported by the
+target, decomposes the product into instructions of that shape, and arranges the
+copies and data distribution (into tensor memory on datacenter Blackwell) that the
+instruction needs~\bwfcite{tileir}. Performance-critical decisions that the
+compiler may get wrong (buffer assignment, second-level tiling, warp
+specialization, software pipelining) can be steered with \emph{optimization hints}
+keyed by architecture, for example \code{num\_cta\_in\_cga} (cluster size) and
+\code{occupancy} for \code{sm\_100} or \code{sm\_120}, or \code{allow\_tma=false} on
+one store; hints may be discarded and are meant to be autotuned with the tile
+sizes. Finally, \code{tileiras} can emit \emph{remarks}: in the talk it reports for
+each load and store whether it became a TMA operation and for each \code{mmaf}
+whether it became a tensor core instruction or fell back to FMA, with the
+instruction shape~\bwfcite{tileir}. The \code{tileiras} of CUDA~13.1 on the \GB{}
+lists no remark options in \code{--help} or \code{--help-hidden}
+(\code{\bwfive/bw05\_tileiras\_help.txt}); we read the same facts from the SASS.
+
+\subsection{Bytecode and the lessons of the designers}
+
+Tile IR programs are stored and shipped as bytecode, not text. The format is
+specific to the one dialect, versioned per operation in the TableGen definitions,
+readable without MLIR, and comes with automatic migration rules when an operation
+gains an attribute. The promise is that bytecode written for one architecture can
+be recompiled by a later \code{tileiras} for a later one; there is no stability
+guarantee for the textual form~\bwfcite{tileir}. The talk closes with six
+lessons, which we paraphrase: own the external interface and use the rest of MLIR
+only internally; structured views beat recovering structure from pointer
+arithmetic; compile-time tokens beat implicit side effects because they let the
+compiler insert minimal synchronization; an \code{assume} operation beats complex
+types; a single-dialect bytecode can be simple; and reusing MLIR's arithmetic
+canonicalizations is unsolved, because the vendor-specific rounding and
+flush-to-zero semantics of \code{cuda\_tile} arithmetic differ from MLIR's
+\code{arith} dialect.
+
+% =====================================================================
+\section{The cuTile Python API}\label{sec:bw05_tile-api}
+
+cuTile is the Python package \code{cuda.tile}; we describe the API from its
+docstrings, its sources and the samples~\bwfcite{cutile}. The base Python of the \GB{} has
+version~1.1.0, but its PyTorch has no CUDA support; all runs in this chapter use
+the \code{CUDA\_TORCH} conda environment on the same machine, which has
+\code{cuda.tile} 1.2.0, PyTorch 2.11 for CUDA~13.0, CuPy~14.0 and Triton 3.6.0. The
+compiler is \code{tileiras} from CUDA~13.1 (\code{/usr/local/cuda-13.1/bin},
+V13.1.80); the driver is 580.178.04. cuTile looks for \code{tileiras} on
+\code{PATH}, under \code{CUDA\_HOME} and in the default toolkit directories.
+
+\subsection{Kernels, grids and constants}
+
+A kernel is a Python function decorated with \code{@ct.kernel}. Its parameters
+are arrays (any object with the CUDA array interface or DLPack: PyTorch tensors,
+CuPy arrays), scalars, or compile-time constants annotated \code{ct.Constant[int]}.
+Inside, \ct{bid(axis)} is the block index and \ct{num\_blocks(axis)} the grid size;
+there is no thread index. The host launches with
+\code{ct.launch(stream, grid, kernel, args)} on a grid of up to three dimensions.
+The first launch for a new combination of constants, element types, ranks and
+argument properties compiles; later launches reuse the cubin
+(Section~\ref{sec:bw05_tile-jit}). The decorator takes \code{num\_ctas} (cluster size,
+a power of two up to 16), \code{occupancy} (target blocks per SM, 1--32) and
+\code{opt\_level}, each either a value or \code{ct.ByTarget(sm\_100=2, \ldots)} with
+per-architecture values; \code{MatMul.py} of the samples uses
+\code{num\_ctas=ct.ByTarget(sm\_100=2)}, a cluster of two blocks on B200 only.
+Helper functions called from kernels are decorated with \code{@ct.function}
+(we use one for the population count of the Gold kernel). Python control flow
+(\code{for} over \code{range}, \code{while}, \code{if}) is allowed in kernels; Python
+lists are not (our first Gold kernel kept its five counters in a list and was
+rejected with \code{TileSyntaxError: Unsupported syntax}). A scalar argument is
+typed from its Python value: the float \code{s} of our triad arrives as an FP32
+scalar and is converted to FP64 inside the kernel (exact for $s=3$).
+
+\subsection{Loads, stores and the tile space}
+
+\ct{load(array, index, shape)} returns the tile at position \code{index} of the tile
+space defined by \code{shape} (Figure~\ref{fig:bw05_tile-tilespace}); \ct{store(array,
+index, tile)} writes one. Shapes must be compile-time constants; all our tile
+dimensions are powers of two. Options: \code{padding\_mode} for
+tiles that extend past the array (\code{ZERO}, or undetermined by default),
+\code{order} to load with permuted axes (a transposed load), \code{latency} (a hint
+from 1 to 10 for how heavy the DRAM traffic is) and \code{allow\_tma}. \ct{num\_tiles(array,
+axis, shape)} gives the extent of the tile space. \ct{gather(array, indices)} and
+\ct{scatter} take tiles of indices that broadcast to a common shape, with an
+optional mask and bounds checks; they are the pointer-based loads of Tile IR.
+
+\subsection{Operations on tiles}
+
+Element-wise arithmetic, comparisons, bit operations and shifts are written with
+Python operators or functions (\ct{exp}, \ct{sqrt}, \ct{where}, \ct{bitwise\_xor},
+\ldots) and broadcast like NumPy. Tiles are made by \ct{full}, \ct{zeros},
+\ct{arange}, reshaped (\ct{reshape}, \ct{expand\_dims}, \ct{permute},
+\ct{transpose}, \ct{broadcast\_to}) and converted (\ct{astype}, \ct{bitcast}).
+Reductions are \ct{sum}, \ct{max}, \ct{min}, \ct{prod}, \ct{argmax} over an axis, and
+\ct{reduce} with a user function; \ct{cumsum} and \ct{scan} are prefix operations.
+Atomics (\ct{atomic\_add}, \ct{atomic\_cas}, \ldots) take an array, indices and an
+update tile with a memory order and scope. The 1.2.0 package has no population
+count, no count-leading-zeros and no funnel shift; Section~\ref{sec:bw05_tile-gold}
+shows what that costs.
+
+\subsection{Matrix multiply}
+
+\ct{mma(x, y, acc)} computes $x\,y+acc$ for 2-D (or batched 3-D) tiles and keeps
+the type of the accumulator; \ct{matmul(x, y)} is the version without accumulator.
+The documented input/accumulator combinations are FP16 with FP16 or FP32,
+BF16/FP32, FP32/FP32, FP64/FP64, TF32/FP32, FP8 (e4m3 and e5m2) with FP16 or FP32,
+and 8-bit integers with INT32. Inputs of an \ct{mma} are not promoted: to use TF32
+tensor cores for FP32 data the kernel converts with \code{.astype(ct.tfloat32)},
+as \code{MatMul.py} does. Listing~\ref{lst:bw05_tile-mm} is our matrix multiply.
+
+\begin{lstlisting}[style=py, caption={The matrix multiply of \code{src/bw/bw05\_matmul.py}.
+One block computes a $t_m\times t_n$ tile of $C$.}, label={lst:bw05_tile-mm}]
+@ct.kernel
+def mm_kernel(A, B, C, TM: ConstInt, TN: ConstInt, TK: ConstInt, TF32: ConstInt):
+    bm = ct.bid(0)
+    bn = ct.bid(1)
+    nk = ct.num_tiles(A, axis=1, shape=(TM, TK))
+    acc_t = ct.float64 if A.dtype == ct.float64 else ct.float32
+    acc = ct.full((TM, TN), 0, dtype=acc_t)
+    for k in range(nk):
+        a = ct.load(A, index=(bm, k), shape=(TM, TK))
+        b = ct.load(B, index=(k, bn), shape=(TK, TN))
+        if TF32:
+            a = a.astype(ct.tfloat32)
+            b = b.astype(ct.tfloat32)
+        acc = ct.mma(a, b, acc)
+    ct.store(C, index=(bm, bn), tile=acc.astype(C.dtype))
+
+# host: grid of (n/TM) x (n/TN) blocks
+ct.launch(torch.cuda.current_stream(), (n // TM, n // TN, 1), mm_kernel,
+          (A, B, C, TM, TN, TK, int(tf32)))
+\end{lstlisting}
+
+The kernel has the structure of the shared-memory kernel of \code{matmul.cpp}
+(a loop over $k$ tiles, an accumulator, a store), but nothing in it says how
+many threads there are, where \code{a} and \code{b} live, or that the loads of the
+next iteration should overlap the multiply of this one. The \code{if TF32} branch
+tests a constant and disappears at compile time. Figure~\ref{fig:bw05_tile-gemm}
+shows the decomposition for the $128\times128\times64$ tiles we use most.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
+  % sizes: t_m = t_n = 128 -> 16 mm, t_k = 64 -> 8 mm, K = 4 k-tiles
+  % B panel (K x N) on top
+  \draw[fill=memc!50] (40,58) rectangle (104,90);
+  \foreach \k in {1,2,3} \draw[black!25] (40,58+\k*8) -- ++(64,0);
+  \foreach \c in {1,2,3} \draw[black!15] (40+\c*16,58) -- ++(0,32);
+  \draw[fill=memc, draw=black] (72,74) rectangle (88,82);
+  \node[font=\tiny] at (80,78) {$b$ ($64{\times}128$)};
+  \node at (72,93) {$B$: $K\times N$, block column \code{bn}};
+  % A panel (M x K) on the left
+  \draw[fill=hostc!60] (4,8) rectangle (36,56);
+  \foreach \k in {1,2,3} \draw[black!25] (4+\k*8,8) -- ++(0,48);
+  \foreach \r in {1,2} \draw[black!15] (4,8+\r*16) -- ++(32,0);
+  \draw[fill=hostc, draw=black] (20,24) rectangle (28,40);
+  \node[font=\tiny, rotate=90] at (24,32) {$a$ ($128{\times}64$)};
+  \node[rotate=90] at (0,32) {$A$: $M\times K$, block row \code{bm}};
+  % C
+  \draw[fill=white] (40,8) rectangle (104,56);
+  \foreach \c in {1,2,3} \draw[black!15] (40+\c*16,8) -- ++(0,48);
+  \foreach \r in {1,2} \draw[black!15] (40,8+\r*16) -- ++(64,0);
+  \draw[fill=devc, draw=black, thick] (72,24) rectangle (88,40);
+  \node[font=\tiny, align=center] at (80,32) {acc\\$128{\times}128$};
+  \draw[black!50, dashed] (28,32) -- (72,32);
+  \draw[black!50, dashed] (80,74) -- (80,40);
+  \draw[-{Stealth}, black!60] (6,5) -- node[below, font=\tiny] {loop over $k$} (34,5);
+  \draw[-{Stealth}, black!60] (37,88) -- node[left, font=\tiny, align=right] {loop\\over $k$} (37,60);
+  \node at (72,1) {$C$: one block per $128\times128$ tile};
+  % zoom: warps and HMMA
+  \begin{scope}[shift={(107,14)}]
+    \node[anchor=west, font=\small\bfseries] at (0,62) {inside one block (GB10)};
+    \foreach \w in {0,...,3} {
+       \pgfmathsetmacro{\y}{48-(\w+1)*10}
+       \draw[fill=gpu!35] (0,\y) rectangle (40,\y+10);
+       \node[font=\tiny] at (20,\y+5) {math warp \w: $32\times128$};
+    }
+    \draw[accent, thick, fill=accent!25] (0,43) rectangle (2.5,48);
+    \draw[accent] (1.25,48) -- (1.25,52);
+    \node[accent, font=\tiny, anchor=south west] at (0,52) {\code{HMMA.16816.F32}: $16{\times}8$, $k=16$};
+    \draw[fill=memc] (0,-2) rectangle (40,5);
+    \node[font=\tiny] at (20,1.5) {warps 4--7: TMA producer path};
+    \node[font=\tiny, align=left, anchor=north west] at (0,-4) {per $k$ step and math warp:\\$32\cdot128\cdot64\,/\,(16\cdot8\cdot16)=128$ HMMA};
+  \end{scope}
+\end{tikzpicture}
+\caption{The GEMM tiling of Listing~\ref{lst:bw05_tile-mm} with $t_m=t_n=128$,
+$t_k=64$. Each block walks a row of $A$ tiles and a column of $B$ tiles and keeps
+a $128\times128$ FP32 accumulator. Right: what \code{tileiras} made of one block
+for \code{sm\_121}, read from the SASS (Section~\ref{sec:bw05_tile-lowering}): eight
+warps, four of which hold the accumulator and issue \code{HMMA.16816.F32}, while
+the others take a separate code path that issues the TMA copies.}
+\label{fig:bw05_tile-gemm}
+\end{figure}
+
+% =====================================================================
+\section{From Python to SASS on the \GB}\label{sec:bw05_tile-lowering}
+
+\subsection{Keeping the stages}
+
+\code{cuda.tile} compiles into a temporary directory that it deletes at exit. Its
+sources (\code{\_context.py}, \code{\_debug.py}, \code{\_compile.py}) read the
+environment variables of Figure~\ref{fig:bw05_tile-stack}; \code{src/bw/bw05\_dump.sh} sets
+all of them, runs the four programs at small sizes and disassembles what is left:
+
+\begin{lstlisting}[style=shell]
+export CUDA_TILE_LOGS=CUTILEIR,TILEIR        # print cuTile IR (and Tile IR text, if available)
+export CUDA_TILE_DUMP_BYTECODE=dump/bc       # keep the Tile IR bytecode: *.tileirbc
+export CUDA_TILE_TEMP_DIR=$PWD/dump/tmp      # keep tileiras' output: *.bytecode, *.cubin
+export CUDA_TILE_CACHE_DIR=$PWD/dump/cache   # empty disk cache: force compilation
+python bw05_matmul.py 256 fp16
+cuobjdump -sass dump/tmp/mm_kernel*.cubin     # the cubin has SASS and no PTX section
+tileiras --gpu-name=sm_100 -O3 dump/bc/mm_kernel.*.tileirbc -o mm_sm100.cubin   # compile only
+\end{lstlisting}
+
+\begin{sloppypar}
+Three stages are visible. The cuTile IR, printed to standard error, is the typed
+Python-level program after constant folding and token insertion
+(\code{\bwfive/bw05\_cutileir\_*.txt}); for the triad its body is two
+\code{tile\_load\_token\_ordered}, one \code{fma} (the front end fused \code{b + s*c}),
+and one \code{tile\_store\_token\_ordered} on tiles of type \code{Tile[float64,(1024)]}.
+The textual Tile IR is not available: the package prints \emph{Can't print MLIR
+because the internal extension is missing}, so the MLIR form shown in the talk needs
+the open-source \code{cuda-tile-translate}, which is not installed on our machine.
+The bytecode is small: 822 bytes for the triad, 1277 for the matmul, 5237 for the Gold
+kernel (\code{\bwfive/bw05\_dump\_files.txt}). The cubin contains SASS and the usual
+ELF attributes; \code{cuobjdump -ptx} finds no PTX in it. Because the bytecode is
+kept, we can also run \code{tileiras} ourselves for another target, which is how we
+obtain datacenter Blackwell (\code{sm\_100}) SASS on a machine that cannot run it.
+Table~\ref{tab:bw05_tile-sass} summarizes what the SASS of each kernel contains.
+\end{sloppypar}
+
+\begin{table}[tbp]\centering\small
+\caption{What \code{tileiras} (CUDA 13.1) generated for our kernels on the \GB{}
+(\code{sm\_121}) and, compile-only, for B200 (\code{sm\_100}). Threads from
+\code{EIATTR\_REQNTID}, registers and shared memory from \code{cuobjdump -res-usage}
+(\code{\bwfive/bw05\_resusage.txt}, \code{bw05\_sass\_*.sass}).}
+\label{tab:bw05_tile-sass}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{36mm}rrr>{\raggedright\arraybackslash}p{62mm}@{}}
+\toprule
+Kernel (tile) & Thr. & Regs & Smem & Characteristic instructions \\
+\midrule
+triad, FP64 ($1024$) & 128 & 56 & 0 & 8 \code{LDG.E.128}, 8 \code{DFMA}, 4 \code{STG.E.128}; no TMA \\
+pi, FP32 ($1\times1024$) & 128 & 38 & 1~KB & \code{FFMA}, \code{MUFU.RCP} + division subroutine (\code{CALL}), reduction through \code{STS}/\code{LDS} \\
+pi, FP64 ($1\times1024$) & 128 & 58 & 1~KB & \code{DFMA}, \code{MUFU.RCP64H} \\
+matmul FP16 $64{\times}64{\times}32$ & 256 & 255 & 41~KB & \code{UTMALDG.2D}, \code{SYNCS.*} (mbarrier), \code{LDSM}, \code{HMMA.16816.F32}, \code{STSM}, \code{UTMASTG.2D} \\
+matmul FP16 $128{\times}128{\times}64$ & 256 & 255 & 65~KB & as above, 128 \code{HMMA} per $k$ step in each of 4 math warps; \code{USETMAXREG} \\
+matmul FP16 $128{\times}256{\times}64$ & 128 & 255 & 65~KB & 256 \code{HMMA}, 380 \code{STL} + 390 \code{LDL}: accumulator spilled \\
+matmul FP32 $32{\times}32{\times}32$ & 256 & 255 & 13~KB & TMA loads, then \code{FMUL} + \code{FADD} (no \code{FFMA}, no tensor core) \\
+matmul FP64 $32{\times}32{\times}16$ & 256 & 255 & 17~KB & TMA loads, then \code{DMUL} + \code{DADD} (no \code{DFMA}, no \code{DMMA}) \\
+Gold ($64\times16$ words) & 128 & 35 & 1~KB & \code{LDG.E.64} gathers, \code{LOP3}/\code{SHF}/\code{IMAD} popcount, no \code{POPC} in the loop \\
+\midrule
+matmul FP16 $128{\times}128{\times}64$, \code{sm\_100} & & & & \code{UTMALDG.2D}, \code{UTCHMMA} (\code{tcgen05.mma}), \code{UTCBAR}, \code{LDTM} (TMEM load), \code{UTMASTG.2D} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Element-wise kernels: the triad}
+
+For the triad the compiler chose 128 threads per block for a 1024-element tile, eight
+doubles per thread (Figure~\ref{fig:bw05_tile-map}). Each thread issues four 128-bit loads
+for \code{b}, four for \code{c}, eight \code{DFMA} and four 128-bit stores, each
+predicated on the bounds of the array. There is no TMA: the 1-D loads became ordinary
+vectorized global loads, which is what a careful CUDA programmer would write for a
+streaming kernel; the SIMT kernel of \code{triad.cpp} handles one element per
+thread.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
+  % the tile
+  \node[anchor=west, font=\small\bfseries] at (0,52) {one tile \code{Tile[float64,(1024)]} $\to$ 128 threads};
+  \foreach \t in {0,...,15} {
+    \pgfmathsetmacro{\x}{\t*8.5}
+    \draw[fill=devc] (\x,38) rectangle ++(8,8);
+    \foreach \e in {1,...,3} \draw[black!35] (\x+\e*2,38) -- ++(0,8);
+  }
+  \node[note] at (68,35) {elements 0--63 shown; element $e$ belongs to thread $\lfloor e/8\rfloor$ \ldots};
+  \node[font=\tiny] at (4,49) {T0}; \node[font=\tiny] at (12.5,49) {T0}; \node[font=\tiny] at (21,49) {T1}; \node[font=\tiny] at (29.5,49) {T1};
+  \node[font=\tiny] at (38,49) {T2}; \node[font=\tiny] at (46.5,49) {T2}; \node[font=\tiny] at (55,49) {T3};\node[font=\tiny] at (63.5,49) {T3};
+  \node[font=\tiny] at (72,49) {T4}; \node[font=\tiny] at (80.5,49) {T4}; \node[font=\tiny] at (89,49) {T5};\node[font=\tiny] at (97.5,49) {T5};
+  \node[font=\tiny] at (106,49) {T6};\node[font=\tiny] at (114.5,49) {T6};\node[font=\tiny] at (123,49) {T7};\node[font=\tiny] at (131.5,49) {T7};
+  \draw[decorate, decoration={brace, amplitude=2pt, mirror}] (0,37) -- (4,37) node[midway, below=2pt, font=\tiny] {16 B};
+  % per-thread instruction stream
+  \node[anchor=west, font=\small\bfseries] at (0,26) {SASS of one thread (from \code{bw05\_sass\_triad\_sm121.sass})};
+  \node[draw=black!50, fill=codebg, anchor=north west, align=left, font=\tiny\ttfamily, text width=66mm] at (0,22)
+   {@!P0 LDG.E.128 R36, desc[UR8][R52.64]\quad // b, 2 doubles\\
+    @!P5 LDG.E.128 R28, desc[UR8][R44.64]\quad // c\\
+    \ldots{} 8 loads in all\\
+    DFMA R24, R24, R6, R28\quad\quad\quad\ \ \ // c*s + b\\
+    \ldots{} 8 DFMA\\
+    @!P2 STG.E.128 desc[UR8][R2.64], R32\\
+    \ldots{} 4 stores; EXIT};
+  \node[anchor=north west, align=left, text width=62mm] at (72,22)
+   {Per block: 1024 elements, 24\,KB of traffic, 128 threads.\\[2pt]
+    Compared with \code{triad.cpp} (256 threads, one element and two
+    \code{LDG.E.64} per thread), the compiler raised the work per thread and
+    the width of each access. Both reach the same bandwidth
+    (Table~\ref{tab:bw05_tile-stream}): the kernel is limited by LPDDR5X, not by
+    instructions.};
+\end{tikzpicture}
+\caption{How \code{tileiras} mapped the triad's 1024-element FP64 tile onto threads:
+eight consecutive doubles per thread, moved with 128-bit loads and stores, predicated
+at the array boundary.}
+\label{fig:bw05_tile-map}
+\end{figure}
+
+\subsection{The matrix multiply: TMA, mbarriers and warp specialization}
+
+The FP16 matmul is where the tile model does the most work, and the SASS of the
+$128\times128\times64$ kernel (\code{\bwfive/bw05\_sass\_mm128x128x64\_sm121.sass}) is
+worth reading in order. The block has 256 threads. Thread~0 first initializes five
+64-bit barriers in shared memory (\code{SYNCS.EXCH.64}), and after a block barrier the
+warps split: warps 0--3 continue to the main loop, warps 4--7 branch to a separate
+code path, release registers with \code{USETMAXREG.DEALLOC} (the SASS form of PTX
+\code{setmaxnreg}), prefetch the TMA descriptors (\code{UTMACCTL.PF}) and issue the
+copies (\code{UTMALDG.2D}). The math warps wait on a barrier phase
+(\code{SYNCS.PHASECHK.TRANS64.TRYWAIT}), load their fragments from shared memory with
+\code{LDSM.16.M88.4} (for $a$) and \code{LDSM.16.MT88.4} (transposing, for $b$), issue
+their \code{HMMA.16816.F32} instructions, and signal the producer that the stage is free
+(\code{SYNCS.ARRIVE.TRANS64.A1T0}). After the loop the accumulator goes through shared
+memory (\code{STSM.16.M88.4}) and leaves with a TMA store (\code{UTMASTG.2D}). This is a
+warp-specialized, multi-stage TMA pipeline of the kind Chapter~\ref{ch:bwdata} builds by
+hand, generated from the ten-line loop of Listing~\ref{lst:bw05_tile-mm}.
+Figure~\ref{fig:bw05_tile-datapath} draws it next to what the same bytecode becomes for
+datacenter Blackwell.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize,
+  u/.style={box, minimum height=8mm, font=\scriptsize},
+  lab/.style={font=\tiny\ttfamily, text=accent, align=center}]
+  \node[anchor=west, font=\small\bfseries] at (0,84) {(a) \code{sm\_121}, GB10: measured};
+  \node[u, fill=memc, minimum width=22mm] (g1) at (11,70) {global $A$, $B$\\(L2, LPDDR5X)};
+  \node[u, fill=devc, minimum width=20mm] (tm1) at (50,70) {TMA unit};
+  \node[u, fill=devc, minimum width=26mm] (sm1) at (88,70) {shared memory\\stages of $a$, $b$};
+  \node[u, fill=hostc, minimum width=22mm] (mb1) at (128,70) {mbarriers\\(5 in smem)};
+  \node[u, fill=hostc, minimum width=22mm] (pw1) at (50,50) {warps 4--7\\producer path};
+  \node[u, fill=gpu!30, minimum width=26mm] (rf1) at (88,50) {registers of warps 0--3\\(fragments, acc)};
+  \node[u, fill=gpu!50, minimum width=22mm] (tc1) at (128,50) {tensor core\\\code{mma.sync} class};
+  \draw[flow] (g1) -- node[lab, above=1pt] {UTMALDG.2D} (tm1);
+  \draw[flow] (tm1) -- (sm1);
+  \draw[flow] (pw1) -- node[lab, left=1pt] {issue} (tm1);
+  \draw[flow] (sm1) -- node[lab, right=1pt] {LDSM / LDSM.MT} (rf1);
+  \draw[bus] (rf1) -- node[lab, above=1pt] {HMMA.16816} (tc1);
+  \draw[flow, dashed] (sm1) -- node[lab, above=1pt] {complete\_tx} (mb1);
+  \draw[flow, dashed] (mb1) -- node[lab, right=1pt] {TRYWAIT} (tc1);
+  \node[note, anchor=west] at (0,40) {epilogue: \code{STSM} to shared memory, \code{UTMASTG.2D} to global memory};
+  % (b)
+  \node[anchor=west, font=\small\bfseries] at (0,30) {(b) \code{sm\_100}, B200: same bytecode, compile only};
+  \node[u, fill=memc, minimum width=22mm] (g2) at (11,16) {global $A$, $B$};
+  \node[u, fill=devc, minimum width=20mm] (tm2) at (50,16) {TMA unit};
+  \node[u, fill=devc, minimum width=26mm] (sm2) at (88,16) {shared memory};
+  \node[u, fill=gpu!50, minimum width=22mm] (tc2) at (128,16) {tensor core\\\code{tcgen05.mma}};
+  \node[u, fill=accent!15, minimum width=22mm] (tmem) at (128,-2) {tensor memory\\(accumulator)};
+  \node[u, fill=gpu!30, minimum width=26mm] (rf2) at (88,-2) {registers};
+  \draw[flow] (g2) -- node[lab, above=1pt] {UTMALDG.2D} (tm2);
+  \draw[flow] (tm2) -- (sm2);
+  \draw[flow] (sm2) -- node[lab, above=1pt] {UTCHMMA} node[font=\tiny, below=1pt] {descriptors} (tc2);
+  \draw[bus] (tc2) -- (tmem);
+  \draw[flow] (tmem) -- node[lab, above=1pt] {LDTM} (rf2);
+\end{tikzpicture}
+\caption{The data path of the cuTile matmul. (a) On the \GB{} the operands go from
+global memory to shared memory by TMA, from shared memory to registers by
+\code{LDSM}, and the warp-level \code{HMMA} keeps the accumulator in registers. (b) The
+same Tile IR bytecode compiled for \code{sm\_100} uses \code{tcgen05.mma}
+(\code{UTCHMMA}), which reads both operands from shared memory through descriptors and
+accumulates in tensor memory, read back with \code{LDTM}. Instruction names from
+\code{cuobjdump -sass}; the \code{sm\_100} code was not run.}
+\label{fig:bw05_tile-datapath}
+\end{figure}
+
+\begin{sloppypar}
+Two points deserve emphasis. First, the tensor core instruction on the \GB{} is
+\code{HMMA.16816.F32}, the SASS of PTX \code{mma.sync.m16n8k16} with FP32 accumulation;
+Chapter~\ref{ch:bwtensor} explains why consumer Blackwell (\code{sm\_120}/\code{sm\_121})
+has neither Hopper's \code{wgmma} nor datacenter Blackwell's \code{tcgen05}. cuBLAS
+on the \GB{} uses the same instruction: the kernel that \code{torch.matmul} launched
+for our FP16 product is the Ampere-generation CUTLASS kernel
+\begin{center}\code{cutlass\_80\_tensorop\_f16\_s16816gemm\_relu\_f16\_128x256\_32x3\_nn\_align8}\end{center}
+\noindent according to the Nsight Systems trace
+(\code{\bwfive/bw05\_nsys\_gpu\_trace.csv}). Second, the same bytecode compiled for
+\code{sm\_100} contains no \code{HMMA} at all, but \code{UTCHMMA} and \code{LDTM}, the
+datacenter tensor core and tensor memory instructions (Figure~\ref{fig:bw05_tile-datapath}b).
+That is the forward compatibility the designers promise, observed at the instruction
+level: one Python source, two very different instruction sequences, neither written
+by the programmer. Springer and Chelini show the same three instructions
+(\code{UTMALDG}, \code{UTCHMMA}, \code{UTMASTG}) for their hand-written $64\times64$ Tile
+IR GEMM on \code{sm\_100}~\bwfcite{tileir}. What that code would achieve we cannot measure here; for the B200,
+Jarmusch and Chandrasekaran report from PTX microbenchmarks a \code{tcgen05.mma}
+latency of about 11 cycles for shapes from $64\times64\times16$ to $256\times256\times16$
+and 256~KB of tensor memory per SM~\bwfcite{jarmusch}, figures we quote as theirs (their
+paper also gives two different FP64 peaks for the same GPU).
+\end{sloppypar}
+
+\subsection{Where the compiler fell short}
+
+The SASS also shows the limits. The sample's own tile choice for 16-bit types,
+$128\times256\times64$, gets only 128 threads: the $128\times256$ FP32 accumulator
+needs 256 registers per thread on top of addresses and fragments, and the kernel spills
+(380 \code{STL}, 390 \code{LDL}, 1408 bytes of stack per thread) and runs at 6\tfs{}
+(Section~\ref{sec:bw05_tile-mm}). A CUDA programmer would have used eight warps or a smaller
+tile; cuTile offers no way to ask for more warps. For FP32 inputs without the TF32
+conversion, \ct{mma} does not use tensor cores and does not even use fused multiply-add:
+the $32\times32\times32$ kernel computes with separate \code{FMUL} and \code{FADD}
+(256 and 264 of them), the $64\times64\times32$ kernel with 1024 and 1056 and spills to local memory; FP64 likewise uses \code{DMUL} and \code{DADD} rather than \code{DFMA}
+or the \code{DMMA} tensor core instruction
+(\code{\bwfive/bw05\_sass\_mm\_fp32\_fp64\_histograms.txt}). Exact FP32 or FP64 matrix
+products are therefore not a strength of the tile path on this machine, as the timings
+below confirm. The talk shows the corresponding remark (``MMA operation failed to
+optimize to use Tensor Cores, it is using FMA instructions instead'') for an FP32
+\code{mmaf} on \code{sm\_100}~\bwfcite{tileir}.
+
+\subsection{The cost of the first call}\label{sec:bw05_tile-jit}
+
+cuTile compiles when a kernel is first launched with a new specialization.
+\code{src/bw/bw05\_jit.py} times the first three launches in three fresh processes
+that share a disk cache directory (\code{\bwfive/bw05\_jit\_gb10.txt}). With an empty
+cache the first triad launch took 201~ms and the first FP16 matmul launch 399~ms;
+with the cubin in the cache, 92~ms and 19--23~ms (the remaining time is the Python
+front end and the bytecode-version probe that runs \code{tileiras} on a tiny
+bytecode in every process); later launches cost what the kernel costs. The Nsight
+Systems trace of \code{src/bw/bw05\_prof.py} shows the same structure on the API side
+(Figure~\ref{fig:bw05_tile-timeline}): a \code{cuLibraryLoadFromFile} of the cubin (60--90~µs),
+a first \code{cuLaunchKernel} of 2--10~ms, and then 7--16~µs per launch. The first use of
+cuBLAS in the same process spent about 0.6~s in \code{cuLibraryLoadData} calls before its
+first kernel, so neither path is free on first use.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=0.86mm, y=1mm, font=\scriptsize]
+  % time axis: 0 = 2.4472 s (end of the PyTorch set-up kernels); 1 mm = 2 ms
+  \def\yA{24}\def\yG{12}
+  \node[anchor=east] at (-2,\yA) {host / API};
+  \node[anchor=east] at (-2,\yG) {GPU kernels};
+  \draw[black!40] (0,3) -- (118,3);
+  \foreach \t/\l in {0/0, 25/50, 50/100, 75/150, 100/200} {\draw[black!40] (\t,3) -- ++(0,-1.2); \node[below, font=\tiny] at (\t,2) {\l};}
+  \node[font=\tiny, anchor=west] at (119,2) {ms};
+  % compile of mm_kernel: 0 .. 167 ms
+  \draw[fill=memc] (0,\yA-3) rectangle (83.5,\yA+3); \node at (41.7,\yA) {front end + \code{tileiras} (167 ms)};
+  \draw[fill=accent!40] (83.5,\yA-3) rectangle (84.5,\yA+3);
+  \draw[fill=hostc] (84.5,\yA-3) rectangle (89.7,\yA+3);
+  \draw[black!50] (87,\yA+3) -- (87,\yA+7);
+  \node[font=\tiny, anchor=south east] at (88,\yA+7) {load cubin (0.09 ms), first launch call (10.4 ms)};
+  % kernels mm_kernel at 180.0, 184.2, 189.6 ms
+  \draw[fill=gpu!60] (90.0,\yG-3) rectangle (92.1,\yG+3);
+  \draw[fill=gpu!60] (92.1,\yG-3) rectangle (94.8,\yG+3);
+  \draw[fill=gpu!60] (94.8,\yG-3) rectangle (97.0,\yG+3);
+  \node[font=\tiny, anchor=east] at (89,\yG) {3$\times$ \code{mm\_kernel}};
+  % grouped kernel: compile 194..209 ms, kernels 213.7..228.7 ms
+  \draw[fill=memc] (97.0,\yA-3) rectangle (104.5,\yA+3);
+  \draw[fill=hostc] (104.5,\yA-3) rectangle (105.6,\yA+3);
+  \draw[black!50] (101,\yA+3) -- (101,\yA+12);
+  \node[font=\tiny, anchor=south] at (101,\yA+12) {second kernel: 15 ms};
+  \draw[fill=gpu!35] (106.9,\yG-3) rectangle (109.6,\yG+3);
+  \draw[fill=gpu!35] (109.6,\yG-3) rectangle (111.8,\yG+3);
+  \draw[fill=gpu!35] (111.8,\yG-3) rectangle (114.4,\yG+3);
+  \node[font=\tiny, anchor=north] at (110.6,\yG-3.5) {3$\times$ grouped};
+  % cuBLAS: library loads from 230 ms on, off scale
+  \draw[fill=hostc!60, draw=black!60] (115.2,\yA-3) rectangle (118,\yA+3);
+  \node[font=\tiny, anchor=west, align=left] at (119,\yA) {cuBLAS: 0.62 s of\\\code{cuLibraryLoadData},\\then 3 kernels};
+\end{tikzpicture}
+\caption{The first calls of the profiling program \code{bw05\_prof.py} in the Nsight
+Systems trace (files \code{bw05\_nsys\_*.csv} in \code{\bwfive}). Time 0 is
+the end of PyTorch's set-up kernels. The first cuTile kernel spends 167~ms before its
+cubin is loaded (front end, bytecode, \code{tileiras} or the disk cache); the
+second kernel 15~ms. Kernel durations (4.2--5.4~ms) are those of this traced run on
+the shared GPU.}
+\label{fig:bw05_tile-timeline}
+\end{figure}
+
+% =====================================================================
+\section{Experiments on the \GB}\label{sec:bw05_tile-exp}
+
+\subsection{Method}
+
+All programs are in \code{src/bw/bw05\_*.py} and ran in
+\code{\textasciitilde/blackwell\_bench/x\_bw05\_tile} on the \GB{} on 25~November 2026.
+Every kernel we wrote was first run at a small size under \code{compute-sanitizer --tool
+memcheck} (0 errors for all of them). Timing uses CUDA events around back-to-back
+launches (\code{bw05\_common.time\_gpu}) and reports the fastest of 10--20 repetitions;
+the Gold programs, like \code{gold\_opt.cu}, time memset, launch and copy-back with the
+wall clock. The GPU was shared throughout: a PyTorch job (3.7~GB), another Python
+process, a Julia session and other sessions' CUDA benchmarks were resident, and
+\code{nvidia-smi} is recorded at the top of every output file. Run-to-run differences
+reached a factor of two. We therefore ran the comparisons as three \emph{rounds}
+(\code{src/bw/bw05\_rounds.sh}), each running the book's CUDA programs (the binaries
+built from \code{src/bench} and \code{src/gold}) and the cuTile programs one after the
+other, plus one program (\code{bw05\_simt\_ref.py}) that compiles the book's SIMT
+kernels verbatim with NVRTC and times them in the same process and with the same events as
+the cuTile kernels. The tables give the fastest result of all these runs
+(\code{\bwfive/bw05\_best\_of\_runs.txt}); the raw files are \code{bw05\_rounds\_r*.txt},
+\code{bw05\_simt\_ref\_gb10.txt} and \code{bw05\_matmul\_grouped*.txt}. The reference values
+of \code{data/summary.txt} were measured two days earlier on a quieter machine.
+
+\subsection{Streaming and reduction: triad and $\pi$}\label{sec:bw05_tile-stream}
+
+Table~\ref{tab:bw05_tile-stream} and Figure~\ref{fig:bw05_tile-stream} show the two simple
+kernels. The cuTile triad reaches the same bandwidth as the SIMT kernel within the
+noise, for every tile size from 256 to 4096 elements and in a persistent (grid-stride)
+form with 192 or 768 blocks; \code{torch.add} with \code{alpha} is no faster. All are
+limited by memory: the summary value of 238.9\gbs{} for the CUDA kernel on an idle GPU
+is the reference for what the LPDDR5X delivers, and today's 187--195\gbs{} for every
+variant reflects the other jobs on the GPU, not the language.
+
+\begin{table}[tbp]\centering\small
+\caption{Triad ($n=2^{25}$ doubles, 24 bytes per element) and midpoint rule for $\pi$
+($n=2^{29}$ points) on the \GB, fastest of all runs on 25~November 2026 under shared
+load. The bench programs time the wall clock around \code{cudaDeviceSynchronize}
+(the $\pi$ program includes copying the partial sums to the host); the other rows use CUDA events.}
+\label{tab:bw05_tile-stream}
+\begin{tabular}{@{}llr@{}}
+\toprule
+Kernel & Version & Rate \\
+\midrule
+triad & \code{triad.cpp}, \code{bin121/triad\_gpu} (wall clock) & 173.5\gbs \\
+      & same SIMT kernel, NVRTC, CUDA events & 186.8\gbs \\
+      & cuTile, tile 256 / 1024 / 4096 & 192.2 / 185.7 / 195.2\gbs \\
+      & cuTile, persistent, tile 4096, 192 blocks & 195.0\gbs \\
+      & \code{torch.add(b, c, alpha=s)} & 187.3\gbs \\
+      & \code{data/summary.txt} (CUDA, idle GPU, 23~Nov) & 238.9\gbs \\
+\midrule
+$\pi$, FP64 & \code{pi.cpp}, \code{bin121/pi\_gpu} (wall clock, with copy) & $11.8\times10^9$ points/s \\
+            & same SIMT kernel, NVRTC, CUDA events & $11.7\times10^9$ \\
+            & cuTile, $1\times1024$ tile, 16 / 64 steps per block & $14.4$ / $12.7\times10^9$ \\
+            & cuTile, $1\times256$ tile, 64 steps & $12.8\times10^9$ \\
+            & \code{data/summary.txt} (CUDA, idle GPU) & $14.5\times10^9$ \\
+$\pi$, FP32 & cuTile, $1\times1024$ tile, 16 steps & $202.7\times10^9$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[name=ax1, width=0.47\textwidth, height=52mm, ybar, bar width=7pt,
+  ylabel={GB/s}, ymin=0, ymax=290, symbolic x coords={bench,simt,t256,t1024,t4096,pers,torch},
+  xtick={bench,simt,t256,t1024,t4096,pers,torch}, bar shift=0pt, xticklabels={\code{triad\_gpu},SIMT ev.,T256,T1024,T4096,persist.,torch},
+  x tick label style={rotate=45, anchor=east, font=\scriptsize}, tick label style={font=\scriptsize},
+  label style={font=\scriptsize}, title={triad, FP64}, title style={font=\small},
+  nodes near coords, nodes near coords style={font=\tiny, rotate=90, anchor=west}]
+  \addplot[fill=cpuall] coordinates {(bench,173.5) (simt,186.8)};
+  \addplot[fill=gpu] coordinates {(t256,192.2) (t1024,185.7) (t4096,195.2) (pers,195.0)};
+  \addplot[fill=xeonc] coordinates {(torch,187.3)};
+  \draw[accent, dashed] (axis cs:bench,238.9) -- (axis cs:torch,238.9);
+  \node[accent, font=\tiny, anchor=south] at (axis cs:t256,250) {CUDA, idle GPU (summary)};
+\end{axis}
+\begin{axis}[at={(ax1.east)}, anchor=west, xshift=12mm, width=0.47\textwidth, height=52mm, ybar, bar width=9pt,
+  ylabel={$10^9$ points/s (log)}, ymode=log, ymin=5, ymax=600, log origin=infty,
+  symbolic x coords={bench,simt,t16,t64,f32}, xtick={bench,simt,t16,t64,f32}, bar shift=0pt,
+  xticklabels={\code{pi\_gpu},SIMT ev.,FP64 S16,FP64 S64,FP32},
+  x tick label style={rotate=45, anchor=east, font=\scriptsize}, tick label style={font=\scriptsize},
+  label style={font=\scriptsize}, title={$\pi$ midpoint rule}, title style={font=\small},
+  nodes near coords, nodes near coords style={font=\tiny, anchor=south}]
+  \addplot[fill=cpuall] coordinates {(bench,11.8) (simt,11.7)};
+  \addplot[fill=gpu] coordinates {(t16,14.4) (t64,12.7)};
+  \addplot[fill=gpudark] coordinates {(f32,202.7)};
+\end{axis}
+\end{tikzpicture}
+\caption{The data of Table~\ref{tab:bw05_tile-stream}. Blue: the book's SIMT kernels; green:
+cuTile. The triad is bound by memory in every form; the FP64 $\pi$ kernel by the FP64
+units, which cuTile uses as well as SIMT does; in FP32 the same tile code runs 14 times
+faster.}
+\label{fig:bw05_tile-stream}
+\end{figure}
+
+The $\pi$ kernel is a reduction. In \code{pi.cpp} each thread sums a chunk of
+$2^{14}$ points sequentially and writes one partial sum; the host adds the 32\,768
+partial sums. In \code{bw05\_pi.py} (Listing~\ref{lst:bw05_tile-pi}) each block keeps a
+$1\times1024$ accumulator tile, adds 16 or 64 tiles of $4/(1+x^2)$ to it, reduces it
+with \ct{sum} and stores one value; the host adds the per-block values.
+
+\begin{lstlisting}[style=py, caption={The $\pi$ reduction of \code{src/bw/bw05\_pi.py}.}, label={lst:bw05_tile-pi}]
+@ct.kernel
+def pi_kernel(out, h, TILE: ConstInt, STEPS: ConstInt):
+    bid = ct.bid(0)
+    dt = out.dtype
+    base = bid * (TILE * STEPS)
+    lane = ct.reshape(ct.arange(TILE, dtype=ct.int64), (1, TILE))
+    acc = ct.full((1, TILE), 0, dtype=dt)
+    for j in range(STEPS):
+        i = lane + (base + j * TILE)
+        x = (ct.astype(i, dt) + 0.5) * h
+        acc += 4.0 / (1.0 + x * x)
+    ct.store(out, index=(bid,), tile=ct.sum(acc, axis=1))
+\end{lstlisting}
+
+In FP64 the cuTile kernel is as fast as the SIMT kernel or slightly faster
+($14.4\times10^9$ against $11.7\times10^9$ points/s today, and the idle-GPU value of
+the SIMT kernel was $14.5\times10^9$); both are limited by the FP64 throughput of the
+GB10, which NVIDIA does not state for this chip and which Chapter~\ref{ch:bwchip}
+measures. Both compute the same sum to the last digit ($\pi$ to $4\times10^{-16}$).
+The interesting row is FP32: changing the dtype of the output array from
+\code{float64} to \code{float32} makes the same source compile to \code{FFMA} and
+\code{MUFU.RCP} with a correctly rounded division subroutine, and it runs at
+$2.0\times10^{11}$ points/s, 14 times faster, with an error of $9.6\times10^{-9}$ (the
+FP32 accumulation over $2^{29}$ points in tiles of 1024 and a tree reduction). Switching
+precision is a one-word change in the tile program and a rewrite of the types in the
+CUDA program.
+
+\subsection{Matrix multiply}\label{sec:bw05_tile-mm}
+
+Table~\ref{tab:bw05_tile-mm} collects the matrix products, and Figure~\ref{fig:bw05_tile-mmplot}
+plots the FP16 results. The Triton kernel in \code{bw05\_matmul.py} is written with the
+same structure as Listing~\ref{lst:bw05_tile-mm} (one program per $C$ tile, a loop over
+$k$, \code{tl.dot}) with 4 warps and 3 pipeline stages; it is not autotuned. The
+columns ``plain'' and ``grouped'' differ only in the order in which blocks are mapped
+to $C$ tiles, explained below.
+
+\begin{table}[tbp]\centering\small
+\caption{Matrix multiply $C=AB$, $n\times n$, on the \GB{} in TFLOP/s ($2n^3$
+operations), fastest of all runs. cuTile and Triton tiles are $t_m\times t_n\times t_k$;
+only the best configuration is shown (all in \code{\bwfive/bw05\_best\_of\_runs.txt}).
+``plain'': block $(i,j)$ computes $C$ tile $(i,j)$; ``grouped'': 1-D grid in groups of
+8 block rows. The book's kernels: \code{bin121/matmul\_gpu} (wall clock);
+\code{data/summary.txt} gives 2.53 for the tiled kernel and 16.7 for cuBLAS SGEMM at
+$n=1536$ on the quiet machine.}
+\label{tab:bw05_tile-mm}
+\begin{tabular}{@{}llrrrrr@{}}
+\toprule
+ & & & \multicolumn{2}{c}{cuTile} & \multicolumn{2}{c}{Triton} \\
+\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+Inputs & $n$ & cuBLAS & plain & grouped & plain & grouped \\
+\midrule
+FP16 & 1536 & 95.4 & 85.4 & 84.6 & 91.3 & 90.3 \\
+     & 4096 & 85.0 & 32.4 & 66.4 & 46.9 & 67.5 \\
+     & 8192 & 68.5 & 19.2 & 55.0 & 27.5 & 60.7 \\
+BF16 & 1536 & 96.2 & 86.0 & 79.2 & 92.1 & 86.7 \\
+     & 4096 & 72.9 & 29.8 & 56.5 & 48.8 & 61.9 \\
+TF32 (FP32 data) & 1536 & 45.7 & 35.2 & 34.8 & 41.9 & 40.4 \\
+     & 4096 & 31.2 & 13.9 & 24.7 & 14.3 & 27.9 \\
+FP32 exact & 1536 & 16.8 & 0.96 & -- & 16.4 & -- \\
+     & 4096 & 12.2 & 0.97 & -- & 6.3 & -- \\
+\midrule
+Book FP32, naive & 1536 / 4096 & & \multicolumn{4}{l}{1.32 / 0.84} \\
+Book FP32, $16{\times}16$ tiles & 1536 / 4096 & & \multicolumn{4}{l}{1.85 / 1.04 (CUDA events: 1.10 at 4096)} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.6\textwidth, height=62mm, xlabel={$n$}, ylabel={TFLOP/s (FP16 inputs, FP32 accumulation)},
+  xmode=log, log basis x=2, xtick={1536,4096,8192}, xticklabels={1536,4096,8192},
+  ymin=0, ymax=100, legend style={font=\scriptsize, at={(1.02,1)}, anchor=north west}, tick label style={font=\scriptsize},
+  label style={font=\scriptsize}, grid=major, grid style={black!10}]
+  \addplot[mark=*, thick, black] coordinates {(1536,95.4) (4096,85.0) (8192,68.5)};
+  \addlegendentry{cuBLAS}
+  \addplot[mark=square*, thick, gpudark] coordinates {(1536,84.6) (4096,66.4) (8192,55.0)};
+  \addlegendentry{cuTile, grouped}
+  \addplot[mark=square, thick, gpu, dashed] coordinates {(1536,85.4) (4096,32.4) (8192,19.2)};
+  \addlegendentry{cuTile, plain}
+  \addplot[mark=triangle*, thick, series1] coordinates {(1536,90.3) (4096,67.5) (8192,60.7)};
+  \addlegendentry{Triton, grouped}
+  \addplot[mark=triangle, thick, series1, dashed] coordinates {(1536,91.3) (4096,46.9) (8192,27.5)};
+  \addlegendentry{Triton, plain}
+  \addplot[mark=diamond, thick, series3] coordinates {(1536,6.28) (4096,6.31) (8192,6.47)};
+  \addlegendentry{cuTile $128{\times}256{\times}64$}
+\end{axis}
+\end{tikzpicture}
+\caption{FP16 matrix multiply on the \GB{} (Table~\ref{tab:bw05_tile-mm}). At
+$n=1536$ all three operand matrices fit in the 24~MB L2 and the block order does not
+matter; above, the plain order loses half its speed. The $128\times256\times64$ tile of
+the cuTile sample spills and stays at 6\tfs{} at every size.}
+\label{fig:bw05_tile-mmplot}
+\end{figure}
+
+Four observations.
+
+\emph{At $n=1536$ the tile programs are close to cuBLAS.} With
+$128\times128\times64$ tiles cuTile reaches 85--86\tfs{} in FP16 and BF16, 89--90\% of
+cuBLAS; Triton reaches 95\%. The three FP16 matrices take 13.5~MB, inside the 24~MB L2.
+
+\emph{The block order is the programmer's responsibility, and it doubles the speed.}
+With the plain mapping of a 2-D grid, blocks are scheduled with \code{bid(0)} varying
+fastest, so the 48 SMs work at the same time on (at most two) columns of $C$ tiles.
+Every column needs the whole of $A$: at $n=4096$ that is 32~MB of FP16 data, more
+than the L2, read again for each of the 32 columns, about 1~GB in total, which at the
+200--240\gbs{} of the memory is 4--5~ms, the time the kernel takes. The grouped order
+(\code{mm\_kernel\_grouped} in \code{bw05\_matmul.py}, the swizzle of the cuTile and
+Triton samples) maps a 1-D grid onto groups of eight block rows, so that the blocks
+running together share a band of $A$ and a band of $B$ (Figure~\ref{fig:bw05_tile-raster}).
+Nsight Compute confirms the explanation: the L2 hit rate rises from 64\% to 90\%
+and the tensor pipe from 32\% to 49\% of its peak cycles
+(Section~\ref{sec:bw05_tile-prof}). The tile model hides the threads, not the
+order of the blocks: the grid is still a SIMT-level decision.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
+  \def\cs{3}
+  \foreach \panel/\ox/\title in {0/0/{plain 2-D grid: \code{bid(0)} fastest}, 1/72/{grouped: 8 block rows per group}} {
+    \begin{scope}[shift={(\ox,0)}]
+      \node[font=\small\bfseries, anchor=west] at (0,59) {\title};
+      \foreach \i in {0,...,15} \foreach \j in {0,...,15} \draw[black!20] (\j*\cs,48-\i*\cs) rectangle ++(\cs,-\cs);
+    \end{scope}
+  }
+  % plain: first 48 blocks = column 0 (16 tiles) + column 1 + column 2 for 16x16 tiles grid
+  \foreach \j in {0,1,2} \foreach \i in {0,...,15} \draw[fill=gpu!60, draw=black!30] (\j*\cs,48-\i*\cs) rectangle ++(\cs,-\cs);
+  \draw[fill=hostc, draw=black!50] (-6,48) rectangle ++(4,-48); \node[rotate=90, font=\tiny] at (-4,24) {all of $A$};
+  \draw[fill=memc, draw=black!50] (0,50) rectangle ++(9,3);    \node[font=\tiny, anchor=west] at (10,51.5) {3 columns of $B$};
+  % grouped: 48 blocks = 8 rows x 6 columns
+  \foreach \i in {0,...,7} \foreach \j in {0,...,5} \draw[fill=gpudark!60, draw=black!30] (72+\j*\cs,48-\i*\cs) rectangle ++(\cs,-\cs);
+  \draw[fill=hostc, draw=black!50] (66,48) rectangle ++(4,-24); \node[rotate=90, font=\tiny] at (68,36) {$\frac12$ of $A$};
+  \draw[fill=memc, draw=black!50] (72,50) rectangle ++(18,3);   \node[font=\tiny, anchor=west] at (91,51.5) {6 columns of $B$};
+  \node[note, text width=62mm, align=left, anchor=north west] at (0,-3) {48 blocks in flight (one per SM) need $A$ entirely:
+    at $n=4096$, $A$ (32~MB FP16) passes through L2 once per column of $C$.};
+  \node[note, text width=62mm, align=left, anchor=north west] at (72,-3) {the same 48 blocks share half of $A$ and 6 columns of $B$;
+    each operand tile is reused by 6--8 blocks while it is in L2.};
+\end{tikzpicture}
+\caption{Which $C$ tiles the first 48 blocks compute (one per SM on the \GB) for a
+$16\times16$ grid of tiles, in the plain and the grouped order, and which parts of
+$A$ and $B$ they read. Measured effect at $n=4096$ (FP16, $128\times128\times64$):
+32.4 against 66.4\tfs{}.}
+\label{fig:bw05_tile-raster}
+\end{figure}
+
+\emph{Tile shape matters more than the language.} The cuTile sample's choice for
+16-bit inputs ($128\times256\times64$) spills on the \GB{} and runs at 6\tfs{} at every
+size, a tenth of what $128\times128\times64$ achieves; $64\times64\times32$ is slower
+too (52\tfs{} at $n=1536$). The sample's \code{MatMul.py} with its own tile choice
+(Section~\ref{sec:bw05_tile-samples}) reaches only 2--5\tfs. The shared memory of an SM
+on the \GB{} (100~KB, 99~KB per block, Chapter~\ref{ch:bwchip}) and its 64K registers do
+not hold the tiles that suit a B200 with 228~KB, and cuTile does not adapt the tile to
+the machine; the programmer, or an autotuner, must.
+
+\emph{Precisions without a tensor-core path fall far behind.} With FP32 data converted
+to TF32 cuTile reaches 79\% of cuBLAS's TF32 at $n=4096$ when grouped. Without the
+conversion the \ct{mma} becomes \code{FMUL} plus \code{FADD} (Table~\ref{tab:bw05_tile-sass})
+and runs at 0.96\tfs, slower than the book's $16\times16$ SIMT kernel (1.04--1.85\tfs)
+and 6--17 times slower than Triton's exact FP32 \code{tl.dot} (16.4\tfs{} at $n=1536$,
+6.3 at 4096) and cuBLAS SGEMM (12--17\tfs). FP64 behaves the same way (0.15\tfs{} at
+$n=1536$ against 0.37 for cuBLAS DGEMM; \code{\bwfive/bw05\_matmul\_first\_gb10.txt}).
+
+For a fair reading of the cuBLAS column: it is not the best the \GB{} can do. The
+kernel chosen for FP16 is an Ampere-class CUTLASS kernel with $128\times256$ tiles and
+3 stages; the CUTLASS profiler runs kept on the machine
+(\code{\textasciitilde/SYSTEM\_INFORMATION/CUTLASS\_PROFILER.md}~\bwfcite{cutlass}) found 51--56\tfs{} for
+FP16 and BF16 \code{s16816gemm} kernels at $1024^3$, and Chapter~\ref{ch:bwgemm} takes
+the matrix multiply further. Our observation is relative: on this machine a
+fifteen-line cuTile kernel with a sensible tile and block order reaches 65--80\% of
+cuBLAS for 16-bit and TF32 inputs at $n\ge4096$, about where Triton is, and 90\% when
+the problem fits in L2.
+
+\subsection{The Gold correlation: bits on tiles}\label{sec:bw05_tile-gold}
+
+The Gold kernel of Chapter~\ref{ch:gold} counts, for every ordered pair $(a,b)$ of
+the $K=2^n+1$ sequences and every shift $k$, the correlation
+$C_{ab}(k)=N-2\,\mathrm{popcount}(a\oplus \mathrm{window}_k(b))$ of period $N=2^n-1$,
+with sequences packed 64 chips to a word and stored twice so that a cyclic shift is a
+window of $W$ words starting at bit $k$ (\code{src/gold/gold.h}). Its best CUDA version,
+\code{gold\_v2} of \code{gold\_opt.cu}, stages the words of $b$ in shared memory, keeps
+the $W$ words of its $a$ in registers and uses the \code{POPC} instruction through
+\code{\_\_popcll}. Whether this is expressible as tiles was an open question; it is,
+with one detour.
+
+\code{bw05\_gold.py} gives each block a tile of $T_A$ sequences $a$ and one sequence
+$b$. The $T_A\times W$ words of the $a$'s are one \ct{load}. For each shift the two
+neighbouring words of the window are two \ct{gather}s from row $b$ (index tiles
+\code{col + q} and \code{col + q + 1}); shifting and or-ing them gives the window; the
+XOR with all $T_A$ rows at once is a broadcast; the population count, the row sum
+(\ct{sum} over the word axis) and the classification into the five counters are tile
+operations, and five \ct{atomic\_add}s publish the block's counts. The detour is the
+population count: \code{cuda.tile} 1.2 has no such operation, so the kernel computes it
+with the SWAR identity on \code{uint64} tiles (Listing~\ref{lst:bw05_tile-popc},
+Figure~\ref{fig:bw05_tile-gold}). The kernel reproduces the counts of
+\code{data/raw/gold/gb10.txt} exactly for $n=9$ and $n=10$ (and those of the C++ program
+for $n=6$), with \code{other = 0}.
+
+\begin{lstlisting}[style=py, caption={The inner loop of \code{gold\_kernel} in \code{src/bw/bw05\_gold.py}
+and its population count.}, label={lst:bw05_tile-popc}]
+@ct.function
+def popcount64(x):                       # SWAR: no popcount operation in cuda.tile 1.2
+    x = x - ((x >> 1) & 0x5555555555555555)
+    x = (x & 0x3333333333333333) + ((x >> 2) & 0x3333333333333333)
+    x = (x + (x >> 4)) & 0x0F0F0F0F0F0F0F0F
+    return (x * 0x0101010101010101) >> 56
+
+    for k in range(N):                                  # inside gold_kernel
+        q = k >> 6
+        r = ct.full((1, W), k & 63, dtype=ct.uint64)
+        lo = ct.gather(D, (j, col + q))                 # (1, W) words of b
+        hi = ct.gather(D, (j, col + (q + 1)))
+        win = (lo >> r) | ((hi << 1) << (63 - r))       # no shift by 64 when r = 0
+        ones = ct.sum(popcount64((a ^ win) & mask), axis=1)   # (TA,) popcounts
+        c = N - 2 * ct.astype(ones, ct.int32)
+        c0 += ct.where((c == -1) & valid, one, zero)    # ... and four more counters
+\end{lstlisting}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
+  % window extraction
+  \node[anchor=west, font=\small\bfseries] at (0,62) {window of $b$ at bit $k = 64q + r$};
+  \foreach \w/\lbl in {0/{$b_{q}$}, 1/{$b_{q+1}$}, 2/{$b_{q+2}$}} {
+    \draw[fill=memc] (\w*32,48) rectangle ++(32,8); \node at (\w*32+16,52) {\lbl};
+  }
+  \draw[fill=gpu!50, opacity=0.6] (20,48) rectangle ++(32,8);
+  \draw[thick, accent] (20,47) rectangle ++(32,10);
+  \node[accent, anchor=north] at (36,46.5) {window word $w=0$: \code{(lo >> r) | (hi << (64-r))}};
+  \draw[{Stealth}-{Stealth}, black!60] (0,58) -- node[above, font=\tiny] {$r$} (20,58);
+  \node[note, anchor=west] at (98,52) {\ct{gather} of $W$ words at \code{col+q}\\and at \code{col+q+1}};
+  % xor with TA rows
+  \node[anchor=west, font=\small\bfseries] at (0,36) {broadcast XOR, then SWAR popcount per word};
+  \foreach \r in {0,1,2,3} {\draw[fill=hostc] (0,24-\r*4) rectangle ++(48,3.4);}
+  \node[font=\tiny] at (24,30) {$a$ tile: $T_A\times W$ words};
+  \node at (55,18) {$\oplus$};
+  \draw[fill=gpu!50] (60,24) rectangle ++(48,3.4); \node[font=\tiny] at (84,30) {window: $1\times W$ (broadcast)};
+  % swar steps
+  \node[anchor=west, font=\small\bfseries] at (0,4) {one 8-bit lane of the SWAR count};
+  \def\bits{1,0,1,1,0,1,1,1}
+  \foreach \b [count=\i from 0] in \bits {\draw (\i*5,-6) rectangle ++(5,5); \node at (\i*5+2.5,-3.5) {\b};}
+  \node[anchor=west] at (42,-3.5) {$x$};
+  \foreach \v [count=\i from 0] in {01,10,01,10} {\draw (\i*10,-14) rectangle ++(10,5); \node at (\i*10+5,-11.5) {\v};}
+  \node[anchor=west] at (42,-11.5) {pairs: $x-((x\gg1)\wedge\mathtt{0x55..})$};
+  \foreach \v [count=\i from 0] in {0011,0011} {\draw (\i*20,-22) rectangle ++(20,5); \node at (\i*20+10,-19.5) {\v};}
+  \node[anchor=west] at (42,-19.5) {nibbles: $(x\wedge\mathtt{0x33..})+((x\gg2)\wedge\mathtt{0x33..})$};
+  \draw (0,-30) rectangle ++(40,5); \node at (20,-27.5) {00000110 = 6};
+  \node[anchor=west] at (42,-27.5) {bytes: $(x+(x\gg4))\wedge\mathtt{0x0F..}$; then $\times\mathtt{0x0101..}\gg56$ sums the 8 bytes};
+\end{tikzpicture}
+\caption{The Gold kernel as tile operations. Top: the window of $b$ starting at bit
+$k$ is assembled from two gathered words per output word. Middle: one XOR of the
+$T_A\times W$ tile of $a$'s with the broadcast window serves $T_A$ pairs. Bottom: the
+SWAR population count on one byte of a 64-bit word: three mask-shift-add steps
+leave the count of each byte in that byte, and a multiplication adds the eight bytes.}
+\label{fig:bw05_tile-gold}
+\end{figure}
+
+\begin{table}[tbp]\centering\small
+\caption{Gold correlation spectrum on the \GB, fastest of three rounds, wall clock
+around memset, launch and copy-back (as \code{gold\_opt.cu}). $K^2N$ correlations:
+$1.34\times10^8$ for $n=9$, $1.07\times10^9$ for $n=10$. Instruction counts from Nsight
+Compute (warp-level instructions, $n=10$).}
+\label{tab:bw05_tile-gold}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Version & $n=9$ & \multicolumn{2}{c}{$n=10$} & instructions \\
+ & $10^9$ corr./s & $10^9$ corr./s & s & ($10^9$) \\
+\midrule
+CUDA \code{gold\_v0} (one thread per pair) & 20.4 & 2.87 & 0.375 & \\
+CUDA \code{gold\_v1} ($a$ in registers) & 24.6 & 4.20 & 0.256 & \\
+CUDA \code{gold\_v2} ($b$ in shared memory, \code{POPC}) & 58.5 & 26.6 & 0.040 & 8.89 \\
+cuTile, $T_A=64$, one shift per step & 7.4 & 4.37 & 0.246 & 36.46 \\
+cuTile, $T_A=128$, one shift per step & & 4.37 & 0.246 & \\
+cuTile, $T_A=32$, 4 shifts per step ($32\times4\times16$ tile) & & 7.04 & 0.153 & \\
+cuTile, $T_A=64$, 4 shifts per step & 13.8 & 5.28 & 0.204 & \\
+cuTile, $T_A=128$, 4 shifts per step & & 0.37 & 2.90 & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:bw05_tile-gold} gives the result. The tile version is faster than the first
+two CUDA versions (which re-read global memory for every shift) and slower than
+\code{gold\_v2}: by a factor of 3.8 in its best configuration and of 6 in the simplest
+one in these rounds (between 2.9 and 6 over all our runs, the GPU being shared). The instruction counts explain why: the cuTile kernel executes
+36.5 billion warp instructions against 8.9 billion, 4.1 times as many, and its
+elapsed SM cycles are 3.9 times those of \code{gold\_v2} (264 against 67 million,
+\code{\bwfive/bw05\_ncum\_gold*.txt}); both kernels are limited by issue (the main stall
+reasons are \emph{not selected} and \emph{math pipe throttle}, 25--37\% each), so time
+follows instructions. A \code{POPC} replaced by twelve logic, shift and multiply
+operations is most of the difference. The SASS confirms that \code{tileiras} did not
+recognize the idiom: the only \code{POPC} instructions in the kernel count the active
+lanes for the warp-aggregated atomics at the end
+(\code{\bwfive/bw05\_sass\_gold\_sm121.sass}). Larger tiles help up to a point: four
+shifts per step with $T_A=32$ (a $32\times4\times16$ tile of words) give 7.0 billion
+correlations per second, but $T_A=128$ with four shifts is twelve times slower than with one
+shift, the register file overflowing as for the large matmul tile.
+
+So bit-level kernels are expressible, and the tile form is short (the kernel is about 40 lines,
+without the scaffolding that \code{gold\_v2} needs for shared memory and warp
+reductions), but on this kernel the abstraction costs a factor of four to six, mostly
+because of a missing primitive. A \code{popcount} operation in cuTile, or pattern recognition of
+the SWAR idiom in \code{tileiras}, would remove most of it.
+
+\subsection{The cuTile samples}\label{sec:bw05_tile-samples}
+
+Both reference samples ran and passed their own correctness checks on the \GB{}
+(\code{MatMul.py --correctness-check} for FP16, FP32 via TF32, odd sizes and the
+persistent kernel; \code{LayerNorm.py --correctness-check} forward and backward in
+BF16; \code{\bwfive/bw05\_samples\_check.txt}). \code{bw05\_samples.py} imports their
+kernels unchanged and times them (\code{\bwfive/bw05\_samples\_gb10.txt},
+Table~\ref{tab:bw05_tile-samples}). The sample matmul uses $128\times256\times64$ tiles for
+16-bit inputs, the configuration that spills on this machine, and reaches 2--5\tfs{};
+for FP32 it uses $32\times32\times32$ tiles with TF32 and reaches 5--6\tfs. Its
+persistent variant (one block per SM, grid-stride over tiles, grouped order) helps
+little because the spilling dominates. The LayerNorm forward kernel takes one row per
+block and passes over the row three times (mean, variance, normalization), reading
+$x$ three times; it runs 1.8--3.7 times slower than PyTorch's fused kernel. Both
+samples are written for clarity and for a B200; on the \GB{} they are correct but not
+fast, which is useful to know before adopting their tile sizes.
+
+\begin{table}[tbp]\centering\small
+\caption{The cuTile samples, timed unchanged on the \GB{} (CUDA events, fastest of 10;
+the GPU was shared and PyTorch's own timings were lower than in the matmul rounds).}
+\label{tab:bw05_tile-samples}
+\begin{tabular}{@{}llrr@{}}
+\toprule
+Sample & Case & cuTile & PyTorch / cuBLAS \\
+\midrule
+\code{MatMul.py} & FP16, $n=2048$ / 4096 & 2.3 / 2.2\tfs & 87.5 / 40.2\tfs \\
+                 & FP16 persistent, $n=4096$ & 3.0\tfs & \\
+                 & BF16, $n=4096$ & 5.3\tfs & 38.9\tfs \\
+                 & FP32 (TF32), $n=2048$ / 4096 & 6.0 / 4.8\tfs & 32.8 / 30.2\tfs \\
+\code{LayerNorm.py} & forward, BF16, $4096^2$ & 1.14~ms & 0.31~ms \\
+                    & forward, BF16, $8192^2$ & 5.64~ms & 3.21~ms \\
+                    & forward + backward, $4096^2$ & 7.69~ms & 3.11~ms \\
+                    & forward + backward, $8192^2$ & 33.1~ms & 17.3~ms \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% =====================================================================
+\section{Profiling a cuTile kernel}\label{sec:bw05_tile-prof}
+
+cuTile kernels are ordinary kernels to the profilers: Nsight Systems and Nsight Compute
+see a \code{cuLaunchKernel} of a function named after the Python kernel
+(\code{mm\_kernel}, \code{gold\_kernel}), with its grid, block size, registers and shared
+memory. We used the commands of Chapter~\ref{ch:profiling} on \code{src/bw/bw05\_prof.py},
+which launches the FP16 matmul ($n=4096$, $128\times128\times64$) three times in each
+block order and then \code{torch.matmul} three times:
+
+\begin{lstlisting}[style=shell]
+nsys profile -f true -t cuda,osrt -o bw05_prof --stats=true python bw05_prof.py 3 mm
+nsys stats -f csv -r cuda_gpu_trace,cuda_api_trace -o g bw05_prof.sqlite
+ncu --section SpeedOfLight --section LaunchStats --section Occupancy \
+    --section ComputeWorkloadAnalysis --section MemoryWorkloadAnalysis \
+    --section WarpStateStats --section InstructionStats --section SchedulerStats \
+    --launch-skip 1 --launch-count 1 -k regex:mm_kernel python bw05_prof.py 3 mm
+ncu --metrics sm__inst_executed_pipe_tensor.sum,sm__inst_executed_pipe_tma.sum,\
+lts__t_sector_hit_rate.pct,smsp__warp_issue_stalled_sleeping_per_warp_active.pct,... \
+    --launch-skip 1 --launch-count 1 -k regex:mm_kernel_grouped python bw05_prof.py 3 mm
+\end{lstlisting}
+
+The Nsight Systems side is Figure~\ref{fig:bw05_tile-timeline}. The Nsight Compute
+report of the plain kernel (\code{\bwfive/bw05\_ncu\_mm.txt}) shows 255 registers per
+thread and 65.6~KB of static shared memory per block, so one block of 8 warps per SM
+(theoretical occupancy 16.7\%, achieved 12.4\%); the tensor pipe is the most used
+pipeline; issue slots are busy only 3.6\% of the time. Table~\ref{tab:bw05_tile-ncu} and Figure~\ref{fig:bw05_tile-stalls} compare the two
+cuTile kernels with the cuBLAS kernel on the same product.
+
+\begin{table}[tbp]\centering\small
+\caption{Nsight Compute metrics of the FP16 product $n=4096$ on the \GB{}
+(\code{\bwfive/bw05\_ncum\_mm2.txt}, \code{bw05\_ncum\_mmg.txt}, \code{bw05\_ncum\_cublas2.txt}).
+Durations under the profiler are not comparable with the timed runs (the profiler
+fixes the clocks); cycles and counts are.}
+\label{tab:bw05_tile-ncu}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+ & cuTile plain & cuTile grouped & cuBLAS (CUTLASS 80) \\
+\midrule
+SM cycles elapsed (average) & 8.82~M & 5.66~M & 3.80~M \\
+Warp instructions executed & 66.6~M & 65.9~M & 101.3~M \\
+of which tensor pipe (\code{HMMA}) & 33.55~M & 33.55~M & 33.55~M \\
+of which TMA pipe & 0.20~M & 0.20~M & 0 \\
+Tensor pipe active, \% of peak cycles & 31.7 & 49.4 & 73.7 \\
+L2 hit rate (sectors) & 64.0\% & 89.6\% & 85.1\% \\
+Stall: sleeping (mbarrier wait) & 64.1\% & 50.2\% & 0 \\
+Stall: wait (fixed latency) & 15.9\% & 24.5\% & 28.0\% \\
+Stall: math pipe throttle & 6.5\% & 10.2\% & 26.5\% \\
+Stall: barrier & 0.0\% & 0.1\% & 16.0\% \\
+Stall: long scoreboard & 5.3\% & 7.0\% & 12.0\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[xbar stacked, width=0.78\textwidth, height=44mm, xmin=0, xmax=100,
+  xlabel={share of warp stall reasons, \% (per active warp)}, symbolic y coords={cuBLAS,cuTile grouped,cuTile plain},
+  ytick={cuBLAS,cuTile grouped,cuTile plain}, bar width=9pt,
+  legend style={font=\scriptsize, at={(0.5,-0.42)}, anchor=north, legend columns=6},
+  tick label style={font=\scriptsize}, label style={font=\scriptsize}, enlarge y limits=0.3]
+  \addplot[fill=series3] coordinates {(64.1,cuTile plain) (50.2,cuTile grouped) (0,cuBLAS)};
+  \addplot[fill=memc] coordinates {(15.9,cuTile plain) (24.5,cuTile grouped) (28.0,cuBLAS)};
+  \addplot[fill=gpu] coordinates {(6.5,cuTile plain) (10.2,cuTile grouped) (26.5,cuBLAS)};
+  \addplot[fill=series2] coordinates {(0.0,cuTile plain) (0.1,cuTile grouped) (16.0,cuBLAS)};
+  \addplot[fill=series1] coordinates {(5.3,cuTile plain) (7.0,cuTile grouped) (12.0,cuBLAS)};
+  \addplot[fill=black!20] coordinates {(8.2,cuTile plain) (8.0,cuTile grouped) (17.5,cuBLAS)};
+  \legend{sleeping, wait, math throttle, barrier, long scoreb., other}
+\end{axis}
+\end{tikzpicture}
+\caption{Why the cuTile matmul is slower than cuBLAS on the \GB{}
+(Table~\ref{tab:bw05_tile-ncu}; ``other'' is the remainder of the reported reasons). The cuTile
+math warps spend most of their stalls \emph{sleeping}, waiting on the mbarrier for the
+next TMA stage; grouping the blocks shortens the wait. cuBLAS's warps stall on the math
+pipe and on barriers: they are busy feeding the tensor cores.}
+\label{fig:bw05_tile-stalls}
+\end{figure}
+
+The three kernels issue exactly the same 33,554,432 \code{HMMA} instructions
+($4096^3/(16\cdot8\cdot16)$): the tensor work is identical, and the difference is in how
+well it is fed. cuBLAS uses no TMA (the TMA pipe count is zero; an \code{sm\_80} multistage CUTLASS kernel
+copies with \code{cp.async}, issued by the same warps that compute) and keeps the
+tensor pipe busy 74\% of the cycles with eight warps per SM that stall mostly on the math
+pipe. The cuTile kernel has four math warps per SM and a TMA producer; its math warps
+wait for data, and the wait shrinks when the block order makes the data come from L2.
+The remaining gap is in the latency tolerance of one block of four math warps per SM, a
+consequence of the 255 registers per thread that \code{tileiras} chose for the
+accumulator and the 65.6~KB of shared memory for the stages. The source has no
+knob for either: the \code{occupancy} hint and \code{num\_ctas} are the only ones, and
+the shape of the tile.
+
+% =====================================================================
+\section{Independent measurements on Hopper and Blackwell}\label{sec:bw05_tile-yadav}
+
+Yadav, Zhao and Kumar~\bwfcite{yadav} have published the first independent
+evaluation of cuTile, on an H100 NVL (Hopper, \code{sm\_90}), an RTX PRO 6000 Blackwell
+Server Edition (\code{sm\_120}, 188 SMs, 48~KB maximum shared memory per block in
+their table) and a B200 (\code{sm\_100}, 148 SMs), with \code{cuda.tile} 1.1.0 and the
+\code{tileiras} of CUDA~13.1. They compared cuBLAS (through \code{torch.matmul}),
+Triton autotuned over 18 configurations, cuTile, a double-buffered WMMA kernel and a
+scalar SIMT kernel on square BF16 and FP16 GEMMs ($n=4096$ to 16384) and the
+feed-forward shapes of LLaMA-7B, and fused causal attention (FlashAttention-2, cuDNN,
+Triton, cuTile, unfused) with batch 8, 32 heads and $d=128$; timing with CUDA events,
+10 warm-up and 50 timed iterations, arithmetic means. Their main GEMM numbers are in
+Table~\ref{tab:bw05_tile-yadav}.
+
+\begin{table}[tbp]\centering\small
+\caption{BF16 GEMM throughput reported by Yadav, Zhao and Kumar~\bwfcite{yadav}
+(TFLOP/s, their Table~III; cuTile does not run on the H100). These are their
+measurements on their GPUs, not ours; our \GB{} results are in Table~\ref{tab:bw05_tile-mm}.}
+\label{tab:bw05_tile-yadav}
+\footnotesize
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+GPU & & $n=4096$ & 8192 & 12288 & 16384 \\
+\midrule
+H100 NVL & cuBLAS / Triton & 533 / 525 & 509 / 385 & 490 / 422 & 450 / 393 \\
+         & WMMA & 114 & 133 & 122 & 119 \\
+RTX PRO 6000 & cuBLAS / Triton & 378 / 346 & 385 / 390 & 386 / 387 & 386 / 387 \\
+(\code{sm\_120}) & cuTile / WMMA & 261 / 179 & 303 / 195 & 295 / 189 & 294 / 186 \\
+B200 & cuBLAS / Triton & 1519 / 1067 & 1672 / 1033 & 1557 / 1002 & 1518 / 1012 \\
+(\code{sm\_100}) & cuTile / WMMA & 962 / 193 & 876 / 200 & 852 / 200 & 850 / 204 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Their conclusions, in brief: for GEMM, cuTile reached 52--79\% of cuBLAS on the two
+Blackwell GPUs with a 22-line kernel (against 123 lines for WMMA and 53 for Triton),
+was 1.5--5 times faster than WMMA, and trailed Triton, which reached 62--101\% of cuBLAS
+on all three GPUs without architecture-specific code. For attention, the same 60-line
+cuTile kernel was the fastest of all on the B200 (1007\tfs{} at sequence length 4096,
+2.5 times FlashAttention-2) and only 53\% of FlashAttention-2 on the RTX PRO 6000 (179
+against 335\tfs). They attribute the 5.6-fold gap between the two Blackwell chips to a
+compiler tuned first for \code{sm\_100}, to the smaller shared memory per block of
+\code{sm\_120}, and to the cluster configuration, whose wrong choice cost them up to a
+factor of four; they did not profile, and they tested no FP8 or INT8.
+
+Our measurements on the \GB{} (\code{sm\_121}, the same 12.x family as their RTX PRO
+6000) agree in direction and add explanations. Our cuTile GEMM reached 78--80\% of
+cuBLAS at $n\ge4096$ once grouped, at the top of their 52--79\% band and slightly below the grouped
+Triton kernel, as in their study; it reached only 28--45\% in the plain order, so the
+block order alone can move a cuTile kernel from the bottom to the top of their range.
+The sample's tile size, presumably chosen for the B200, spilled on our chip, in line
+with their remark about shared memory on \code{sm\_120}; the SASS shows that the
+\code{sm\_121} code path uses \code{mma.sync}-class \code{HMMA} with TMA, while the
+\code{sm\_100} path uses \code{tcgen05}, which is the hardware side of the gap they
+observed. We did not run attention.
+
+% =====================================================================
+\section{What suits the tile model}\label{sec:bw05_tile-suits}
+
+The later chapters will use cuTile for scientific kernels. The measurements of this
+chapter suggest the following guide; Figure~\ref{fig:bw05_tile-map2} places our kernels on it.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
+  \fill[gpu!12] (70,40) rectangle (120,76);
+  \fill[series3!10] (0,0.5) rectangle (55,40);
+  \draw[-{Stealth}] (0,0) -- (122,0) node[below left, align=right] {regularity of access and of control flow $\rightarrow$};
+  \draw[-{Stealth}] (0,0) -- (0,78);
+  \node[rotate=90, align=center] at (-9,40) {throughput, cuTile / best alternative};
+  \foreach \r in {0.1, 0.5, 1.0} {\pgfmathsetmacro{\y}{6+50*(\r-0.1)/0.9}
+     \draw[black!30] (0,\y) -- (120,\y); \node[left] at (0,\y) {\r};}
+  \node[gpudark, font=\tiny] at (95,74) {suits the tile model};
+  \node[series3, font=\tiny] at (27,37) {needs primitives or SIMT};
+  \foreach \x/\r/\name/\pos in {
+      112/1.04/{triad (vs SIMT)}/left,
+      104/1.23/{$\pi$ FP64 (vs SIMT)}/left,
+      94/0.89/{GEMM FP16, $n{=}1536$}/left,
+      100/0.785/{GEMM FP16 and TF32, grouped, $n{=}4096$}/below left,
+      92/0.38/{GEMM FP16, plain, $n{=}4096$}/left,
+      62/0.27/{LayerNorm fwd (sample)}/right,
+      40/0.16/{Gold, one shift per step}/right,
+      46/0.26/{Gold, four shifts}/right,
+      80/0.08/{GEMM FP32 exact}/right} {
+    \pgfmathsetmacro{\y}{6+50*(\r-0.1)/0.9}
+    \fill[accent] (\x,\y) circle (1.1);
+    \node[\pos, font=\tiny] at (\x,\y) {\name};
+  }
+\end{tikzpicture}
+\caption{Our kernels by the ratio of cuTile's throughput to that of the best alternative we
+measured (SIMT kernel, cuBLAS or PyTorch), against how regular their access pattern
+and control flow are (qualitative). Ratios: triad 195.2/186.8; $\pi$ 14.4/11.7; GEMM
+from Table~\ref{tab:bw05_tile-mm}; LayerNorm 0.31/1.14~ms (with the sample's code); Gold
+4.37/26.6 against \code{gold\_v2} (7.04/26.6 with four shifts per step); FP32 exact
+0.97/12.2.}
+\label{fig:bw05_tile-map2}
+\end{figure}
+
+\paragraph{Kernels that suit it.}
+\begin{itemize}
+\item \emph{Dense, regular, tensor-core-shaped work}: matrix products in FP16, BF16,
+  TF32 and, by the documentation, FP8 and INT8; batched small products; contractions that
+  can be written as tile \ct{mma}s; fused epilogues (bias, activation, scaling) that a
+  library cannot provide. The compiler builds the TMA pipeline, the warp specialization
+  and the tensor core decomposition that would take hundreds of lines by hand, and
+  retargets them: the same source becomes \code{tcgen05} code for a B200. Expect
+  about 80\% of cuBLAS on the \GB{} with a well-chosen tile and block order, 90\%
+  when the operands fit in L2.
+\item \emph{Streaming and stencil-like element-wise kernels} on structured arrays:
+  the triad matches SIMT; anything whose tiles are rectangular boxes of an array with
+  unit stride is a natural \ct{load}.
+\item \emph{Reductions inside a block} with a regular range: the $\pi$ kernel matches
+  or beats the SIMT version, and changing its precision is a one-word edit.
+\item \emph{Kernels written once for several precisions or several GPU generations},
+  where the gain is in maintenance rather than speed.
+\end{itemize}
+
+\paragraph{Kernels that do not, or not yet.}
+\begin{itemize}
+\item \emph{Exact FP32 and FP64 matrix work}: \ct{mma} falls back to unfused
+  multiply and add on the \GB{} (0.97\tfs{} against 12.2 for SGEMM). Scientific codes
+  that need FP64 products should call a library, or check the SASS of every new
+  \code{tileiras} release.
+\item \emph{Bit manipulation and integer kernels that rely on special instructions}
+  (population count, leading zeros, funnel shifts, byte permutes): expressible, but
+  each missing primitive becomes a sequence of operations; the Gold kernel lost a
+  factor of 3.8 to 6.
+\item \emph{Irregular, data-dependent work per element}: sparse matrices with
+  variable row lengths, graph traversals, Collatz-like loops whose trip count differs
+  per element. The tile thread has one control flow; per-element divergence must be
+  turned into masks, which wastes the work of the masked lanes, and gathers do not use
+  TMA.
+\item \emph{Kernels whose performance depends on control below the block}: warp-level
+  shuffles, a specific number of warps, register-resident algorithms, explicit
+  cooperation between a block's warps. cuTile offers none of these; when its defaults
+  are wrong, as for the $128\times256$ tile, the only remedy is a different tile.
+\item \emph{Kernels sized for another GPU}: tiles that fit 228~KB of shared memory on a
+  B200 spill on the 99~KB of a GB10 block. Tile sizes must be tuned per machine.
+\end{itemize}
+
+Table~\ref{tab:bw05_tile-loc} adds the other half of the trade: the length of the
+kernels. For our four kernels the tile source is about as long as the SIMT source, so
+the gain is not brevity for its own sake but what the lines do: the 15-line tile matmul
+contains a TMA pipeline, warp specialization and tensor core code that the 14-line SIMT
+kernel does not, and the Gold kernel is longer in cuTile because the population count
+has to be written out. Yadav et al.\ make the same comparison for GEMM against the WMMA
+API (22 lines for cuTile against 123)~\bwfcite{yadav}.
+
+\begin{table}[tbp]\centering\small
+\caption{Non-blank, non-comment lines of the kernel functions (device code only;
+decorator and signature included).}
+\label{tab:bw05_tile-loc}
+\begin{tabular}{@{}lrlrl@{}}
+\toprule
+Kernel & \multicolumn{2}{c}{CUDA C++ (book)} & \multicolumn{2}{c}{cuTile (\code{src/bw})} \\
+\midrule
+triad & 5 & \code{triad\_k} & 6 & \code{triad\_kernel} \\
+$\pi$ & 13 & \code{pi\_k} + \code{chunk\_sum} & 12 & \code{pi\_kernel} \\
+matmul & 14 & \code{mm\_tiled} (CUDA cores) & 15 / 21 & \code{mm\_kernel} / \code{\_grouped} (tensor cores, TMA) \\
+Gold & 32 & \code{gold\_v2} + helpers & 49 & \code{gold\_kernel} + \code{popcount64} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Two practical rules follow. First, read the SASS of every important cuTile kernel
+(\code{CUDA\_TILE\_TEMP\_DIR} keeps the cubin): the presence of \code{UTMALDG},
+\code{HMMA} and the absence of \code{STL} tell in seconds whether the compiler did what
+was intended, as the remarks of the designers' talk would. Second, the parts of the
+schedule above the block remain the programmer's: the order of the blocks, the grid, and
+the choice of what one block does. On our largest matrix product that was a factor of
+2.9.
+
+% =====================================================================
+\section*{Summary}
+\addcontentsline{toc}{section}{Summary}
+\begingroup\sloppy
+\begin{enumerate}
+\item In the tile model the programmer writes the program of one block on whole arrays
+  with static shapes; the compiler maps tiles to threads, registers, shared memory, TMA
+  and tensor cores. cuTile is NVIDIA's Python language for it; CUDA Tile IR, an MLIR
+  dialect with a versioned bytecode, is the layer below, compiled to SASS by the closed
+  \code{tileiras}, without PTX.
+\item Tile IR's design rests on value-semantics tiles in an unspecified memory, tensor
+  and partition views that carry what TMA needs, compile-time tokens that order memory
+  effects under a weak memory model, and \code{assume} facts in place of rich types.
+\item On the \GB{} (\code{cuda.tile} 1.2.0, \code{tileiras} 13.1) the environment variables
+  \code{CUDA\_TILE\_LOGS}, \code{CUDA\_TILE\_DUMP\_BYTECODE}, \code{CUDA\_TILE\_TEMP\_DIR} and
+  \code{CUDA\_TILE\_CACHE\_DIR} keep the cuTile IR, the bytecode and the cubin; the MLIR
+  text form is not public.
+\item The FP16 matmul became a warp-specialized TMA pipeline with mbarriers,
+  \code{LDSM} and \code{HMMA.16816.F32}; the same bytecode compiled for \code{sm\_100}
+  uses \code{tcgen05.mma} and tensor memory. cuBLAS on the \GB{} uses the same
+  \code{HMMA} instruction.
+\item The triad and the $\pi$ reduction match the SIMT kernels; the FP32 $\pi$ runs 14
+  times faster than FP64 after a one-word change.
+\item With $128\times128\times64$ tiles and a grouped block order the cuTile matmul reached
+  66\tfs{} (FP16, $n=4096$), 78\% of cuBLAS and level with a Triton kernel of the same
+  structure; in the plain order it reached 32\tfs. The sample's $128\times256$ tile
+  spills and gives 6\tfs; exact FP32 \ct{mma} gives 1\tfs.
+\item The Gold kernel is expressible with gathers, shifts and a SWAR population count;
+  it beats the simple CUDA versions and is 3.8 times slower than the shared-memory
+  version in its best configuration; without \code{POPC} it executes 4.1 times as many
+  instructions.
+\item Profilers treat cuTile kernels as ordinary kernels. Against cuBLAS, the cuTile
+  matmul issues the same \code{HMMA} count but stalls on mbarrier waits with one block
+  of four math warps per SM.
+\item Yadav et al.\ found cuTile at 52--79\% of cuBLAS for GEMM on two Blackwell GPUs,
+  best of all for attention on B200 and weak on \code{sm\_120}; our \code{sm\_121}
+  results agree and show the role of tile size and block order.
+\end{enumerate}
+
+\section*{Exercises}
+\addcontentsline{toc}{section}{Exercises}
+\begin{enumerate}
+\item Run \code{src/bw/bw05\_dump.sh} and find, in the SASS of the $64\times64\times32$
+  FP16 matmul, the warp that issues \code{UTMALDG.2D}. How many pipeline stages do the
+  five mbarriers imply? Compare the shared memory size from \code{-res-usage} with the
+  tile sizes.
+\item Add \code{@ct.kernel(occupancy=2)} to \code{mm\_kernel\_grouped} in
+  \code{src/bw/bw05\_matmul.py} and try $128\times64\times64$ tiles. Does the compiler
+  reduce the registers per thread to fit two blocks per SM, and does the
+  throughput change at $n=4096$?
+\item Replace the SWAR \code{popcount64} of \code{src/bw/bw05\_gold.py} by a table
+  lookup with \ct{gather} on a 256-entry array of byte counts. Count the instructions
+  with Nsight Compute and compare with Table~\ref{tab:bw05_tile-gold}.
+\item Write the triad with \ct{gather}/\ct{scatter} instead of \ct{load}/\ct{store}
+  (as \code{vec\_add\_kernel\_1d\_gather} in the samples' \code{VectorAddition.py}).
+  Compare the SASS and the bandwidth.
+\item Compile the Gold and triad bytecode in \code{dump/bc} with \code{tileiras
+  --gpu-name=sm\_100} and compare the SASS with the \code{sm\_121} version. Which
+  instructions change when no tensor core is involved?
+\item Port the five-point stencil of a heat equation on an $n\times n$ grid to cuTile:
+  load a $(t+2)\times(t+2)$ halo tile with \ct{gather} or overlapping \ct{load}s and
+  store the $t\times t$ interior. Measure it against a SIMT version and place it in
+  Figure~\ref{fig:bw05_tile-map2}.
+\item Repeat the FP16 matmul measurements of Table~\ref{tab:bw05_tile-mm} at a quiet moment
+  (check \code{nvidia-smi --query-compute-apps}) and with the FP8 inputs that \ct{mma}
+  documents. How close to the FP16 rate do they come on the \GB?
+\item Change the cuTile \code{LayerNorm.py} forward kernel to keep the row in one tile
+  when $N\le 8192$ and read it once. How much of the gap to PyTorch in
+  Table~\ref{tab:bw05_tile-samples} closes?
+\end{enumerate}
+
+\section*{Sources}
+\addcontentsline{toc}{section}{Sources}
+\begin{enumerate}
+\item\label{bw05_tile-src-tileir} M.~Springer and L.~Chelini, \emph{CUDA Tile IR: Lessons from a
+  Tile-Centric CUDA Dialect for MLIR}, slides, MLIR Workshop at EuroLLVM 2026, 13 April
+  2026 (NVIDIA).
+\item\label{bw05_tile-src-zhou} K.~Zhou, \emph{Tile-based Programming Models for AI}, lecture
+  slides, George Mason University.
+\item\label{bw05_tile-src-yadav} D.~K.~Yadav, T.~Zhao, D.~Kumar, \emph{Evaluating CUDA Tile
+  for AI Workloads on Hopper and Blackwell GPUs}, 2026; artifacts at
+  \code{https://github.com/uwm-se/CuTile}.
+\item\label{bw05_tile-src-triton} P.~Tillet, H.~T.~Kung, D.~Cox, \emph{Triton: An Intermediate
+  Language and Compiler for Tiled Neural Network Computations}, MAPL 2019 (as cited by
+  Zhou and by Yadav et al.).
+\item\label{bw05_tile-src-jarmusch} A.~Jarmusch, S.~Chandrasekaran, \emph{Microbenchmarking
+  NVIDIA's Blackwell Architecture: An In-depth Architectural Analysis}, arXiv
+  2512.02189, 2025 (B200 \code{tcgen05} and tensor memory measurements; it does not
+  cover cuTile or Tile IR).
+\item\label{bw05_tile-src-cutile} NVIDIA, \code{cuda.tile} Python package 1.1.0 and 1.2.0,
+  docstrings and sources (\code{\_compile.py}, \code{\_context.py}, \code{\_debug.py});
+  cuTile samples \code{MatMul.py}, \code{LayerNorm.py}, \code{VectorAddition.py}
+  (\code{\textasciitilde/OSS\_DOWNLOADS/cutile-python/samples} on the \GB); CUDA Tile Python
+  Programming Guide, \code{https://docs.nvidia.com/cuda/cutile-python/}.
+\item\label{bw05_tile-src-cutlass} CUTLASS profiler runs on the \GB,
+  \code{\textasciitilde/SYSTEM\_INFORMATION/CUTLASS\_PROFILER.md} (spark-bc08).
+\item\label{bw05_tile-src-ours} Our programs \code{src/bw/bw05\_*.py}, \code{bw05\_dump.sh},
+  \code{bw05\_rounds.sh} and their outputs \code{book/artifacts/gb10/bw/bw05\_*}.
+\end{enumerate}
+\endgroup

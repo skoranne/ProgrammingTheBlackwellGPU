@@ -1,0 +1,22 @@
+== nvcc -O3 -std=c++17  px09_cxx_fma.cu
+a*x+y : 0 of 1048576 results differ between host and device
+        exact zeros: host 0, device 0
+sqrtf : 0 of 1048576 results differ between host and device
+== nvcc -O3 -std=c++17 -fmad=false px09_cxx_fma.cu
+a*x+y : 1048576 of 1048576 results differ between host and device
+        exact zeros: host 0, device 1048576
+        first difference at i=0: host 1.511631e-17  device 0.000000e+00
+sqrtf : 97211 of 1048576 results differ between host and device
+== nvcc -O3 -std=c++17 -Xcompiler -ffp-contract=off px09_cxx_fma.cu
+a*x+y : 1048576 of 1048576 results differ between host and device
+        exact zeros: host 1048576, device 0
+        first difference at i=0: host 0.000000e+00  device 1.511631e-17
+sqrtf : 97211 of 1048576 results differ between host and device
+== nvcc -O3 -std=c++17 -Xcompiler -ffp-contract=fast px09_cxx_fma.cu
+a*x+y : 0 of 1048576 results differ between host and device
+        exact zeros: host 0, device 0
+sqrtf : 0 of 1048576 results differ between host and device
+== nvcc -O3 -std=c++17 -fmad=false -Xcompiler -ffp-contract=off px09_cxx_fma.cu
+a*x+y : 0 of 1048576 results differ between host and device
+        exact zeros: host 1048576, device 1048576
+sqrtf : 0 of 1048576 results differ between host and device

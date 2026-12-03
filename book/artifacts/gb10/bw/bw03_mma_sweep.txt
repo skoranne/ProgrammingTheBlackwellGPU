@@ -1,0 +1,66 @@
+Wed Nov 25 02:58:11 PM PST 2026
+pid, process_name, used_gpu_memory [MiB]
+3870830, /scratch1/skoranne/OSS_EDA_TOOLS/nesl/vcode-reimpl/build/aarch64/vx-cpp, 39834 MiB
+3902813, python, 3755 MiB
+3944093, ./tma_copy, 682 MiB
+device NVIDIA GB10  cc 12.1  SMs 48  clockRate attr 2.418 GHz  iters 4096
+check f16.f32 m16n8k16                     max|ref|   26.6250  max|err| 0  PASS
+check bf16.f32 m16n8k16                    max|ref|   26.2500  max|err| 0  PASS
+check tf32.f32 m16n8k8                     max|ref|   10.8125  max|err| 0  PASS
+check e4m3.f32 m16n8k32                    max|ref|   31.8750  max|err| 0  PASS
+check s8.s32 m16n8k32                      max|ref| 2063.0000  max|err| 0  PASS
+check f8f6f4 e2m1.f32 m16n8k32             max|ref|  117.5000  max|err| 0  PASS
+check mxf8f6f4 e2m1 x ue8m0 m16n8k32       max|ref|  598.0000  max|err| 0  PASS
+check mxf4nvf4 e2m1 x ue8m0 m16n8k64 (2X)  max|ref| 1010.6250  max|err| 0  PASS
+check mxf4nvf4 e2m1 x ue4m3 m16n8k64       max|ref|  450.8125  max|err| 0  PASS
+all checks PASS
+tput f16.f32 m16n8k16                     ILP 1  blk/SM 1 warps 1     0.050 ms     16.09 TFLOP/s    0.335 TFLOP/s/SM   29.07 clk/mma/warp     141 FLOP/clk/SM  clk 2.379 GHz
+tput f16.f32 m16n8k16                     ILP 2  blk/SM 1 warps 1     0.059 ms     27.25 TFLOP/s    0.568 TFLOP/s/SM   17.37 clk/mma/warp     236 FLOP/clk/SM  clk 2.407 GHz
+tput e4m3.f32 m16n8k32                    ILP 1  blk/SM 1 warps 1     0.050 ms     32.39 TFLOP/s    0.675 TFLOP/s/SM   29.07 clk/mma/warp     282 FLOP/clk/SM  clk 2.394 GHz
+tput mxf4nvf4 e2m1 x ue4m3 m16n8k64       ILP 1  blk/SM 1 warps 1     0.050 ms     64.12 TFLOP/s    1.336 TFLOP/s/SM   29.07 clk/mma/warp     564 FLOP/clk/SM  clk 2.370 GHz
+tput mxf4nvf4 e2m1 x ue4m3 m16n8k64       ILP 2  blk/SM 1 warps 1     0.059 ms    108.77 TFLOP/s    2.266 TFLOP/s/SM   17.37 clk/mma/warp     943 FLOP/clk/SM  clk 2.403 GHz
+tput f16.f32 m16n8k16                     ILP 1  blk/SM 1 warps 2     0.050 ms     32.37 TFLOP/s    0.674 TFLOP/s/SM   29.07 clk/mma/warp     282 FLOP/clk/SM  clk 2.393 GHz
+tput f16.f32 m16n8k16                     ILP 2  blk/SM 1 warps 2     0.059 ms     54.47 TFLOP/s    1.135 TFLOP/s/SM   17.37 clk/mma/warp     472 FLOP/clk/SM  clk 2.406 GHz
+tput e4m3.f32 m16n8k32                    ILP 1  blk/SM 1 warps 2     0.050 ms     64.20 TFLOP/s    1.337 TFLOP/s/SM   29.07 clk/mma/warp     564 FLOP/clk/SM  clk 2.373 GHz
+tput mxf4nvf4 e2m1 x ue4m3 m16n8k64       ILP 1  blk/SM 1 warps 2     0.050 ms    129.97 TFLOP/s    2.708 TFLOP/s/SM   29.05 clk/mma/warp    1128 FLOP/clk/SM  clk 2.401 GHz
+tput mxf4nvf4 e2m1 x ue4m3 m16n8k64       ILP 2  blk/SM 1 warps 2     0.059 ms    219.07 TFLOP/s    4.564 TFLOP/s/SM   17.37 clk/mma/warp    1886 FLOP/clk/SM  clk 2.420 GHz
+tput f16.f32 m16n8k16                     ILP 1  blk/SM 1 warps 3     0.050 ms     48.46 TFLOP/s    1.010 TFLOP/s/SM   29.06 clk/mma/warp     423 FLOP/clk/SM  clk 2.387 GHz
+tput f16.f32 m16n8k16                     ILP 2  blk/SM 1 warps 3     0.060 ms     80.75 TFLOP/s    1.682 TFLOP/s/SM   17.37 clk/mma/warp     708 FLOP/clk/SM  clk 2.377 GHz
+tput e4m3.f32 m16n8k32                    ILP 1  blk/SM 1 warps 3     0.050 ms     97.10 TFLOP/s    2.023 TFLOP/s/SM   29.06 clk/mma/warp     846 FLOP/clk/SM  clk 2.392 GHz
+tput mxf4nvf4 e2m1 x ue4m3 m16n8k64       ILP 1  blk/SM 1 warps 3     0.050 ms    193.71 TFLOP/s    4.036 TFLOP/s/SM   29.07 clk/mma/warp    1691 FLOP/clk/SM  clk 2.387 GHz
+tput mxf4nvf4 e2m1 x ue4m3 m16n8k64       ILP 2  blk/SM 1 warps 3     0.060 ms    320.75 TFLOP/s    6.682 TFLOP/s/SM   17.37 clk/mma/warp    2829 FLOP/clk/SM  clk 2.362 GHz
+tput f16.f32 m16n8k16                     ILP 1  blk/SM 1 warps 4     0.050 ms     64.61 TFLOP/s    1.346 TFLOP/s/SM   29.06 clk/mma/warp     564 FLOP/clk/SM  clk 2.387 GHz
+tput f16.f32 m16n8k16                     ILP 2  blk/SM 1 warps 4     0.060 ms    106.92 TFLOP/s    2.227 TFLOP/s/SM   17.37 clk/mma/warp     943 FLOP/clk/SM  clk 2.361 GHz
+tput e4m3.f32 m16n8k32                    ILP 1  blk/SM 1 warps 4     0.050 ms    129.55 TFLOP/s    2.699 TFLOP/s/SM   29.06 clk/mma/warp    1128 FLOP/clk/SM  clk 2.393 GHz
+tput mxf4nvf4 e2m1 x ue4m3 m16n8k64       ILP 1  blk/SM 1 warps 4     0.050 ms    256.47 TFLOP/s    5.343 TFLOP/s/SM   29.07 clk/mma/warp    2254 FLOP/clk/SM  clk 2.370 GHz
+tput mxf4nvf4 e2m1 x ue4m3 m16n8k64       ILP 2  blk/SM 1 warps 4     0.059 ms    436.48 TFLOP/s    9.093 TFLOP/s/SM   17.37 clk/mma/warp    3772 FLOP/clk/SM  clk 2.411 GHz
+tput f16.f32 m16n8k16                     ILP 1  blk/SM 1 warps 6     0.056 ms     86.98 TFLOP/s    1.812 TFLOP/s/SM   32.06 clk/mma/warp     767 FLOP/clk/SM  clk 2.364 GHz
+tput f16.f32 m16n8k16                     ILP 2  blk/SM 1 warps 6     0.107 ms     90.17 TFLOP/s    1.879 TFLOP/s/SM   32.05 clk/mma/warp     767 FLOP/clk/SM  clk 2.450 GHz
+tput e4m3.f32 m16n8k32                    ILP 1  blk/SM 1 warps 6     0.055 ms    174.36 TFLOP/s    3.632 TFLOP/s/SM   32.06 clk/mma/warp    1533 FLOP/clk/SM  clk 2.369 GHz
+tput mxf4nvf4 e2m1 x ue4m3 m16n8k64       ILP 1  blk/SM 1 warps 6     0.055 ms    348.72 TFLOP/s    7.265 TFLOP/s/SM   32.07 clk/mma/warp    3065 FLOP/clk/SM  clk 2.370 GHz
+tput mxf4nvf4 e2m1 x ue4m3 m16n8k64       ILP 2  blk/SM 1 warps 6     0.107 ms    361.12 TFLOP/s    7.523 TFLOP/s/SM   32.03 clk/mma/warp    3069 FLOP/clk/SM  clk 2.451 GHz
+tput f16.f32 m16n8k16                     ILP 1  blk/SM 1 warps 8     0.055 ms    116.58 TFLOP/s    2.429 TFLOP/s/SM   32.07 clk/mma/warp    1022 FLOP/clk/SM  clk 2.377 GHz
+tput f16.f32 m16n8k16                     ILP 2  blk/SM 1 warps 8     0.107 ms    120.19 TFLOP/s    2.504 TFLOP/s/SM   32.02 clk/mma/warp    1023 FLOP/clk/SM  clk 2.447 GHz
+tput e4m3.f32 m16n8k32                    ILP 1  blk/SM 1 warps 8     0.056 ms    232.08 TFLOP/s    4.835 TFLOP/s/SM   32.10 clk/mma/warp    2042 FLOP/clk/SM  clk 2.368 GHz
+tput mxf4nvf4 e2m1 x ue4m3 m16n8k64       ILP 1  blk/SM 1 warps 8     0.055 ms    466.57 TFLOP/s    9.720 TFLOP/s/SM   32.07 clk/mma/warp    4087 FLOP/clk/SM  clk 2.379 GHz
+tput mxf4nvf4 e2m1 x ue4m3 m16n8k64       ILP 2  blk/SM 1 warps 8     0.107 ms    482.65 TFLOP/s   10.055 TFLOP/s/SM   32.03 clk/mma/warp    4092 FLOP/clk/SM  clk 2.457 GHz
+tput f16.f32 m16n8k16                     ILP 1  blk/SM 1 warps 12     0.082 ms    118.15 TFLOP/s    2.461 TFLOP/s/SM   48.11 clk/mma/warp    1022 FLOP/clk/SM  clk 2.409 GHz
+tput f16.f32 m16n8k16                     ILP 2  blk/SM 1 warps 12     0.159 ms    121.57 TFLOP/s    2.533 TFLOP/s/SM   48.04 clk/mma/warp    1023 FLOP/clk/SM  clk 2.476 GHz
+tput e4m3.f32 m16n8k32                    ILP 1  blk/SM 1 warps 12     0.081 ms    239.01 TFLOP/s    4.979 TFLOP/s/SM   48.11 clk/mma/warp    2043 FLOP/clk/SM  clk 2.437 GHz
+tput mxf4nvf4 e2m1 x ue4m3 m16n8k64       ILP 1  blk/SM 1 warps 12     0.081 ms    477.27 TFLOP/s    9.943 TFLOP/s/SM   48.10 clk/mma/warp    4087 FLOP/clk/SM  clk 2.433 GHz
+tput mxf4nvf4 e2m1 x ue4m3 m16n8k64       ILP 2  blk/SM 1 warps 12     0.159 ms    485.12 TFLOP/s   10.107 TFLOP/s/SM   48.05 clk/mma/warp    4091 FLOP/clk/SM  clk 2.470 GHz
+tput f16.f32 m16n8k16                     ILP 1  blk/SM 1 warps 16     0.107 ms    120.23 TFLOP/s    2.505 TFLOP/s/SM   64.24 clk/mma/warp    1020 FLOP/clk/SM  clk 2.455 GHz
+tput f16.f32 m16n8k16                     ILP 2  blk/SM 1 warps 16     0.212 ms    121.57 TFLOP/s    2.533 TFLOP/s/SM   64.04 clk/mma/warp    1023 FLOP/clk/SM  clk 2.475 GHz
+tput e4m3.f32 m16n8k32                    ILP 1  blk/SM 1 warps 16     0.107 ms    239.75 TFLOP/s    4.995 TFLOP/s/SM   64.24 clk/mma/warp    2040 FLOP/clk/SM  clk 2.448 GHz
+tput mxf4nvf4 e2m1 x ue4m3 m16n8k64       ILP 1  blk/SM 1 warps 16     0.108 ms    478.92 TFLOP/s    9.978 TFLOP/s/SM   64.25 clk/mma/warp    4080 FLOP/clk/SM  clk 2.445 GHz
+tput mxf4nvf4 e2m1 x ue4m3 m16n8k64       ILP 2  blk/SM 1 warps 16     0.212 ms    486.15 TFLOP/s   10.128 TFLOP/s/SM   64.05 clk/mma/warp    4093 FLOP/clk/SM  clk 2.475 GHz
+tput f16.f32 m16n8k16                     ILP 1  blk/SM 1 warps 24     0.160 ms    120.53 TFLOP/s    2.511 TFLOP/s/SM   96.23 clk/mma/warp    1022 FLOP/clk/SM  clk 2.458 GHz
+tput f16.f32 m16n8k16                     ILP 2  blk/SM 1 warps 24     0.316 ms    122.14 TFLOP/s    2.545 TFLOP/s/SM   96.04 clk/mma/warp    1024 FLOP/clk/SM  clk 2.486 GHz
+tput e4m3.f32 m16n8k32                    ILP 1  blk/SM 1 warps 24     0.160 ms    241.35 TFLOP/s    5.028 TFLOP/s/SM   96.21 clk/mma/warp    2043 FLOP/clk/SM  clk 2.461 GHz
+tput mxf4nvf4 e2m1 x ue4m3 m16n8k64       ILP 1  blk/SM 1 warps 24     0.160 ms    484.64 TFLOP/s   10.097 TFLOP/s/SM   96.24 clk/mma/warp    4086 FLOP/clk/SM  clk 2.471 GHz
+tput mxf4nvf4 e2m1 x ue4m3 m16n8k64       ILP 2  blk/SM 1 warps 24     0.316 ms    489.40 TFLOP/s   10.196 TFLOP/s/SM   96.04 clk/mma/warp    4094 FLOP/clk/SM  clk 2.490 GHz
+tput f16.f32 m16n8k16                     ILP 1  blk/SM 1 warps 32     0.212 ms    121.63 TFLOP/s    2.534 TFLOP/s/SM  128.23 clk/mma/warp    1022 FLOP/clk/SM  clk 2.479 GHz
+tput f16.f32 m16n8k16                     ILP 2  blk/SM 1 warps 32     0.420 ms    122.69 TFLOP/s    2.556 TFLOP/s/SM  128.04 clk/mma/warp    1024 FLOP/clk/SM  clk 2.497 GHz
+tput e4m3.f32 m16n8k32                    ILP 1  blk/SM 1 warps 32     0.212 ms    243.18 TFLOP/s    5.066 TFLOP/s/SM  128.23 clk/mma/warp    2044 FLOP/clk/SM  clk 2.478 GHz
+tput mxf4nvf4 e2m1 x ue4m3 m16n8k64       ILP 1  blk/SM 1 warps 32     0.212 ms    486.59 TFLOP/s   10.137 TFLOP/s/SM  128.24 clk/mma/warp    4088 FLOP/clk/SM  clk 2.480 GHz
+tput mxf4nvf4 e2m1 x ue4m3 m16n8k64       ILP 2  blk/SM 1 warps 32     0.421 ms    490.26 TFLOP/s   10.214 TFLOP/s/SM  128.05 clk/mma/warp    4094 FLOP/clk/SM  clk 2.495 GHz

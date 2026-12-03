@@ -1,0 +1,515 @@
+Function : _Z4pi_kPdjd
+.headerflags @"EF_CUDA_SM62 EF_CUDA_PTX_SM(EF_CUDA_SM62)"
+/*0008*/           MOV R1, c[0x0][0x20] ;
+/*0010*/           S2R R12, SR_CTAID.X ;
+/*0018*/           S2R R2, SR_TID.X ;
+/*0028*/           XMAD.MRG R3, R12.reuse, c[0x0] [0x8].H1, RZ ;
+/*0030*/           XMAD R2, R12.reuse, c[0x0] [0x8], R2 ;
+/*0038*/           XMAD.PSL.CBCC R12, R12.H1, R3.H1, R2 ;
+/*0048*/           ISETP.GE.U32.AND P0, PT, R12, c[0x0][0x148], PT ;
+/*0050*/           NOP ;
+/*0058*/       @P0 EXIT ;
+/*0068*/           SHL R10, R12, 0xe ;
+/*0070*/           MOV32I R0, 0xffffc000 ;
+/*0078*/           SHR.U32 R11, R12, 0x12 ;
+/*0088*/           MOV R24, RZ ;
+/*0090*/           MOV R25, RZ ;
+/*0098*/ {         I2F.F64.U64 R2, R10 ;
+/*00a8*/           SSY 0x198 }
+/*00b0*/           DADD R2, R2, 0.5 ;
+/*00b8*/           DMUL R2, R2, c[0x0][0x150] ;
+/*00c8*/           DFMA R8, R2, R2, c[0x2][0x0] ;
+/*00d0*/           MUFU.RCP64H R3, R9 ;
+/*00d8*/           MOV32I R2, 0x1 ;
+/*00e8*/           DFMA R4, R8, -R2, c[0x2][0x0] ;
+/*00f0*/           DFMA R4, R4, R4, R4 ;
+/*00f8*/           DFMA R4, R2, R4, R2 ;
+/*0108*/           DMUL R2, R4, 4 ;
+/*0110*/           DFMA R6, R8, -R2, c[0x2][0x8] ;
+/*0118*/           DFMA R2, R4, R6, R2 ;
+/*0128*/           IADD32I R0, R0, 0x10 ;
+/*0130*/           FFMA R4, RZ, R9, R3 ;
+/*0138*/           FSETP.GT.AND P1, PT, |R4|, c[0x2][0x10], PT ;
+/*0148*/ {         ISETP.NE.AND P0, PT, R0, RZ, PT ;
+/*0150*/       @P1 SYNC }
+/*0158*/           MOV R4, R8 ;
+/*0168*/           MOV R15, R9 ;
+/*0170*/           MOV R6, RZ ;
+/*0178*/           MOV32I R7, 0x40100000 ;
+/*0188*/           CAL 0x11e0 ;
+/*0190*/           SYNC ;
+/*0198*/ {         IADD32I R4.CC, R10, 0x1 ;
+/*01a8*/           SSY 0x2b0 }
+/*01b0*/           DADD R24, R2, R24 ;
+/*01b8*/           IADD.X R5, RZ, R11 ;
+/*01c8*/           I2F.F64.U64 R4, R4 ;
+/*01d0*/           DADD R4, R4, 0.5 ;
+/*01d8*/           DMUL R4, R4, c[0x0][0x150] ;
+/*01e8*/           DFMA R14, R4, R4, c[0x2][0x0] ;
+/*01f0*/ {         MOV32I R4, 0x1 ;
+/*01f8*/           MUFU.RCP64H R5, R15 }
+/*0208*/           DFMA R6, R14, -R4, c[0x2][0x0] ;
+/*0210*/           DFMA R6, R6, R6, R6 ;
+/*0218*/           DFMA R6, R4, R6, R4 ;
+/*0228*/           DMUL R4, R6, 4 ;
+/*0230*/           DFMA R8, R14, -R4, c[0x2][0x8] ;
+/*0238*/           DFMA R6, R6, R8, R4 ;
+/*0248*/           FFMA R4, RZ, R15, R7 ;
+/*0250*/           FSETP.GT.AND P1, PT, |R4|, c[0x2][0x10], PT ;
+/*0258*/       @P1 SYNC ;
+/*0268*/           MOV R4, R14 ;
+/*0270*/           MOV R6, RZ ;
+/*0278*/           MOV32I R7, 0x40100000 ;
+/*0288*/           CAL 0x11e0 ;
+/*0290*/           MOV R6, R2 ;
+/*0298*/ {         MOV R7, R3 ;
+/*02a8*/           SYNC }
+/*02b0*/ {         IADD32I R2.CC, R10, 0x2 ;
+/*02b8*/           SSY 0x3b8 }
+/*02c8*/           DADD R24, R24, R6 ;
+/*02d0*/           IADD.X R3, RZ, R11 ;
+/*02d8*/           I2F.F64.U64 R2, R2 ;
+/*02e8*/           DADD R2, R2, 0.5 ;
+/*02f0*/           DMUL R2, R2, c[0x0][0x150] ;
+/*02f8*/           DFMA R16, R2, R2, c[0x2][0x0] ;
+/*0308*/ {         MOV32I R2, 0x1 ;
+/*0310*/           MUFU.RCP64H R3, R17 }
+/*0318*/           DFMA R4, R16, -R2, c[0x2][0x0] ;
+/*0328*/           DFMA R4, R4, R4, R4 ;
+/*0330*/           DFMA R4, R2, R4, R2 ;
+/*0338*/           DMUL R2, R4, 4 ;
+/*0348*/           DFMA R8, R16, -R2, c[0x2][0x8] ;
+/*0350*/           DFMA R2, R4, R8, R2 ;
+/*0358*/           FFMA R4, RZ, R17, R3 ;
+/*0368*/           FSETP.GT.AND P1, PT, |R4|, c[0x2][0x10], PT ;
+/*0370*/       @P1 SYNC ;
+/*0378*/           MOV R4, R16 ;
+/*0388*/           MOV R15, R17 ;
+/*0390*/           MOV R6, RZ ;
+/*0398*/           MOV32I R7, 0x40100000 ;
+/*03a8*/           CAL 0x11e0 ;
+/*03b0*/           SYNC ;
+/*03b8*/ {         IADD32I R4.CC, R10, 0x3 ;
+/*03c8*/           SSY 0x4d0 }
+/*03d0*/           DADD R24, R24, R2 ;
+/*03d8*/           IADD.X R5, RZ, R11 ;
+/*03e8*/           I2F.F64.U64 R4, R4 ;
+/*03f0*/           DADD R4, R4, 0.5 ;
+/*03f8*/           DMUL R4, R4, c[0x0][0x150] ;
+/*0408*/           DFMA R14, R4, R4, c[0x2][0x0] ;
+/*0410*/ {         MOV32I R4, 0x1 ;
+/*0418*/           MUFU.RCP64H R5, R15 }
+/*0428*/           DFMA R6, R14, -R4, c[0x2][0x0] ;
+/*0430*/           DFMA R6, R6, R6, R6 ;
+/*0438*/           DFMA R6, R4, R6, R4 ;
+/*0448*/           DMUL R4, R6, 4 ;
+/*0450*/           DFMA R8, R14, -R4, c[0x2][0x8] ;
+/*0458*/           DFMA R6, R6, R8, R4 ;
+/*0468*/           FFMA R4, RZ, R15, R7 ;
+/*0470*/           FSETP.GT.AND P1, PT, |R4|, c[0x2][0x10], PT ;
+/*0478*/       @P1 SYNC ;
+/*0488*/           MOV R4, R14 ;
+/*0490*/           MOV R6, RZ ;
+/*0498*/           MOV32I R7, 0x40100000 ;
+/*04a8*/           CAL 0x11e0 ;
+/*04b0*/           MOV R6, R2 ;
+/*04b8*/ {         MOV R7, R3 ;
+/*04c8*/           SYNC }
+/*04d0*/ {         IADD32I R2.CC, R10, 0x4 ;
+/*04d8*/           SSY 0x5d8 }
+/*04e8*/           DADD R24, R24, R6 ;
+/*04f0*/           IADD.X R3, RZ, R11 ;
+/*04f8*/           I2F.F64.U64 R2, R2 ;
+/*0508*/           DADD R2, R2, 0.5 ;
+/*0510*/           DMUL R2, R2, c[0x0][0x150] ;
+/*0518*/           DFMA R16, R2, R2, c[0x2][0x0] ;
+/*0528*/ {         MOV32I R2, 0x1 ;
+/*0530*/           MUFU.RCP64H R3, R17 }
+/*0538*/           DFMA R4, R16, -R2, c[0x2][0x0] ;
+/*0548*/           DFMA R4, R4, R4, R4 ;
+/*0550*/           DFMA R4, R2, R4, R2 ;
+/*0558*/           DMUL R2, R4, 4 ;
+/*0568*/           DFMA R8, R16, -R2, c[0x2][0x8] ;
+/*0570*/           DFMA R2, R4, R8, R2 ;
+/*0578*/           FFMA R4, RZ, R17, R3 ;
+/*0588*/           FSETP.GT.AND P1, PT, |R4|, c[0x2][0x10], PT ;
+/*0590*/       @P1 SYNC ;
+/*0598*/           MOV R4, R16 ;
+/*05a8*/           MOV R15, R17 ;
+/*05b0*/           MOV R6, RZ ;
+/*05b8*/           MOV32I R7, 0x40100000 ;
+/*05c8*/           CAL 0x11e0 ;
+/*05d0*/           SYNC ;
+/*05d8*/ {         IADD32I R4.CC, R10, 0x5 ;
+/*05e8*/           SSY 0x6f0 }
+/*05f0*/           DADD R24, R24, R2 ;
+/*05f8*/           IADD.X R5, RZ, R11 ;
+/*0608*/           I2F.F64.U64 R4, R4 ;
+/*0610*/           DADD R4, R4, 0.5 ;
+/*0618*/           DMUL R4, R4, c[0x0][0x150] ;
+/*0628*/           DFMA R14, R4, R4, c[0x2][0x0] ;
+/*0630*/ {         MOV32I R4, 0x1 ;
+/*0638*/           MUFU.RCP64H R5, R15 }
+/*0648*/           DFMA R6, R14, -R4, c[0x2][0x0] ;
+/*0650*/           DFMA R6, R6, R6, R6 ;
+/*0658*/           DFMA R6, R4, R6, R4 ;
+/*0668*/           DMUL R4, R6, 4 ;
+/*0670*/           DFMA R8, R14, -R4, c[0x2][0x8] ;
+/*0678*/           DFMA R6, R6, R8, R4 ;
+/*0688*/           FFMA R4, RZ, R15, R7 ;
+/*0690*/           FSETP.GT.AND P1, PT, |R4|, c[0x2][0x10], PT ;
+/*0698*/       @P1 SYNC ;
+/*06a8*/           MOV R4, R14 ;
+/*06b0*/           MOV R6, RZ ;
+/*06b8*/           MOV32I R7, 0x40100000 ;
+/*06c8*/           CAL 0x11e0 ;
+/*06d0*/           MOV R6, R2 ;
+/*06d8*/ {         MOV R7, R3 ;
+/*06e8*/           SYNC }
+/*06f0*/ {         IADD32I R2.CC, R10, 0x6 ;
+/*06f8*/           SSY 0x7f8 }
+/*0708*/           DADD R24, R24, R6 ;
+/*0710*/           IADD.X R3, RZ, R11 ;
+/*0718*/           I2F.F64.U64 R2, R2 ;
+/*0728*/           DADD R2, R2, 0.5 ;
+/*0730*/           DMUL R2, R2, c[0x0][0x150] ;
+/*0738*/           DFMA R16, R2, R2, c[0x2][0x0] ;
+/*0748*/ {         MOV32I R2, 0x1 ;
+/*0750*/           MUFU.RCP64H R3, R17 }
+/*0758*/           DFMA R4, R16, -R2, c[0x2][0x0] ;
+/*0768*/           DFMA R4, R4, R4, R4 ;
+/*0770*/           DFMA R4, R2, R4, R2 ;
+/*0778*/           DMUL R2, R4, 4 ;
+/*0788*/           DFMA R8, R16, -R2, c[0x2][0x8] ;
+/*0790*/           DFMA R2, R4, R8, R2 ;
+/*0798*/           FFMA R4, RZ, R17, R3 ;
+/*07a8*/           FSETP.GT.AND P1, PT, |R4|, c[0x2][0x10], PT ;
+/*07b0*/       @P1 SYNC ;
+/*07b8*/           MOV R4, R16 ;
+/*07c8*/           MOV R15, R17 ;
+/*07d0*/           MOV R6, RZ ;
+/*07d8*/           MOV32I R7, 0x40100000 ;
+/*07e8*/           CAL 0x11e0 ;
+/*07f0*/           SYNC ;
+/*07f8*/ {         IADD32I R4.CC, R10, 0x7 ;
+/*0808*/           SSY 0x910 }
+/*0810*/           DADD R24, R24, R2 ;
+/*0818*/           IADD.X R5, RZ, R11 ;
+/*0828*/           I2F.F64.U64 R4, R4 ;
+/*0830*/           DADD R4, R4, 0.5 ;
+/*0838*/           DMUL R4, R4, c[0x0][0x150] ;
+/*0848*/           DFMA R14, R4, R4, c[0x2][0x0] ;
+/*0850*/ {         MOV32I R4, 0x1 ;
+/*0858*/           MUFU.RCP64H R5, R15 }
+/*0868*/           DFMA R6, R14, -R4, c[0x2][0x0] ;
+/*0870*/           DFMA R6, R6, R6, R6 ;
+/*0878*/           DFMA R6, R4, R6, R4 ;
+/*0888*/           DMUL R4, R6, 4 ;
+/*0890*/           DFMA R8, R14, -R4, c[0x2][0x8] ;
+/*0898*/           DFMA R6, R6, R8, R4 ;
+/*08a8*/           FFMA R4, RZ, R15, R7 ;
+/*08b0*/           FSETP.GT.AND P1, PT, |R4|, c[0x2][0x10], PT ;
+/*08b8*/       @P1 SYNC ;
+/*08c8*/           MOV R4, R14 ;
+/*08d0*/           MOV R6, RZ ;
+/*08d8*/           MOV32I R7, 0x40100000 ;
+/*08e8*/           CAL 0x11e0 ;
+/*08f0*/           MOV R6, R2 ;
+/*08f8*/ {         MOV R7, R3 ;
+/*0908*/           SYNC }
+/*0910*/ {         IADD32I R2.CC, R10, 0x8 ;
+/*0918*/           SSY 0xa18 }
+/*0928*/           DADD R24, R24, R6 ;
+/*0930*/           IADD.X R3, RZ, R11 ;
+/*0938*/           I2F.F64.U64 R2, R2 ;
+/*0948*/           DADD R2, R2, 0.5 ;
+/*0950*/           DMUL R2, R2, c[0x0][0x150] ;
+/*0958*/           DFMA R16, R2, R2, c[0x2][0x0] ;
+/*0968*/ {         MOV32I R2, 0x1 ;
+/*0970*/           MUFU.RCP64H R3, R17 }
+/*0978*/           DFMA R4, R16, -R2, c[0x2][0x0] ;
+/*0988*/           DFMA R4, R4, R4, R4 ;
+/*0990*/           DFMA R4, R2, R4, R2 ;
+/*0998*/           DMUL R2, R4, 4 ;
+/*09a8*/           DFMA R8, R16, -R2, c[0x2][0x8] ;
+/*09b0*/           DFMA R2, R4, R8, R2 ;
+/*09b8*/           FFMA R4, RZ, R17, R3 ;
+/*09c8*/           FSETP.GT.AND P1, PT, |R4|, c[0x2][0x10], PT ;
+/*09d0*/       @P1 SYNC ;
+/*09d8*/           MOV R4, R16 ;
+/*09e8*/           MOV R15, R17 ;
+/*09f0*/           MOV R6, RZ ;
+/*09f8*/           MOV32I R7, 0x40100000 ;
+/*0a08*/           CAL 0x11e0 ;
+/*0a10*/           SYNC ;
+/*0a18*/ {         IADD32I R4.CC, R10, 0x9 ;
+/*0a28*/           SSY 0xb30 }
+/*0a30*/           DADD R24, R24, R2 ;
+/*0a38*/           IADD.X R5, RZ, R11 ;
+/*0a48*/           I2F.F64.U64 R4, R4 ;
+/*0a50*/           DADD R4, R4, 0.5 ;
+/*0a58*/           DMUL R4, R4, c[0x0][0x150] ;
+/*0a68*/           DFMA R14, R4, R4, c[0x2][0x0] ;
+/*0a70*/ {         MOV32I R4, 0x1 ;
+/*0a78*/           MUFU.RCP64H R5, R15 }
+/*0a88*/           DFMA R6, R14, -R4, c[0x2][0x0] ;
+/*0a90*/           DFMA R6, R6, R6, R6 ;
+/*0a98*/           DFMA R6, R4, R6, R4 ;
+/*0aa8*/           DMUL R4, R6, 4 ;
+/*0ab0*/           DFMA R8, R14, -R4, c[0x2][0x8] ;
+/*0ab8*/           DFMA R6, R6, R8, R4 ;
+/*0ac8*/           FFMA R4, RZ, R15, R7 ;
+/*0ad0*/           FSETP.GT.AND P1, PT, |R4|, c[0x2][0x10], PT ;
+/*0ad8*/       @P1 SYNC ;
+/*0ae8*/           MOV R4, R14 ;
+/*0af0*/           MOV R6, RZ ;
+/*0af8*/           MOV32I R7, 0x40100000 ;
+/*0b08*/           CAL 0x11e0 ;
+/*0b10*/           MOV R6, R2 ;
+/*0b18*/ {         MOV R7, R3 ;
+/*0b28*/           SYNC }
+/*0b30*/ {         IADD32I R2.CC, R10, 0xa ;
+/*0b38*/           SSY 0xc38 }
+/*0b48*/           DADD R24, R24, R6 ;
+/*0b50*/           IADD.X R3, RZ, R11 ;
+/*0b58*/           I2F.F64.U64 R2, R2 ;
+/*0b68*/           DADD R2, R2, 0.5 ;
+/*0b70*/           DMUL R2, R2, c[0x0][0x150] ;
+/*0b78*/           DFMA R16, R2, R2, c[0x2][0x0] ;
+/*0b88*/ {         MOV32I R2, 0x1 ;
+/*0b90*/           MUFU.RCP64H R3, R17 }
+/*0b98*/           DFMA R4, R16, -R2, c[0x2][0x0] ;
+/*0ba8*/           DFMA R4, R4, R4, R4 ;
+/*0bb0*/           DFMA R4, R2, R4, R2 ;
+/*0bb8*/           DMUL R2, R4, 4 ;
+/*0bc8*/           DFMA R8, R16, -R2, c[0x2][0x8] ;
+/*0bd0*/           DFMA R2, R4, R8, R2 ;
+/*0bd8*/           FFMA R4, RZ, R17, R3 ;
+/*0be8*/           FSETP.GT.AND P1, PT, |R4|, c[0x2][0x10], PT ;
+/*0bf0*/       @P1 SYNC ;
+/*0bf8*/           MOV R4, R16 ;
+/*0c08*/           MOV R15, R17 ;
+/*0c10*/           MOV R6, RZ ;
+/*0c18*/           MOV32I R7, 0x40100000 ;
+/*0c28*/           CAL 0x11e0 ;
+/*0c30*/           SYNC ;
+/*0c38*/ {         IADD32I R4.CC, R10, 0xb ;
+/*0c48*/           SSY 0xd50 }
+/*0c50*/           DADD R24, R24, R2 ;
+/*0c58*/           IADD.X R5, RZ, R11 ;
+/*0c68*/           I2F.F64.U64 R4, R4 ;
+/*0c70*/           DADD R4, R4, 0.5 ;
+/*0c78*/           DMUL R4, R4, c[0x0][0x150] ;
+/*0c88*/           DFMA R14, R4, R4, c[0x2][0x0] ;
+/*0c90*/ {         MOV32I R4, 0x1 ;
+/*0c98*/           MUFU.RCP64H R5, R15 }
+/*0ca8*/           DFMA R6, R14, -R4, c[0x2][0x0] ;
+/*0cb0*/           DFMA R6, R6, R6, R6 ;
+/*0cb8*/           DFMA R6, R4, R6, R4 ;
+/*0cc8*/           DMUL R4, R6, 4 ;
+/*0cd0*/           DFMA R8, R14, -R4, c[0x2][0x8] ;
+/*0cd8*/           DFMA R6, R6, R8, R4 ;
+/*0ce8*/           FFMA R4, RZ, R15, R7 ;
+/*0cf0*/           FSETP.GT.AND P1, PT, |R4|, c[0x2][0x10], PT ;
+/*0cf8*/       @P1 SYNC ;
+/*0d08*/           MOV R4, R14 ;
+/*0d10*/           MOV R6, RZ ;
+/*0d18*/           MOV32I R7, 0x40100000 ;
+/*0d28*/           CAL 0x11e0 ;
+/*0d30*/           MOV R6, R2 ;
+/*0d38*/ {         MOV R7, R3 ;
+/*0d48*/           SYNC }
+/*0d50*/ {         IADD32I R2.CC, R10, 0xc ;
+/*0d58*/           SSY 0xe58 }
+/*0d68*/           DADD R24, R24, R6 ;
+/*0d70*/           IADD.X R3, RZ, R11 ;
+/*0d78*/           I2F.F64.U64 R2, R2 ;
+/*0d88*/           DADD R2, R2, 0.5 ;
+/*0d90*/           DMUL R2, R2, c[0x0][0x150] ;
+/*0d98*/           DFMA R16, R2, R2, c[0x2][0x0] ;
+/*0da8*/ {         MOV32I R2, 0x1 ;
+/*0db0*/           MUFU.RCP64H R3, R17 }
+/*0db8*/           DFMA R4, R16, -R2, c[0x2][0x0] ;
+/*0dc8*/           DFMA R4, R4, R4, R4 ;
+/*0dd0*/           DFMA R4, R2, R4, R2 ;
+/*0dd8*/           DMUL R2, R4, 4 ;
+/*0de8*/           DFMA R8, R16, -R2, c[0x2][0x8] ;
+/*0df0*/           DFMA R2, R4, R8, R2 ;
+/*0df8*/           FFMA R4, RZ, R17, R3 ;
+/*0e08*/           FSETP.GT.AND P1, PT, |R4|, c[0x2][0x10], PT ;
+/*0e10*/       @P1 SYNC ;
+/*0e18*/           MOV R4, R16 ;
+/*0e28*/           MOV R15, R17 ;
+/*0e30*/           MOV R6, RZ ;
+/*0e38*/           MOV32I R7, 0x40100000 ;
+/*0e48*/           CAL 0x11e0 ;
+/*0e50*/           SYNC ;
+/*0e58*/ {         IADD32I R4.CC, R10, 0xd ;
+/*0e68*/           SSY 0xf70 }
+/*0e70*/           DADD R24, R24, R2 ;
+/*0e78*/           IADD.X R5, RZ, R11 ;
+/*0e88*/           I2F.F64.U64 R4, R4 ;
+/*0e90*/           DADD R4, R4, 0.5 ;
+/*0e98*/           DMUL R4, R4, c[0x0][0x150] ;
+/*0ea8*/           DFMA R14, R4, R4, c[0x2][0x0] ;
+/*0eb0*/ {         MOV32I R4, 0x1 ;
+/*0eb8*/           MUFU.RCP64H R5, R15 }
+/*0ec8*/           DFMA R6, R14, -R4, c[0x2][0x0] ;
+/*0ed0*/           DFMA R6, R6, R6, R6 ;
+/*0ed8*/           DFMA R6, R4, R6, R4 ;
+/*0ee8*/           DMUL R4, R6, 4 ;
+/*0ef0*/           DFMA R8, R14, -R4, c[0x2][0x8] ;
+/*0ef8*/           DFMA R6, R6, R8, R4 ;
+/*0f08*/           FFMA R4, RZ, R15, R7 ;
+/*0f10*/           FSETP.GT.AND P1, PT, |R4|, c[0x2][0x10], PT ;
+/*0f18*/       @P1 SYNC ;
+/*0f28*/           MOV R4, R14 ;
+/*0f30*/           MOV R6, RZ ;
+/*0f38*/           MOV32I R7, 0x40100000 ;
+/*0f48*/           CAL 0x11e0 ;
+/*0f50*/           MOV R6, R2 ;
+/*0f58*/ {         MOV R7, R3 ;
+/*0f68*/           SYNC }
+/*0f70*/ {         IADD32I R2.CC, R10, 0xe ;
+/*0f78*/           SSY 0x1078 }
+/*0f88*/           DADD R24, R24, R6 ;
+/*0f90*/           IADD.X R3, RZ, R11 ;
+/*0f98*/           I2F.F64.U64 R2, R2 ;
+/*0fa8*/           DADD R2, R2, 0.5 ;
+/*0fb0*/           DMUL R2, R2, c[0x0][0x150] ;
+/*0fb8*/           DFMA R16, R2, R2, c[0x2][0x0] ;
+/*0fc8*/ {         MOV32I R2, 0x1 ;
+/*0fd0*/           MUFU.RCP64H R3, R17 }
+/*0fd8*/           DFMA R4, R16, -R2, c[0x2][0x0] ;
+/*0fe8*/           DFMA R4, R4, R4, R4 ;
+/*0ff0*/           DFMA R4, R2, R4, R2 ;
+/*0ff8*/           DMUL R2, R4, 4 ;
+/*1008*/           DFMA R8, R16, -R2, c[0x2][0x8] ;
+/*1010*/           DFMA R2, R4, R8, R2 ;
+/*1018*/           FFMA R4, RZ, R17, R3 ;
+/*1028*/           FSETP.GT.AND P1, PT, |R4|, c[0x2][0x10], PT ;
+/*1030*/       @P1 SYNC ;
+/*1038*/           MOV R4, R16 ;
+/*1048*/           MOV R15, R17 ;
+/*1050*/           MOV R6, RZ ;
+/*1058*/           MOV32I R7, 0x40100000 ;
+/*1068*/           CAL 0x11e0 ;
+/*1070*/           SYNC ;
+/*1078*/ {         IADD32I R4.CC, R10, 0xf ;
+/*1088*/           SSY 0x1190 }
+/*1090*/           DADD R24, R24, R2 ;
+/*1098*/           IADD.X R5, RZ, R11 ;
+/*10a8*/           I2F.F64.U64 R4, R4 ;
+/*10b0*/           DADD R4, R4, 0.5 ;
+/*10b8*/           DMUL R4, R4, c[0x0][0x150] ;
+/*10c8*/           DFMA R14, R4, R4, c[0x2][0x0] ;
+/*10d0*/ {         MOV32I R4, 0x1 ;
+/*10d8*/           MUFU.RCP64H R5, R15 }
+/*10e8*/           DFMA R6, R14, -R4, c[0x2][0x0] ;
+/*10f0*/           DFMA R6, R6, R6, R6 ;
+/*10f8*/           DFMA R6, R4, R6, R4 ;
+/*1108*/           DMUL R4, R6, 4 ;
+/*1110*/           DFMA R8, R14, -R4, c[0x2][0x8] ;
+/*1118*/           DFMA R6, R6, R8, R4 ;
+/*1128*/           FFMA R4, RZ, R15, R7 ;
+/*1130*/           FSETP.GT.AND P1, PT, |R4|, c[0x2][0x10], PT ;
+/*1138*/       @P1 SYNC ;
+/*1148*/           MOV R4, R14 ;
+/*1150*/           MOV R6, RZ ;
+/*1158*/           MOV32I R7, 0x40100000 ;
+/*1168*/           CAL 0x11e0 ;
+/*1170*/           MOV R6, R2 ;
+/*1178*/ {         MOV R7, R3 ;
+/*1188*/           SYNC }
+/*1190*/           IADD32I R10.CC, R10, 0x10 ;
+/*1198*/           DADD R24, R24, R6 ;
+/*11a8*/ {         IADD.X R11, RZ, R11 ;
+/*11b0*/       @P0 BRA 0x98 }
+/*11b8*/           LEA R2.CC, R12.reuse, c[0x0][0x140], 0x3 ;
+/*11c8*/           LEA.HI.X R3, R12, c[0x0][0x144], RZ, 0x3 ;
+/*11d0*/           STG.E.64 [R2], R24 ;
+/*11d8*/           EXIT ;
+/*11e8*/ {         LOP32I.AND R2, R15, 0x40000000 ;
+/*11f0*/           PBK 0x1540 }
+/*11f8*/           ISETP.GE.U32.AND P1, PT, R2, c[0x2][0x14], PT ;
+/*1208*/           MOV32I R13, 0x5ff00000 ;
+/*1210*/           MOV R5, R15 ;
+/*1218*/           MOV R2, RZ ;
+/*1228*/           SEL R3, R13, c[0x2][0x18], !P1 ;
+/*1230*/           DMUL R8, R4, R2 ;
+/*1238*/           MUFU.RCP64H R19, R9 ;
+/*1248*/           LOP32I.AND R14, R7, 0x7f800000 ;
+/*1250*/           MOV32I R18, 0x1 ;
+/*1258*/           ISETP.GE.U32.AND P1, PT, R14, c[0x2][0x1c], PT ;
+/*1268*/           DFMA R20, R8, -R18, c[0x2][0x0] ;
+/*1270*/           MOV R16, RZ ;
+/*1278*/           DFMA R20, R20, R20, R20 ;
+/*1288*/           SEL R17, R13, c[0x2][0x18], !P1 ;
+/*1290*/           DMUL R22, R6, R16 ;
+/*1298*/           DFMA R20, R18, R20, R18 ;
+/*12a8*/           DMUL R18, R22, R20 ;
+/*12b0*/           DFMA R8, R8, -R18, R22 ;
+/*12b8*/           DFMA R8, R20, R8, R18 ;
+/*12c8*/           DSETP.GT.AND P1, PT, |R8|, RZ, PT ;
+/*12d0*/      @!P1 BRA 0x14b0 ;
+/*12d8*/           ISETP.GT.U32.AND P1, PT, R14, c[0x2][0x20], PT ;
+/*12e8*/           MOV R14, RZ ;
+/*12f0*/           DMUL R16, R2.reuse, R8 ;
+/*12f8*/           SEL R15, R13, c[0x2][0x18], P1 ;
+/*1308*/           DMUL R20, R8, R14 ;
+/*1310*/           DMUL R8, R14, R16 ;
+/*1318*/           DMUL R2, R2, R20 ;
+/*1328*/           DFMA R14, R4.reuse, R8, -R6.reuse ;
+/*1330*/           DFMA R16, R4, R2, -R6 ;
+/*1338*/           DSETP.GT.AND P1, PT, |R14|, |R16|, PT ;
+/*1348*/           SEL R3, R3, R9, P1 ;
+/*1350*/           FSETP.GTU.AND P2, PT, |R3|, 1.469367938527859385e-39, PT ;
+/*1358*/           MOV R9, R3 ;
+/*1368*/ {         SEL R8, R2, R8, P1 ;
+/*1370*/       @P2 BRK }
+/*1378*/           FSETP.GEU.AND P1, PT, |R7|, 1.5046327690525280102e-36, PT ;
+/*1388*/           MOV32I R14, 0x58500000 ;
+/*1390*/           LOP32I.AND R2, R8, 0xfffffffe ;
+/*1398*/           LOP32I.OR R8, R8, 0x1 ;
+/*13a8*/           MOV R9, R3 ;
+/*13b0*/           SEL R15, R14, c[0x2][0x4], !P1 ;
+/*13b8*/           MOV R14, RZ ;
+/*13c8*/           DMUL R4, R4, R14.reuse ;
+/*13d0*/           DMUL R6, R6, R14 ;
+/*13d8*/           DFMA R14, R2, R4.reuse, -R6.reuse ;
+/*13e8*/           DFMA R16, R8, R4, -R6 ;
+/*13f0*/           DSETP.GT.AND P1, PT, |R14|, |R16|, PT ;
+/*13f8*/           SEL R15, R8, R2, P1 ;
+/*1408*/           LOP32I.AND R2, R15, 0x1 ;
+/*1410*/           IADD32I R8.CC, R15, 0x1 ;
+/*1418*/           ISETP.NE.U32.AND P1, PT, R2, 0x1, PT ;
+/*1428*/           IADD.X R9, RZ, R3 ;
+/*1430*/           IADD32I R2.CC, R15, -0x1 ;
+/*1438*/           IADD32I.X R13, R3.reuse, -0x1 ;
+/*1448*/           SEL R8, R15, R8, P1 ;
+/*1450*/           SEL R9, R3, R9, P1 ;
+/*1458*/           SEL R2, R2, R15, P1 ;
+/*1468*/           SEL R3, R13, R3, P1 ;
+/*1470*/           DFMA R14, R4, R8, -R6 ;
+/*1478*/           DFMA R4, R4, R2, -R6 ;
+/*1488*/           DSETP.GT.AND P1, PT, |R14|, |R4|, PT ;
+/*1490*/           SEL R8, R2, R8, P1 ;
+/*1498*/ {         SEL R9, R3, R9, P1 ;
+/*14a8*/           BRK }
+/*14b0*/           DSETP.NEU.AND P1, PT, R8, RZ, PT ;
+/*14b8*/      @!P1 BRA 0x1530 ;
+/*14c8*/ {         MOV R2, RZ ;
+/*14d0*/           MUFU.RCP64H R3, R5 }
+/*14d8*/           DSETP.GT.AND P2, PT, |R2|, RZ, PT ;
+/*14e8*/      @!P2 DSETP.NEU.AND P1, PT, |R4|, +INF , PT ;
+/*14f0*/      @!P2 SEL R4, R4, R2, P1 ;
+/*14f8*/      @!P2 SEL R9, R5, R3, P1 ;
+/*1508*/      @!P2 MOV R2, R4 ;
+/*1510*/      @!P2 MOV R3, R9 ;
+/*1518*/ {         DMUL R8, R6, R2 ;
+/*1528*/           BRK }
+/*1530*/ {         DMUL R8, R6, R4 ;
+/*1538*/           BRK }
+/*1548*/           MOV R2, R8 ;
+/*1550*/ {         MOV R3, R9 ;
+/*1558*/           RET }

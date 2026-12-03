@@ -1,0 +1,106 @@
+==PROF== Connected to process 973121 (/home/skoranne/blackwell_bench/bin121/pdf_gpu)
+==PROF== Profiling "pdf_k": 0%....50%....100% - 9 passes
+pdf: 32768 atoms, 536854528 pairs, peak at r=67.41
+RESULT kernel=pdf variant=gpu threads=0 n=32768 seconds=0.003399 work=5.368545e+08 unit=pairs check=3.912095199856e+02
+==PROF== Disconnected from process 973121
+[973121] pdf_gpu@127.0.0.1
+  pdf_k(const float *, int, float, unsigned int *) (256, 1, 1)x(128, 1, 1), Context 1, Stream 7, Device 0, CC 12.1
+    Section: GPU Speed Of Light Throughput
+    ----------------------- ----------- ------------
+    Metric Name             Metric Unit Metric Value
+    ----------------------- ----------- ------------
+    SM Frequency                    Ghz         2.14
+    Elapsed Cycles                cycle    8,388,316
+    Memory Throughput                 %        33.40
+    Duration                         ms         3.92
+    L1/TEX Cache Throughput           %        38.45
+    L2 Cache Throughput               %         1.35
+    SM Active Cycles              cycle 7,286,835.98
+    Compute (SM) Throughput           %        33.40
+    ----------------------- ----------- ------------
+
+    OPT   This kernel grid is too small to fill the available resources on this device, resulting in only 0.4 full      
+          waves across all SMs. Look at Launch Statistics for more details.                                             
+
+    Section: Launch Statistics
+    -------------------------------- --------------- ---------------
+    Metric Name                          Metric Unit    Metric Value
+    -------------------------------- --------------- ---------------
+    Block Size                                                   128
+    Cluster Scheduling Policy                           PolicySpread
+    Cluster Size                                                   0
+    Function Cache Configuration                     CachePreferNone
+    Grid Size                                                    256
+    Preferred Cluster Size                                         0
+    Registers Per Thread             register/thread              30
+    Shared Memory Configuration Size           Kbyte          102.40
+    Driver Shared Memory Per Block       Kbyte/block            1.02
+    Dynamic Shared Memory Per Block       byte/block               0
+    Static Shared Memory Per Block       Kbyte/block            4.10
+    # SMs                                         SM              48
+    Stack Size                                                 1,024
+    Threads                                   thread          32,768
+    # TPCs                                                        24
+    Enabled TPC IDs                                              all
+    Uses Green Context                                             0
+    Waves Per SM                                                0.44
+    -------------------------------- --------------- ---------------
+
+    Section: Occupancy
+    ------------------------------- ----------- ------------
+    Metric Name                     Metric Unit Metric Value
+    ------------------------------- ----------- ------------
+    Max Active Clusters                 cluster            0
+    Max Cluster Size                      block            8
+    Overall GPU Occupancy                     %            0
+    Cluster Occupancy                         %            0
+    Block Limit Barriers                  block           24
+    Block Limit SM                        block           24
+    Block Limit Registers                 block           16
+    Block Limit Shared Mem                block           20
+    Block Limit Warps                     block           12
+    Theoretical Active Warps per SM        warp           48
+    Theoretical Occupancy                     %          100
+    Achieved Occupancy                        %        25.02
+    Achieved Active Warps Per SM           warp        12.01
+    ------------------------------- ----------- ------------
+
+    OPT   Est. Local Speedup: 74.98%                                                                                    
+          The difference between calculated theoretical (100.0%) and measured achieved occupancy (25.0%) can be the     
+          result of warp scheduling overheads or workload imbalances during the kernel execution. Load imbalances can   
+          occur between warps within a block as well as across blocks of the same kernel. See the CUDA Best Practices   
+          Guide (https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#occupancy) for more details on     
+          optimizing occupancy.                                                                                         
+
+    Section: GPU and Memory Workload Distribution
+    -------------------------- ----------- -------------
+    Metric Name                Metric Unit  Metric Value
+    -------------------------- ----------- -------------
+    Average L1 Active Cycles         cycle  7,286,835.98
+    Total L1 Elapsed Cycles          cycle   402,634,140
+    Average L2 Active Cycles         cycle  3,077,131.44
+    Total L2 Elapsed Cycles          cycle   121,154,560
+    Average SM Active Cycles         cycle  7,286,835.98
+    Total SM Elapsed Cycles          cycle   402,634,140
+    Average SMSP Active Cycles       cycle  7,290,503.74
+    Total SMSP Elapsed Cycles        cycle 1,610,536,560
+    -------------------------- ----------- -------------
+
+    OPT   Est. Speedup: 11.41%                                                                                          
+          One or more SMs have a much higher number of active cycles than the average number of active cycles.          
+          Additionally, other SMs have a much lower number of active cycles than the average number of active cycles.   
+          Maximum instance value is 13.13% above the average, while the minimum instance value is 11.39% below the      
+          average.                                                                                                      
+    ----- --------------------------------------------------------------------------------------------------------------
+    OPT   Est. Speedup: 11.27%                                                                                          
+          One or more SMSPs have a much higher number of active cycles than the average number of active cycles.        
+          Additionally, other SMSPs have a much lower number of active cycles than the average number of active         
+          cycles. Maximum instance value is 12.97% above the average, while the minimum instance value is 11.36% below  
+          the average.                                                                                                  
+    ----- --------------------------------------------------------------------------------------------------------------
+    OPT   Est. Speedup: 11.41%                                                                                          
+          One or more L1 Slices have a much higher number of active cycles than the average number of active cycles.    
+          Additionally, other L1 Slices have a much lower number of active cycles than the average number of active     
+          cycles. Maximum instance value is 13.13% above the average, while the minimum instance value is 11.39% below  
+          the average.                                                                                                  
+

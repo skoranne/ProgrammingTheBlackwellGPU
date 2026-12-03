@@ -1,0 +1,28 @@
+# px01_execution_diverge.cpp on the Jetson TX2, 2026-11-24: nvcc 10.2 -O3 -std=c++14 -x cu, ./px01_diverge 60 (60 iterations).
+# Four runs of the program, each point the best of 5 launches; this file is the minimum over the four runs per time.
+# The four runs differ by up to a factor of two at some points (other jobs on the machine).
+RESULT exp=diverge k=0 mixed=0.060127 grouped=0.060185 ratio=0.999
+RESULT exp=diverge k=1 mixed=0.116667 grouped=0.060207 ratio=1.938
+RESULT exp=diverge k=2 mixed=0.116670 grouped=0.060174 ratio=1.939
+RESULT exp=diverge k=3 mixed=0.116666 grouped=0.060172 ratio=1.939
+RESULT exp=diverge k=4 mixed=0.116671 grouped=0.060202 ratio=1.938
+RESULT exp=diverge k=8 mixed=0.116671 grouped=0.060189 ratio=1.938
+RESULT exp=diverge k=12 mixed=0.116677 grouped=0.060188 ratio=1.939
+RESULT exp=diverge k=16 mixed=0.116676 grouped=0.060182 ratio=1.939
+RESULT exp=diverge k=20 mixed=0.116674 grouped=0.060169 ratio=1.939
+RESULT exp=diverge k=24 mixed=0.116679 grouped=0.060192 ratio=1.938
+RESULT exp=diverge k=28 mixed=0.116663 grouped=0.060200 ratio=1.938
+RESULT exp=diverge k=29 mixed=0.116674 grouped=0.060185 ratio=1.939
+RESULT exp=diverge k=30 mixed=0.116676 grouped=0.060204 ratio=1.938
+RESULT exp=diverge k=31 mixed=0.116676 grouped=0.060154 ratio=1.940
+RESULT exp=diverge k=32 mixed=0.060197 grouped=0.060192 ratio=1.000
+RESULT exp=collatz n=16777216 total_steps=2694985024
+RESULT exp=collatz order=natural  seconds=0.340199 warp_lane_steps=4474905024 useful=0.6022 block_lane_steps=5746109440 warp_over_block=0.7788
+RESULT exp=collatz order=sorted   seconds=0.204201 warp_lane_steps=2694996512 useful=1.0000 block_lane_steps=2695086592 warp_over_block=1.0000
+RESULT exp=collatz order=shuffled seconds=0.398301 warp_lane_steps=5224817600 useful=0.5158 block_lane_steps=6460926208 warp_over_block=0.8087
+RESULT exp=collatz order=natural blocksize=32 seconds=0.342403
+RESULT exp=collatz order=natural blocksize=64 seconds=0.356721
+RESULT exp=collatz order=natural blocksize=128 seconds=0.341241
+RESULT exp=collatz order=natural blocksize=256 seconds=0.340250
+RESULT exp=collatz order=natural blocksize=512 seconds=0.340468
+RESULT exp=collatz order=natural blocksize=1024 seconds=0.352935

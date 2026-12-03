@@ -1,0 +1,38 @@
+== nvfortran -O3 -stdpar=gpu
+   calls pgf90_mmul_real4
+== nvfortran -O3 -stdpar=multicore
+   calls pgf90_mmul_real4
+== nvfortran -O3 -stdpar=gpu -gpu=nvlamath -cudalib=nvlamath
+   calls pgf90_mmul_real4
+== nvfortran -O3 -stdpar=gpu -cudalib=cutensor -DCT
+   calls pgf90_mmul_real4
+== nvfortran -O3 -stdpar=gpu -gpu=mem:managed -cudalib=cutensor -DCT
+   calls pgf90_mmul_real4
+== nvfortran -O3 -acc=gpu -cudalib=cutensor -DCT
+   calls pgf90_mmul_real4
+== nvfortran -O3 -acc=gpu -cuda -cudalib=cutensor,curand -DCT -DSYNC
+   calls pgf90_mmul_real4
+== nvfortran -O3 -stdpar=gpu -cuda -DSYNC
+   calls pgf90_mmul_real4
+== nvfortran -O3 -cuda -DMANAGED -DSYNC
+   calls pgf90_mmul_real4
+== nvfortran -O3 -cuda -DDEV -DSYNC
+   calls pgf90_mmul_real4
+== nvfortran -O3 -stdpar=gpu -cuda -cudalib=cutensor,curand -DCT -DSYNC
+   calls __nvf_defer_assign_m4_2d_
+   calls __nvf_defer_mmul_44_2d_
+   calls __nvf_defer_ran_ndarray_
+== nvfortran -O3 -acc=gpu -gpu=mem:managed -cuda -cudalib=cutensor,curand -DCT -DSYNC
+   calls __nvf_defer_assign_m4_2d_
+   calls __nvf_defer_mmul_44_2d_
+   calls __nvf_defer_ran_ndarray_
+== nvfortran -O3 -cuda -cudalib=cutensor,curand -DCT -DMANAGED -DSYNC
+   calls __nvf_defer_assign_m4_2d_
+   calls __nvf_defer_mmul_44_2d_
+== nvfortran -O3 -cuda -cudalib=cutensor,curand -DCT -DDEV -DSYNC
+   calls __nvf_defer_assign_m4_2d_
+   calls __nvf_defer_mmul_44_2d_
+== nvfortran -O3 -stdpar=gpu -cuda -cudalib=cutensor,curand -DCT -DSYNC -DWP=8
+   calls __nvf_defer_assign_m8_2d_
+   calls __nvf_defer_mmul_88_2d_
+   calls __nvf_defer_ran_ndarray_
