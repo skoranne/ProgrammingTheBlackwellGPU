@@ -756,6 +756,17 @@ call is not; \code{cudaThreadExchangeStreamCaptureMode} relaxes the mode for tha
 one call. Short runs never wrap the ring, so a test suite of short programs could
 not find this.
 
+With the error gone, the 1024-token graph runs were correct and 20--37\% slower
+than stream mode (4-bit weights: 38.0 against 24.2 tokens/s). Why should the ring
+wrap at all? Attention runs over the position rounded up to 32, so every 32
+positions the runtime builds new index tables. Host tables reach the GPU through a
+content-addressed upload cache, and that cache held at most 2048 entries. Past
+about 600 positions it was full; every new table then went through the upload
+ring, about 40 ring wraps per token, and each wrap inside a capture ends the
+segment and drains the worker. A hash index and a cap of 64k entries (1\,GB) put
+graph mode level with stream mode at 1024 tokens, and lifted stream mode too,
+from 38.2 to 40.7 tokens/s.
+
 \section{Session 6: the prefill caper}\label{sec:bw07-s6}
 
 Decoding was done; the prompt was not. A chat turn starts by running the prompt
@@ -1063,8 +1074,9 @@ its 45 tokens/s is drawn at $45/57.8=78\%$ of the Q4\_0 floor.}
 
 \section{Results}\label{sec:bw07-results}
 
-Table~\ref{tab:bw07-results} is the final comparison, measured in one session on
-an otherwise idle \GB: one warm-up and seven timed runs per cell, stream and graph
+Table~\ref{tab:bw07-results} is the final comparison, measured on one morning on
+an otherwise idle \GB{} (the NESL 1024-token rows and the Ollama Q8\_0 row in two
+later sessions; Ollama varied by about 1 token/s between sessions): one warm-up and seven timed runs per cell, stream and graph
 runs interleaved, best and median reported. Ollama's rates are its own
 \code{eval\_duration} counters over the same chat prompt with greedy sampling.
 
@@ -1076,12 +1088,37 @@ runs interleaved, best and median reported. Ollama's rates are its own
  & & \multicolumn{3}{c}{\textbf{decode tokens/s, best (median) of 7}} \\ \cmidrule(l){3-5}
 \textbf{engine} & \textbf{weights, key cache} & \textbf{64 tokens} & \textbf{256 tokens} & \textbf{1024 tokens} \\
 \midrule
-TBD \\
+Ollama 0.40.16       & Q4\_K\_M, F16     & \textbf{47.8} (46.6) & \textbf{46.9} (46.3) & \textbf{45.9} (45.0) \\
+Ollama 0.40.16       & Q4\_K\_M, Q8\_0   & 46.1 (45.0) & 45.0 (44.0) & 44.5 (44.2) \\
+Ollama 0.40.16       & Q4\_0, F16        & \textbf{54.2} (54.0) & \textbf{53.4} (53.3) & \textbf{52.9} (52.6)$^\dagger$ \\
+NESL, stream         & Q4\_0, FP64       & 44.7 (44.3) & 44.1 (44.0) & 40.7 (40.5) \\
+NESL, graph          & Q4\_0, FP64       & 44.3 (42.6) & 44.1 (43.9) & 40.6 (40.5) \\
+NESL, stream         & Q4\_0, PolarQuant & 45.4 (45.1) & 45.3 (45.2) & 43.4 (41.5) \\
+NESL, graph          & Q4\_0, PolarQuant & 45.1 (45.0) & 45.8 (45.6) & 44.0 (43.2) \\
+\midrule
+Ollama 0.40.16       & F16, F16          & 16.9 (16.8) & 16.9 (16.8) & 16.6 (16.5)$^*$ \\
+NESL, stream         & BF16, FP64        & 15.1 (15.1) & 15.1 (15.0) & 14.5 (14.4) \\
+NESL, graph          & BF16, FP64        & 15.1 (15.0) & 15.1 (15.1) & 14.5 (14.4) \\
 \bottomrule
 \end{tabular}
-\caption{Qwen2.5-7B-Instruct decoding on the \GB.}
+\caption{Qwen2.5-7B-Instruct decoding on the \GB. Floors at 230\,GB/s: 57.8
+tokens/s for Q4\_0, 16.3 for BF16. Graph runs produced the same tokens as stream
+runs in every cell. The NESL 1024-token rows are after the upload-cache fix.
+$^*$Ollama F16 reached end of sequence at 860 tokens. $^\dagger$Ollama Q4\_0
+(the F16 GGUF quantized with Ollama's \code{llama-quantize}), at 904 tokens.}
 \label{tab:bw07-results}
 \end{table}
+
+One row in the table spoils the ending. Against Ollama's own Q4\_K\_M model the
+4-bit engine is within 5\% at 64 and 256 tokens, and reads 15\% fewer bytes
+doing it. But Q4\_K\_M is not the format the engine reads. Quantize the same F16
+weights to Q4\_0 and Ollama decodes 54 tokens per second, 94\% of the floor of
+Figure~\ref{fig:bw07-path}, where the engine sits at 77\%. On identical bytes the
+rival is 21\% faster, and the case is open again: the suspects are the 4-bit
+GEMV (both engines quantize the activations to 8 bits and use \code{dp4a}, so the
+difference is in how the kernels read and reduce) and the per-step overhead the
+interpreter still pays. A detective compares like with
+like; we did not, until the last table.
 
 \section{What carries over}\label{sec:bw07-lessons}
 
@@ -1108,8 +1145,8 @@ TBD \\
 \item \textbf{Bound the gain before building the machinery.} CUDA graphs were
   worth at most 3.6\% here, and with the cost of updating graphs whose buffer
   addresses change every step, they gained nothing measurable.
-\item \textbf{Run long.} Two bugs in this chapter (the cache-write memsets and the
-  capture-mode error) appeared only in long generations.
+\item \textbf{Run long.} Three bugs in this chapter (the cache-write memsets, the
+  capture-mode error and the full upload cache) appeared only in long generations.
 \end{itemize}
 
 \section*{Exercises}
