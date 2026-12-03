@@ -1,0 +1,522 @@
+spark-bc08
+    description: System
+    product: NVIDIA_DGX_Spark (0000)
+    vendor: NVIDIA
+    version: A.7
+    serial: [REDACTED]
+    width: 64 bits
+    capabilities: smbios-3.3.0 dmi-3.3.0 smp cp15_barrier setend sve_default_vector_length swp tagged_addr_disabled
+    configuration: boot=normal chassis=server family=DGX Spark sku=0000 uuid=[REDACTED]
+  *-core
+       description: Motherboard
+       product: P4242
+       vendor: NVIDIA
+       physical id: 0
+       version: A04
+       serial: [REDACTED]
+       slot: BOTTOM
+     *-firmware
+          description: BIOS
+          vendor: American Megatrends International, LLC.
+          physical id: 1
+          version: 5.36_0ACUM018
+          date: 08/06/2025
+          size: 64KiB
+          capacity: 32MiB
+          capabilities: pci upgrade shadowing cdboot bootselect socketedrom acpi biosbootspecification uefi
+     *-cache:0 DISABLED
+          description: L1 cache
+          physical id: a
+          slot: L1 Instruction Cache
+          size: 64KiB
+          capacity: 64KiB
+          capabilities: internal instruction
+          configuration: level=1
+     *-cache:1 DISABLED
+          description: L1 cache
+          physical id: b
+          slot: L1 Data Cache
+          size: 64KiB
+          capacity: 64KiB
+          capabilities: internal write-back data
+          configuration: level=1
+     *-cache:2 DISABLED
+          description: L2 cache
+          physical id: c
+          slot: L2 Cache
+          size: 512KiB
+          capacity: 512KiB
+          capabilities: internal write-back unified
+          configuration: level=2
+     *-cache:3 DISABLED
+          description: L3 cache
+          physical id: d
+          slot: L3 Cache
+          size: 8MiB
+          capacity: 8MiB
+          capabilities: internal write-back unified
+          configuration: level=3
+     *-cpu
+          description: CPU
+          product: (Spark)
+          vendor: NVIDIA
+          physical id: e
+          bus info: cpu@0
+          version: GB10
+          serial: [REDACTED]
+          slot: CPU01
+          size: 3302MHz
+          capacity: 3900MHz
+          capabilities: lm cpufreq
+          configuration: cores=20 enabledcores=20 threads=20
+     *-memory
+          description: System Memory
+          physical id: 10
+          slot: System board or motherboard
+          size: 128GiB
+        *-bank
+             description: Chip 8533 MHz (0.1 ns)
+             product: None
+             vendor: SK Hynix
+             physical id: 0
+             serial: [REDACTED]
+             slot: DIMM0
+             size: 128GiB
+             width: 32 bits
+             clock: 4238MHz (0.2ns)
+     *-pci:0
+          description: PCI bridge
+          product: NVIDIA Corporation
+          vendor: NVIDIA Corporation
+          physical id: 100
+          bus info: pci@0000:00:00.0
+          version: 01
+          width: 32 bits
+          clock: 33MHz
+          capabilities: pci pm msi pciexpress normal_decode bus_master cap_list
+          configuration: driver=pcieport
+          resources: irq:330 memory:67100000-672fffff ioport:7500000000(size=100663296)
+        *-network:0
+             description: Ethernet interface
+             product: MT2910 Family [ConnectX-7]
+             vendor: Mellanox Technologies
+             physical id: 0
+             bus info: pci@0000:01:00.0
+             logical name: enp1s0f0np0
+             logical name: /dev/fb0
+             version: 00
+             serial: [REDACTED]
+             capacity: 40Gbit/s
+             width: 64 bits
+             clock: 33MHz
+             capabilities: pciexpress vpd msix pm bus_master cap_list rom ethernet physical 1000bt-fd 10000bt-fd 25000bt-fd 40000bt-fd autonegotiation fb
+             configuration: autonegotiation=on broadcast=yes depth=32 driver=mlx5_core driverversion=6.11.0-1016-nvidia firmware=28.45.4028 (NVD0000000087) latency=0 link=no mode=1920x1080 multicast=yes visual=truecolor xres=1920 yres=1080
+             resources: iomemory:750-74f irq:329 memory:7500000000-7501ffffff memory:67100000-671fffff memory:7504000000-75047fffff
+        *-network:1
+             description: Ethernet interface
+             product: MT2910 Family [ConnectX-7]
+             vendor: Mellanox Technologies
+             physical id: 0.1
+             bus info: pci@0000:01:00.1
+             logical name: enp1s0f1np1
+             version: 00
+             serial: [REDACTED]
+             capacity: 40Gbit/s
+             width: 64 bits
+             clock: 33MHz
+             capabilities: pciexpress vpd msix pm bus_master cap_list rom ethernet physical 1000bt-fd 10000bt-fd 25000bt-fd 40000bt-fd autonegotiation
+             configuration: autonegotiation=on broadcast=yes driver=mlx5_core driverversion=6.11.0-1016-nvidia firmware=28.45.4028 (NVD0000000087) latency=0 link=no multicast=yes
+             resources: iomemory:750-74f irq:422 memory:7502000000-7503ffffff memory:67200000-672fffff memory:7504800000-7504ffffff
+     *-pci:1
+          description: PCI bridge
+          product: NVIDIA Corporation
+          vendor: NVIDIA Corporation
+          physical id: 101
+          bus info: pci@0002:00:00.0
+          version: 01
+          width: 32 bits
+          clock: 33MHz
+          capabilities: pci pm msi pciexpress normal_decode bus_master cap_list
+          configuration: driver=pcieport
+          resources: irq:333 memory:5d100000-5d2fffff ioport:3d00000000(size=100663296)
+        *-network:0
+             description: Ethernet interface
+             product: MT2910 Family [ConnectX-7]
+             vendor: Mellanox Technologies
+             physical id: 0
+             bus info: pci@0002:01:00.0
+             logical name: enP2p1s0f0np0
+             version: 00
+             serial: [REDACTED]
+             capacity: 40Gbit/s
+             width: 64 bits
+             clock: 33MHz
+             capabilities: pciexpress vpd msix pm bus_master cap_list rom ethernet physical 1000bt-fd 10000bt-fd 25000bt-fd 40000bt-fd autonegotiation
+             configuration: autonegotiation=on broadcast=yes driver=mlx5_core driverversion=6.11.0-1016-nvidia firmware=28.45.4028 (NVD0000000087) latency=0 link=no multicast=yes
+             resources: iomemory:3d0-3cf irq:332 memory:3d00000000-3d01ffffff memory:5d100000-5d1fffff memory:3d04000000-3d047fffff
+        *-network:1
+             description: Ethernet interface
+             product: MT2910 Family [ConnectX-7]
+             vendor: Mellanox Technologies
+             physical id: 0.1
+             bus info: pci@0002:01:00.1
+             logical name: enP2p1s0f1np1
+             version: 00
+             serial: [REDACTED]
+             capacity: 40Gbit/s
+             width: 64 bits
+             clock: 33MHz
+             capabilities: pciexpress vpd msix pm bus_master cap_list rom ethernet physical 1000bt-fd 10000bt-fd 25000bt-fd 40000bt-fd autonegotiation
+             configuration: autonegotiation=on broadcast=yes driver=mlx5_core driverversion=6.11.0-1016-nvidia firmware=28.45.4028 (NVD0000000087) latency=0 link=no multicast=yes
+             resources: iomemory:3d0-3cf irq:465 memory:3d02000000-3d03ffffff memory:5d200000-5d2fffff memory:3d04800000-3d04ffffff
+     *-pci:2
+          description: PCI bridge
+          product: NVIDIA Corporation
+          vendor: NVIDIA Corporation
+          physical id: 102
+          bus info: pci@0004:00:00.0
+          version: 01
+          width: 32 bits
+          clock: 33MHz
+          capabilities: pci pm msi pciexpress normal_decode bus_master cap_list
+          configuration: driver=pcieport
+          resources: irq:336 ioport:20000(size=4096) memory:62100000-622fffff ioport:5900000000(size=2097152)
+        *-nvme
+             description: NVMe device
+             product: SAMSUNG MZALC4T0HBL1-00B07
+             vendor: Samsung Electronics Co Ltd
+             physical id: 0
+             bus info: pci@0004:01:00.0
+             logical name: /dev/nvme0
+             version: NXHB202Q
+             serial: [REDACTED]
+             width: 64 bits
+             clock: 33MHz
+             capabilities: nvme pm msi pciexpress msix nvm_express bus_master cap_list
+             configuration: driver=nvme latency=0 nqn=nqn.1994-11.com.samsung:nvme:PM9E1:M.2:S8C2NG0Y806770 state=live
+             resources: irq:335 memory:62100000-62103fff
+           *-namespace:0
+                description: NVMe disk
+                physical id: 0
+                logical name: hwmon2
+           *-namespace:1
+                description: NVMe disk
+                physical id: 2
+                logical name: /dev/ng0n1
+           *-namespace:2
+                description: NVMe disk
+                physical id: 1
+                bus info: nvme@0:1
+                logical name: /dev/nvme0n1
+                size: 3815GiB (4096GB)
+                capabilities: gpt-1.00 partitioned partitioned:gpt
+                configuration: guid=[REDACTED] logicalsectorsize=512 sectorsize=512 wwid=eui.002538c85150224a
+              *-volume:0
+                   description: Windows FAT volume
+                   vendor: mkfs.fat
+                   physical id: 1
+                   bus info: nvme@0:1,1
+                   logical name: /dev/nvme0n1p1
+                   logical name: /boot/efi
+                   version: FAT32
+                   serial: [REDACTED]
+                   size: 296MiB
+                   capacity: 297MiB
+                   capabilities: boot fat initialized
+                   configuration: FATs=2 filesystem=fat label=EFI mount.fstype=vfat mount.options=rw,relatime,fmask=0022,dmask=0022,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=remount-ro state=mounted
+              *-volume:1
+                   description: EXT4 volume
+                   vendor: Linux
+                   physical id: 2
+                   bus info: nvme@0:1,2
+                   logical name: /dev/nvme0n1p2
+                   logical name: /
+                   version: 1.0
+                   serial: [REDACTED]
+                   size: 3815GiB
+                   capacity: 3815GiB
+                   capabilities: journaled extended_attributes large_files huge_files dir_nlink recover 64bit extents ext4 ext2 initialized
+                   configuration: created=2025-09-12 15:06:44 filesystem=ext4 label=root lastmountpoint=/ modified=2025-10-23 09:42:51 mount.fstype=ext4 mount.options=rw,relatime,errors=remount-ro mounted=2025-10-19 10:39:21 state=mounted
+     *-pci:3
+          description: PCI bridge
+          product: NVIDIA Corporation
+          vendor: NVIDIA Corporation
+          physical id: 103
+          bus info: pci@0006:00:00.0
+          version: 01
+          width: 32 bits
+          clock: 33MHz
+          capabilities: pci pm msi pciexpress normal_decode bus_master cap_list
+          configuration: driver=pcieport
+          resources: irq:339 ioport:30000(size=4096) memory:6c100000-6c2fffff ioport:9100000000(size=2097152)
+     *-pci:4
+          description: PCI bridge
+          product: NVIDIA Corporation
+          vendor: NVIDIA Corporation
+          physical id: 104
+          bus info: pci@0007:00:00.0
+          version: 01
+          width: 32 bits
+          clock: 33MHz
+          capabilities: pci pm msi pciexpress normal_decode bus_master cap_list
+          configuration: driver=pcieport
+          resources: irq:342 ioport:40000(size=4096) memory:6e900000-6eafffff ioport:9f00000000(size=2097152)
+        *-network
+             description: Ethernet interface
+             product: Realtek Semiconductor Co., Ltd.
+             vendor: Realtek Semiconductor Co., Ltd.
+             physical id: 0
+             bus info: pci@0007:01:00.0
+             logical name: enP7s7
+             version: 05
+             serial: [REDACTED]
+             capacity: 10Gbit/s
+             width: 64 bits
+             clock: 33MHz
+             capabilities: pm msi pciexpress msix vpd bus_master cap_list ethernet physical tp 10bt 10bt-fd 100bt 100bt-fd 1000bt-fd 10000bt-fd autonegotiation
+             configuration: autonegotiation=on broadcast=yes driver=r8127 driverversion=11.014.00-NAPI latency=0 link=no multicast=yes port=twisted pair
+             resources: irq:341 ioport:40000(size=256) memory:6e900000-6e93ffff memory:6e940000-6e943fff
+     *-pci:5
+          description: PCI bridge
+          product: NVIDIA Corporation
+          vendor: NVIDIA Corporation
+          physical id: 105
+          bus info: pci@0008:00:00.0
+          version: 01
+          width: 32 bits
+          clock: 33MHz
+          capabilities: pci pm msi pciexpress normal_decode bus_master cap_list
+          configuration: driver=pcieport
+          resources: irq:345 ioport:50000(size=4096) memory:71100000-712fffff ioport:ad00000000(size=2097152)
+     *-pci:6
+          description: PCI bridge
+          product: NVIDIA Corporation
+          vendor: NVIDIA Corporation
+          physical id: 106
+          bus info: pci@0009:00:00.0
+          version: 01
+          width: 32 bits
+          clock: 33MHz
+          capabilities: pci pm msi pciexpress normal_decode bus_master cap_list
+          configuration: driver=pcieport
+          resources: irq:348 ioport:60000(size=4096) memory:73900000-73bfffff ioport:bb00000000(size=2097152)
+        *-network
+             description: Wireless interface
+             product: MEDIATEK Corp.
+             vendor: MEDIATEK Corp.
+             physical id: 0
+             bus info: pci@0009:01:00.0
+             logical name: wlP9s9
+             version: 00
+             serial: [REDACTED]
+             width: 64 bits
+             clock: 33MHz
+             capabilities: pciexpress msi pm bus_master cap_list ethernet physical wireless
+             configuration: broadcast=yes driver=mt7925e driverversion=6.11.0-1016-nvidia firmware=____000000-20250721232943 ip=x.x.x.x latency=0 link=yes multicast=yes wireless=IEEE 802.11
+             resources: irq:487 memory:73a00000-73bfffff memory:73900000-73907fff
+     *-pci:7
+          description: PCI bridge
+          product: NVIDIA Corporation
+          vendor: NVIDIA Corporation
+          physical id: 0
+          bus info: pci@000f:00:00.0
+          version: 00
+          width: 32 bits
+          clock: 33MHz
+          capabilities: pci pm pciexpress msi normal_decode bus_master cap_list
+          configuration: driver=pcieport
+          resources: irq:350 ioport:24000000(size=67108864)
+        *-display
+             description: VGA compatible controller
+             product: NVIDIA Corporation
+             vendor: NVIDIA Corporation
+             physical id: 0
+             bus info: pci@000f:01:00.0
+             version: a1
+             width: 64 bits
+             clock: 33MHz
+             capabilities: pm msi pciexpress msix vga_controller bus_master cap_list
+             configuration: driver=nvidia latency=0
+             resources: irq:488 memory:24000000-27ffffff
+     *-pnp00:00
+          product: PnP device PNP0c02
+          physical id: 2
+          capabilities: pnp
+          configuration: driver=system
+     *-pnp00:01
+          product: PnP device PNP0c02
+          physical id: 3
+          capabilities: pnp
+          configuration: driver=system
+  *-usbhost:0
+       product: xHCI Host Controller
+       vendor: Linux 6.11.0-1016-nvidia xhci-hcd
+       physical id: 1
+       bus info: usb@1
+       logical name: usb1
+       version: 6.11
+       capabilities: usb-2.00
+       configuration: driver=hub slots=1 speed=480Mbit/s
+  *-usbhost:1
+       product: xHCI Host Controller
+       vendor: Linux 6.11.0-1016-nvidia xhci-hcd
+       physical id: 2
+       bus info: usb@2
+       logical name: usb2
+       version: 6.11
+       capabilities: usb-3.10
+       configuration: driver=hub slots=1 speed=10000Mbit/s
+  *-usbhost:2
+       product: xHCI Host Controller
+       vendor: Linux 6.11.0-1016-nvidia xhci-hcd
+       physical id: 3
+       bus info: usb@3
+       logical name: usb3
+       version: 6.11
+       capabilities: usb-2.00
+       configuration: driver=hub slots=1 speed=480Mbit/s
+  *-usbhost:3
+       product: xHCI Host Controller
+       vendor: Linux 6.11.0-1016-nvidia xhci-hcd
+       physical id: 4
+       bus info: usb@4
+       logical name: usb4
+       version: 6.11
+       capabilities: usb-3.10
+       configuration: driver=hub slots=1 speed=10000Mbit/s
+  *-usbhost:4
+       product: xHCI Host Controller
+       vendor: Linux 6.11.0-1016-nvidia xhci-hcd
+       physical id: 5
+       bus info: usb@5
+       logical name: usb5
+       version: 6.11
+       capabilities: usb-2.00
+       configuration: driver=hub slots=1 speed=480Mbit/s
+  *-usbhost:5
+       product: xHCI Host Controller
+       vendor: Linux 6.11.0-1016-nvidia xhci-hcd
+       physical id: 6
+       bus info: usb@6
+       logical name: usb6
+       version: 6.11
+       capabilities: usb-3.10
+       configuration: driver=hub slots=1 speed=10000Mbit/s
+  *-usbhost:6
+       product: xHCI Host Controller
+       vendor: Linux 6.11.0-1016-nvidia xhci-hcd
+       physical id: 7
+       bus info: usb@7
+       logical name: usb7
+       version: 6.11
+       capabilities: usb-2.00
+       configuration: driver=hub slots=1 speed=480Mbit/s
+  *-usbhost:7
+       product: xHCI Host Controller
+       vendor: Linux 6.11.0-1016-nvidia xhci-hcd
+       physical id: 8
+       bus info: usb@8
+       logical name: usb8
+       version: 6.11
+       capabilities: usb-3.10
+       configuration: driver=hub slots=1 speed=10000Mbit/s
+  *-usbhost:8
+       product: xHCI Host Controller
+       vendor: Linux 6.11.0-1016-nvidia xhci-hcd
+       physical id: 9
+       bus info: usb@9
+       logical name: usb9
+       version: 6.11
+       capabilities: usb-2.00
+       configuration: driver=hub slots=1 speed=480Mbit/s
+  *-usbhost:9
+       product: xHCI Host Controller
+       vendor: Linux 6.11.0-1016-nvidia xhci-hcd
+       physical id: a
+       bus info: usb@10
+       logical name: usb10
+       version: 6.11
+       capabilities: usb-3.10
+       configuration: driver=hub slots=1 speed=10000Mbit/s
+  *-usbhost:10
+       product: xHCI Host Controller
+       vendor: Linux 6.11.0-1016-nvidia xhci-hcd
+       physical id: b
+       bus info: usb@11
+       logical name: usb11
+       version: 6.11
+       capabilities: usb-2.00
+       configuration: driver=hub slots=2 speed=480Mbit/s
+     *-usb
+          description: Bluetooth wireless interface
+          product: Wireless_Device
+          vendor: MediaTek Inc.
+          physical id: 2
+          bus info: usb@11:2
+          version: 1.00
+          serial: [REDACTED]
+          capabilities: usb-2.10 bluetooth
+          configuration: driver=btusb maxpower=100mA speed=480Mbit/s
+  *-usbhost:11
+       product: xHCI Host Controller
+       vendor: Linux 6.11.0-1016-nvidia xhci-hcd
+       physical id: c
+       bus info: usb@12
+       logical name: usb12
+       version: 6.11
+       capabilities: usb-3.10
+       configuration: driver=hub slots=1 speed=10000Mbit/s
+  *-sound
+       description: NVIDIA
+       physical id: d
+       logical name: card0
+       logical name: /dev/snd/controlC0
+       logical name: /dev/snd/hwC0D0
+       logical name: /dev/snd/pcmC0D3p
+       logical name: /dev/snd/pcmC0D7p
+       logical name: /dev/snd/pcmC0D8p
+       logical name: /dev/snd/pcmC0D9p
+  *-graphics
+       product: simpledrmdrmfb
+       physical id: e
+       logical name: /dev/fb0
+       capabilities: fb
+       configuration: depth=32 resolution=1920,1080
+  *-input:0
+       product: Power Button
+       physical id: f
+       logical name: input0
+       logical name: /dev/input/event0
+       capabilities: platform
+  *-input:1
+       product: Lid Switch
+       physical id: 10
+       logical name: input1
+       logical name: /dev/input/event1
+       capabilities: platform
+  *-input:2
+       product: NVIDIA HDMI/DP,pcm=9
+       physical id: 11
+       logical name: input10
+       logical name: /dev/input/event10
+  *-input:3
+       product: Sleep Button
+       physical id: 12
+       logical name: input2
+       logical name: /dev/input/event2
+       capabilities: platform
+  *-input:4
+       product: NVIDIA HDMI/DP,pcm=3
+       physical id: 13
+       logical name: input7
+       logical name: /dev/input/event7
+  *-input:5
+       product: NVIDIA HDMI/DP,pcm=7
+       physical id: 14
+       logical name: input8
+       logical name: /dev/input/event8
+  *-input:6
+       product: NVIDIA HDMI/DP,pcm=8
+       physical id: 15
+       logical name: input9
+       logical name: /dev/input/event9
