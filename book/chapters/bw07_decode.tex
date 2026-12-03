@@ -1,4 +1,4 @@
-\chapter{Decoding a Language Model at the Memory Floor: Five Nsight Systems Sessions}\label{ch:bwdecode}
+\chapter{Decoding a Language Model at the Memory Floor: Six Nsight Systems Sessions}\label{ch:bwdecode}
 % bw07: the Qwen2.5-7B decode engine of the NESL/VCODE runtime (nesl repository: kbench/nesl/qwen50.nesl,
 % rt-cpp/kernels_cuda.cu), profiled with nsys on the GB10.  Measurements: December 2026, spark-bc08.
 \providecommand{\gbs}{\,GB/s}
@@ -27,9 +27,79 @@ that was not what its shape suggested, wave quantization, an instruction-bound
 loop, a 17\,MB memset hidden in the kernel view, a synchronous 4-byte copy, a
 30\,MB copy caused by a variable kept alive, FP64 multiply--adds at 1/64 rate, and
 finally the launch gaps, which CUDA graphs were supposed to remove and did not
-need to. The method is that of Chapter~\ref{ch:profiling}, applied at scale: a
-decoding step has about a thousand kernel launches, so we read the trace through
-SQL rather than through the timeline.
+need to. A sixth session took on the prompt, where the engine was fifteen times
+slower than Ollama, and found three culprits that no kernel table shows. The method
+is that of Chapter~\ref{ch:profiling}, applied at scale: a decoding step has
+about a thousand kernel launches, so we read the trace through SQL rather than
+through the timeline.
+
+\paragraph{How to read this chapter.} Treat it as a detective story told in
+episodes. Each session opens the same way: a number that is wrong, a trace that
+looks innocent, and a suspect who turns out to be someone else. The storyboard of
+Figure~\ref{fig:bw07-story} is the whole plot on one page; the sections fill in
+the evidence. Every clue in it came from a real \code{nsys} trace of this engine
+on the \GB, and the transcripts are the commands and output as they were typed and
+printed, shortened only where marked.
+
+\begin{figure}[p]
+\centering
+\begin{tcbraster}[raster columns=2, raster equal height=rows, raster column skip=3mm, raster row skip=2.5mm,
+  raster every box/.style={enhanced, colback=white, colframe=blue!45!black, coltitle=white,
+    colbacktitle=blue!45!black, fonttitle=\bfseries\scriptsize, fontupper=\scriptsize,
+    left=1.2mm, right=1.2mm, top=0.6mm, bottom=0.6mm, boxrule=0.5pt, arc=1.5mm}]
+\begin{tcolorbox}[title={Prologue: the quest}, colbacktitle=gray!60!black, colframe=gray!60!black]
+\textbf{Hero:} 50 lines of NESL; every kernel generated at run time.\\
+\textbf{Rival:} Ollama, hand-written kernels for every operation.\\
+\textbf{Map:} the byte floor, 16.3 tok/s (BF16) and 57.8 tok/s (Q4\_0) at 230\gbs.\\
+\textbf{Tools:} \code{nsys}, SQL over the export, the runtime's launch log.\\
+\textbf{Rule:} set every kernel against the bytes it must move.
+\end{tcolorbox}
+\begin{tcolorbox}[title={Episode 1: the wrong program (BF16)}]
+\textbf{Clue:} 12\,ms of idle GPU per step, in 145 gaps after copies that grow by 512 doubles a token.\\
+\textbf{Twist:} the profiled VCODE was a stale build.\\
+\textbf{Then:} a ``attention'' kernel that was a K/V product in FP64; a wave tail on \code{down}.\\
+\textbf{Reward:} 10.2 $\to$ 15.1 tok/s, 93\% of the floor.
+\end{tcolorbox}
+\begin{tcolorbox}[title={Episode 2: the pipe that could not keep up (4-bit)}]
+\textbf{Clue:} fewer bytes, \emph{slower}: the 4-bit GEMV streams at 98\gbs.\\
+\textbf{Suspect:} memory. \textbf{Culprit:} FP64 FMA at 1.7 lanes/clock/SM caps it at 99\gbs.\\
+\textbf{Fix:} int8 activations, \code{dp4a}.\\
+\textbf{Reward:} 23.7 $\to$ 43.1 tok/s.
+\end{tcolorbox}
+\begin{tcolorbox}[title={Episode 3: the invisible memset}]
+\textbf{Clue:} 256 tokens run 21\% slower than 64; the idle time grows, the host is ahead.\\
+\textbf{Culprit:} a 17\,MB owner-table memset for every 512-element cache write; a 4-byte read-back per step.\\
+\textbf{Fix:} prove the scatter injective; keep INT values on the device.\\
+\textbf{Reward:} 34.8 $\to$ 43.8 tok/s at 256 tokens.
+\end{tcolorbox}
+\begin{tcolorbox}[title={Episode 4: tuning by the clock}]
+\textbf{Clue:} GEMVs 19.3\,ms of a 23.3\,ms step, floor 16.6.\\
+\textbf{Method:} one \code{nsys} run per setting, scored per projection.\\
+\textbf{Red herring:} TMA; Little's law asks for 230\,KB in flight, not a tile engine.\\
+\textbf{Reward:} 45.4 $\to$ 47.8 tok/s.
+\end{tcolorbox}
+\begin{tcolorbox}[title={Episode 5: the compressed cache that was slower}]
+\textbf{Clue:} PolarQuant keys, a quarter of the bytes, 39\% \emph{slower}.\\
+\textbf{Culprits:} a whole-cache copy, a zero-byte copy that synchronized, FP64 FMAs again.\\
+\textbf{Reward:} 28.2 $\to$ 44.5 tok/s at 1024 tokens.
+\end{tcolorbox}
+\begin{tcolorbox}[title={Episode 6: the gaps that were not worth chasing}]
+\textbf{Clue:} 970 launches, 0.8\,ms of gaps per step.\\
+\textbf{Plan:} CUDA graph segments. \textbf{Twist:} an upload ring that crashed only when it wrapped inside a capture.\\
+\textbf{Verdict:} GPU 96.4\% busy; bound 3.6\%; gain within noise. Stop.
+\end{tcolorbox}
+\begin{tcolorbox}[title={Episode 7: the prefill caper}, colbacktitle=red!55!black, colframe=red!55!black]
+\textbf{Clue:} a 39-token prompt takes 0.35\,s; Ollama needs 23\,ms for 40.\\
+\textbf{Culprits:} caches copied once per query row (52\,ms), a 9\,MB read-back to fetch token ids (70 + 29\,ms), RoPE on the host (3\,ms a layer).\\
+\textbf{Reward:} 0.35 $\to$ 0.094\,s, 111 $\to$ 415 tok/s. The case stays open.
+\end{tcolorbox}
+\end{tcbraster}
+\caption{Storyboard of the chapter: seven episodes, each a wrong number, the clue
+in the trace, the culprit, and what the fix bought. Episodes 1--6 are decoding
+(Session 1, the 4-bit section, Sessions 2--5); episode 7 is the prompt, Session 6
+(Section~\ref{sec:bw07-s6}).}
+\label{fig:bw07-story}
+\end{figure}
 
 \section{The workload and its floor}\label{sec:bw07-floor}
 
@@ -245,6 +315,30 @@ prints every launch with its VCODE line, element count and instruction mix, so a
 launch shape can be named. \code{VX\_SLOWOP=$t$} reports any interpreter
 operation whose host time exceeds $t$\,ms, which covers host work that
 \code{nsys} shows only as empty space.
+
+\begin{tcolorbox}[enhanced, breakable, colback=green!4, colframe=green!40!black, title={Field kit: the commands of every session}, fonttitle=\bfseries\small]
+\begin{lstlisting}[style=shell]
+# 1. one profiled run, CUDA trace only (no CPU sampling: perf_event_paranoid=4 here)
+VX_TENSORS=/tmp/pf7B_q4/manifest.txt \
+  nsys profile -o /tmp/pf1 -f true -t cuda -s none --cpuctxsw=none \
+  build/aarch64/vx-cpp --backend=gpu --fp=fast kbench/vc/qwen.vc
+# 2. once per report: SQLite for queries, stats for a first look
+nsys export -t sqlite -f true -o /tmp/pf1.sqlite /tmp/pf1.nsys-rep
+nsys stats -q -r cuda_gpu_kern_sum,cuda_api_sum,cuda_gpu_mem_time_sum \
+  -f csv -o /tmp/pf1 /tmp/pf1.nsys-rep
+# 3. name the kernels: one NVTX range per launch, labelled kind / n / VCODE line
+VX_LAUNCHDBG=1 nsys profile -t cuda,nvtx -o /tmp/pf2 ... 2> launches.txt
+nsys stats -q -r nvtx_gpu_proj_sum -f csv /tmp/pf2.nsys-rep
+# 4. name the uploads: one line per host-to-device copy with its VCODE line
+VX_UPDBG=1 build/aarch64/vx-cpp ... 2>&1 | grep UPLOAD | sort | uniq -c
+# 5. timing runs: an idle GPU, one at a time
+flock ~/mojo_cmp/gpu.lock build/aarch64/vx-cpp ...
+\end{lstlisting}
+The questions are always the same three: where does the wall time go (kernels,
+copies, idle), which launch shapes own the kernel time, and which VCODE line
+launched them. A VCODE line number is mapped back to NESL by the \code{FUNC} that
+contains it (\code{awk} over the \code{.vc} file is enough).
+\end{tcolorbox}
 
 \section{Session 1: BF16, from 10.2 to 15 tokens per second}\label{sec:bw07-s1}
 
@@ -662,9 +756,238 @@ call is not; \code{cudaThreadExchangeStreamCaptureMode} relaxes the mode for tha
 one call. Short runs never wrap the ring, so a test suite of short programs could
 not find this.
 
+\section{Session 6: the prefill caper}\label{sec:bw07-s6}
+
+Decoding was done; the prompt was not. A chat turn starts by running the prompt
+through the model, and an engine is judged on its \emph{time to first token} as
+much as on its decoding rate. The token-by-token engine took 0.87\,s for the
+40-token test prompt, 45 tokens/s, because it fed the prompt through the decode
+step one token at a time and read every weight 39 times. Ollama's
+\code{prompt\_eval\_duration} for the same prompt was 23\,ms: 1728 tokens/s.
+The runtime already had a \emph{block prefill}: a second NESL function,
+\code{qw\_prefill}, takes the prompt 16 tokens at a time, and a multi-row GEMV
+kernel (\code{BMV4}) reads each weight row once per block. It brought the prompt to
+0.35\,s, 111 tokens/s. Fifteen times short of the rival, with no obvious suspect.
+
+\subsection*{The first trace}
+
+The first move is always the same: profile, export, and split the run into
+phases separated by idle stretches longer than 20\,ms. Listing~\ref{tr:bw07-p1}
+is the output, lightly trimmed.
+
+\begin{lstlisting}[style=text, caption={Transcript: phases of the first prefill trace, and the prefill phase by launch shape.}, label={tr:bw07-p1}]
+kernels 11464 bmv 0
+phase start   3164.6 ms len    190.2 ms kernels   2633 busy  115.2 ms
+phase start   3380.9 ms len    238.8 ms kernels   8825 busy  202.0 ms
+kernels 2633 busy 115.2 ms window 190.2 ms
+  51.71 ms   112 ('vxf', 43008, 1, 256, 38, 0)
+  31.43 ms   336 ('vxf', 48, 1, 512, 88, 71680)
+  17.24 ms    56 ('vxf', 48, 1, 512, 71, 40960)
+   2.32 ms    56 ('vxf', 1184, 1, 256, 42, 0)
+gaps ms 75.3
+api cudaMemcpyAsync_ptsz_v7000                  549     40.1 ms
+memcpy [(1, 549, 2106656, 66855936), (2, 2, 152768, 8945668)]
+\end{lstlisting}
+
+The first line is already a lesson: a search for kernels named \code{bmv} found
+none, because every generated kernel is called \code{vxf}. The block GEMVs are
+the two persistent shapes with a grid of 48 (one block per SM) and 70\,KB of
+shared memory: 48.7\,ms. The surprise is the line above them. A kernel with 43\,008
+blocks, 112 launches, 51.7\,ms, more than the GEMVs that read 4\,GB of weights.
+Its shape says nothing. The launch log does (Listing~\ref{tr:bw07-p2}): with
+\code{VX\_LAUNCHDBG=1} every launch is an NVTX range named by its kind and VCODE
+line, and \code{nsys} projects the GPU time of each range.
+
+\begin{lstlisting}[style=text, caption={Transcript: GPU time by VCODE line (nvtx\_gpu\_proj\_sum), and the lines named.}, label={tr:bw07-p2}]
+   94.16 ms      3 (':MAP', 'L3071')
+   72.42 ms    588 (':SEGRED', 'L2232')
+   33.05 ms    252 (':MAP', 'L1474')
+   32.81 ms    168 (':MAP', 'L1680')
+== 2232: FUNC QW_BMV_105   :: +_REDUCE FLOAT
+== 1474: FUNC QW_ATTN_116  :: +_REDUCE FLOAT
+== 1680: FUNC QW_ATTN_116  :: +_REDUCE FLOAT
+\end{lstlisting}
+
+\paragraph{Clue 1: the cache that was copied for every row.} The attention of the
+block, \code{QW\_ATTN\_116}, cost as much as all the weight reads. In NESL it
+was written the natural way, as the decode attention applied to each query row of
+the block:
+\begin{lstlisting}[style=nesl]
+o = flatten({qw_attn(qr, kc2, vc2, base, p0 + p, p0 + tn, nh, nkv, hd)
+             : qr in partition(q, dist(d, tn)); p in index(tn)});
+\end{lstlisting}
+Flattening turns an apply-to-each into vector operations over all rows at once.
+Any variable used inside the body but bound outside it, here the key and value
+caches \code{kc2} and \code{vc2}, is \emph{replicated}, one copy per row, so that
+every row's gathers index its own copy. For 16 rows and a 48-position cache of 28
+layers that is a 23.8-million-element gather per layer, of which each row reads a
+few thousand. The decode step never showed it, because it has one row. The fix
+writes the block attention directly over flat indices: segment
+$(t,h,j)$ is query row $t$, head $h$, key $j$, and the causal mask keeps
+$j\le p_0+t$:
+\begin{lstlisting}[style=nesl]
+kg = kc -> {base + rem(i / hd, nl) * kvd + (rem(i / (nl * hd), nh) / grp) * hd
+            + rem(i, hd) : i in index(ns)};
+s  = {sum(r) * sc : r in partition({a * b : a in qg; b in kg}, dist(hd, tn * nh * nl))};
+sm = {select(rem(j, nl) <= p0 + j / (nh * nl), a, 0.0 - 1.0e300) : a in s; j in index(#s)};
+\end{lstlisting}
+The gathers are lazy and fuse into the reductions; the cache is read, never
+copied. Attention fell from 74\,ms to under 2\,ms. The prompt time fell only from
+0.35 to 0.31\,s.
+
+\paragraph{Clue 2: 70 milliseconds to read nine megabytes.} The kernels had shrunk
+and the wall clock had not, so the time was elsewhere. The phase split had hidden
+it: a 72\,ms hole \emph{before} the first prefill kernel. The runtime calls inside
+it (Listing~\ref{tr:bw07-p3}) were two synchronous device-to-host copies, and
+the copy itself, not a wait, took the time.
+
+\begin{lstlisting}[style=text, caption={Transcript: the long copies, and the launch log that names them.}, label={tr:bw07-p3}]
+   2522.0..   2592.7 ms cudaMemcpy_ptds_v7000 (2, 8945664, 2522.0, 70.74)
+   2754.9..   2780.8 ms cudaMemcpy_ptds_v7000 (2, 3913728, 2754.9, 25.96)
+$ VX_LAUNCHDBG=1 ... 2>&1 | grep '^D2H' | awk '$NF > 0'
+D2H [2907 EXTRACT] 8945664 bytes
+D2H [2907 EXTRACT] 8945664 bytes
+D2H [2907 EXTRACT] 3913728 bytes
+EXTRACTDBG dev=0 m=57344 n=2236416 hv=0 dv=0 ex=1 st16=0 aff=1
+\end{lstlisting}
+
+An \code{EXTRACT} is NESL's \code{a[i]}. This one read 57\,344 elements
+($16\times3584$, one per element of the block's embedding rows) out of a lazy INT
+vector of 2.2 million, and, being below the runtime's 65\,536-element device
+threshold, ran on the host: the whole vector was computed on the GPU, copied back
+at 126\,MB/s into fresh pageable memory, and indexed there. Its size,
+$57\,344\times39$, gave the culprit away: the prompt \code{toks}, replicated once
+per element by the same flattening rule as Clue~1, inside
+\begin{lstlisting}[style=nesl]
+xs = emb -> {toks[p0 + i / d] * d + rem(i, d) : i in index(tn * d)};
+\end{lstlisting}
+A gather does the same job without a free variable in the body, and stays on the
+device:
+\begin{lstlisting}[style=nesl]
+rows = toks -> {p0 + i / d : i in index(tn * d)};
+xs   = emb -> {r * d + rem(i, d) : r in rows; i in index(tn * d)};
+\end{lstlisting}
+Both copies disappeared, and the prompt took 0.22\,s.
+
+\paragraph{Clue 3: a heartbeat of 3.1 milliseconds.} The trace now had the GPU
+busy 84\,ms of a 217\,ms window. The long API calls left in the window were all
+alike: a 458\,752-byte host-to-device copy every 3.1\,ms, one per layer, and
+200\,704 bytes per layer in the last, 7-token block. Divide by eight bytes and by
+the block: $16\times3584$ and $7\times3584$ doubles, one layer's worth of block
+activations. Something per layer was computed on the host, and the GPU waited for it
+(Figure~\ref{fig:bw07-prefill-zoom}). The suspects were the
+vectors of exactly that size: the rotary angles, sines and cosines of
+\code{qw\_rope} for $tn\times d$ elements, 57\,344, again just under the device
+threshold. A threshold sweep (Listing~\ref{tr:bw07-p4}) confirmed it in four
+runs, with unchanged tokens.
+
+\begin{lstlisting}[style=text, caption={Transcript: prompt time and decode time (seconds) against the host/device threshold.}, label={tr:bw07-p4}]
+th=65536 ( 2.15603113174438e-01 ) ( 1.71991109848022e-01 )  same
+th=16384 ( 9.30299758911133e-02 ) ( 1.74979925155640e-01 )  same
+th=4096  ( 9.70449447631836e-02 ) ( 1.76907062530518e-01 )  same
+th=1024  ( 9.47489738464355e-02 ) ( 1.70624017715454e-01 )  same
+\end{lstlisting}
+
+The threshold exists for good reasons, since small vectors are cheaper on the host when
+nothing else is on the device, and the decode step does not notice it. The prefill
+did: 3\,ms of host loops and an upload per layer, 28 layers, three blocks. With the
+threshold at 16\,384 the prompt took 0.094\,s, and the window was 94\,ms with the
+GPU busy for 89 of them (Figure~\ref{fig:bw07-prefill-tl}). For now the threshold
+is a command-line switch; the runtime fix (placing a vector by where its inputs
+live rather than by its length) is the next episode.
+
+\begin{figure}[p]
+\centering
+\newcommand{\bwtl}[2]{%
+\begin{tikzpicture}[x=1mm, y=1cm]
+  \foreach \y/\l in {4/API sync, 3/H2D, 2/D2H, 1/attention, 0/block GEMV, -1/other}
+    \node[anchor=east, font=\tiny] at (-1, \y*0.42+0.16) {\l};
+  \input{figures/bw07/#1}
+  \draw[gray] (0,-0.5) -- (141.2,-0.5);
+  \foreach \t in {0,50,...,350} \draw[gray] (\t*0.4,-0.5) -- (\t*0.4,-0.58) node[below, font=\tiny] {\t};
+  \node[anchor=west, font=\scriptsize\bfseries] at (0,2.15) {#2: \nsyswin\,ms, GPU busy \nsysbusy\,ms};
+\end{tikzpicture}\par\medskip}
+\begin{adjustbox}{max width=\linewidth}
+\begin{minipage}{165mm}
+\bwtl{tl_pf1.tex}{(a) block prefill as found}
+\bwtl{tl_pf3.tex}{(b) after Clue 1, block attention}
+\bwtl{tl_pf5.tex}{(c) after Clue 2, token rows by a gather}
+\bwtl{tl_pf6.tex}{(d) after Clue 3, threshold 16\,384}
+\end{minipage}
+\end{adjustbox}
+\caption{The prefill of a 39-token prompt, Qwen2.5-7B with 4-bit weights, drawn
+from the four \code{nsys} exports on one time axis (milliseconds from the start of
+the prompt). Rows: blocking \code{cudaMemcpy} calls; host-to-device and
+device-to-host copies; the replicated-cache attention kernel; the block GEMVs;
+all other kernels. The long red and orange bars of (a) and (b) are the 9\,MB
+read-backs of Clue~2; the violet bars of (a) are Clue~1; the gaps between the blue
+bars of (c) are Clue~3's per-layer host work (Figure~\ref{fig:bw07-prefill-zoom}). Generated by \code{nsys\_tikz.py}
+from the SQLite exports.}
+\label{fig:bw07-prefill-tl}
+\end{figure}
+
+\begin{figure}[tbp]
+\centering
+\newcommand{\bwtz}[2]{%
+\begin{tikzpicture}[x=1mm, y=1cm]
+  \foreach \y/\l in {4/API sync, 3/H2D, 2/D2H, 1/attention, 0/block GEMV, -1/other}
+    \node[anchor=east, font=\tiny] at (-1, \y*0.42+0.16) {\l};
+  \input{figures/bw07/#1}
+  \draw[gray] (0,-0.5) -- (120,-0.5);
+  \foreach \t in {0,2,...,20} \draw[gray] (\t*6,-0.5) -- (\t*6,-0.58) node[below, font=\tiny] {\t};
+  \node[anchor=west, font=\scriptsize\bfseries] at (0,2.15) {#2: GPU busy \nsysbusy\,ms of 20};
+\end{tikzpicture}\par\medskip}
+\begin{adjustbox}{max width=\linewidth}
+\begin{minipage}{150mm}
+\bwtz{tz_pf5.tex}{(c) 100--120\,ms, threshold 65\,536}
+\bwtz{tz_pf6.tex}{(d) 40--60\,ms, threshold 16\,384}
+\end{minipage}
+\end{adjustbox}
+\caption{The magnifying glass on Clue~3: 20\,ms of panels (c) and (d) of
+Figure~\ref{fig:bw07-prefill-tl}. In (c) each layer is a burst of GEMVs and
+small kernels, then more than a millisecond of idle GPU closed by one 459\,KB upload: the
+host computing the block's rotary tables. In (d) the same work runs back to back.}
+\label{fig:bw07-prefill-zoom}
+\end{figure}
+
+\begin{table}[tbp]
+\centering\footnotesize
+\begin{tabular}{@{}lrrrl@{}}
+\toprule
+\textbf{step} & \textbf{prompt s} & \textbf{tok/s} & \textbf{GPU busy} & \textbf{found by} \\
+\midrule
+token by token (decode step 39 times) & 0.87 & 45 & -- & -- \\
+block prefill, 16-token blocks & 0.35 & 111 & 154\,ms & -- \\
+block attention (Clue 1) & 0.31 & 126 & 85\,ms & shape table, NVTX lines \\
+token rows by a gather (Clue 2) & 0.22 & 181 & 84\,ms & long API calls, launch log \\
+threshold 16\,384 (Clue 3) & 0.094 & 415 & 89\,ms & upload sizes, sweep \\
+\midrule
+Ollama, Q4\_K\_M (40 tokens) & 0.023 & 1728 & & \\
+Modular MAX, BF16 (40 tokens) & 0.60 & 67 & & \\
+\bottomrule
+\end{tabular}
+\caption{The prefill episode, 39 prompt tokens, 4-bit weights, warm runs (the
+last prompt token starts decoding). Tokens generated are identical to the
+token-by-token prefill at every step.}
+\label{tab:bw07-prefill}
+\end{table}
+
+\paragraph{The case stays open.} Table~\ref{tab:bw07-prefill} sums it up: three
+clues, 3.7 times faster, still four times slower than Ollama. What is left is
+honest work. The block GEMVs are now 69 of the 89\,ms, and they read every
+weight three times, once per 16-token block. A prompt of up to 128 tokens in one
+block, with 16-token groups of the same kernel sharing each weight row through
+L2, would read the weights once (about 20\,ms at the floor). Beyond that the
+arithmetic of a 40-row product is worth an int8 tensor-core path
+(\code{mma.sync} on $16\times8\times32$ tiles gives the same exact integer block
+sums as \code{dp4a}). Neither is in the numbers above. As in every episode, the
+three fixes were not optimizations of the hot loop: two were the flattening rule
+replicating a free variable, and one was a placement heuristic. None of them was visible
+in the kernel table; all of them were visible as \emph{time that was not a kernel}.
+
 \section{The improvement path}\label{sec:bw07-path}
 
-Table~\ref{tab:bw07-path} puts the five sessions in order, and
+Table~\ref{tab:bw07-path} puts the five decoding sessions in order (the prompt has its own, Table~\ref{tab:bw07-prefill}), and
 Figure~\ref{fig:bw07-path} plots them as a fraction of the byte floor of
 Table~\ref{tab:bw07-bytes}. Read this way, the path has three phases.
 
@@ -803,6 +1126,9 @@ TBD \\
 \item The 4-bit GEMV quantizes the activation vector to int8 with one scale per 32
   elements. Bound the relative error this adds to one output row, and compare it
   with the error of the 4-bit weights themselves.
+\item In the prefill of Session~6, the flattening rule replicated a free variable twice. Write the
+  rule down for \code{\{f(x, y) : x in xs\}} with \code{y} free, give the size of the
+  replicated vector, and find a third place in \code{qw\_blayer} where it could bite.
 \item Estimate the gain from CUDA graphs if the buffer allocator returned the same
   address for the same allocation every step, so that
   \code{cudaGraphExecUpdate} could be replaced by a plain relaunch.
