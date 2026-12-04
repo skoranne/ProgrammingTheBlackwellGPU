@@ -307,8 +307,8 @@ polygon without any sorting. This pattern recurs wherever a kernel filters or
 expands its input, and it is the reason why the level-by-level root search of
 Section~\ref{ch13:sec:complex} compacts its list of boxes on the host. With
 many small polygons the simpler arrangement is, once again, one polygon per
-thread, with a fixed upper bound on the output of each (a window adds at most
-four vertices per pass to a convex polygon) and a count returned alongside.
+thread, with a fixed upper bound on the output of each (each of the four half-planes of a window adds at most one vertex to a convex
+polygon, so a window adds at most four) and a count returned alongside.
 
 \section{Exactness and agreement between devices}
 \label{ch14:sec:exact}
@@ -386,3 +386,5 @@ executes at $314\times10^9$ steps per second against $11.4\times10^9$ for its
 20 CPU threads, and the all-pairs distance histogram of Chapter~\ref{ch:pdf}.
 Both of them produce the same answer on every device, and for the first this
 is guaranteed by construction.
+
+\input{chapters/exercises/ch14_geometry}

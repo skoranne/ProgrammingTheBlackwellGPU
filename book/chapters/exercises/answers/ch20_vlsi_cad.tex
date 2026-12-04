@@ -1,0 +1,27 @@
+\answersfor{ch:vlsi}
+\begin{exanswers}
+\item (a). Parsing is serial, branch heavy and builds hash tables and pointer
+graphs; the other three are regular inner loops over many independent items.
+\item $a$ and $b$ are at level 1, $c$ and $d$ at level 2, $e$ at level 3 (the
+inputs are level 0). One sweep needs three launches, one per level.
+\item (b). The gate index comes from \code{blockIdx.y}, so every thread of a
+block (and hence of a warp) reads the same flags and takes the same branch;
+the threads differ only in the word $w$.
+\item $604\times10^9/64 = 9.4\times10^9$ word evaluations per second, times 24
+bytes (three 8-byte words), gives about 226\,GB/s.
+\item $1/4456$\,s $= 224\,\mu$s per cycle; $224/2.4 \approx 93$, that is,
+about 90 launches.
+\item (c). The CPU backend's working set is the netlist times one block of
+lanes, which stays in cache; the CUDA backend streams the whole value array
+through memory once per level.
+\item $\lceil\log_2 4\rceil + \lceil\log_2 4\rceil + \lceil\log_2 5\rceil = 2 + 2
++ 3 = 7$ bits, against 10 unencoded. A field needs one extra code for ``no
+signal of this field asserted''.
+\item The combinational logic of a cycle must read the present state only. If
+a register were overwritten during the sweep, a later level could read its new
+value and the simulation would mix two cycles; copying after the sweep makes
+all registers change together, as on a clock edge.
+\item (c). Random simulation can only find differences. A difference on input
+vectors that were never drawn remains undetected, so (a) and (b) do not
+follow, and nothing bounds the number of differing vectors as (d) claims.
+\end{exanswers}

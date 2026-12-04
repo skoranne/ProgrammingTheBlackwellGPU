@@ -1,0 +1,222 @@
+\begin{chapterexercises}
+These exercises practice the two habits of this chapter: writing the per-item
+function once and fixing the order of every reduction in the algorithm, and
+reading a measurement against the arithmetic and memory limits of the device.
+Several Problems are small numerical analyses which need nothing more than
+paper and a calculator, and the Practice Test is of that kind as well. The
+Projects need a CUDA compiler and any recent NVIDIA GPU (the book's machines if
+available), although the numerical half of each can be developed and checked
+on a CPU first, which I recommend in any case.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exAlgo{} Give two reasons why the midpoint rule is a better check value
+  for a benchmark than the Monte Carlo estimate of $\pi$ in
+  \code{calculatepi.f90}.
+\item \exAlgo{}\exProg{} Explain how the chunk scheme of
+  Figure~\ref{ch13:fig:chunks} lets eleven configurations print the same bits,
+  and name one change to the program or the build which could break that
+  agreement.
+\item \exArch{} The \GB{} GPU is barely faster than its own twenty CPU threads
+  on the $\pi$ kernel. Which instructions does one division become, what does
+  Nsight Compute show the warps waiting for, and why does a $2^{34}$ run with
+  $2^{20}$ threads not change the picture?
+\item \exAlgo{} The chapter did not measure a single precision $\pi$ kernel
+  because ``$2^{29}$ single precision terms cannot be summed in this way to any
+  useful accuracy''. Explain this statement with the unit roundoff of
+  \code{float}.
+\item \exAlgo{} In \code{chunk\_fit} the samples are \code{float} but the sums
+  are \code{double}. Which term of the line-fit formula is protected by this,
+  and what is better still?
+\item \exAlgo{} When is the line fit best done with one complete fit per
+  thread and no reduction across threads?
+\item \exAlgo{}\exArch{} Explain why forward differences, which save all the
+  multiplications on a CPU, are the wrong trade for evaluating a polynomial at
+  equidistant points on a GPU.
+\item \exAlgo{} The chapter distinguishes one 64-bit word per
+  \emph{assignment} from one word per \emph{variable}. Explain both, and why
+  only the second scales to the power estimation kernel.
+\item \exArch{} Each thread of \code{mm\_naive} reads a column of $B$ with
+  stride $n$. Explain why the loads are nevertheless coalesced.
+\item \exProg{} \code{mm\_tiled} has two \code{\_\_syncthreads()} calls per
+  step. Describe the error which removing each of them would cause.
+\item \exAlgo{} Why does cuBLAS on the \GB{} print a check value which differs
+  from all the other runs in the ninth digit, while cuBLAS on the K600 and the
+  \TX{} agrees with them?
+\item \exAlgo{} Explain why the argument-principle root finder is more tolerant
+  of rounding differences between devices than most numerical algorithms, and
+  where its weak point lies.
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exAlgo{} \exLevel{2} The error of the composite midpoint rule is
+  $\int_0^1 f - h\sum_i f(x_i) = \tfrac{h^2}{24}\bigl(f'(1)-f'(0)\bigr)+O(h^4)$.
+  Evaluate it for $f(x)=4/(1+x^2)$ and $h=2^{-29}$, state whether the rule
+  over- or underestimates $\pi$, and compare the result with the observed error
+  of $1.07\times10^{-14}$. What dominates the observed error?
+\item \exArch{} \exLevel{2} The \GB{} GPU has 6144 single precision lanes at
+  2.418\,GHz (29.7\,TFLOP/s, Chapter~\ref{ch:intro}) and an FP32:FP64 ratio of
+  64:1.
+  \begin{exproblems}
+  \item Compute the FP64 peak in FLOP/s and in FP64 instructions per second.
+  \item With 12 FP64 instructions per point, compute the largest possible rate
+    in points per second, and the fraction of it which the measured
+    $14.5\times10^{9}$ represents.
+  \item Nsight Compute reports 56\% of the FP64 peak. Suggest why that figure
+    and yours need not agree (Chapter~\ref{ch:optimization} describes how the
+    profiles were taken).
+  \end{exproblems}
+\item \exAlgo{} \exLevel{2} Take $n=1000$ samples with $x_i=10^{6}+i$.
+  \begin{exproblems}
+  \item Show that $nS_{xx}-S_x^2=n\sum_i(x_i-\bar x)^2$, and evaluate it.
+  \item Estimate the size of $nS_{xx}$, and the rounding error of the
+    difference when the sums are accumulated in \code{float} and in
+    \code{double}.
+  \item Conclude which precision gives a usable slope, and rewrite
+    \code{chunk\_fit} so that a two-pass (centered) formula is used.
+  \end{exproblems}
+\item \exAlgo{}\exProg{} \exLevel{1} For the packed monomials of the section on
+  polynomials:
+  \begin{exproblems}
+  \item multiply two monomials whose exponents of $x_0$ are 200 and 100, and
+    show which fields of the result are wrong;
+  \item if variable $v$ occupies byte $v \bmod 8$ of word $\lfloor v/8\rfloor$,
+    which variable is most significant in the order which \code{mono\_less}
+    applies to monomials of equal degree?
+  \item why must the total degrees be passed to \code{mono\_less} rather than
+    recomputed from the packed words inside it?
+  \end{exproblems}
+\item \exAlgo{} \exLevel{1} Write Estrin's scheme for a polynomial of degree 7
+  as explicit multiply-adds, count the multiply-adds and multiplications, and
+  give its depth. Compare with Horner's rule, and give the depth of both for
+  degree 31.
+\item \exArch{} \exLevel{2} For $n=1536$:
+  \begin{exproblems}
+  \item compute the number of global loads of \code{mm\_naive} and of
+    \code{mm\_tiled}, the bytes they request, and the request rate implied by
+    the measured times of 3.79 and 2.86\,ms;
+  \item compute the arithmetic intensity of each kernel in FLOP per byte
+    requested from global memory, and the rate which the triad's 239\,GB/s
+    would allow if every request went to memory;
+  \item use the cache sizes and hit rates of the chapter to explain why both
+    kernels exceed that rate.
+  \end{exproblems}
+\item \exProg{} \exLevel{1} Our matrices are stored by rows and cuBLAS stores
+  them by columns. Write the \code{cublasSgemm} call which computes the
+  row-major product $C=A\,B^{T}$ without any explicit transposition, and
+  justify the order and the \code{op} of each operand.
+\item \exAlgo{} \exLevel{2} Let $f(z)=z^3$ and let $\Gamma$ be the unit circle,
+  sampled at $M$ equally spaced points. Compute the sum of the
+  $\Delta_j=\arg\bigl(f(z_{j+1})\overline{f(z_j)}\bigr)$ for $M=4$ and for
+  $M=8$, and the winding number which each sum gives. Find the smallest $M$ for
+  which every step is strictly below $\pi$, and say what the adaptive
+  resampling rule of the chapter would have done at $M=4$.
+\item \exArch{} \exLevel{1} The quadtree root finder starts from a box of side
+  1 and stops at a side of $10^{-6}$. Compute the number of levels, and the
+  total cost of one synchronized launch per level on the \GB{} and on the
+  \TX{}. Compare this with the work of a level of, say, 20 boxes of 4096
+  samples each.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{}\exAlgo{} \exLevel{2} Implement the line-fit kernel with
+  \code{chunk\_fit}, compiled for host and device from one source, for
+  $2^{27}$ samples. Measure its bandwidth on the CPU and on any recent NVIDIA
+  GPU and compare it with the triad of Chapter~\ref{ch:memory}. Validate the
+  slope and intercept against a two-pass computation in \code{long double} on
+  the host, and report the error for data centered at 0 and at $10^{6}$.
+\item \exAlgo{}\exProg{} \exLevel{3} Implement the argument-principle root
+  finder of Section~\ref{ch13:sec:complex} level by level: one launch per level
+  computing $N$ and a resampling flag for every box, and host code which
+  subdivides, compacts and polishes with Newton steps. Test it on
+  $z^{5}-1$, on $(z-0.3)^2(z+0.5i)$ (a double root) and on a polynomial of
+  degree 20 with random roots, and compare the roots with those of a
+  companion-matrix eigenvalue solver. Develop it on the CPU first; the device
+  version must find the same boxes.
+\item \exProg{}\exArch{} \exLevel{3} Extend \code{matmul.cpp} with a
+  register-blocked kernel in which each thread computes a $4\times4$ (or
+  $8\times8$) patch of $C$ from $64\times64$ tiles in shared memory. Measure it
+  at $n=1536$ and 8192 against the naive kernel, the tiled kernel and cuBLAS on
+  your GPU, check that its check value agrees with the tiled kernel to a
+  relative $10^{-6}$, and place all four on a roofline drawn from your own
+  triad and peak figures.
+\item \exArch{}\exProg{} \exLevel{2} Write a Horner kernel which evaluates a
+  polynomial of degree $d$ at $2^{24}$ points computed from the thread index,
+  in \code{float} and in \code{double}, for $d=8,16,32,64$. Report the
+  evaluations per second, check that the ratio of the two precisions
+  approaches the device's FP32:FP64 ratio as $d$ grows, and explain any
+  departure from it.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item D.~Goldberg, \emph{What every computer scientist should know about
+  floating-point arithmetic}, ACM Computing Surveys, 1991. Rounding, fused
+  operations and summation, which underlie the reproducibility arguments of
+  this chapter.
+\item N.~J. Higham, \emph{Accuracy and Stability of Numerical Algorithms}, 2nd
+  ed., SIAM, 2002. The error analysis of summation, of Horner's rule and of
+  least squares; it extends the sections on $\pi$, line fitting and polynomial
+  evaluation.
+\item NVIDIA, \emph{Floating Point and IEEE 754 Compliance for NVIDIA GPUs}.
+  What the device guarantees for the four operations, \code{sqrt}, fused
+  multiply-add and the math library, and how \code{-fmad} changes the code.
+\item V.~Volkov and J.~W. Demmel, \emph{Benchmarking GPUs to tune dense linear
+  algebra}, ACM/IEEE Conference on Supercomputing (SC08), 2008. Why a fast
+  matrix product keeps its operands in registers, which is the gap between our
+  tiled kernel and cuBLAS.
+\item D.~B. Kirk, W.~W. Hwu and I.~El~Hajj, \emph{Programming Massively Parallel
+  Processors: A Hands-on Approach}, 4th ed., Morgan Kaufmann, 2022. The tiled
+  matrix product and its refinements, explained step by step.
+\item L.~M. Delves and J.~N. Lyness, \emph{A numerical method for locating the
+  zeros of an analytic function}, Mathematics of Computation, 1967. The
+  classical treatment of root finding by contour integrals, on which the
+  last section of this chapter rests.
+\item D.~Cox, J.~Little and D.~O'Shea, \emph{Ideals, Varieties, and
+  Algorithms}, 4th ed., Springer, 2015. Monomial orders and Gr\"obner bases,
+  for the reader who wants the algebra behind the packed monomials.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes; the test is closed book, and a calculator is permitted. The
+answers are in Appendix~\ref{app:answers}.
+\begin{extest}
+\item On the \GB{} GPU the $\pi$ kernel is bound by
+  \begin{extest}
+  \item memory bandwidth;
+  \item double precision division;
+  \item the cost of its launch;
+  \item atomic updates.
+  \end{extest}
+\item For $n=2^{29}$ points in chunks of $2^{14}$, how many chunk sums are
+  there, and how large is the array which holds them?
+\item The tiled kernel multiplies two $1536\times1536$ matrices in 2.86\,ms.
+  Compute its rate in GFLOP/s.
+\item How many loads from global memory does a thread of \code{mm\_tiled} make
+  for $n\times n$ matrices with $16\times16$ tiles?
+  \begin{extest}
+  \item $2n$;
+  \item $2n/16$;
+  \item $n/16$;
+  \item 32.
+  \end{extest}
+\item Why does the \code{cublasSgemm} call of this chapter pass \code{dB}
+  before \code{dA}?
+\item The depth of Estrin's scheme for a polynomial of degree 31 is
+  \begin{extest}
+  \item 31;
+  \item 5;
+  \item 16;
+  \item 6.
+  \end{extest}
+\item When does adding two packed exponent words give a wrong monomial?
+\item The function $f(z)=z^2$ is sampled at three equally spaced points of the
+  unit circle. What winding number does the sum of the $\Delta_j$ give, and
+  what is the smallest number of samples for which every step is strictly below
+  $\pi$?
+\item Why can the $\pi$ check values agree to the last bit across CPUs and GPUs,
+  while the cuBLAS result on the \GB{} differs from the others?
+\end{extest}
+\end{chapterexercises}

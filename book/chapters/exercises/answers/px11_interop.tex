@@ -1,0 +1,28 @@
+\answersfor{ch:interop}
+\begin{exanswers}
+\item (d). A module does not record whether its PTX came from \code{nvcc},
+  \code{nvfortran} or Julia's LLVM, and a device pointer does not record who
+  allocated it.
+\item (d) 0.185\,s (0.185 to 0.188\,s in eight runs of \code{firstlaunch}).
+\item cuBLAS is column-major, so it sees the row-major buffers as $A^{T}$ and
+  $B^{T}$; with the operands swapped it computes $B^{T}A^{T} = (AB)^{T}$, which
+  the row-major program reads as $AB$.
+\item (d) 3, managed (2 is device, 0 unregistered).
+\item $2 \times 2^{26} \times 4 = 536{,}870{,}912$ bytes (256\,MB up and 256\,MB
+  down, the ``512\,MB of copying per call'' of the chapter).
+\item (a). \code{-Mnomain} drops the Fortran \code{main} from \code{f90main.o};
+  \code{-c++libs} adds the C++ runtime libraries.
+\item By induction $x_r = 2^{r+1}-2$: $x_0 = 0$ and
+  $2(2^{r+1}-2+1) = 2^{r+2}-2$; so $x_{20} = 2^{21}-2 = 2{,}097{,}150$. It is an
+  integer below $2^{24}$, and every integer of that size is representable in
+  single precision (as are all the intermediate values).
+\item (c). On one stream the kernels run in submission order (3 of 3 runs); the
+  library's own stream failed once in three, and OpenACC with cuBLAS on separate
+  streams failed in 3 of 5.
+\item $2 \cdot 1536^3 = 7.25\times10^{9}$ operations, and
+  $7.25\times10^{9}/0.433\times10^{-3}\,\mathrm{s} \approx 16.7$\,TFLOP/s.
+\item The launch path appears to admit one launch at a time per context (an
+  inference from the numbers, not a documented fact), so additional threads wait
+  for each other; the process stayed at a few hundred thousand launches per
+  second whatever the number of threads.
+\end{exanswers}

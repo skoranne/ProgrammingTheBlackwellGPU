@@ -1,7 +1,7 @@
 # Voice of the book: Sandeep Koranne
 
 The author wants the whole GPU book to read as if he wrote it himself, in the voice
-of his earlier book *Practical Programming on the Cell Broadband Engine* (Springer).
+of his earlier book *Practical Computing on the Cell Broadband Engine* (Springer).
 The current text reads as machine generated. Read
 `cbe_style_corpus.txt` (next to this file: the preface, chapter abstracts and
 narrative pages of that book) before you edit anything, and keep it at hand.

@@ -1,0 +1,268 @@
+\begin{chapterexercises}
+The exercises of this chapter take the compiler driver apart once more, this
+time in your hands: reading the dry run, predicting what a launch and its
+argument block become, deciding what to put into a fat binary, and costing
+the compilation which the driver may have to do at run time. The questions,
+and the problems which work from the chapter's tables and listings, need no
+GPU; several problems and all the projects need a CUDA toolkit, and those
+which time a launch need a recent NVIDIA GPU (the book's machines if they are
+available). The eight exercises in the body of the chapter, among them the
+two-by-two experiment of Exercise~\ref{ex:px03-twobytwo}, are not repeated
+here.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exProg{} \code{nvcc} ``compiles nothing itself''. Name the tools of
+  the host path and of the device path in Figure~\ref{fig:px03-pipeline}, and
+  the single place where the two paths meet.
+\item \exProg{} Why is the source preprocessed twice? Which macros differ
+  between the two passes, and what does a source gain by testing
+  \code{\_\_CUDA\_ARCH\_\_}?
+\item \exProg{} The \code{-O3} on the \code{nvcc} command line appears on the
+  \code{gcc} lines of the dry run and nowhere else. What, then, controls the
+  optimization of device code, and how is it switched off?
+\item \exArch{} Explain the difference between a virtual architecture
+  \code{compute\_XY} and a real architecture \code{sm\_XY}, and state the two
+  compatibility rules which follow, with the direction in which each points.
+\item \exProg{} What does \code{-arch=sm\_121} expand to, and how does it
+  differ from \code{-gencode arch=compute\_121,code=sm\_121}? Which of the two
+  would you ship, and why?
+\item \exProg{} What does \code{cudafe++} turn a launch
+  \code{k<<<g, b>>>(args)} into? Why may a kernel take a trivially copyable
+  struct by value, but not a reference?
+\item \exProg{} When is \code{\_\_sti\_\_\_\_cudaRegisterAll} called, what
+  does it register, and why does registration not yet send any code to the
+  GPU?
+\item \exArch{} A single-file program built by \code{nvcc} carries two
+  cubins per target, one of which has no \code{.text} section. Where does the
+  second one come from?
+\item \exProg{} Explain how one \code{libdevice.10.bc} serves both the
+  default floating-point options and \code{--use\_fast\_math}. What is
+  \code{\_\_nvvm\_reflect}, and when is it evaluated?
+\item \exArch{} Why does every default build of the suite pay a compilation
+  at its first launch on the \GB{}, and why might a benchmark run twice in
+  the same home directory never notice it?
+\item \exProg{} With \code{CUDA\_MODULE\_LOADING=EAGER} the first launch
+  became fast. Where did the cost go, and which loading behavior did CUDA~10.2
+  on the \TX{} have?
+\item \exProg{} A program built with only an \code{sm\_75} cubin runs on the
+  \GB{} without any visible error and prints wrong results. Explain how this
+  can happen and what in the program prevents it.
+\item \exProg{} Which option would you use when profiling a kernel with
+  source-line attribution, and which when stepping through it in a debugger?
+  Why should a kernel built with \code{-G} never be timed?
+\item \exProg{}\exArch{} What does a call across translation units cost a
+  kernel built with \code{-dc}, besides the \code{CALL} instruction itself,
+  and how does \code{-dlto} recover it?
+\item \exProg{}\exAlgo{} Which \code{cicc} option makes the results of a GPU
+  build differ from those of a CPU build compiled without contraction, and
+  which three options does \code{--use\_fast\_math} change?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exProg{} \exLevel{1} From Table~\ref{tab:px03-time}, compute for
+  \code{pi} and for \code{fplan} (default target) the time of the host-side
+  stages (both preprocessor passes, \code{cudafe++} and \code{gcc -c}), of
+  \code{cicc} and \code{ptxas} together, and of packing and linking, each as
+  a fraction of the sum. A project has 40 source files of the size of
+  \code{pi.cpp}, compiled one after another. Which stage would you attack
+  first to shorten the build, and how much could you gain at most?
+\item \exProg{} \exLevel{1} A kernel is declared as
+  \code{k(char c, double d, int n, float *p, short s)}. Predict the offset of
+  each parameter in the parameter block, the second arguments of the five
+  \code{\_\_cudaSetupArgSimple} calls, and the size of the block. Then
+  reorder the parameters to make the block as small as possible.
+\item \exProg{}\exArch{} \exLevel{2} The disassembly of \code{pi\_k}
+  (\code{pi\_k(double*, unsigned, double)}) compares the thread index with
+  \code{c[0x0][0x168]}, which the chapter identifies as the parameter
+  \code{nchunk}, and \code{cuobjdump -res-usage} reports 376 bytes of
+  constant bank 0 for the \code{sm\_75} build and 920 bytes for the
+  \code{sm\_121} build. Infer the offset at which the parameters begin in
+  each bank, check that the three parameters with natural alignment end
+  exactly at 376 bytes, and say what the bank holds below the parameters.
+\item \exArch{} \exLevel{1} The \code{.text} section of \code{pi\_k} is
+  \code{0x1600} bytes in the \code{sm\_75} cubin and \code{0x2e00} in the
+  \code{sm\_121} cubin. Compute the number of instructions in each. Both
+  builds run in 37.1\,ms; give two reasons why twice the instructions need
+  not mean a slower kernel.
+\item \exArch{} \exLevel{1} The third row of the fat-binary listing of
+  Section~\ref{sec:px03-stub} contains the 64-bit word
+  \code{0x41010102464c457f}. Write out its eight bytes in memory order, and
+  identify the ELF magic number and the bytes which give the file class and
+  the byte order. Then check the arithmetic of the header: the second word is
+  \code{0xec0}, and the array has 474 words.
+\item \exProg{}\exArch{} \exLevel{2} You must ship one executable that runs
+  natively on Turing (\code{sm\_75}), on Ampere (\code{sm\_80}) and on the
+  \GB, and that will still run on GPUs not yet built. Write the \code{nvcc}
+  command, predict what \code{cuobjdump -lelf -lptx} lists for it, and say
+  which entry the driver picks on each of the three GPUs and on a future
+  one, following Figure~\ref{fig:px03-select}.
+\item \exArch{} \exLevel{2} A command-line tool built with the default target
+  contains 13 kernels of the size of \code{fplan} and is run in a container
+  whose compute cache is empty at every start. Using the 23\,ms of
+  Table~\ref{tab:px03-first} for a small kernel and the 54\,ms which
+  \code{ptxas} needs for \code{fplan} as a guide, estimate the JIT cost per
+  run if every kernel is used, and compare it with the 0.185\,s of context
+  creation. What would the same estimate be under eager loading if only 3 of
+  the 13 kernels were used in a typical run?
+\item \exArch{} \exLevel{1} On the \TX{} the default build created its
+  context in 0.223\,s and the \code{sm\_62} build in 0.072\,s
+  (Table~\ref{tab:px03-tx2}). Compute the JIT cost and its ratio to the
+  22.8\,ms of the \GB. List every difference between the two experiments
+  which could contribute to this ratio, besides the speed of the CPU.
+\item \exProg{} \exLevel{1} Using the listing of \code{\_\_nv\_fabsf} in
+  Section~\ref{sec:px03-nvvm}, write down what the function becomes after
+  \code{\_\_nvvm\_reflect} has been replaced and the branch folded, first
+  for the default \code{cicc} options and then under
+  \code{--use\_fast\_math}.
+\item \exProg{}\exAlgo{} \exLevel{2} In Table~\ref{tab:px03-flags},
+  \code{-Xcicc -O0} reduces the instruction lines of \code{fplan} from 2,083
+  to 464 but those of \code{pi} only from 76 to 54, while \code{-arch=sm\_121}
+  raises those of \code{matmul} from 191 to 674. Explain each of the three
+  changes in terms of inlining and unrolling, and argue why the smaller PTX
+  of \code{pi} at \code{-O0} would nevertheless run more slowly.
+\item \exArch{} \exLevel{2} Treat Table~\ref{tab:px03-steady} as data. For
+  each kernel compute the change from the \code{sm\_121} build and the
+  change between the two default runs, and classify the kernel as faster,
+  slower or indistinguishable, using the rule that a change counts only if it
+  is at least twice the run-to-run change. How many runs of each build would
+  you need before you could report \code{apsp} as a regression with
+  confidence, and what would you measure?
+\item \exProg{} \exLevel{2} Build \code{\compsrc/px03\_dc\_main.cu} in
+  whole-program mode with the device function moved into the same file and
+  marked \code{\_\_noinline\_\_}, and compare its SASS with the listing of
+  Section~\ref{sec:px03-sepcomp}. Is the \code{CALL} the same? Then remove
+  \code{\_\_noinline\_\_} and confirm that the two \code{FFMA} instructions
+  move into the kernel. This needs a CUDA toolkit but no GPU.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{} \exLevel{3} \emph{The pipeline by hand.} Using the
+  \code{-dryrun} output of your own toolkit for \code{px03\_stub.cu}, run the
+  stages one at a time from a shell script, keeping every intermediate file.
+  Between \code{cicc} and \code{ptxas}, edit the PTX so that the multiply-add
+  of \code{axpy} becomes \code{mul.rn.f32} followed by \code{add.rn.f32}, and
+  complete the build. The deliverable is the script and an executable whose
+  \code{cuobjdump -sass} shows the two instructions in place of one
+  \code{FFMA}; on any recent NVIDIA GPU, also show that the results differ
+  from those of the unmodified build in some elements for suitable inputs.
+\item \exArch{}\exProg{} \exLevel{3} \emph{JIT cost against code size.}
+  Build all kernels of the suite for the default target, and measure the
+  first launch of each with \code{CUDA\_CACHE\_DISABLE=1} and
+  \code{CUDA\_FORCE\_PTX\_JIT=1}, on any recent NVIDIA GPU. Plot the JIT time
+  against the number of PTX lines (Table~\ref{tab:px03-ptxlines} gives
+  several of them for the \GB) and against the \code{ptxas} time of the same
+  file, and fit a simple model. Validate the model by predicting the first
+  launch of a kernel you have not measured.
+\item \exProg{} \exLevel{2} \emph{A loader for extracted device code.}
+  Extract the cubins and the PTX of \code{pi\_gpu} with
+  \code{cuobjdump -xelf all} and \code{-xptx all}, and write a small program
+  that loads each of them with the driver API (\code{cuModuleLoad}), looks up
+  \code{\_Z4pi\_kPdjd}, launches it and prints the same check value as
+  \code{pi\_gpu}. Show which images load on your GPU and which fail, and
+  match the outcomes with Figure~\ref{fig:px03-select}. Needs any recent
+  NVIDIA GPU.
+\item \exProg{}\exArch{} \exLevel{2} \emph{A fat-binary inspector.} Write a
+  program, in any language, that opens an executable, finds the section
+  \code{.nv\_fatbin}, walks the containers by their magic number
+  \code{0xba55ed50} and their length words, and reports the offsets of the
+  embedded ELF images and the size of everything else. Run it on the eight
+  builds of Table~\ref{tab:px03-gencode} and check the section sizes and the
+  numbers of cubins against the table and against \code{cuobjdump -lelf}.
+  Since the container format is not documented, report what you had to
+  guess. This needs a CUDA toolkit but no GPU.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item NVIDIA, \emph{NVIDIA CUDA Compiler Driver NVCC}. The reference for
+  every option of Sections~\ref{sec:px03-arch} and~\ref{sec:px03-sepcomp},
+  including the description of \code{--gpu-code} on which
+  Figure~\ref{fig:px03-select} is based.
+\item NVIDIA, \emph{CUDA Binary Utilities}. Documents \code{cuobjdump} and
+  \code{nvdisasm}, the tools of Section~\ref{sec:px03-inside}.
+\item NVIDIA, \emph{NVVM IR Specification}. The conventions of NVVM IR which
+  Section~\ref{sec:px03-nvvm} summarizes: address spaces, intrinsics and
+  kernel annotations.
+\item NVIDIA, \emph{libdevice User's Guide}. Lists the \code{\_\_nv\_}
+  functions and explains how the library is linked and specialized with
+  \code{\_\_nvvm\_reflect}.
+\item NVIDIA, \emph{CUDA C++ Programming Guide}. Its sections on compilation
+  with NVCC, binary and PTX compatibility, and just-in-time compilation are
+  the official background of Section~\ref{sec:px03-jit}.
+\item C.~Lattner and V.~Adve, \emph{LLVM: A Compilation Framework for
+  Lifelong Program Analysis \& Transformation}, International Symposium on
+  Code Generation and Optimization (CGO), 2004. The design on which both
+  NVVM generations of this chapter are built.
+\item J.~R.~Levine, \emph{Linkers and Loaders}, Morgan Kaufmann, 2000.
+  Explains ELF, relocation, constructors that run before \code{main}, and
+  static and dynamic linking, all of which appear in the host side of the
+  pipeline.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Time allowed: 60 minutes, closed book; a calculator is permitted. The answers
+are in Appendix~\ref{app:answers}.
+\begin{extest}
+\item Which tool translates PTX into a cubin at build time?
+  \begin{enumerate}
+  \item \code{cicc}
+  \item \code{ptxas}
+  \item \code{fatbinary}
+  \item \code{nvlink}
+  \end{enumerate}
+\item The \code{-O3} given to \code{nvcc 13.0} affects
+  \begin{enumerate}
+  \item the device compiler only
+  \item the host compiler only
+  \item both the host and the device compiler
+  \item \code{ptxas} only
+  \end{enumerate}
+\item In which of the two preprocessor passes is \code{\_\_CUDA\_ARCH\_\_}
+  defined, and with what value in a default build with CUDA~13.0?
+\item Write out what \code{-arch=sm\_121} stands for, in terms of
+  \code{-arch} and \code{-code}.
+\item An executable built with \code{-gencode arch=compute\_75,code=sm\_75}
+  is run on the \GB. What happens?
+  \begin{enumerate}
+  \item the kernel runs on the \code{sm\_75} cubin
+  \item the driver compiles the embedded PTX at the first launch
+  \item the launch fails with ``no kernel image is available''
+  \item the program fails to link
+  \end{enumerate}
+\item With the compute cache disabled, how long did the first launch of a
+  small kernel take on the \GB{} for the default build and for the
+  \code{-arch=sm\_121} build, and what accounts for the difference?
+\item Give the offsets of the four parameters of
+  \code{axpy(float, const float*, float*, int)} in its parameter block, and
+  explain why the first pointer is not at offset 4.
+\item The \code{.text} section of a kernel is \code{0x1600} bytes long. How
+  many instructions does it contain on these architectures?
+\item With \code{CUDA\_MODULE\_LOADING=EAGER}, the compilation of embedded PTX
+  takes place
+  \begin{enumerate}
+  \item when \code{nvcc} runs
+  \item when the context is created
+  \item at the first launch of each kernel
+  \item when the program exits
+  \end{enumerate}
+\item PTX for \code{compute\_75} can be executed on
+  \begin{enumerate}
+  \item \code{sm\_75} only
+  \item \code{sm\_75} and every later architecture, after translation by
+    \code{ptxas} or the driver
+  \item any GPU, including the \code{sm\_62} \TX
+  \item no GPU until it has been linked by \code{nvlink}
+  \end{enumerate}
+\item Of the 544.3\,ms in which \code{nvcc} compiled \code{pi.cpp}, 377\,ms
+  were host-side work and \code{cicc} and \code{ptxas} took 101.4\,ms and
+  13.4\,ms. Compute both fractions, and say what the host-side work
+  consists of.
+\item In a program compiled with \code{-dc}, a kernel calls a device function
+  defined in another file. What does the SASS of the kernel contain at the
+  call, and which option lets the compiler inline the function across the
+  file boundary?
+\end{extest}
+\end{chapterexercises}

@@ -1,0 +1,209 @@
+\begin{chapterexercises}
+The exercises of this first chapter are mostly questions for discussion, since
+the chapter itself measures nothing that is not taken up again later; they ask
+you to place the \GB{} next to the \cbe{}, to read the tables of the chapter
+critically, and to do the kind of arithmetic on peak rates and speed-ups which
+we shall use throughout the book. All the questions and problems can be done
+with pencil and paper (the last problem with a C++ compiler). The projects need
+a machine with an NVIDIA GPU (any recent one will do, or the book's machines if
+they are available to you), but each of them can be started, and half
+finished, on a CPU alone.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exArch{} Match each part of the \cbe{} (PPE, SPE, EIB, DMA transfer)
+  with its counterpart on the \GB{}, following
+  Figure~\ref{fig:intro-cell-gb10}. Then name one respect in which the
+  correspondence between the SPE and the GPU breaks down.
+\item \exArch{} Explain how a GPU answers the \emph{memory wall}, and why, once
+  latency is hidden behind concurrency, memory bandwidth remains visible to the
+  programmer.
+\item \exArch{} The GPU of the \GB{} is clocked at 2.4~GHz while the
+  Cortex-X925 cores next to it run at 3.9--4.0~GHz. Explain where the
+  throughput of the GPU comes from, and what kind of program cannot profit from
+  it.
+\item \exProg{} The rule ``one source per kernel'' makes the CPU and the GPU
+  builds share their inner function and print a check value which must agree.
+  What does agreement of the check values establish, and what does it not
+  establish about the two programs?
+\item \exArch{} The three peak rates of the section on the \GB{} as a
+  supercomputer are computed under one assumption and at one clock. State both,
+  and explain why the results are upper bounds and not measurements.
+\item \exArch{} State the four questions which the first edition asked of any
+  accelerator, and explain in a sentence or two why the third of them (the time
+  the data spends in transit) matters even on a machine where host and device
+  share one memory.
+\item \exProg{} Why are the MacBook numbers of this book only lower bounds,
+  and why does taking the best of several runs not repair them?
+\item \exProg{} For nine of the thirteen kernels the GPU time includes copying
+  the result back to the host, while for \code{triad}, \code{lower},
+  \code{matmul} and \code{sar} the copy follows the timed region. Explain why
+  this matters when the speed-ups of two kernels are compared, and in which
+  direction it biases the comparison.
+\item \exAlgo{} The kernels of Table~\ref{tab:intro-kernels} were chosen to
+  exercise streaming access, data-dependent loops, bit manipulation, many
+  small launches, double-precision division, dense arithmetic, atomic updates
+  and branch-heavy private state. Before reading further in the book, predict
+  which two of these properties will give the smallest gain on a GPU, and give
+  your reasons.
+\item \exArch{} Explain why the Jetson TX2 runs use four CPU cores although the
+  module has six, and why it would be misleading to compare those runs with a
+  six-core figure.
+\item \exArch{} In the first edition the SPE had no cache and the programmer
+  put every byte into the local store. Discuss the advantages and the costs of
+  the GPU approach (a uniform address space and thousands of resident threads)
+  compared with the explicit local store, from the point of view of a
+  programmer who has to make a kernel fast.
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{1} Repeat the peak-rate arithmetic of the chapter.
+  \begin{exproblems}
+  \item Show that eight SPEs, each executing one four-wide fused multiply-add
+    per cycle at 3.2~GHz, give 204.8~GFLOP/s, and compute the fraction of it
+    reached by the 201~GFLOP/s matrix product of the first edition.
+  \item Compute the fraction of the nominal 29.7~TFLOP/s of the \GB{} reached by
+    cuBLAS at order 8192 (19.8~TFLOP/s) and at order 1536 (16.7~TFLOP/s).
+  \item Recompute the nominal peak of the \GB{} at the 2528~MHz which
+    \code{nvidia-smi} showed under load, and the corresponding fraction for
+    order 8192.
+  \end{exproblems}
+  Discuss why the GPU product reaches a smaller fraction of its nominal peak
+  than the Cell product did.
+\item \exArch{} \exLevel{1} The cuBLAS product ran at 19.8~TFLOP/s on the \GB{}
+  and at 162~GFLOP/s on the Quadro~K600. Compute the ratio of these two rates
+  and the ratio of the two nominal peaks of the chapter, and explain why the
+  measured ratio is larger than the nominal one. What does the comparison tell
+  you about the danger of quoting peak rates?
+\item \exAlgo{} \exLevel{2} Amdahl's law. On the \GB{} the merit-factor search
+  runs 49 times faster on the GPU than on twenty host threads
+  (Table~\ref{tab:gpu-diverge} in Chapter~\ref{ch:gpu}).
+  \begin{exproblems}
+  \item If the kernel accounts for 90\% of the run time of a program on the
+    host, and the rest of the program is unchanged, what is the overall
+    speed-up? And for 99\%?
+  \item What fraction of the run time must the kernel have for the overall
+    speed-up to reach 20?
+  \item Relate your answers to the first of the four questions of the chapter.
+  \end{exproblems}
+\item \exArch{} \exAlgo{} \exLevel{2} Machine balance. Using the nominal peak of
+  29.7~TFLOP/s and the triad bandwidth of 239~GB/s from
+  Table~\ref{tab:intro-metrics}, compute how many floating-point operations
+  the \GB{} GPU can perform per byte it reads from memory. The triad performs
+  two operations per 24 bytes; compute the rate in GFLOP/s which the memory
+  allows it, and express it as a fraction of the peak. A product of two
+  matrices of order $n$ performs $2n^3$ operations on $3n^2$ single-precision
+  values; find the smallest $n$ for which the compulsory traffic alone no
+  longer limits the product.
+\item \exArch{} \exLevel{2} From Table~\ref{tab:allms} in
+  Appendix~\ref{app:machines}, compute for each of the thirteen kernels the
+  ratio of the time on twenty \GB{} host threads to the time on the \GB{}
+  GPU. Sort the kernels by this ratio, mark each with the property from the
+  list in the section on the kernels which it exercises, and compare the
+  result with your prediction in the Questions above. Which kernel's ratio is
+  distorted by the behavior of the host rather than of the GPU? (Look at
+  Table~\ref{tab:cpu-apsp} in Chapter~\ref{ch:cpu}.)
+\item \exProg{} \exLevel{2} Following the pattern of \code{src/bench} (one C++
+  file, an \code{HD} inner function, a CPU loop under \code{\#pragma omp
+  parallel for} and a GPU kernel under \code{\#ifdef \_\_CUDACC\_\_}), write a
+  single-source program which computes the sum of squares of $2^{25}$ values
+  produced by \code{unit\_float} from \code{bench.h}, and prints a
+  \code{RESULT} line through \code{report}. Build it with \code{g++ -fopenmp}
+  and, if you have one, with \code{nvcc} for any recent NVIDIA GPU. Do the two
+  check values agree to the last digit? If not, explain why, and decide what
+  tolerance a check of this kind should allow.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exArch{} \exProg{} \exLevel{2} \emph{Your own machine table.} For the
+  computers available to you (at least one with an NVIDIA GPU if possible;
+  otherwise two different CPUs), assemble the equivalent of
+  Table~\ref{tab:intro-machines} from \code{lscpu}, \code{sysctl},
+  \code{deviceQuery} and \code{nvidia-smi}, then build \code{src/bench} and run
+  \code{triad}, \code{merit} and \code{matmul} at their default sizes. The
+  deliverable is a table in the style of Table~\ref{tab:intro-metrics} with
+  every entry traced to a \code{RESULT} line. Validate it by checking that
+  your check values agree with those of the book (Appendix~\ref{app:machines}),
+  and that the ratios between your machines fall where the peak arithmetic of
+  the first problem above would place them, or explain why they do not.
+\item \exAlgo{} \exProg{} \exLevel{3} \emph{A fourteenth kernel.} Choose a
+  problem which exercises a property not covered by
+  Table~\ref{tab:intro-kernels}, for example an irregular gather
+  (sparse matrix times vector), a parallel prefix sum, or a tree traversal.
+  Write it in the single-source style of the suite, with input generated by
+  \code{mix64} and a check value, and add it to the run scripts. Before you
+  measure, write down where you expect it to fall in the range of GPU-to-CPU
+  ratios of Appendix~\ref{app:machines}, and why. Deliver the source, the
+  \code{RESULT} lines from at least one CPU and (if available) one GPU, and a
+  one-page comparison of prediction and measurement. The CPU and GPU check
+  values must agree.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item S.~Koranne, \emph{Practical Computing on the Cell Broadband Engine},
+  Springer, 2009. The first edition; its introduction is the model for this
+  chapter, and its problems are the ones we solve again.
+\item J.~A. Kahle, M.~N. Day, H.~P. Hofstee, C.~R. Johns, T.~R. Maeurer and
+  D.~Shippy, ``Introduction to the Cell multiprocessor'', \emph{IBM Journal of
+  Research and Development} 49(4/5), 2005. The designers' own account of the
+  three walls and of the division of labor between PPE and SPE.
+\item E.~Lindholm, J.~Nickolls, S.~Oberman and J.~Montrym, ``NVIDIA Tesla: A
+  Unified Graphics and Computing Architecture'', \emph{IEEE Micro} 28(2),
+  2008. How programmable shading became the array of streaming
+  multiprocessors described in the background section.
+\item J.~Nickolls, I.~Buck, M.~Garland and K.~Skadron, ``Scalable Parallel
+  Programming with CUDA'', \emph{ACM Queue} 6(2), 2008. A short statement of
+  the programming model (kernel, grid, block, thread) which replaced the SPE
+  intrinsics.
+\item V.~W. Lee et al., ``Debunking the 100X GPU vs.\ CPU Myth: An Evaluation
+  of Throughput Computing on CPU and GPU'', \emph{Proceedings of the 37th
+  International Symposium on Computer Architecture (ISCA)}, 2010. Why this book
+  compares the GPU with all the host threads, running a reasonable CPU code.
+\item J.~L. Hennessy and D.~A. Patterson, \emph{Computer Architecture: A
+  Quantitative Approach}, sixth edition, Morgan Kaufmann, 2017. Its chapter on
+  data-level parallelism in vector, SIMD and GPU architectures is the textbook
+  background to the design section of this chapter.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book, with a calculator; the answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item How many single-precision floating-point operations per cycle did the
+  eight SPEs of the Cell deliver, each executing one four-wide fused
+  multiply-add per cycle?
+  \begin{extest}
+  \item 32 \item 64 \item 128 \item 204.8
+  \end{extest}
+\item Under the assumption of one fused multiply-add per core per cycle, the
+  nominal single-precision peak of the \GB{} GPU (6144 cores at 2.418~GHz) is
+  closest to
+  \begin{extest}
+  \item 14.9~TFLOP/s \item 19.8~TFLOP/s \item 29.7~TFLOP/s \item 59.4~TFLOP/s
+  \end{extest}
+\item Which of the three walls does a GPU address chiefly by keeping thousands
+  of threads resident on the device?
+  \begin{extest}
+  \item the frequency wall \item the memory wall \item the power wall
+  \item none of them
+  \end{extest}
+\item Which of the three GPUs of the book is a discrete device?
+  \begin{extest}
+  \item the \TX \item the \GB \item the Quadro~K600 \item all three
+  \end{extest}
+\item State the four questions which the first edition asked of any
+  accelerator.
+\item Name the four kernels whose GPU time excludes the copy of the result back
+  to the host.
+\item Why does the book compare a GPU with all the threads of its host, and not
+  with a single thread?
+\item A kernel takes 80\% of the run time of a program on the host. On the GPU
+  the kernel becomes 20 times faster and the rest of the program is unchanged.
+  Compute the overall speed-up, and the limit of the overall speed-up as the
+  kernel becomes infinitely fast.
+\item Why are the MacBook measurements of the book treated as lower bounds?
+\end{extest}
+\end{chapterexercises}

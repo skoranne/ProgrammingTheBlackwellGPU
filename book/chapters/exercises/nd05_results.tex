@@ -1,0 +1,200 @@
+\begin{chapterexercises}\sloppy
+This chapter is a long one, and its exercises are correspondingly many. Most of them use the measured
+tables of the chapter: you are asked to check a speed-up, to compute a floor in bytes or flops, to
+find the wave or the memset which explains a number, and to decide what a table does and does not
+show. These need only a calculator. The projects ask you to repeat parts of the measurements on your
+own hardware; they are written for any recent NVIDIA GPU, and each one says what to do on a CPU
+instead. Throughout, I use the streaming rate of 230\,GB/s which the chapter uses for the GB10; on your
+machine you should measure your own.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exArch{} All the machines of the chapter were shared, and the tables report the best time
+  observed. Why is the minimum a better statistic than the mean on a shared machine, and what can it
+  hide?
+\item \exAlgo{} On every GPU the flattened subiso kernel beats the thread-per-root DFS, while on the
+  CPUs the DFS wins. Explain both results in terms of load balance and of the hardware's ability to
+  absorb imbalance.
+\item \exArch{} Why does the DFS not finish on the K600 at all?
+\item \exProg{} Why does the plain Julia comprehension of \S\ref{nesl:sec:why-nesl} allocate about
+  267\,MB per call, and why does \texttt{nesl\_nv} allocate nothing beyond the result?
+\item \exAlgo{} On the skewed matrix every row-parallel code is held back, while \texttt{SparseArrays}
+  is fastest. Explain why, and why \texttt{Nesl.jl} chooses not to use a tree reduction for the long
+  row.
+\item \exArch{} In the corner-turned reduction of Figure~\ref{nesl:fig:corner-turn}, why do the loads
+  coalesce, why does the shared tile have $W+1$ columns rather than $W$, and why is the result still
+  the sequential left fold?
+\item \exArch{} Software pipelining of recurrences keeps $W=4$ accumulators for four independent
+  segments. Why does this help a strict reduction, which cannot reorder its additions?
+\item \exArch{} The soft-float of the Radeon keeps a FLOAT as its raw bit pattern in a \texttt{ulong}.
+  Why does this mean that none of the data-movement kernels has to change?
+\item \exAlgo{} Under \texttt{--fp=blocked}, why do the CPU (with 1 or 8 threads) and the GPU give
+  the same bits, while nvfortran's GPU reductions give a residual which differs in the fifth digit from
+  run to run?
+\item \exProg{} In POT3D the iterate $x' = x + \alpha p$ was never forced, and its lazy expression kept
+  every search direction alive. Why would a bound on the depth of a lazy tree have been the wrong fix,
+  and what does \texttt{vx-cpp} do instead?
+\item \exArch{} In the Ozaki scheme of \S\ref{nesl:sec:ozaki}, which step loses information, and why
+  is the result independent of the order of summation?
+\item \exArch{} Why does PolarQuant let the attention score be computed without dequantizing the keys?
+\item \exProg{} In the profiling sessions of \S\ref{nesl:sec:llm-nsys}, why are the kernels grouped by
+  launch shape rather than by name?
+\item \exArch{} A memset of the owner table appeared in the kernel view as idle GPU time. Why, and
+  which table of the exported report revealed it?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{1} From Table~\ref{nesl:tab:kbench-x86}, compute the speed-up of the fused
+  \texttt{vx-cpp} over the pre-fusion baseline for each kernel, and the ratio of the fused time to the
+  handwritten C++ time. Check the ranges given in the text. Then compute the ratio of the 0.228\,s of
+  the single-program SHA (\texttt{--dag-cap=11000}) to the handwritten C++ time, and state in words
+  which of the two is faster.
+\item \exArch{} \exLevel{2} The \emph{uniform} SpMV matrix has $n=2\cdot10^6$ rows, row $i$ having
+  $1+(13i \bmod 17)$ entries. (a) Show that the average row has 9 entries, so that there are about
+  $1.8\cdot10^7$ nonzeros. (b) With 8-byte values, 4-byte column indices, 8-byte gathers of $x$, an
+  8-byte row pointer and an 8-byte result per row, compute the bytes moved by one product and its time
+  at 230\,GB/s. (c) Compare with the measured 0.175\,s for 20 iterations on the GPU of the GB10
+  (Table~\ref{nesl:tab:fps-kbench}), and give the fraction of the floor achieved.
+\item \exArch{} \exLevel{1} From Table~\ref{nesl:tab:why-nesl}, compute the speed-up of
+  \texttt{nesl\_nv} over \texttt{comp} on the uniform matrix on both machines, and the speed-up of
+  \texttt{nesl\_nv} on 48 threads over one thread. What is the parallel efficiency on 48 threads, and
+  what limits it?
+\item \exArch{} \exLevel{2} A GEMV of 3584 rows is launched as 448 blocks of 8 warps, one warp per row;
+  4 blocks fit on each of the 48 SMs. (a) Compute the number of waves and the fraction of SM slots
+  busy over the whole launch. (b) Repeat for 3584 blocks, one per row, with the same 4 blocks per SM.
+  (c) Explain why this change gained 3--5\% in a microbenchmark but only 2\% in place.
+\item \exArch{} \exLevel{2} For Qwen2.5-7B, a decode step reads 14.1\,GB of BF16 weights or 4.0\,GB of
+  Q4\_0 weights. (a) Compute the floor per token and the maximum rate at 230\,GB/s for each.
+  (b) Using Table~\ref{nesl:tab:qwen-gemv2}, express the best 4-bit NESL rate at 64 tokens as a
+  fraction of its floor. (c) The 4-bit step at 256 tokens takes 23.3\,ms, of which 19.3\,ms are GEMVs.
+  At what bandwidth do the GEMVs run, and how much would a perfect GEMV save?
+\item \exArch{} \exLevel{2} In the second profiling session, each memset cleared
+  $4\times28\times296\times512$ bytes in 56\,$\mu$s, twice per layer. (a) Verify the byte count of
+  16{,}973{,}824 and compute the rate of the memset. (b) Compute the time per step for the 28 layers.
+  (c) Compare it with the 512 elements which each write actually touches, and explain why the cost
+  grew with the length of the generation.
+\item \exArch{} \exLevel{2} Reproduce the floor analysis of \S\ref{nesl:sec:segsum}: (a) the bytes of
+  one skewed CSR product and its time at 230\,GB/s; (b) the time per element of the one thread which
+  folds the long row (1.48\,s for $9\cdot10^6$ elements); (c) the time for a perfect GPU thread at
+  29\,ns per dependent FP64 addition, and for a Cortex-X925 core at 0.58\,ns per element. Which
+  conclusion follows?
+\item \exAlgo{} \exLevel{2} In the INT8 Ozaki scheme, an INT8$\times$INT8$\to$INT32 GEMM is exact as
+  long as $K\cdot127^2 < 2^{31}$. (a) Find the largest such $K$, and explain the slab length of
+  133\,136. (b) Compute the equivalent FP64 rate of the $4096^3$ emulated GEMM in 26.2\,ms, the
+  fraction of the time spent in the 16 INT8 GEMMs, and the INT8 rate those GEMMs achieve, in TOPS.
+  Compare the last figure with the 150\,TOPS quoted for cuBLASLt.
+\item \exArch{} \exLevel{2} The POT3D medium grid has $N = 2{,}097{,}152$ unknowns and needs 2002 PCG
+  iterations. (a) Show that copying two full vectors to the host per iteration moves about 34\,MB per
+  iteration, and estimate the total; compare with the 67.8\,GB of the chapter. (b) Compute the time per
+  iteration of the nvfortran GPU offload from Table~\ref{nesl:tab:pot3d}. (c) Show from the three
+  errors against the analytic solution that the discretization is second order, given that each grid
+  has twice as many points per dimension as the last.
+\item \exArch{} \exLevel{2} The \texttt{llm} decoder block has $L=4$ layers, $T=512$, $d=256$, $H=4$ and
+  $F=768$. Count the flops of the QKV, output, gate/up and down projections, and of $QK^\top$ and
+  $P\cdot V$ with causal masking (count half of the full product). Divide by the measured FP64 peak of
+  about 412\,GFLOP/s and compare your floor with the 9.6\,ms of the chapter. Which operations did you
+  neglect?
+\item \exAlgo{} \exLevel{2} For Qwen2.5-7B the keys of one layer have 512 elements per position (4
+  KV heads of 128). Compute the size of the FP64 key cache and of the PolarQuant code cache for 1064
+  positions and 28 layers, and compare the latter with the 30.5\,MB copy which the liveness bug caused.
+\item \exAlgo{} \exLevel{2} A GroupCOO matrix has four rows with $\ell = 1, 3, 5, 9$ nonzeros.
+  Compute the storage $F(g)=(g+1)\sum_i\lceil \ell_i/g\rceil$ for $g=1,2,4,8$, find the minimizer, and
+  compare it with the heuristic $g^*=\sqrt{S/n}$ rounded to a power of two.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exArch{} \exProg{} \exLevel{3} Repeat the study of \S\ref{nesl:sec:why-nesl} in plain Julia on
+  your own machine: generate the uniform, power-law and skewed matrices, and time \texttt{comp},
+  \texttt{comp\_flat}, \texttt{comp\_tt}, \texttt{loop\_tt} and \texttt{SparseArrays}, recording the
+  bytes allocated with \texttt{@allocated}. If you have the \texttt{Nesl.jl} package, add the two
+  \texttt{@nesl} columns. Deliverable: a table in the format of Table~\ref{nesl:tab:why-nesl}, the
+  measured STREAM bandwidth of the machine, and a paragraph which says which columns reach it.
+\item \exProg{} \exArch{} \exLevel{3} Follow the method of \S\ref{nesl:sec:segsum} on a program of
+  your own. Write a CUDA (or CUDA.jl) segmented sum which uses one thread per segment, run it on a
+  segment table with one very long segment, compute the floor, profile it with Nsight Systems,
+  export the report to SQLite and find the dominant kernel with a query in the style of
+  Listing~\ref{nesl:lst:nsys-step}. Then fix it by index-set splitting. Deliverable: the floor, the
+  query, the before-and-after table, and a check that the strict result is bit-identical.
+\item \exAlgo{} \exProg{} \exLevel{3} Implement the INT8 Ozaki scheme of \S\ref{nesl:sec:ozaki} on a
+  CPU first: scale, compute the residues, multiply with 32-bit integer GEMMs, reduce, and reconstruct
+  with Garner's algorithm in 128-bit integers. Deliverable: a bit-for-bit comparison against an exact
+  evaluation of $\mathrm{fl}(A'B')2^{-(s+t)}$ for $n \le 256$, an error comparison against a
+  long-double reference on matrices with rows of very different scale, and, if you have a recent NVIDIA
+  GPU, the same with cuBLASLt INT8 GEMMs.
+\item \exArch{} \exProg{} \exLevel{3} Implement the corner-turned segmented reduction of
+  Figure~\ref{nesl:fig:corner-turn} in CUDA, with $W$ as a template parameter, and compare it with a
+  thread-per-segment fold on segments of length 8, 64 and 512. Deliverable: a table of times for
+  $W = 1, 2, 4, 8, 16, 32$ on your GPU, a check of bit-identity with the sequential fold, and a
+  comparison with the K600 figures of \S\ref{nesl:sec:fps}.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item Samuel Williams, Andrew Waterman and David Patterson, \emph{Roofline: An Insightful Visual
+  Performance Model for Multicore Architectures}, Communications of the ACM 52(4), 2009. The model
+  behind every ``floor'' computed in this chapter.
+\item Nathan Bell and Michael Garland, \emph{Implementing Sparse Matrix-Vector Multiplication on
+  Throughput-Oriented Processors}, SC09, 2009. The CSR and ELL kernels against which the SpMV and
+  INSUM results of \S\ref{nesl:sec:sparse} should be read.
+\item Duane Merrill and Michael Garland, \emph{Merge-Based Parallel Sparse Matrix-Vector
+  Multiplication}, SC16, 2016. A different cure for the skewed matrix of \S\ref{nesl:sec:segsum}.
+\item Alan E. Charlesworth, \emph{An Approach to Scientific Array Processing: The Architectural Design
+  of the AP-120B/FPS-164 Family}, IEEE Computer 14(9), 1981. The machines whose techniques
+  \S\ref{nesl:sec:fps} borrows.
+\item Katsuhisa Ozaki, Takeshi Ogita, Shin'ichi Oishi and Siegfried M. Rump, \emph{Error-Free
+  Transformations of Matrix Multiplication by Using Fast Routines of Matrix Multiplication and Its
+  Applicability}, Numerical Algorithms 59(1), 2012; and Katsuhisa Ozaki, Yuki Uchino and Toshiyuki
+  Imamura, \emph{Ozaki Scheme II: A GEMM-oriented Emulation of Floating-Point Matrix Multiplication
+  Using an Integer Modular Technique}, arXiv:2504.08009, 2025. The original splitting scheme and the
+  CRT variant implemented in \S\ref{nesl:sec:ozaki}.
+\item Tri Dao, Daniel Y. Fu, Stefano Ermon, Atri Rudra and Christopher R\'e, \emph{FlashAttention: Fast
+  and Memory-Efficient Exact Attention with IO-Awareness}, NeurIPS, 2022. The pattern which
+  \S\ref{nesl:sec:llm} names as the way to close the remaining gap in attention.
+\item Lars Bergstrom and John Reppy, \emph{Nested Data-Parallelism on the GPU}, ICFP, 2012. Earlier
+  measurements of flattened NESL on a GPU, to set beside Table~\ref{nesl:tab:subiso}.
+\item NVIDIA, \emph{Nsight Systems User Guide}. The documentation of \texttt{nsys export} and of the
+  SQLite schema queried in \S\ref{nesl:sec:llm-nsys}.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 60 minutes, closed book, with a calculator; the answers are in Appendix~\ref{app:answers}.
+\begin{extest}
+\item On the CPUs, the fastest subiso implementation in the chapter is
+  \begin{extest}
+  \item the NESL program on \texttt{vx-cpp};
+  \item the Fortran DFS with OpenMP;
+  \item the cuTile kernel;
+  \item the Julia DFS.
+  \end{extest}
+\item From Table~\ref{nesl:tab:subiso}, by what factor is the hand-flattened CUDA faster than the
+  thread-per-root CUDA DFS at K=1?
+\item A GEMV is launched as 448 blocks on 48 SMs with 4 resident blocks each. How many waves does it
+  take, and what fraction of the SMs is idle during the last wave?
+\item Under \texttt{--fp=blocked}, the CPU and the GPU give the same bits because
+  \begin{extest}
+  \item the GPU uses atomic additions;
+  \item the chunks of 256 elements and the order in which their sums are folded depend neither on the
+    device nor on the thread count;
+  \item the sums are compensated with Kahan's algorithm;
+  \item the GPU computes in FP32.
+  \end{extest}
+\item Compute the decode floor of Qwen2.5-7B with BF16 weights (14.1\,GB per token) at 230\,GB/s, in
+  milliseconds per token and tokens per second.
+\item Why did the memset of the owner table show up in the kernel view only as idle time?
+\item The INT8 emulation of FP64 GEMM is used
+  \begin{extest}
+  \item in every floating-point mode;
+  \item only under \texttt{--fp=strict};
+  \item only under \texttt{--fp=fast}, and only from $2^{28}$ multiply-adds upwards;
+  \item only for GEMMs with a fused epilogue.
+  \end{extest}
+\item What is the largest inner dimension $K$ for which an INT8$\times$INT8$\to$INT32 GEMM of balanced
+  residues in $[-127,127]$ is exact?
+\item The POT3D errors against the analytic solution are $1.55\times10^{-3}$, $3.82\times10^{-4}$ and
+  $9.48\times10^{-5}$ on grids which double the points per dimension. What order of accuracy do they
+  show, and how?
+\item How many bytes does PolarQuant store per pair of key elements, against how many in FP64?
+\end{extest}
+\end{chapterexercises}

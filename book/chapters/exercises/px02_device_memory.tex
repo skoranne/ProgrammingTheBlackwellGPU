@@ -1,0 +1,195 @@
+\begin{chapterexercises}
+The exercises of this chapter ask you to count bytes, sectors and atomic
+updates, and to set the counts beside the minimum times of
+Table~\ref{tab:px02-min}. The questions and most of the problems need only
+the chapter and the source \code{src/\allowbreak compilers/\allowbreak
+px02\_devmem\_access.cu}; the projects need a recent NVIDIA GPU (the book's
+machines if they are available), and since several numbers of the chapter
+were taken on a shared machine, a quiet run on any GPU is itself a useful
+result.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exArch{} The chapter reports minimum times taken while other jobs
+  shared the GPU. Why is the minimum, and not the mean, the best estimate
+  under these conditions, and what can it not tell us?
+\item \exArch{} Explain why a warp reading 32 consecutive \code{float}s is
+  served by few memory transactions, and why at a stride of 8 \code{float}s
+  every lane needs a 32-byte sector of its own.
+\item \exProg{} On the \GB{} the CPU and the GPU share the same DRAM. Why
+  may the host nevertheless not dereference a pointer returned by
+  \code{cudaMalloc}?
+\item \exArch{} Constant memory was 26 times slower than global memory for
+  the table lookups of the chapter. Explain why, and describe an access
+  pattern for which constant memory is the right choice.
+\item \exAlgo{} When is an array of structures still a reasonable layout on
+  a GPU? Use the two pairs of layout results of Table~\ref{tab:px02-min} in
+  your answer.
+\item \exArch{}\exAlgo{} Explain why the histogram with global bins became
+  twice as slow when every byte had the same value, while the histogram with
+  shared bins did not change.
+\item \exProg{} What is local memory, where does it physically reside, and
+  why did the compiler put the 64-word window of \code{power.cpp} there? Name
+  two tools which show that a kernel uses it.
+\item \exArch{} Passing \code{x + o} to the stride-1 kernel, so that no warp
+  begins on a 128-byte boundary, cost nothing measurable. Explain why a
+  misaligned warp costs at most one extra sector, and why even that may not
+  show.
+\item \exArch{}\exProg{} Managed memory makes one pointer valid on both
+  sides. What did the earlier measurements with \code{memkinds.cpp} show
+  about the first kernel on host-initialized managed arrays and about the
+  steady state, and what do prefetching and \code{cudaMemAdvise} try to
+  change?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{2} \emph{A sector model of the stride
+  experiment.} The kernel reads $2^{24}$ \code{float}s at stride $s$ and
+  writes $2^{24}$ consecutive \code{float}s. Assume that every 32-byte sector
+  touched by a warp is fetched once from DRAM and that sectors are not reused
+  between warps. Compute the DRAM bytes per element for $s = 1, 2, 4, 8, 16$,
+  and from them the predicted times relative to $s = 1$. Compare with the
+  measured ratios of Table~\ref{tab:px02-min}, and say where the model holds
+  and where it fails. Propose two hypotheses for the times at strides 32 and
+  64, and a measurement which would separate them.
+\item \exAlgo{} \exLevel{1} The chapter compares the AoS/SoA factor of 7.1
+  with the ratio of 32 bytes to 8. Make your own count of the bytes which
+  must cross the DRAM interface per particle in \code{aos\_one\_k} and
+  \code{soa\_one\_k}, with sectors of 32 bytes and with the written sectors
+  counted as well, and do the same for \code{aos\_all\_k} and
+  \code{soa\_all\_k}. How well do your two ratios explain 7.1 and 2.2?
+\item \exArch{}\exAlgo{} \exLevel{2} In the table experiment each lane draws
+  an index into a table of 256 entries from a linear congruential generator,
+  which we may treat as uniform and independent between lanes. Compute the
+  expected number of distinct entries named by the 32 lanes of a warp. If the
+  constant cache serves one distinct address at a time, what slowdown against
+  a fully parallel lookup does this predict, and how does it compare with
+  $16.502 / 0.635$?
+\item \exArch{} \exLevel{2} \code{ring\_shared\_k} keeps 64 words of 8 bytes
+  for each of the 64 threads of a block in shared memory. Compute the shared
+  memory per block and, with the rules of Section~\ref{sec:px01-occ}, the
+  number of resident blocks and warps per SM on the \GB. With the occupancy
+  experiment of Table~\ref{tab:px01-occ} in mind, explain how the shared
+  version can still be about five times faster than the local one. How many
+  bytes of local memory does \code{ring\_local\_k} need for the 73728 threads
+  which the \GB{} can hold at once?
+\item \exArch{} \exLevel{1} The byte histogram makes $2^{26}$ atomic
+  additions. Compute the rate of atomic updates per second for the four
+  histogram rows of Table~\ref{tab:px02-min}. With blocks of 256 threads and
+  64 items per thread, how many global atomics does the merge step of
+  \code{hist\_shared\_k} perform at most, and what fraction is that of the
+  global version's updates?
+\item \exArch{}\exProg{} \exLevel{2} The two random gathers read $2^{24}$
+  \code{float}s at pseudo-random positions within 64\,MB and within 4\,GB.
+  Assume that every read fetches a 32-byte sector, compute the DRAM read
+  traffic and the resulting sector bandwidth of each run, and compare them
+  with the 239\,GB/s of the stride-1 kernel. Why is the 4\,GB range slower
+  than the 64\,MB range when both fetch the same number of sectors? Why does
+  the index-only kernel (0.345\,ms) rule out the arithmetic of \code{mix64}
+  as the cause?
+\item \exProg{} \exLevel{1} The two kernels with global scratch differ only
+  in the index of word $k$ of thread $w$: \code{scr[k*words + w]} against
+  \code{scr[w*64 + k]}. For one access of a warp, count the 32-byte sectors
+  touched in each case, predict the ratio of the two times, and compare it
+  with $79.556/22.576$.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exArch{}\exProg{} \exLevel{2} \emph{A quiet repetition with sector
+  counts.} Run \code{px02\_devmem\_access.cu} on an idle GPU (any recent
+  NVIDIA GPU; with \code{PX02\_SMALL=1} on a device with 8\,GB) several
+  times, and report minimum and median for every row of
+  Table~\ref{tab:px02-min}. Then profile the stride kernel with Nsight
+  Compute and collect the DRAM and L2 sector counts which the chapter could
+  not collect. The deliverable is a table of times and sectors per stride,
+  together with an answer to the question which the chapter leaves open, why
+  strides 32 and 64 are faster than 16.
+\item \exArch{}\exProg{} \exLevel{3} \emph{Managed memory, measured.} Run
+  \code{px02\_devmem\_managed.cu}, which the chapter could not run, on the
+  book's machines if they are available and otherwise on any GPU that
+  supports managed memory. Report the host fill, the first use with and
+  without prefetch, the steady state, the host sample and the reuse after
+  host access. Compare the steady state with the 3.34\,ms of device memory
+  and the 4.98\,ms of the earlier managed triad, and explain any difference
+  between a unified-memory machine and a GPU with its own DRAM.
+\item \exAlgo{}\exProg{} \exLevel{3} \emph{Histograms under contention.}
+  Extend the histogram experiment with two further variants: one with a
+  private sub-histogram per warp in shared memory (replication), and one
+  which first combines equal values within a warp with
+  \code{\_\_match\_any\_sync} and then lets one lane per group perform the
+  atomic. Measure all four variants on uniform data and on one-value data, on
+  any recent NVIDIA GPU, and check every result against the check value of
+  the chapter's program. Explain which variant wins on which data, and why.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item NVIDIA, \emph{CUDA C++ Best Practices Guide}. Its chapter on memory
+  optimizations treats coalescing, shared memory and constant memory, the
+  subjects of the first sections of this chapter.
+\item X.~Mei and X.~Chu, \emph{Dissecting GPU Memory Hierarchy through
+  Microbenchmarking}, IEEE Transactions on Parallel and Distributed Systems
+  28(1), 2017. Measures caches, TLBs and shared memory of several GPU
+  generations, and suggests how the stride and gather results of this
+  chapter could be explained.
+\item J.~G\'omez-Luna, J.~M.~Gonz\'alez-Linares, J.~I.~Benavides and
+  N.~Guil, \emph{Performance Modeling of Atomic Additions on GPU Scratchpad
+  Memory}, IEEE Transactions on Parallel and Distributed Systems 24(11),
+  2013. A model of the cost of shared-memory atomics, with replication and
+  padding applied to histograms; it extends the histogram section.
+\item R.~Landaverde, T.~Zhang, A.~K.~Coskun and M.~Herbordt, \emph{An
+  Investigation of Unified Memory Access Performance in CUDA}, IEEE High
+  Performance Extreme Computing Conference, 2014. An early measurement of
+  managed memory on discrete GPUs, to set beside
+  Section~\ref{sec:px02-managed}.
+\item D.~B.~Kirk, W.~W.~Hwu and I.~El~Hajj, \emph{Programming Massively
+  Parallel Processors: A Hands-on Approach}, 4th ed., Morgan Kaufmann, 2022.
+  The chapters on memory architecture and on histograms develop coalescing
+  and privatization in more detail than we do here.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Time allowed: 45 minutes, closed book; a calculator is permitted. The answers
+are in Appendix~\ref{app:answers}.
+\begin{extest}
+\item Loads from global memory are served in units of
+  \begin{enumerate}
+  \item 4-byte words
+  \item 32-byte sectors of 128-byte lines
+  \item 128-byte sectors of 4096-byte pages
+  \item whole 64\,KB pages
+  \end{enumerate}
+\item The stride-1 kernel reads $2^{24}$ \code{float}s and writes $2^{24}$
+  \code{float}s in 0.561\,ms. Compute its bandwidth.
+\item Constant memory is fastest when
+  \begin{enumerate}
+  \item each lane of a warp reads a different entry
+  \item all lanes of a warp read the same word
+  \item the lanes read consecutive words
+  \item the table is larger than the constant cache
+  \end{enumerate}
+\item A particle is a structure of eight \code{float}s (32 bytes), and a
+  kernel updates \code{x} from \code{vx} only. What fraction of each 32-byte
+  sector it reads does it use?
+\item \code{ring\_shared\_k} keeps 64 words of 8 bytes for each of the 64
+  threads of a block. How much shared memory does a block need, and how many
+  blocks fit in the 102400 bytes of an SM of the \GB, counting 1024 bytes of
+  driver shared memory per block?
+\item The histogram with shared bins was 30 times faster than the one with
+  global bins because
+  \begin{enumerate}
+  \item atomics on shared memory are not really atomic
+  \item contention is confined to one block, and only a few global atomics
+    per block remain for the merge
+  \item shared memory is a part of DRAM reserved for atomics
+  \item the shared version counts fewer items
+  \end{enumerate}
+\item Name the PTX declaration and the \code{cuobjdump -res-usage} entry
+  which show that \code{power\_k} uses 512 bytes of local memory per thread.
+\item AoS took 5.818\,ms and SoA 0.823\,ms for the update of one field from
+  another, but 5.864\,ms and 2.639\,ms for three fields from three others.
+  Compute both factors and explain in one sentence why the second is smaller.
+\end{extest}
+\end{chapterexercises}

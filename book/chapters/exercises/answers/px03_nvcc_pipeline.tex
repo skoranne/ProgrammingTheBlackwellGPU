@@ -1,0 +1,34 @@
+\answersfor{ch:nvcc}
+\begin{exanswers}
+\item (b). \code{cicc} produces PTX; \code{ptxas} assembles it into a cubin
+  for one real architecture.
+\item (b). The option reaches only the three \code{gcc} lines; device code is
+  always optimized, unless \code{-G} or \code{-Xcicc -O0} is given.
+\item In the device pass (line 21 of the dry run), with
+  \code{\_\_CUDA\_ARCH\_\_=750}; in the host pass it is not defined.
+\item \code{-arch=compute\_121 -code=sm\_121,compute\_121}: PTX of level
+  12.1, a cubin for \code{sm\_121}, and the PTX embedded as well.
+\item (c). There is a cubin for the wrong architecture and no PTX, so the
+  launch returns \code{cudaErrorNoKernelImageForDevice}.
+\item About 23\,ms against 0.25\,ms. The default build holds only an
+  \code{sm\_75} cubin, which the \GB{} cannot execute, so the driver compiles
+  the embedded PTX; the remaining 0.25\,ms is loading the module.
+\item Offsets 0, 8, 16 and 24. The pointers are 8 bytes long and aligned to
+  8, so the first follows the 4-byte \code{float} after 4 bytes of padding.
+\item $\code{0x1600} = 5632$ bytes, and every instruction is 16 bytes long,
+  so 352 instructions.
+\item (b). Eager loading loads, and if necessary compiles, the device code of
+  all registered fat binaries when the context is created.
+\item (b). PTX is forward compatible: it may be compiled for 7.5 and any
+  later real architecture, but not for an older one such as
+  \code{sm\_62}.
+\item $377/544.3 = 69\,\%$ for the host side, and
+  $(101.4 + 13.4)/544.3 = 114.8/544.3 = 21\,\%$ for \code{cicc} and
+  \code{ptxas}. The host-side work is preprocessing about 24,000 lines of
+  headers twice, parsing them in \code{cudafe++}, and compiling them again
+  with \code{g++}.
+\item A real \code{CALL} with the return address in \code{R20}/\code{R21};
+  the body of the function stays in a separate function. Compiling and
+  linking with \code{-dlto} stores NVVM IR in the objects, and \code{nvlink}
+  then optimizes the merged IR and inlines the function.
+\end{exanswers}

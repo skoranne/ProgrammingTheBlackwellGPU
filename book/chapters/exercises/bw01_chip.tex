@@ -1,0 +1,218 @@
+\begin{chapterexercises}
+The exercises of this chapter practice reading a chip from its documents and from
+measurements, which is to say turning unit counts, clocks and latencies into the numbers
+which decide how a kernel should be written. The Questions and most of the Problems need
+nothing but the chapter, a pencil and the tables of Sections~\ref{sec:bw01_chip-int}
+to~\ref{sec:bw01_chip-gb10}; the Projects need a recent NVIDIA GPU (the book's machines,
+if they are available to you), and where a GPU is out of reach I have suggested how the
+raw outputs in \code{book/\allowbreak artifacts/\allowbreak gb10/\allowbreak bw} can stand in
+for one.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exArch{}\exProg{} Explain why the compute capability of a Blackwell part matters
+  more to the programmer than its product name. What is the difference between the targets
+  \code{sm\_121a} and \code{sm\_120f}, and why can an instruction which \code{ptxas} accepts
+  for \code{sm\_100a} be rejected for \code{sm\_121a}? Give one example from
+  Section~\ref{sec:bw01_chip-features}.
+\item \exArch{} A CUDA kernel uses neither the raster engine nor the ROPs. Explain why the
+  graphics processing cluster nevertheless matters for compute, and how the chapter used
+  this fact to infer the grouping of the 48 SMs of the \GB{} without any vendor document.
+\item \exArch{} The device query of the \GB{} reports 1536 resident threads per SM.
+  Derive this number from the partitions of Figure~\ref{fig:bw01_chip-part}, and explain
+  why Nsight Compute reports occupancy limits in steps of four warps.
+\item \exArch{} Using the pipe names of Nsight Compute, explain why \code{IMAD} alone
+  completes only 64 lanes per clock per SM while \code{FFMA} completes about 124. Which row
+  of Table~\ref{tab:bw01_chip-tput} does the simple model of the section fail to explain?
+\item \exArch{}\exProg{} The throughput measurement of Section~\ref{sec:bw01_chip-int}
+  was read both from \code{clock64()} and from Nsight Compute counters divided by
+  \code{sm\_\_cycles\_active}. Why is the second reading more trustworthy on a shared GPU,
+  and why does the chapter prefer to state results in clocks rather than in seconds?
+\item \exArch{} The pointer chase of Figure~\ref{fig:bw01_chip-lat} follows a random cyclic
+  permutation of elements 128 bytes apart. Explain what would go wrong with a sequential
+  chase, and with a stride of 4 bytes. What does the 43-clock L1 latency include besides
+  the load itself?
+\item \exArch{} Compare the resident threads per SM, the L2 per SM and the clock of the
+  Quadro K600, the \TX{} and the \GB{} (Section~\ref{sec:bw01_chip-gb10}). What do these
+  numbers imply about the balance between occupancy and instruction-level parallelism on
+  the \GB?
+\item \exArch{} On the GB200 superchip and on the \GB{} a CPU and a GPU share a coherent
+  path. Explain why ``host memory'' and ``device memory'' mean something physically
+  different on the two systems, and why data placement decides performance on one of them
+  but not on the other.
+\item \exArch{} What is tensor memory, which instruction family uses it, and why does
+  moving the accumulators out of the register file allow larger MMA tiles? Why can none of
+  this be measured on the \GB?
+\item \exArch{}\exAlgo{} FP4 (E2M1) can represent only fifteen distinct values. List the
+  non-negative ones, and explain why such a format is always used with a shared scale
+  factor. What does NVFP4 store besides the 4-bit values?
+\item \exArch{} The Blackwell tuning guide and the CUDA Programming Guide disagree on the
+  shared memory per SM and the resident blocks per SM for compute capability~12.0. State
+  both versions, say which one the \GB{} agrees with, and explain why a block can opt in to
+  101\,376 bytes rather than to the full 102\,400.
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{1} Using the dense rates of Table~\ref{tab:bw01_chip-gb202}
+  (170 SMs, 2407~MHz), verify the per-SM and per-tensor-core figures of the table under
+  ``Reading the peak numbers'' for FP16 with FP32 accumulation and for FP4. Then compute
+  the FP32 peak of the \GB{} at the lowest (2125~MHz) and the highest (2509~MHz) SM clock
+  which \code{nvidia-smi} showed during the runs of this chapter, and express the cuBLAS
+  SGEMM range of Section~\ref{sec:bw01_chip-gb10} as a fraction of each.
+\item \exArch{} \exLevel{2} Repeat the occupancy example of Section~\ref{sec:bw01_chip-sm}
+  for a kernel with 128 threads per block, 72 registers per thread and 20~KB of shared
+  memory per block (plus the 1~KB which CUDA reserves), on the \GB{} and on the B200, using
+  the limits of Table~\ref{tab:bw01_chip-limits} and ignoring register allocation
+  granularity as the chapter does. Which resource binds on each chip? Which single change
+  to the kernel would raise the occupancy of the \GB{} most?
+\item \exArch{} \exLevel{2} Tabulate, for 32, 40, 48, 56, 64, 72, 96, 128 and 168 registers
+  per thread, the number of warps which fit in the 16\,384-register file of one partition
+  (Figure~\ref{fig:bw01_chip-regfile}), capped at the hardware maximum of 12, and the
+  resulting theoretical occupancy of the \GB. Plot occupancy against registers per thread
+  and mark \code{gold\_v1}. Between which register counts does the step from 9 to 10 warps
+  occur?
+\item \exArch{} \exLevel{2} Model the issue of one partition as follows: the scheduler
+  issues at most one warp instruction per clock; \code{fmaheavy}, \code{fmalite} and
+  \code{alu} are each 16 lanes wide, so a warp instruction occupies one of them for two
+  clocks; \code{FFMA} may use either FMA half, \code{IMAD} only the heavy half and
+  \code{IADD3} only \code{alu}. Predict the lanes per clock per SM for \code{IMAD} alone,
+  for \code{FFMA}+\code{IMAD} (1:1), for \code{IMAD}+\code{FFMA} in the ratio 1:3, and for
+  \code{FFMA}+\code{IADD3} (1:1). Compare with Table~\ref{tab:bw01_chip-tput} and state which
+  measurement the model cannot explain.
+\item \exArch{} \exLevel{2} The dashed curve of Figure~\ref{fig:bw01_chip-lat} is the
+  expected latency of a perfect 24~MiB cache. Assuming that a random access hits in L2 with
+  probability $\min(1, C/F)$ for a footprint $F$ and an L2 of size $C$, and otherwise goes to
+  DRAM, derive the expected latency in clocks for $F = 32$ and $F = 64$~MiB from the measured
+  344 and 970 clocks. Why do the measured points scatter around this curve rather than lie
+  on it?
+\item \exArch{} \exLevel{2} Apply Little's law, as in Section~\ref{sec:bw01_chip-mem}, to a
+  hypothetical datacenter GPU with 8~TB/s of memory bandwidth and 148~SMs, assuming (only
+  for this exercise) the same 400~ns DRAM latency as the \GB. How many bytes, how many
+  128-byte lines, and how many lines per SM must be in flight? Compare with the 16 lines per
+  SM of the \GB, and relate your result to the shared-memory capacities of
+  Table~\ref{tab:bw01_chip-limits} and to the asynchronous copies of Chapter~\ref{ch:bwdata}.
+\item \exAlgo{}\exArch{} \exLevel{2} The cluster experiment of
+  Section~\ref{sec:bw01_chip-topology} measured 48, 24, 16, 12, 8, 8, 4, 4, 4, 4, 4, 4
+  co-resident clusters for sizes 1 to 12. Show that a division of 48 SMs into groups of
+  sizes $s_i \le 12$ reproduces this sequence through $\sum_i \lfloor s_i/c \rfloor$ only if
+  every group has 12 SMs. Then predict the sequence for a hypothetical chip whose 48 SMs form
+  three groups of 16, and say which cluster sizes would distinguish the two designs.
+\item \exArch{} \exLevel{2} Repeat the attention estimate of
+  Section~\ref{sec:bw01_chip-b300} for one SM of the \GB, using its 16 exponentials per
+  clock (Table~\ref{tab:bw01_chip-tput}) and the tensor-core rates of 1024 FLOP per clock
+  and SM for FP16 and 4096 for packed FP4 which Chapter~\ref{ch:bwtensor} measures. With
+  $d = 128$, what fraction of the time would the SFU be busy if the exponentials overlap
+  perfectly with the matrix work? Is the \GB{} in the regime which motivated the faster SFU
+  of the B300?
+\item \exProg{} \exLevel{1} In the SASS excerpt of Section~\ref{sec:bw01_chip-int}, explain
+  the operand \code{R7.reuse} and the constant \code{0.99989998340606689453}. Why does the
+  probe use eight independent accumulators per thread rather than one, and what would
+  Table~\ref{tab:bw01_chip-tput} show for \code{FFMA} if it used one?
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exArch{}\exProg{} \exLevel{3} Port the \code{tput} mode of
+  \code{src/\allowbreak bw/\allowbreak bw01\_chip\_probe.cu} to any recent NVIDIA GPU you can
+  use, and reproduce Table~\ref{tab:bw01_chip-tput} for it, with both readings
+  (\code{clock64} and Nsight Compute pipe counters). Confirm in the SASS that every chain
+  compiles to the instruction named. Deliver the table, a figure like
+  Figure~\ref{fig:bw01_chip-tputfig}, and a one-page comparison with the architecture
+  whitepaper of that GPU; on an Ada or earlier part, check in particular whether
+  \code{FFMA}+\code{IMAD} behaves as on the \GB. Without a GPU, carry out the analysis on the
+  raw files \code{bw01\_chip\_tput.txt} and \code{bw01\_chip\_ncu\_tput.csv} instead.
+\item \exArch{} \exLevel{3} Characterize the memory hierarchy of a GPU of your choice. Extend
+  the \code{chase} mode to shared memory and to loads through \code{\_\_ldcg}, and add a
+  bandwidth kernel in which each warp keeps $1, 2, 4, \ldots$ independent loads in flight.
+  Deliver a latency figure like Figure~\ref{fig:bw01_chip-lat} and a curve of bandwidth
+  against bytes in flight, and validate Little's law by showing that the bandwidth saturates
+  close to the predicted $B \times L$. On the book's machines, compare with the 43, 344 and
+  970 clocks of the chapter.
+\item \exAlgo{}\exProg{} \exLevel{3} Write a topology-discovery tool for any GPU of compute
+  capability 9.0 or later. Using \code{cudaOccupancyMaxActiveClusters} and \code{\%smid}, as
+  in Section~\ref{sec:bw01_chip-topology}, it should infer the groups of SMs within which
+  clusters are placed, print them, and state the largest launchable cluster. Validate it
+  against the \GB{} result (\code{bw01\_chip\_attrs.txt}, \code{bw01\_chip\_clusters.txt}) and,
+  on a Hopper or datacenter Blackwell part, against the GPC count of its documentation. Note
+  in your report that on chips whose GPCs are not documented the tool finds groups, not GPCs.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item J.\,L.~Hennessy and D.\,A.~Patterson, \emph{Computer Architecture: A Quantitative
+  Approach}, 6th ed., Morgan Kaufmann, 2017. Its chapter on data-level parallelism treats
+  SIMD and GPU architectures with the same quantitative method which
+  Section~\ref{sec:bw01_chip-gb202} applies to vendor peak rates.
+\item E.~Lindholm, J.~Nickolls, S.~Oberman and J.~Montrym, \emph{NVIDIA Tesla: A Unified
+  Graphics and Computing Architecture}, IEEE Micro 28(2), 2008. The origin of the SM, TPC
+  and GPC organization which Figures~\ref{fig:bw01_chip-gpc} and~\ref{fig:bw01_chip-sm}
+  still show.
+\item H.~Wong, M.-M.~Papadopoulou, M.~Sadooghi-Alvandi and A.~Moshovos, \emph{Demystifying
+  GPU Microarchitecture through Microbenchmarking}, IEEE ISPASS, 2010. The method behind
+  our throughput and pointer-chase probes, applied to an early NVIDIA GPU.
+\item Z.~Jia, M.~Maggioni, B.~Staiger and D.\,P.~Scarpazza, \emph{Dissecting the NVIDIA
+  Volta GPU Architecture via Microbenchmarking}, arXiv:1804.06826, 2018. A thorough example
+  of the latency and throughput measurements of Sections~\ref{sec:bw01_chip-int}
+  and~\ref{sec:bw01_chip-mem}, for the first GPU with four SM partitions.
+\item V.~Volkov, \emph{Better Performance at Lower Occupancy}, GPU Technology Conference,
+  2010. Why instruction-level parallelism can replace resident warps, the point of the
+  comparison with the older GPUs in Section~\ref{sec:bw01_chip-gb10}.
+\item J.\,D.\,C.~Little, \emph{A Proof for the Queuing Formula: $L = \lambda W$},
+  Operations Research 9(3), 1961. The law used for the bytes-in-flight estimate of
+  Section~\ref{sec:bw01_chip-mem}.
+\item NVIDIA, \emph{CUDA C++ Programming Guide} (appendix on compute capabilities) and
+  \emph{NVIDIA Blackwell Tuning Guide}. The vendor limits of
+  Table~\ref{tab:bw01_chip-limits}, and the place to look when a new compute capability
+  appears.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book, with a calculator; the answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item What is the compute capability of the \GB?
+  \begin{extest}
+  \item 10.0
+  \item 10.3
+  \item 12.0
+  \item 12.1
+  \end{extest}
+\item According to the feature probe of this chapter, which of the following does the
+  \GB{} have?
+  \begin{extest}
+  \item \code{tcgen05.mma}
+  \item the Hopper warpgroup MMA, \code{wgmma}
+  \item TMA bulk tensor copies with mbarriers
+  \item tensor memory
+  \end{extest}
+\item A kernel uses 64 registers per thread. How many of its warps fit in the register
+  file of one partition of a \GB{} SM, and what is the theoretical occupancy if registers
+  are the only limit?
+\item In one or two sentences, explain why an \code{IMAD}-only instruction stream completes
+  64 lanes per clock per SM on the \GB, half the \code{FFMA} rate.
+\item Using Little's law with the \GB's bandwidth of 247~GB/s and a DRAM latency of
+  400~ns, estimate the bytes which must be in flight for the whole chip, and the number of
+  128-byte lines per SM.
+\item With one block per SM, how many clusters of size 5 can be co-resident on the \GB?
+  \begin{extest}
+  \item 9
+  \item 8
+  \item 4
+  \item 12
+  \end{extest}
+\item The occupancy example of the chapter (256 threads, 64 registers, 33~KB shared memory
+  per block) reaches 33\,\% on the \GB{} and 50\,\% on the B200. What happens on each chip
+  if the shared memory per block is halved to 16.5~KB?
+\item The measured DRAM latency of the \GB{} is approximately how many times its L2
+  latency?
+  \begin{extest}
+  \item 1.2
+  \item 2.8
+  \item 10
+  \item 30
+  \end{extest}
+\item From the measured 16 exponentials per clock per SM, compute the SFU exponential rate
+  of the whole \GB{} per second at its nominal 2418~MHz.
+\end{extest}
+\end{chapterexercises}

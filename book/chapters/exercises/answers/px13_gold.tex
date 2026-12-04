@@ -1,0 +1,24 @@
+\answersfor{ch:gold}
+\begin{exanswers}
+\item (c) $K = 2^{11} + 1 = 2049$.
+\item $t(10) = 1 + 2^{(10+2)/2} = 65$; the values are $-1$, $-65$ and $63$.
+\item (d) $W_2 = \lceil 2046/64 \rceil + 1 = 32 + 1 = 33$.
+\item $C = 1023 - 2 \cdot 480 = 63 = t - 2$, the third value of the theorem.
+\item (b) ISO C++ at 183\,ms; Julia took 421\,ms, Fortran 430\,ms and the CUDA
+  kernel 541\,ms.
+\item On the shared GPU the slowest run of one program was 1.3 to 2.2 times its
+  fastest (Table~\ref{tab:gold-spread}), so such a ratio lies inside the
+  run-to-run spread caused by the other tenants.
+\item $\lceil 1025/128 \rceil = 9$ blocks per $b$, so $9 \times 1025 = 9{,}225$
+  blocks; in each column $9 \times 128 - 1025 = 127$ of 1152 threads are idle,
+  that is 11.0\,\%.
+\item \code{gfortran} compiled the \code{do concurrent} loop serially. Even with
+  the option \code{-ftree-\allowbreak parallelize-\allowbreak loops} it
+  parallelized only inner loops of the setup code, and the user time of a run
+  equaled its wall time.
+\item The sequence is stored twice in a row, so bits $k$ to $k+N-1$ of the stored
+  copy are exactly $T^k b$. Word $w$ of the window is built from stored words
+  $q = \lfloor k/64\rfloor + w$ and $q+1$: with $r = k \bmod 64$, it is
+  \code{b[q]} if $r = 0$, and otherwise
+  \code{(b[q] >> r) | (b[q+1] << (64-r))}.
+\end{exanswers}

@@ -1,0 +1,174 @@
+\begin{chapterexercises}
+The exercises of this chapter are, for the most part, exercises in the layout algebra
+itself: evaluating, coalescing, composing, complementing, dividing and inverting layouts by
+hand, and then recognizing in the results the bank conflicts, vector widths and thread
+assignments of real kernels. I recommend doing the Problems first with a pencil and only
+then checking them with \code{src/\allowbreak bw/\allowbreak bw04\_cute\_layout.py}, which
+needs nothing but Python; the Projects need an NVIDIA GPU of compute capability 8.0 or
+later and the CUTLASS headers (the book's machines, if available), except the first, which
+runs on any CPU.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exAlgo{} Define shape, stride and layout, and state the size and the cosize of the
+  padded layout $(4,8){:}(1,5)$. Why is the cosize larger than the size?
+\item \exAlgo{} The shape $((2,3),2)$ accepts integral, rank-2 and natural coordinates.
+  Explain how the colexicographic order connects them, and give all three coordinates of
+  the element with integral coordinate 9.
+\item \exProg{} Why is a Fortran array \code{real :: a(m,n)} the layout $(m,n){:}(1,m)$,
+  while a C array \code{float a[m][n]} is $(m,n){:}(n,1)$? Which of the two do Julia's
+  \code{LinearIndices} describe?
+\item \exAlgo{} Give an example from the chapter showing that CuTe layouts are not closed
+  under composition, and one showing that composition is not associative. What does a
+  failed composition usually indicate in a kernel?
+\item \exAlgo{} What does the complement of a layout enumerate? Explain in words how the
+  logical divide $A \oslash B = A \circ (B, B^*)$ uses it to turn a tile into a tiling.
+\item \exAlgo{}\exArch{} Contrast \code{blocked\_product} and \code{raked\_product}. Which
+  of the two describes a shared-memory tile built from a swizzle atom, and which a thread
+  arrangement for coalesced global loads?
+\item \exAlgo{} State the defining property of the right inverse and of the left inverse.
+  Which of the two answers the question ``how wide a vector can this copy use?'', and which
+  the question ``does this data layout contain every address an instruction touches?''?
+\item \exAlgo{} Define a tractable layout, and give one layout which is tractable and one
+  which is not, with reasons. What does the categorical view turn the divisibility
+  conditions of composition into?
+\item \exArch{} Compare padding and swizzling as remedies for shared-memory bank conflicts.
+  Why does the TMA, and every CUTLASS operand tile, use swizzles?
+\item \exProg{} Why did the first version of \code{bw04\_print\_layout.cu} fail with
+  ``Dynamic-stride complement only for rank-1 layouts'', and what is the general rule in CuTe
+  about which quantities should be static?
+\item \exProg{}\exArch{} What is an MMA atom, and how are a \code{TiledMMA} and a
+  \code{TiledCopy} built from atoms? Why does partitioning reduce to ``compose, then
+  slice''?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exAlgo{} \exLevel{1} Coalesce $((2,4),(3,2)){:}((1,2),(8,24))$ and
+  $(4,(2,3)){:}(3,(1,12))$, applying the two rules of Section~\ref{bw04_sec:coalesce}, and
+  coalesce the first one also by mode. Check every result by evaluating both layouts on all
+  integral coordinates.
+\item \exAlgo{} \exLevel{2} Compute $(4,6,8){:}(2,3,5) \circ 4{:}12$ by ``divide out, then
+  keep'' (Figure~\ref{bw04_fig:compose}), and verify the result by evaluating $A(B(i))$ for
+  $i = 0, \ldots, 3$. Then decide, for each of $4{:}5$ and $16{:}1$ in place of $4{:}12$,
+  whether the composition exists, and which divisibility condition fails if it does not.
+\item \exAlgo{} \exLevel{2} Compute the complement of $(2,4){:}(1,8)$ in 64 with the
+  sort-and-fill algorithm of Section~\ref{bw04_sec:complement}, and draw the 64 offsets
+  colored by the shifted copy of the layout to which they belong, as in
+  Figure~\ref{bw04_fig:compl}. Then compute the logical divide $32{:}1 \oslash 4{:}2$ and
+  describe its two modes in words.
+\item \exAlgo{} \exLevel{2} Compute the right inverse of $(2,4,2){:}(8,1,4)$, and check
+  $L(L^{\ddagger}(k)) = k$ for $k = 1$, 4, 9 and 15. How long is the contiguous run of
+  offsets which this layout provides, and what does that mean for a copy of a tensor with
+  this layout into a compact column-major tensor of the same shape?
+\item \exAlgo{}\exArch{} \exLevel{2} Compute the storage offset and the bank of logical
+  element $(13, 6)$ in $\operatorname{Sw}_{5,0,5} \circ (32,32){:}(32,1)$, the swizzled tile
+  of Table~\ref{bw04_tab:banks}. Then show for general $c$ that the 32 elements of column $c$
+  fall into 32 distinct banks, so that the predicted one pass per load is correct.
+\item \exProg{} \exLevel{2} Compose the row-major data layout $(16,8){:}(8,1)$ with the C
+  layout $((4,8),(2,2)){:}((32,1),(16,8))$ of \code{mma.sync.m16n8k16}, giving a layout from
+  (thread, value) to memory offset. Which offsets does thread 13 access, and which pairs of
+  them could be moved with one 64-bit access?
+\item \exAlgo{} \exLevel{2} For the tiling of Section~\ref{bw04_sec:ours}, compute
+  $\text{zipped\_divide}\bigl((96,96){:}(96,1), \langle 32,32\rangle\bigr)$, and the offset of
+  the tile of block $(\code{by},\code{bx}) = (2,1)$. Repeat for $n = 100$ with the tiler
+  $\langle 16,16 \rangle$: how many tiles are there per mode, and how many elements of the
+  last tile in each mode lie outside the matrix?
+\item \exAlgo{} \exLevel{2} Draw the tuple morphism of $(2,3){:}(3,1)$ in the style of
+  Figure~\ref{bw04_fig:morph} and read off its complement in 12. Check the complement with
+  the algorithm of Section~\ref{bw04_sec:complement}, and explain from the picture why
+  $(4,8){:}(3,3)$ has no morphism at all.
+\item \exArch{} \exLevel{2} In the tutorial GEMM of Section~\ref{bw04_sec:atoms}, the copy
+  threads $(16,8){:}(8,1)$ store 16-byte chunks $(m, j)$ with $m = 0, \ldots, 3$ and
+  $j = 0, \ldots, 7$ per warp. Using the atom of Figure~\ref{bw04_fig:atom}, count the chunks
+  per bank group with and without $\operatorname{Sw}_{3,3,3}$, and confirm the chapter's
+  claim of eight passes against four in its model.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exAlgo{}\exProg{} \exLevel{3} Implement the layout algebra of this chapter (layouts,
+  coalesce, composition, complement, right and left inverse, logical divide and product,
+  swizzles) in Julia, without dependencies. Port the checks of
+  \code{bw04\_test\_layout.py}, and compare your implementation with
+  \code{bw04\_cute\_layout.py} on random layouts in the manner of
+  Table~\ref{bw04_tab:pycute}, reporting ``same'', ``equal'' and ``differ''. Note which
+  conventions of Julia's column-major arrays make the port easier. This project needs only a
+  CPU.
+\item \exProg{}\exArch{} \exLevel{3} Starting from the CUTLASS tutorial
+  \code{sgemm\_sm80.cu} of Section~\ref{bw04_sec:gemm}, produce a version with FP32
+  accumulation and a result check against cuBLAS, and explore at least three CTA tilers and
+  two swizzle atoms on any GPU of compute capability 8.0 or later. Deliver a table of
+  TFLOP/s and maximum error, and explain the best and the worst configuration in terms of
+  the layouts involved.
+\item \exAlgo{}\exArch{} \exLevel{3} Generalize \code{bw04\_banks.py} into a bank-conflict
+  predictor which takes a (possibly swizzled) shared-memory layout, a TV layout and an
+  element width of 2, 4, 8 or 16 bytes, and prints the passes per warp instruction. Validate
+  it against Nsight Compute for at least five transpose variants on any NVIDIA GPU, including
+  8-byte elements; without a GPU, validate it against Table~\ref{bw04_tab:banks} and the
+  conflict counts of Section~\ref{sec:bw02-swizzle} in Chapter~\ref{ch:bwdata}.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item C.~Cecka, \emph{CuTe Layout Representation and Algebra}, arXiv:2603.02298, 2026. The
+  source of Sections~\ref{bw04_sec:layouts} to~\ref{bw04_sec:inverse}; read its exact
+  conditions for composition after this chapter.
+\item J.~Carlisle, J.~Shah, R.~Stern and P.~VanKoughnett, \emph{Categorical Foundations for
+  CuTe Layouts}, arXiv:2601.05972, 2026. The full theory behind
+  Section~\ref{bw04_sec:category}, with proofs of the correspondence theorems.
+\item K.~Zhou et al., \emph{Linear Layouts: Robust Code Generation of Efficient Tensor
+  Computation Using $\mathbb{F}_2$}, arXiv:2505.23819, 2025. Triton's alternative to CuTe,
+  discussed at the end of Section~\ref{bw04_sec:category}.
+\item M.\,S.~Lam, E.\,E.~Rothberg and M.\,E.~Wolf, \emph{The Cache Performance and
+  Optimizations of Blocked Algorithms}, ASPLOS, 1991. The classical analysis of the tiling
+  which the logical divide expresses.
+\item K.~Goto and R.\,A.~van~de~Geijn, \emph{Anatomy of High-Performance Matrix
+  Multiplication}, ACM Transactions on Mathematical Software 34(3), 2008. The layered
+  blocking of a CPU GEMM, the ancestor of the CTA, warp and atom levels of
+  Section~\ref{bw04_sec:gemm}.
+\item F.\,G.~Van~Zee and R.\,A.~van~de~Geijn, \emph{BLIS: A Framework for Rapidly
+  Instantiating BLAS Functionality}, ACM Transactions on Mathematical Software 41(3), 2015.
+  The general row and column strides which the generic CuTe GEMM of
+  Section~\ref{bw04_sec:layouts} subsumes.
+\item S.~Mac~Lane, \emph{Categories for the Working Mathematician}, 2nd ed., Springer,
+  1998. For the reader who wants the category theory of Section~\ref{bw04_sec:category} from
+  its source.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 50 minutes, closed book, with paper for drawing; the answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item Evaluate the row-major layout $(4,8){:}(8,1)$ at the integral coordinate 13.
+\item What does $(2,(1,6)){:}(1,(6,2))$ coalesce to?
+  \begin{extest}
+  \item $(2,6){:}(1,2)$
+  \item $12{:}1$
+  \item $(2,1,6){:}(1,6,2)$
+  \item $12{:}2$
+  \end{extest}
+\item Compute the complement of $(2,2){:}(1,6)$ in 24.
+\item Compute $(4,6,8){:}(2,3,5) \circ 4{:}12$.
+\item Which of the following layouts is \emph{not} tractable?
+  \begin{extest}
+  \item $(4,8){:}(1,4)$
+  \item $(4,8){:}(8,1)$
+  \item $(4,8){:}(3,3)$
+  \item $(4,8){:}(0,1)$
+  \end{extest}
+\item What is the right inverse of the padded layout $(4,8){:}(1,5)$, and why is it so
+  short?
+\item In $\operatorname{Sw}_{5,0,5} \circ (32,32){:}(32,1)$, at which offset, and in which
+  bank, is logical element $(13,6)$ stored?
+\item Using the C layout $((4,8),(2,2)){:}((32,1),(16,8))$ of \code{mma.sync.m16n8k16},
+  give the (row, column) positions of the four values of thread 13.
+\item What is the logical divide $24{:}3 \oslash 8{:}3$?
+  \begin{extest}
+  \item $(8,3){:}(3,24)$
+  \item $(8,3){:}(9,3)$
+  \item $(3,8){:}(3,9)$
+  \item $24{:}9$
+  \end{extest}
+\end{extest}
+\end{chapterexercises}

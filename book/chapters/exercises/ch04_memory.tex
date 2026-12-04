@@ -1,0 +1,210 @@
+\begin{chapterexercises}
+These exercises practice the one skill on which this short chapter rests,
+namely counting the bytes which a kernel must move and dividing by the time,
+and they extend it to the roofline, to Little's law and to the effect of
+caches on working sets. The questions and the first six problems can be done
+with the chapter and a calculator. The programming problem and the projects
+need a GPU; any recent NVIDIA GPU will do (the book's machines if they are
+available to you), and an integrated device such as a Jetson makes the first
+project more interesting, although each project states what can be done on a
+discrete card or on a CPU instead.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exArch{} What does ``device memory'' mean on the Quadro~K600, and what
+  does it mean on the \TX{} and the \GB? What does the device query report
+  that tells the two cases apart?
+\item \exProg{} The \GB{} supports a unified memory model in which any host
+  pointer is valid inside a kernel. Why do the CUDA programs of this book
+  nevertheless use separate allocations and explicit copies?
+\item \exArch{} Explain why the ``memory clock rate'' of the device query
+  cannot be interpreted with confidence, and how the measured triad rates of
+  the two older devices settle the interpretation for them.
+\item \exArch{} Why is the triad, with almost no arithmetic, the standard
+  estimate of sustainable memory bandwidth? What would go wrong with a kernel
+  which only reads?
+\item \exArch{} Under Nsight Compute the L2 cache filled 543~MB from system
+  memory during one triad. Why does this figure match the 537~MB of \code{b}
+  and \code{c}, and not the 805~MB which the triad counts?
+\item \exProg{} The profiler's ``Memory Throughput'' line reported 11.7\% for
+  the triad on the \GB. What method does the chapter use instead, and why is it
+  more trustworthy for a kernel of known access pattern?
+\item \exArch{} The triad is only 7.1 times faster on the \GB{} GPU than on the
+  \TX{} GPU, the smallest ratio between the two in the book. Explain why, with
+  reference to how the memory system and the arithmetic capacity have grown.
+\item \exAlgo{} Explain why fusing two streaming passes into one kernel can
+  halve the time, while splitting one kernel into two for clarity can double
+  it. Give an example from the kernels of the book where such a split would be
+  tempting.
+\item \exArch{} On an integrated device the host and the GPU share the
+  bandwidth. Describe two ways in which this could distort a benchmark, and
+  what the chapter reports about the state of the machine during the
+  measurements.
+\item \exArch{} Why does the rate of Floyd--Warshall on the \GB{} drop from 172
+  to 57 billion updates per second between 2048 and 4096 vertices?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{1} Nominal bandwidth. Using the bus width and memory
+  clock of Table~\ref{tab:gpu-dq}:
+  \begin{exproblems}
+  \item compute the single-rate figure for all three devices, and the
+    double-rate figure for the two older ones;
+  \item express each measured triad rate (239 and 247~GB/s on the \GB,
+    33.5~GB/s on the \TX, 25.7~GB/s on the Quadro~K600) as a fraction of the
+    appropriate bound;
+  \item explain why a measured rate above the single-rate figure is enough to
+    reject that interpretation.
+  \end{exproblems}
+\item \exArch{} \exAlgo{} \exLevel{2} A roofline for the \GB{} GPU. Take the
+  nominal peak of 29.7~TFLOP/s from Chapter~\ref{ch:intro} and the bandwidth of
+  239~GB/s.
+  \begin{exproblems}
+  \item Compute the ridge point in operations per byte.
+  \item Place the triad (two operations per 24 bytes) on the roofline and
+    compute its attainable rate in GFLOP/s.
+  \item The lower-case converter (\code{lower1} in \code{src/bench/lower.cpp})
+    performs a subtraction, a comparison and an OR per byte, with no
+    floating-point arithmetic, and causes two bytes of memory traffic per
+    character. Where does it sit on this roofline, and what kind of roofline
+    would describe it better?
+  \item A matrix product of order $n$ with perfect reuse moves at least $3n^2$
+    single-precision values for $2n^3$ operations. For which $n$ does it cross
+    the ridge point?
+  \end{exproblems}
+\item \exAlgo{} \exLevel{2} Fusion. A program computes $y_i = x_i + s\,z_i$ in
+  one kernel and $w_i = y_i^2$ in a second, on $2^{25}$ doubles, and then uses
+  only $w$. Count the bytes moved by the two kernels and by a fused kernel, and
+  estimate both times at 239~GB/s.
+\item \exArch{} \exLevel{2} The \GB{} triad under the profiler took 3.48~ms.
+  Verify the 231~GB/s of the chapter, the 543~MB of 16.96 million 32-byte
+  sectors, and the 537~MB of \code{b} and \code{c}. How many bytes of the
+  805~MB counted are not L2 fills from memory, and where do they go?
+\item \exArch{} \exAlgo{} \exLevel{3} Floyd--Warshall and the L2 cache. For
+  4096 vertices the matrix of 4-byte distances occupies 64~MiB.
+  \begin{exproblems}
+  \item Verify that $4096^3$ updates at 57.3~billion per second take the
+    1.20~s of Table~\ref{tab:scale}.
+  \item At eight bytes of traffic per update (one read and one write of the
+    element), what bandwidth would 57.3~billion updates per second need? And
+    172~billion at 2048 vertices?
+  \item Both figures exceed the 273~GB/s of the interface. What must therefore
+    be true of the traffic which actually reaches memory? Suggest two
+    mechanisms, and an experiment which would distinguish them.
+  \end{exproblems}
+\item \exArch{} \exLevel{2} Little's law on the GPU. Assume (the chapter does
+  not measure it) a memory latency of 600~ns on the \GB. How many bytes must be
+  in flight to sustain 239~GB/s? If every triad thread has its two 8-byte loads
+  outstanding at once, how many threads must be resident across the 48 SMs, and
+  what occupancy is that per SM? What does the result suggest about the
+  occupancy a streaming kernel needs?
+\item \exArch{} \exLevel{1} The lower-case converter reads and writes every byte
+  of a $2^{27}$-byte buffer once and takes 1.13~ms on the \GB{} GPU
+  (Table~\ref{tab:allms}). Verify the 119~GB/s and the 238~GB/s of memory
+  traffic quoted in the chapter. At $2^{30}$ bytes it takes 8.82~ms
+  (Table~\ref{tab:scale}); compute the traffic rate there, and compare with the
+  triad at $2^{28}$ elements.
+\item \exProg{} \exLevel{2} Modify the GPU path of \code{src/bench/triad.cpp} so
+  that it sweeps the array length from $2^{12}$ to $2^{28}$ elements (or as far
+  as the memory of your device allows), repeating the kernel enough times to
+  take at least 50~ms per size. Run it on any recent NVIDIA GPU and plot the
+  rate against the total working set. Identify the size at which the working
+  set leaves the L2 cache, and compare with the L2 size in the device query of
+  your GPU.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exArch{} \exProg{} \exLevel{3} \emph{Contention on a shared memory.} On an
+  integrated device (the \GB, a Jetson, or another system-on-chip with an
+  NVIDIA GPU), run the GPU triad while one, two, and then all host threads run
+  a host triad or \code{memcpy} on separate arrays, and measure both sides.
+  Deliver a table of the rates alone and together, and the sum of the two,
+  and compare the sum with the nominal bandwidth of the interface. Validate by
+  showing that the rates alone agree with Table~\ref{tab:triad} or with your own
+  baseline within the run-to-run spread. On a discrete card the same
+  experiment measures only the interference through the host, which is itself
+  a useful negative result.
+\item \exArch{} \exProg{} \exLevel{3} \emph{Latency by pointer chasing.} Write a
+  kernel in which one thread follows a random cyclic permutation of indices
+  (each load depends on the previous one) through arrays from 4~KiB to 1~GiB,
+  and a host version of the same loop. Plot the latency per load against the
+  working set on any recent NVIDIA GPU and on its host. Identify the cache
+  levels, and use the measured memory latency with Little's law to predict the
+  number of threads the triad needs. Validate the prediction with the
+  grid-stride triad of the problems of Chapter~\ref{ch:gpu}.
+\item \exArch{} \exAlgo{} \exLevel{2} \emph{An empirical roofline.} Measure the
+  two roofs of any NVIDIA GPU (the bandwidth with the triad, the arithmetic
+  peak with a kernel of long independent chains of fused multiply-adds), then
+  count the operations and bytes of five kernels of the suite from their
+  sources and place them on the plot together with their measured rates.
+  Deliver the plot and a paragraph per kernel; a kernel which lies far below
+  both roofs must be explained (launches, divergence, occupancy). Without a
+  GPU, the same exercise can be carried out on a multicore CPU.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item W.~A. Wulf and S.~A. McKee, ``Hitting the Memory Wall: Implications of the
+  Obvious'', \emph{ACM SIGARCH Computer Architecture News} 23(1), 1995. The
+  short paper which named the memory wall; it explains why the triad gains
+  least between the two GPU generations.
+\item J.~D. McCalpin, ``Memory Bandwidth and Machine Balance in Current High
+  Performance Computers'', \emph{IEEE Computer Society Technical Committee on
+  Computer Architecture (TCCA) Newsletter}, December 1995. The STREAM
+  benchmark and the notion of machine balance used in the section on what the
+  bandwidth means for kernels.
+\item S.~Williams, A.~Waterman and D.~Patterson, ``Roofline: An Insightful
+  Visual Performance Model for Multicore Architectures'',
+  \emph{Communications of the ACM} 52(4), 2009. The model behind the roofline
+  problem and project.
+\item B.~Jacob, S.~W. Ng and D.~T. Wang, \emph{Memory Systems: Cache, DRAM,
+  Disk}, Morgan Kaufmann, 2008. Background on DRAM interfaces, data rates and
+  the meaning of a ``memory clock''.
+\item V.~Volkov and J.~W. Demmel, ``Benchmarking GPUs to Tune Dense Linear
+  Algebra'', \emph{Proceedings of the ACM/IEEE Conference on Supercomputing
+  (SC08)}, 2008. Microbenchmarks of GPU memory latency and bandwidth, and how
+  they guided a fast matrix product.
+\item NVIDIA, \emph{CUDA C++ Best Practices Guide}. The chapter on memory
+  optimizations, in particular coalescing and the computation of effective
+  bandwidth by counting bytes, as done in this chapter.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book, with a calculator; the answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item How many bytes per element does the triad count?
+  \begin{extest}
+  \item 8 \item 16 \item 24 \item 32
+  \end{extest}
+\item Which statement is true of an integrated device such as the \GB?
+  \begin{extest}
+  \item it has no device memory at all
+  \item a host allocation and a device allocation are two regions of the same
+    memory
+  \item copies between host and device allocations are free
+  \item its GPU cannot be used with \code{cudaMalloc}
+  \end{extest}
+\item For a kernel which merely streams through memory, the \GB{} GPU can be
+  faster than all twenty host threads by at most about
+  \begin{extest}
+  \item 1.1 \item 2 \item 5.6 \item 44.6
+  \end{extest}
+\item Compute the nominal bandwidth of a 256-bit interface at 8533 million
+  transfers per second per data line.
+\item What fraction of that nominal bandwidth does the triad reach at the
+  default size (239~GB/s)?
+\item The device query of the \TX{} gives a 128-bit bus and 1300~MHz, which read
+  as single-rate gives 20.8~GB/s. Why must the clock be read as double-rate
+  for this device?
+\item A program runs $y_i = x_i + s\,z_i$ and then $w_i = y_i^2$ as two kernels
+  on doubles, and uses only $w$ afterwards. How many bytes per element do the
+  two kernels move together, and how many does a fused kernel move?
+\item Why did the rate of Floyd--Warshall on the \GB{} drop sharply between
+  2048 and 4096 vertices?
+\item Why did the L2 cache fill only about 543~MB from memory during a triad
+  which the chapter counts at 805~MB?
+\end{extest}
+\end{chapterexercises}

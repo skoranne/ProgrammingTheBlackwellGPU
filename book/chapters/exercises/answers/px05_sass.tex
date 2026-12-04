@@ -1,0 +1,27 @@
+\answersfor{ch:sass}
+\begin{exanswers}
+\item (b). \code{nvdisasm -plr} prints the register live ranges beside the
+  instructions; \code{-bbcfg} gives the control-flow graph and
+  \code{-res-usage} only totals.
+\item (b). The useful fraction is the reciprocal of the ratio,
+  $1/1.660 = 0.602$, or 60\,\%; the other 40\,\% are masked lanes.
+\item (c). The chapter names the ``spill stores'' and ``spill loads'' of
+  \code{ptxas -v}; \code{cuobjdump -res-usage} reports the stack use separately.
+\item It is the explicit array of the kernel, a window of 64 words of 8 bytes:
+  $64 \times 8 = 512$ bytes per thread. It is not a spill.
+\item The warp runs for 700 iterations with 32 lanes, $32 \times 700 = 22{,}400$
+  lane-steps. The useful ones are $31 \times 100 + 700 = 3{,}800$, so the
+  efficiency is $3{,}800/22{,}400 \approx 17\,\%$ (a ratio of 5.9, much worse
+  than the 1.660 of the whole run).
+\item Since $2^{25}$ is a multiple of 256, every thread has $i < n$ and no thread
+  takes the \code{EXIT}; the predicate is the same for all lanes of every warp.
+  Even for other sizes, only the last warp could have lanes on both sides.
+\item (b). The issue time of 22 instructions per thread is of the order of
+  50\,$\mu$s against 3.371\,ms of memory traffic, so the count says nothing
+  about speed here.
+\item The instruction mix (\code{FFMA}, \code{IMAD}, \code{LDG}, \code{STG},
+  \code{ISETP}), predication, the register count, and the use of the stack.
+\item $6.11 \times 0.602 = 3.68$\,ms, against 3.58\,ms measured. The model is
+  about 3\,\% pessimistic, which is as close as one can expect from a model that
+  counts lane-steps and ignores everything else the kernel does.
+\end{exanswers}

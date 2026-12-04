@@ -1,0 +1,197 @@
+\begin{chapterexercises}
+The exercises of this chapter practice the signal processing of range
+compression and the performance reasoning which explains why a nine-line
+kernel reaches nearly half a trillion complex multiply-adds per second, and
+yet only an eighth of the device's peak. The Questions, the Practice Test and
+the estimation Problems need only the chapter; the Problems which modify
+\code{sar.cpp} and the Projects need any recent NVIDIA GPU, with the OpenMP
+path of the same source (or FFTW on the CPU, for the FFT route) as a
+fallback and as the reference for checking results.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exAlgo{} Why does a SAR transmit a long chirp and compress it
+  afterward, rather than transmit a short pulse? What determines the width
+  of the compressed peak?
+\item \exAlgo{} Explain how azimuth resolution is obtained from the motion
+  of the platform, and why azimuth compression is again a correlation.
+\item \exAlgo{} Write one complex multiply-add of \eqref{ch19:eq:mf} in real
+  arithmetic, and show that it costs four multiplications and four
+  additions.
+\item \exArch{} The kernel uses neither shared memory nor synchronization.
+  Explain why neighboring threads nevertheless share most of their input
+  reads, and where those reads are served from.
+\item \exArch{} Why do all the threads of a warp stay in step in
+  \code{sar\_k}, and how does this differ from the line-of-sight kernel of
+  Chapter~\ref{ch:los}?
+\item \exAlgo{} Compare the direct evaluation of \eqref{ch19:eq:mf} with the
+  FFT route in operation count per output sample. Why did the chapter
+  nevertheless use the direct form, and why does it make no claim about the
+  factor the FFT would gain?
+\item \exProg{} Describe the kernel which would decode block adaptive
+  quantization: what each thread computes, and why there is no dependence
+  between samples.
+\item \exArch{} What is a corner turn, why was it a problem on the Cell, and
+  why can it be side-stepped on a GPU?
+\item \exAlgo{} The check value agrees across the eleven configurations only
+  to a relative spread of $4.2\times10^{-10}$, while the line-of-sight and
+  PDF kernels agree exactly. Give the two sources of difference named in the
+  chapter.
+\item \exArch{} The rate at 8192 lines is within 2\,\% of the rate at 1024
+  lines. What does this tell you about launch overhead, and what does it not
+  tell you?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exAlgo{} \exLevel{1} Verify the CMAC count of the standard problem,
+  $1.007\times10^9$, and the sizes of the input and output, 32\,MiB and
+  30\,MiB. Then compute the rate in CMAC/s and in GFLOP/s from the 2.10\,ms
+  of Table~\ref{tab:sar}.
+\item \exAlgo{} \exLevel{2} The benchmark chirp has phase
+  $\frac{\pi}{2}(t-128)^2/256$. Differentiate the phase to obtain the
+  instantaneous frequency in cycles per sample, show that the chirp sweeps
+  half the sampling rate, and derive the time--bandwidth product of 128.
+  Then find the first null of the autocorrelation formula of
+  Figure~\ref{ch19:fig:chirp}, and compare the main-lobe width with $1/B$.
+\item \exAlgo{} \exLevel{1} For the operating point of the original chapter
+  (20\,$\mu$s pulse, 18.75\,MHz bandwidth, 20.83\,MHz sampling), compute the
+  pulse length in samples and the time--bandwidth product. How much longer
+  would the direct filter take per output sample than the 256-tap filter of
+  the benchmark?
+\item \exArch{} \exLevel{2} Real time. At a pulse repetition frequency of
+  3000\,Hz, with 4096-sample lines, compute the CMAC rate which a direct
+  range compressor must sustain, first with the 256-tap chirp of the
+  benchmark and then with a 417-tap chirp. Compare both with the measured
+  rates of the \GB\ GPU and the \TX\ GPU (Table~\ref{tab:sar}), and say which
+  devices could keep up with the radar in the time domain.
+\item \exArch{} \exLevel{2} Roofline. Compute the arithmetic intensity of the
+  kernel in flops per byte of DRAM traffic, assuming each input and output
+  byte crosses DRAM once, and compare it with the ridge point of the \GB\
+  ($29{,}712$\,GFLOP/s over 273\,GB/s, Table~\ref{tab:appA-gpus}). Then
+  compute the intensity per byte \emph{loaded by the threads} (four floats
+  per CMAC). Which of the two explains the measured 3.8\,TFLOP/s, given that
+  Nsight Compute reports the L1 at 94\,\% of its throughput?
+\item \exProg{}\exArch{} \exLevel{3} Register blocking. Modify
+  \code{mf\_point} and \code{sar\_k} so that each thread computes four
+  consecutive outputs, loading each chirp sample once for the four and
+  sliding the input window through registers. How many loads per CMAC
+  remain? Measure the new kernel on any recent NVIDIA GPU, check that its
+  output agrees with the original to within the rounding of a
+  different summation order, and report the change in CMAC/s and in L1
+  throughput.
+\item \exProg{} \exLevel{2} Write a corner-turn kernel for the
+  $1024\times3841$ complex output, using a $32\times32$ tile in shared memory
+  padded to avoid bank conflicts. Estimate its time from the 239\,GB/s of the
+  triad, and compare the estimate with your measurement and with the
+  2.10\,ms of range compression.
+\item \exAlgo{} \exLevel{2} Count the floating-point operations of the FFT
+  route per range line of 4096 samples (a radix-2 transform costs about
+  $5N\log_2N$ flops, plus $6N$ for the point-wise complex product), and
+  compare with the direct form. Then estimate the time of the FFT route on
+  the \GB\ under the assumption that it is limited by memory bandwidth, with
+  each of three passes (forward FFT, product, inverse FFT) reading and
+  writing the frame once. Which bound, flops or bytes, would govern it?
+\item \exAlgo{} \exLevel{2} Explain why rounding errors of the 256-term sums
+  of single-precision products are of the order of $10^{-6}$ relative per
+  output, yet the check value (a sum of squared outputs over a subsample)
+  agrees across machines to $4.2\times10^{-10}$.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{}\exAlgo{} \exLevel{2} Implement range compression with cuFFT
+  and a batched plan (one plan, all lines in one call), zero-padding the
+  chirp to the line length and multiplying by its conjugate spectrum. Verify
+  that the $N-M+1$ valid outputs of each line agree with \code{sar.cpp} to
+  single-precision accuracy, and measure both on any recent NVIDIA GPU for
+  chirps of 256, 1024 and 4096 taps. Find the chirp length at which the FFT
+  route overtakes the direct form on your device. (On a machine without a
+  GPU, do the same with FFTW against the OpenMP path.)
+\item \exAlgo{}\exProg{} \exLevel{3} Build a small quick-look processor for
+  simulated data. Place a few point scatterers on the ground, generate the
+  raw echoes (range chirp delayed by the range, azimuth phase history from
+  the changing distance), and implement range compression, corner turn and
+  azimuth compression, without migration correction, on the GPU. Validate
+  the image by checking that each scatterer appears at the expected position
+  with a peak about one resolution cell wide, and measure every stage.
+\item \exArch{}\exProg{} \exLevel{2} Take the direct kernel as close as you
+  can to the peak of your GPU: register blocking (Problem~6), the chirp in
+  shared or constant memory, vectorized loads of complex samples. Record each
+  step with Nsight Compute, and present the sequence as a roofline plot with
+  the original kernel and each variant on it.
+\item \exProg{} \exLevel{2} Define a simple block adaptive quantization
+  format with 6-bit codes packed four to three bytes and a table of 64 levels
+  per block of samples, write an encoder on the CPU and a decoder kernel with
+  gain correction on the GPU, and verify that decoding reproduces the
+  encoder's levels exactly. Measure the decoder against the triad bandwidth.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item I.~G. Cumming and F.~H. Wong, \emph{Digital Processing of Synthetic
+  Aperture Radar Data: Algorithms and Implementation}, Artech House, 2005.
+  The range--Doppler processor of Figure~\ref{ch19:fig:chain} stage by
+  stage, including migration correction.
+\item J.~C. Curlander and R.~N. McDonough, \emph{Synthetic Aperture Radar:
+  Systems and Signal Processing}, Wiley, 1991. The classic text on the
+  principle and the processing chain.
+\item A.~Moreira, P.~Prats-Iraola, M.~Younis, G.~Krieger, I.~Hajnsek and
+  K.~P. Papathanassiou, \emph{A tutorial on synthetic aperture radar}, IEEE
+  Geoscience and Remote Sensing Magazine 1(1), 2013. A modern introduction
+  to the material of the first sections of the chapter.
+\item R.~Kwok and W.~T.~K. Johnson, \emph{Block adaptive quantization of
+  Magellan SAR data}, IEEE Transactions on Geoscience and Remote Sensing
+  27(4), 1989. The origin of the quantization scheme of
+  Section~\ref{ch19:sec:baq}.
+\item J.~W. Cooley and J.~W. Tukey, \emph{An algorithm for the machine
+  calculation of complex Fourier series}, Mathematics of Computation 19(90),
+  1965. The FFT on which the convolution route of the matched filter rests.
+\item S.~Williams, A.~Waterman and D.~Patterson, \emph{Roofline: an
+  insightful visual performance model for multicore architectures},
+  Communications of the ACM 52(4), 2009. The model used in Problem~5 and in
+  the third project.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book; the answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item The frame has 1024 lines of 4096 samples and a 256-tap chirp. How many
+  outputs does each line yield, and how many CMACs does the frame need?
+\item How many real operations does one complex multiply-add cost?
+  \begin{enumerate}
+  \item Two multiplications and two additions.
+  \item Four multiplications and four additions.
+  \item Six multiplications and two additions.
+  \item Eight multiplications and no additions.
+  \end{enumerate}
+\item A radar sends a 20\,$\mu$s chirp of bandwidth 18.75\,MHz and samples at
+  20.83\,MHz. Give the pulse length in samples and the time--bandwidth
+  product.
+\item Why does \code{sar\_k} reach a high rate without using shared memory?
+  \begin{enumerate}
+  \item The compiler converts the loop into a tensor-core operation.
+  \item Neighboring threads read overlapping windows, and these reads are
+    served on chip by the L1 cache.
+  \item The input is copied to constant memory.
+  \item Every thread reads only 8 bytes.
+  \end{enumerate}
+\item At 2.10\,ms per frame of 1024 lines, how many range lines per second
+  does the \GB\ GPU compress, and how does this compare with a pulse
+  repetition frequency of 3000\,Hz?
+\item Compare the operation counts per output sample of the direct filter
+  ($M=256$) and of the FFT route (about 12 butterflies of some ten flops
+  each, for $N=4096$). Is the ratio a prediction of the speed-up?
+\item The kernel delivers 3.8\,TFLOP/s; cores times clock times two gives
+  29.7\,TFLOP/s. About what fraction of that figure does the kernel reach?
+  \begin{enumerate}
+  \item One half.
+  \item One quarter.
+  \item One eighth.
+  \item One hundredth.
+  \end{enumerate}
+\item For the benchmark chirp ($T=256$, $a=1/512$), find the first zero of
+  $|\sin(\pi a\tau(T-|\tau|))/(\pi a\tau)|$ for $\tau>0$.
+\end{extest}
+\end{chapterexercises}

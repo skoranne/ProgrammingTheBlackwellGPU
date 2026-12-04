@@ -1,0 +1,241 @@
+\begin{chapterexercises}
+The exercises of this chapter practice the reasoning which we shall apply to
+every kernel in the rest of the book: counting threads, warps, blocks and waves
+against the limits of the device query, estimating what divergence and
+launches cost, and asking of every speed-up whether it comes from the
+arithmetic, the memory or the occupancy. The questions and the first six
+problems are for the reader working alone with the tables of the chapter. The
+remaining problems and the projects need a CUDA-capable machine; any recent
+NVIDIA GPU will do (the book's machines if they are available to you), and
+where it is reasonable I suggest a CPU simulation as a fallback.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exArch{} On the SPE we packed four values into a 128-bit register and
+  wrote the SIMD code ourselves. Who builds the SIMD code on the GPU, and what
+  is the unit which the hardware actually issues?
+\item \exArch{} Why can a streaming multiprocessor switch from one warp to
+  another at no cost, while a CPU core switching between threads cannot?
+\item \exProg{} Explain why the test \code{i < n} is needed in
+  \code{triad\_k}, and what error would follow (and when it would be reported)
+  if it were removed.
+\item \exProg{} What can the threads of one block do together that threads of
+  different blocks cannot do during a kernel? How does a program obtain the
+  effect of a barrier across all blocks?
+\item \exArch{} The chapter calls shared memory ``an optimization rather than a
+  requirement''. Explain the remark by contrasting shared memory with the SPE
+  local store.
+\item \exArch{} The tiled matrix product is three times faster than the direct
+  one on the \TX, but only 1.3 times faster on the \GB{} at order 1536. Which
+  property of the \GB{} explains the difference?
+\item \exArch{} Define occupancy. Why does it matter for kernels which wait on
+  memory and much less for kernels which only compute?
+\item \exArch{} Several kernels gain a factor near 44.6 from the \TX{} to the
+  \GB, which is the growth of cores times clock. Why is this agreement by
+  itself not evidence that a kernel is limited by arithmetic?
+\item \exArch{} Describe what the hardware does when the 32 threads of a warp
+  run the Collatz loop for different numbers of iterations, and interpret the
+  Nsight Compute figure of 19.33 active threads per warp.
+\item \exArch{} The midpoint rule gains only a factor of 1.2 over twenty host
+  threads on the \GB, and loses at $2^{34}$ points. What operation is
+  responsible, and what advice does the chapter draw from it?
+\item \exArch{} On the \TX{} a synchronized launch costs 135~$\mu$s and a
+  queued one 14.3~$\mu$s. What is the difference between the two
+  measurements, and why is the difference so much larger on the \TX{} than on
+  the \GB?
+\item \exProg{} The Quadro~K600 reports ``Run time limit on kernels: yes''.
+  What does this mean in practice, which error does a program see, and why do
+  the other two devices not report it?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{1} Waves. A \emph{wave} on the \GB{} is one
+  resident thread in every slot of every SM.
+  \begin{exproblems}
+  \item Compute the number of threads in one wave on the \GB{} and on the \TX,
+    from Table~\ref{tab:gpu-dq}.
+  \item Verify the fractions of a wave quoted in the chapter for \code{fplan}
+    (2048 threads), for \code{pi}, \code{pdf} and \code{power} (32768) and for
+    \code{merit} (0.89 of a wave).
+  \item How many waves does the triad launch at its default size? How many
+    waves would 32768 threads be on the \TX? Use the answer to explain why the
+    small kernels gain less from the \TX{} to the \GB{} than the growth in
+    cores times clock.
+  \end{exproblems}
+\item \exArch{} \exLevel{2} Occupancy from registers. Assume (the device query
+  gives the figure only per block) that an SM of the \GB{} has a register file
+  of 65536 32-bit registers, and ignore all other limits except the 1536
+  threads per SM.
+  \begin{exproblems}
+  \item For blocks of 256 threads, compute the number of resident blocks and
+    the occupancy when a kernel uses 32, 40, 48, 64 and 128 registers per
+    thread.
+  \item What is the largest number of registers per thread which still allows
+    1536 resident threads? Why will the real figure be somewhat lower?
+  \item The pair-distribution kernel keeps a 1024-bin histogram of 4-byte
+    counters in shared memory. How many such blocks fit in the 102400 bytes of
+    shared memory of an SM? Is shared memory the limit?
+  \end{exproblems}
+\item \exArch{} \exLevel{2} Launch overhead. Using Table~\ref{tab:gpu-launch}:
+  \begin{exproblems}
+  \item Compute the amount of triad work (in bytes) which the \TX{} GPU could
+    do at 33.5~GB/s in the time of one synchronized launch and of one queued
+    launch, and compare with the 700~KB of the chapter for the \GB.
+  \item Estimate the launch overhead of Floyd--Warshall on 2048 vertices on the
+    \GB{} with queued launches and with synchronized ones, as a fraction of the
+    49.9~ms total, and compare with the 4.5~ms of idle time which Nsight
+    Systems shows.
+  \item Do the same for the \TX, where the whole run takes 2.41~s.
+  \end{exproblems}
+\item \exAlgo{} \exLevel{2} SIMT efficiency. Define the efficiency of a warp
+  running a data-dependent loop as the mean trip count of its active lanes
+  divided by the maximum.
+  \begin{exproblems}
+  \item A warp has 16 lanes which iterate 10 times and 16 lanes which iterate
+    30 times. Compute its efficiency.
+  \item In the first warp of \code{collatz\_k} (indices 0 to 31) lane 0 is
+    inactive, and the Collatz lengths of the starts 1 to 31 sum to 547 with a
+    maximum of 111 (start 27). Compute the efficiency of this warp counting all
+    32 lanes.
+  \item Write a CPU program which computes this efficiency for every warp of
+    the default launch ($2^{24}$ starts) and compare the average with the 60\%
+    reported by Nsight Compute. Explain any difference.
+  \end{exproblems}
+\item \exArch{} \exLevel{2} Generations. From Table~\ref{tab:allms} in
+  Appendix~\ref{app:machines}, compute the ratio of the \TX{} GPU time to the
+  \GB{} GPU time for every kernel. Separate the kernels into those below 25,
+  near 44.6, and well above it, and propose for each group an explanation using
+  the device queries of Table~\ref{tab:gpu-dq} (multiprocessors, clock, L2,
+  memory bus) and the fraction of a wave each kernel fills.
+\item \exArch{} \exAlgo{} \exLevel{2} Where the direct product gets its operands.
+  The direct matrix product of order 1536 (one thread per element, no shared
+  memory) runs in 3.79~ms on the \GB.
+  \begin{exproblems}
+  \item Compute its rate in TFLOP/s from $2n^3$ operations.
+  \item Each thread loads $2n$ single-precision operands. Compute the total
+    bytes loaded and the rate at which they would have to arrive; compare it
+    with the 239~GB/s of the device memory. Where must most of these operands
+    come from?
+  \item With $16\times16$ tiles, each operand loaded from global memory is
+    reused 16 times. Repeat the estimate, and relate both results to the 24~MiB
+    L2 of the \GB{} and the 512~KiB L2 of the \TX.
+  \end{exproblems}
+\item \exAlgo{} \exLevel{2} Private histograms. The pair-distribution kernel
+  merges a 1024-bin shared histogram into the global one once per block.
+  Assuming 32768 threads in blocks of 256, compute the number of global atomic
+  additions with this scheme, and compare with the number if each of the
+  $32768^2/2$ pair distances updated the global histogram directly.
+\item \exProg{} \exLevel{2} The listing of \code{collatz\_len} uses a 64-bit
+  value for the trajectory and a 32-bit counter. Write a CPU program which
+  finds the largest value reached by any trajectory starting below $2^{24}$,
+  and decide whether a 32-bit trajectory variable would have been correct.
+  Then compile the kernel for any recent NVIDIA GPU with \code{-Xptxas -v} and
+  report its register count, both as written and with a 32-bit trajectory.
+\item \exProg{} \exLevel{2} Rewrite \code{triad\_k} as a grid-stride loop
+  launched with a fixed grid of $k$ blocks per SM (query the number of SMs with
+  \code{cudaGetDeviceProperties}), for $k = 1, 2, 4, 8$. Measure on any recent
+  NVIDIA GPU and compare with one thread per element. Which $k$ is enough to
+  reach the bandwidth of the original kernel, and why?
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exArch{} \exProg{} \exLevel{2} \emph{The cost of a launch, revisited.}
+  Extend the launch measurement of \code{triad.cpp} with: launches into two
+  streams, a CUDA graph of 2000 empty kernels, launches with 1, 32 and 1024
+  threads and with growing argument lists. Measure on any recent NVIDIA GPU.
+  Deliver a table in the style of Table~\ref{tab:gpu-launch}, and validate it
+  by reproducing the two original rows within the run-to-run spread of your
+  machine before you add the new ones. Use the result to estimate how much of
+  the Floyd--Warshall time on your GPU a graph would save.
+\item \exArch{} \exProg{} \exLevel{3} \emph{Occupancy and performance.} For the
+  triad and the Collatz kernel, vary the block size from 32 to 1024 and limit
+  the registers with \code{\_\_launch\_bounds\_\_} or \code{-maxrregcount}.
+  For each configuration record the theoretical occupancy from
+  \code{cudaOccupancyMaxActiveBlocksPerMultiprocessor} and the measured rate.
+  Deliver two plots (rate against occupancy), and explain why the
+  memory-bound kernel and the compute-bound one respond differently. Where
+  Nsight Compute is available, check your theoretical occupancy against the
+  achieved occupancy it reports.
+\item \exAlgo{} \exProg{} \exLevel{3} \emph{Less divergence in Collatz.} Reduce
+  the idle lanes of the Collatz kernel, either by giving each thread several
+  start values and a work counter (a persistent-thread scheme with an atomic
+  queue), or by letting a warp refill finished lanes with new starts. Measure
+  steps per second on any recent NVIDIA GPU and compare with the original
+  kernel on the same GPU. If no GPU is available, build a CPU simulator of
+  32-lane warps and compare the SIMT efficiency of the two schemes instead.
+  The deliverable is the kernel, the measurements, and the check value, which
+  must equal that of \code{collatz}.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item NVIDIA, \emph{CUDA C++ Programming Guide}. The chapters on the hardware
+  implementation (the SIMT architecture and hardware multithreading) and the
+  table of features and limits per compute capability extend
+  Table~\ref{tab:gpu-dq}.
+\item NVIDIA, \emph{CUDA C++ Best Practices Guide}. The sections on execution
+  configuration and occupancy give the vendor's view of the block-size and
+  register questions of this chapter.
+\item D.~B. Kirk, W.~W. Hwu and I.~El~Hajj, \emph{Programming Massively Parallel
+  Processors: A Hands-on Approach}, fourth edition, Morgan Kaufmann, 2022. The
+  textbook treatment of the thread hierarchy, scheduling, control divergence
+  and tiling with shared memory.
+\item V.~Volkov, ``Better Performance at Lower Occupancy'', GPU Technology
+  Conference (GTC), 2010. A classic argument that instruction-level parallelism
+  can stand in for occupancy, which qualifies the occupancy section.
+\item W.~W.~L. Fung, I.~Sham, G.~Yuan and T.~M. Aamodt, ``Dynamic Warp Formation
+  and Scheduling for Efficient GPU Control Flow'', \emph{Proceedings of the
+  40th International Symposium on Microarchitecture (MICRO)}, 2007. A
+  hardware view of the branch divergence measured with \code{collatz}.
+\item H.~Wong, M.-M. Papadopoulou, M.~Sadooghi-Alvandi and A.~Moshovos,
+  ``Demystifying GPU Microarchitecture through Microbenchmarking'',
+  \emph{IEEE International Symposium on Performance Analysis of Systems and
+  Software (ISPASS)}, 2010. How to measure what a device query does not report;
+  a model for the launch and arithmetic measurements here.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 50 minutes, closed book, with a calculator; the answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item How many resident threads does one SM of the \GB{} hold at most?
+  \begin{extest}
+  \item 1024 \item 1536 \item 2048 \item 65536
+  \end{extest}
+\item A launch of 32768 threads on the \GB{} fills about what fraction of one
+  wave?
+  \begin{extest}
+  \item 0.03 \item 0.44 \item 0.89 \item 1.0
+  \end{extest}
+\item According to Nsight Compute, what limits the radar filter \code{sar} on
+  the \GB?
+  \begin{extest}
+  \item its single-precision multiply-adds \item its loads (L1/TEX throughput)
+  \item the launch overhead \item double-precision division
+  \end{extest}
+\item Which statement about \code{\_\_syncthreads()} is true?
+  \begin{extest}
+  \item it synchronizes all threads of the grid
+  \item it synchronizes the threads of one warp only
+  \item it synchronizes the threads of one block
+  \item it synchronizes the host with the device
+  \end{extest}
+\item An SM has 65536 registers and holds at most 1536 threads. A kernel uses
+  64 registers per thread in blocks of 256 threads. How many blocks are
+  resident per SM, and what is the occupancy?
+\item In a warp, 16 lanes run a loop 10 times and the other 16 run it 30
+  times. What fraction of the lane-iterations issued do useful work?
+\item On the \GB, a queued launch costs 1.93~$\mu$s. Estimate the launch
+  overhead of the 2048 launches of Floyd--Warshall on 2048 vertices, and its
+  fraction of the 49.9~ms run.
+\item Why does every kernel of the book test \code{i < n} before touching its
+  arrays?
+\item Why is the tiled matrix product only 1.3 times faster than the direct one
+  on the \GB{} at order 1536, but three times faster on the \TX?
+\item Give two reasons why a kernel whose speed-up from the \TX{} to the \GB{}
+  is close to the ratio of cores times clock (44.6) need not be limited by
+  arithmetic.
+\end{extest}
+\end{chapterexercises}

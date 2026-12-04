@@ -1,0 +1,248 @@
+\begin{chapterexercises}
+These exercises practice the reading of LLVM IR as we read it in this chapter:
+the module and its target, SSA values and phi nodes, the work of the
+optimizer, the address spaces and intrinsics of the GPU target, the step to
+PTX, and the meaning of the floating-point instructions for the bits of a
+result. They complement the exercises of Section~\ref{sec:px06-exercises},
+which run the chapter's own scripts. The questions, and all but two of the
+problems, need only the listings of this chapter and the files in
+\code{\artgb}; libNVVM and \code{clang} compile without a GPU, and only the
+optional parts of the projects need a recent NVIDIA GPU, on the book's
+machines if available.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exProg{} The compilers of Figure~\ref{fig:px06-hourglass} have four
+  front ends and two back ends which produce PTX. How many translators would be
+  needed without a common IR, and how many with one? What else does the common
+  IR buy, beyond the count?
+\item \exProg{} Name the three properties of LLVM IR given in
+  Section~\ref{sec:px06-why}, and give for each an example from the triad
+  kernel of Figure~\ref{lst:px06-triad}.
+\item \exProg{} \exArch{} Why is \code{libdevice} shipped as bitcode rather
+  than as machine code, and which three consequences does this have for a
+  language which produces LLVM IR?
+\item \exAlgo{} What is a phi node, and why must all the phi nodes of a block
+  stand at its head and be read as acting at the same time? Is a phi node an
+  instruction which the GPU executes?
+\item \exProg{} Integers in LLVM IR have no sign. Explain where signedness
+  enters instead, and how it shows in the comparisons \code{setp.gt.s64} of
+  Julia's triad and \code{setp.ge.u64} of the \code{nvcc} triad.
+\item \exProg{} What do the flags \code{nuw}, \code{nsw} and \code{nneg}
+  promise, what happens if the promise is false, and why could the optimizer
+  attach them to the index arithmetic of the triad although Julia's code
+  generator did not?
+\item \exArch{} Why does Julia's PTX for the triad contain no
+  \code{cvta.to.global.u64}, while \code{nvcc}'s contains three? What does a
+  pointer in the generic address space cost?
+\item \exProg{} Describe the two ways of marking a function as a kernel, and
+  say which of them Julia, \code{nvfortran} and Apple \code{clang} use.
+\item \exProg{} \exArch{} Name the three things which LLVM IR can express but
+  a GPU kernel cannot be, and explain what GPUCompiler does about each of them.
+\item \exArch{} The same \code{chunk\_sum} loop is vectorized with
+  \code{<vscale x 2 x double>} for the \GB{} host and stays scalar for
+  \code{nvptx64}. Explain why the difference is in the target and not in the
+  loop.
+\item \exArch{} Why does the choice between a branch diamond and a
+  \code{select} matter more on a GPU than on a CPU?
+\item \exProg{} What is NVVM IR, and how does it differ from the IR which
+  Julia's LLVM writes? Which of the two pointer spellings did libNVVM accept
+  for \code{compute\_75}, and which for \code{compute\_121}?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exProg{} \exLevel{1} Layouts and parameters.
+  \begin{exproblems}
+  \item Derive from the member types of \code{\%CuVec} its size and the offset
+    of \code{len}, and from \code{\{ ptr, i32 \}} the size of the kernel state
+    and its padding (Figure~\ref{fig:px06-layout}).
+  \item Verify the 120 bytes of parameters of the Julia triad and the 40 of the
+    C++ triad.
+  \item Assume that a two-dimensional device array keeps the same field order
+    with \code{dims} of type \code{[2 x i64]}. What are its size and the offset
+    of \code{len}, and how many bytes of parameters does a Julia kernel with
+    two such arrays and one \code{Float32} scalar have?
+  \end{exproblems}
+\item \exProg{} \exLevel{1} Use Table~\ref{tab:px06-counts} to confirm that
+  optimization removed 50 instructions net, and assign every row of the table
+  which changed to one of the transformations listed in
+  Section~\ref{sec:px06-opt}. Which rows did not change at all, and why is that
+  the most instructive part of the table?
+\item \exAlgo{} \exProg{} \exLevel{2} Write by hand, in the text form of LLVM
+  IR, the function \code{chunk\_sum} of the pi kernel without unrolling: a
+  preheader, a loop block with two phi nodes and a back edge, and an exit
+  block. Then unroll it by two as the optimizer did in
+  Section~\ref{sec:px06-cfg}.
+  \begin{exproblems}
+  \item Prove that \code{or disjoint i64 \%c, 1} equals \code{add i64 \%c, 1}
+    in the unrolled loop.
+  \item Explain why the counter is compared with 16382 before it is
+    incremented, and how many trips the loop makes for $2^{14}$ iterations.
+  \item How many trips, and how many \code{fdiv} per trip, does \code{nvcc}'s
+    loop make with its unrolling by eight?
+  \end{exproblems}
+\item \exArch{} \exLevel{2} Instruction selection
+  (Figure~\ref{fig:px06-isel}).
+  \begin{exproblems}
+  \item Explain why the selector may replace \code{zext}, \code{zext},
+    \code{mul} by one \code{mul.wide.u32}, and give an input for which the
+    replacement would be wrong if the operands were sign-extended instead.
+  \item Show that the address arithmetic of Figure~\ref{lst:px06-jlptx},
+    $8i - 16$ followed by a displacement of $+8$, gives $8(i-1)$.
+  \item Recount the instructions of Figures~\ref{lst:px06-jlptx}
+    and~\ref{lst:px06-nvccptx}, and confirm the 24, 25 and 22 of
+    Table~\ref{tab:px06-diff}.
+  \end{exproblems}
+\item \exAlgo{} \exLevel{2} Fused against separate rounding in binary64, with
+  $u = 2^{-53}$.
+  \begin{exproblems}
+  \item Let $a = 1 + 2^{-30}$, $b = 1 - 2^{-30}$ and $c = -1$. Compute the
+    result of \code{fmul} followed by \code{fadd}, and of \code{llvm.fma}.
+  \item Prove that if $s$ is a power of two (and no overflow or underflow
+    occurs), $b + s\cdot c$ gives the same bits whether or not it is fused.
+  \item The measured box of Section~\ref{sec:px06-fp} found 9,477 differences
+    in 65,536 elements for $s = 3$. Express this as a percentage, and predict
+    the count for $s = 4$.
+  \end{exproblems}
+\item \exArch{} \exLevel{2} \code{triad\_checked!} executes two more comparisons
+  and two more conditional branches per thread than \code{triad\_kernel!}.
+  Estimate, for $2^{24}$ threads, the extra issue time on the \GB{} (four
+  schedulers per SM, one warp instruction per clock each, 48 SMs at 2418\,MHz),
+  and compare it with the 1.764\,ms of the triad in
+  Table~\ref{tab:px07-triad}. Why does the chapter nevertheless recommend
+  \code{@inbounds} once the launch code guarantees the sizes?
+\item \exProg{} \exLevel{2} Write the kernel $y_i \leftarrow a\,x_i + y_i$ in
+  single precision by hand in NVVM IR, in the LLVM~7 dialect of
+  \code{px06\_triad\_nvvm7.ll} (typed pointers, the \code{"kernel"}
+  annotation). List the changes which turn it into the opaque-pointer form,
+  and predict which of the two forms libNVVM will accept for
+  \code{compute\_75} and for \code{compute\_121}. If you have the CUDA toolkit
+  (no GPU is needed), check your prediction with \code{px06\_nvvm\_driver.c}.
+\item \exAlgo{} \exLevel{3} The GPU and host totals of the pi integral differ
+  by $2\times10^{-14}$. The host adds the $2^{14}$ terms of each chunk
+  sequentially and then the 65,536 chunk sums sequentially; the GPU adds each
+  chunk sequentially and the chunk sums pairwise.
+  \begin{exproblems}
+  \item Using the standard bound $\gamma_{m-1}\sum|x_i|$, with
+    $\gamma_k = ku/(1-ku)$, for the recursive summation of $m$ terms, give a
+    worst-case bound on the relative rounding error of each total.
+  \item Compare the bounds with the observed relative difference, and explain
+    why the observation is so much smaller.
+  \end{exproblems}
+\item \exProg{} \exLevel{1} In the Collatz IR (Figure~\ref{fig:px06-cfg}) the
+  step count was narrowed to \code{i16}. Explain why this is legal for the
+  source as written, and use the longest sequence below $2^{24}$, 704 steps
+  (\code{\artgb/\allowbreak px05\_sass\_collatz\_work.txt}), to say whether
+  any information is lost in practice. Explain also why the flag \code{exact}
+  on the \code{lshr} of block \code{L60} is true.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{} \exLevel{2} Write a small tool, in Python or Julia, which reads
+  the text form of LLVM IR and reports per function the basic blocks, the
+  instructions by opcode, the phi nodes, the calls of \code{llvm.nvvm.*}
+  intrinsics and the address spaces of all pointer operands. Validate it by
+  reproducing Table~\ref{tab:px06-counts} from
+  \code{jl\_triad\_llvm\_unopt.txt} and \code{jl\_triad\_llvm.txt}, and
+  Figure~\ref{fig:px06-lines} from the \code{px06\_*} files of \code{\artgb}.
+  No GPU is needed.
+\item \exAlgo{} \exProg{} \exLevel{2} Repeat the measurement of
+  Section~\ref{sec:px06-fp} on a CPU. For $2^{16}$ pairs $b_i, c_i$ uniform in
+  $[0,1)$ and for $s \in \{2, 3, 5, 0.1, \pi\}$, count the elements for which
+  \code{fma(s, c, b)} and \code{b + s*c} (compiled without contraction)
+  differ. Your count for $s = 3$ should come close to 9,477; explain the result
+  for $s = 2$ and the trend for the others. On any recent NVIDIA GPU, confirm
+  with \code{fp\_kernel!} that the GPU agrees with the fused column.
+\item \exProg{} \exLevel{3} Build a tiny front end in the spirit of
+  Figure~\ref{fig:px06-hourglass}: a program which takes an element-wise
+  expression such as \code{a = b + s*c} and writes a kernel in NVVM IR, compiles
+  it to PTX with libNVVM, and compares the PTX with \code{triad\_sm121.ptx}.
+  On any recent NVIDIA GPU, load the PTX with the driver API, run it, and check
+  the result against the host; without a GPU, stop at the PTX and verify it by
+  reading.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item C.~Lattner and V.~Adve, \emph{LLVM: A Compilation Framework for Lifelong
+  Program Analysis \& Transformation}, Proc.\ International Symposium on Code
+  Generation and Optimization (CGO), 2004. The paper which introduced the IR of
+  this chapter and its design goals.
+\item R.~Cytron, J.~Ferrante, B.~K.~Rosen, M.~N.~Wegman and F.~K.~Zadeck,
+  \emph{Efficiently Computing Static Single Assignment Form and the Control
+  Dependence Graph}, ACM Transactions on Programming Languages and Systems
+  13(4), 1991. Where the phi nodes of Section~\ref{sec:px06-cfg} come from.
+\item LLVM Project, \emph{LLVM Language Reference Manual}. The definition of
+  every instruction, flag and type used in this chapter, including poison
+  values and the fast-math flags of Table~\ref{tab:px06-fmf}.
+\item LLVM Project, \emph{User Guide for NVPTX Back-end}. The address spaces,
+  intrinsics and kernel conventions of the upstream back end which Julia and
+  \code{clang} use (Section~\ref{sec:px06-gpu}).
+\item NVIDIA, \emph{NVVM IR Specification} and \emph{libdevice User's Guide},
+  CUDA Toolkit documentation. The dialect of Section~\ref{sec:px06-nvvm} and
+  the math library of Section~\ref{sec:px06-libdevice}.
+\item N.~Whitehead and A.~Fit-Florea, \emph{Precision \& Performance: Floating
+  Point and IEEE 754 Compliance for NVIDIA GPUs}, NVIDIA white paper, 2011.
+  Explains, with examples, why fused multiply-add changes results between a CPU
+  and a GPU.
+\item D.~Goldberg, \emph{What Every Computer Scientist Should Know About
+  Floating-Point Arithmetic}, ACM Computing Surveys 23(1), 1991. The
+  background for Section~\ref{sec:px06-fp}.
+\item N.~J.~Higham, \emph{Accuracy and Stability of Numerical Algorithms},
+  2nd ed., SIAM, 2002. Its chapter on summation gives the error bounds used in
+  Problem~8.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 50 minutes, closed book; the answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item Which of the following is true of LLVM IR?
+  \begin{extest}
+  \item a value may be assigned several times
+  \item an integer type says whether it is signed
+  \item every value is defined by exactly one instruction
+  \item the instructions differ between the x86 and the NVPTX targets
+  \end{extest}
+\item Explain in words the instruction
+  \code{\%value\_phi = phi i64 [ 0, \%L29 ], [ \%28, \%L31 ]}.
+\item In the NVPTX target, address space 3 denotes
+  \begin{extest}
+  \item global memory
+  \item the shared memory of a block
+  \item constant memory
+  \item the local memory (stack) of a thread
+  \end{extest}
+\item Which pass removed the 24 loads of Julia globals from the unoptimized
+  triad?
+  \begin{extest}
+  \item SROA
+  \item dead-code elimination
+  \item common-subexpression elimination
+  \item instruction combining
+  \end{extest}
+\item How many bytes of parameters does a Julia kernel with two
+  one-dimensional device arrays and one \code{Int32} scalar have? Show the sum.
+\item The optimized IR of the triad has \code{fmul} and \code{fadd} without a
+  fast-math flag. What does Julia's PTX contain, and why?
+  \begin{extest}
+  \item \code{mul.f64} and \code{add.f64}
+  \item \code{mul.rn.f64} and \code{add.rn.f64}
+  \item \code{fma.rn.f64}, because GPUCompiler calls the back end with
+    contraction enabled
+  \item \code{fma.rn.f64} only under \code{@fastmath}
+  \end{extest}
+\item Why does the PTX of the \code{nvcc} triad contain three
+  \code{cvta.to.global.u64} instructions, and Julia's none?
+\item Which input did libNVVM of CUDA~13.0 reject in the experiment of
+  Section~\ref{sec:px06-nvvm}, and why?
+\item A loop of $2^{14}$ iterations is unrolled by two. How many trips does it
+  make, and with which value of the counter does the last trip compare? With
+  unrolling by eight, how many trips are there?
+\item On $2^{16}$ elements, 56,059 GPU results of \code{fp\_kernel!} agreed with
+  separate rounding on the host. What percentage differed, and why did all four
+  GPU variants give identical bits?
+\end{extest}
+\end{chapterexercises}

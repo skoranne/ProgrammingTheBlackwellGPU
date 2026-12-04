@@ -1,0 +1,29 @@
+\answersfor{ch:environment}
+\begin{exanswers}
+\item (b) \code{\_\_CUDACC\_\_}, which \code{nvcc} defines and the host
+  compiler does not.
+\item \code{\_\_host\_\_ \_\_device\_\_} under \code{nvcc}, so that the
+  function is compiled for both processors; nothing (an empty macro) under
+  the host compiler.
+\item (b). By default \code{nvcc}~13.0 emits code for \code{sm\_75} together
+  with PTX; the driver compiles the PTX for compute capability 12.1 at the
+  first launch (23\,ms with the compute cache disabled).
+\item The \code{Makefile} never uses the variable \code{ARCH}. Pass the flag
+  through \code{NVFLAGS}, e.g.\ \code{make gpu NVFLAGS="-O3 -std=c++11
+  -arch=sm\_121"}.
+\item (c) \code{nsys}, Nsight Systems; \code{ncu} gives per-kernel counters,
+  not a time line.
+\item The \code{.local} name of the Spark resolved to an IPv6 address first,
+  and over that address the network gave ``no route to host''; \code{-4}
+  forces IPv4.
+\item 30: each of the 13 kernels runs with 1 and with 4 threads (26 runs),
+  and the sweep runs the 4 scaling kernels with 2 threads (4 runs).
+\item (b). CUDA~10.2 (on the \TX{} and the Xeon) accepts C++14 at most, and
+  the suite is written to the lowest common denominator of all four
+  toolchains.
+\item \code{tegrastats}.
+\item Both builds run the same core function on the same data, so a wrong
+  answer that also appears in the OpenMP program can be tracked down with
+  ordinary host tools. If only the GPU build is wrong, the fault lies in the
+  device-specific driver or launch code.
+\end{exanswers}

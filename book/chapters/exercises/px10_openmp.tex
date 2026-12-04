@@ -1,0 +1,179 @@
+\begin{chapterexercises}
+In these exercises we practice reading a directive together with the compiler's
+report of what it did with it, estimating from the chapter's table what a given
+mapping costs, and reasoning about the data clauses on a machine whose CPU and
+GPU share one DRAM. The Questions and the Problems can be done with the
+listings, the \code{-Minfo} files in \code{\artgb} and a calculator. The
+Projects need the NVIDIA HPC compilers and, for their GPU parts, any recent
+NVIDIA GPU or the book's machines if available; Project~4 needs only a multicore
+CPU. Since the programs \code{px10\_*} were compiled but never run on the \GB,
+the Projects are also the measurements which this chapter lacks.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exProg{} \exArch{} Explain how the three levels of
+  \code{\#pragma omp target teams distribute parallel for} correspond to the
+  grid, the blocks and the threads of a CUDA launch, and name the corresponding
+  OpenACC levels.
+\item \exProg{} In \code{px10\_omp\_matmul.cpp} the region is opened with
+  \code{map(to:\,pa[0:N*N], pb[0:N*N]) map(alloc:\,pc[0:N*N])}. Say what each
+  clause does at entry and at exit, and why \code{pc} is mapped with
+  \code{alloc} rather than \code{from}.
+\item \exArch{} The CPU and the GPU of the \GB{} share their DRAM. Explain why the
+  default \code{-mp=gpu} build nevertheless allocates and copies at a map clause,
+  and which option gives truly unified behavior.
+\item \exProg{} Why must \code{collatz\_len} in \code{px10\_omp\_kernels.cpp} be
+  marked with \code{declare target} and \code{acc routine seq}? What does
+  \code{seq} promise about the routine?
+\item \exProg{} Contrast \code{acc parallel} with \code{acc kernels}: who asserts
+  that a loop may run in parallel in each case? Use the compiler message
+  ``Loop carried dependence of pc-> prevents parallelization'' in your answer.
+\item \exAlgo{} The $\pi$ loop has the clause \code{reduction(+\,:\,s)}. Explain
+  what would go wrong without it, and what the compiler generates for it on the
+  GPU.
+\item \exArch{} In the chapter's table, the OpenMP $\pi$ on the GPU (0.0522\,s)
+  is slower than the same loop on 20 CPU threads (0.0314\,s), while the triad is
+  more than twice as fast on the GPU. Suggest why, using what
+  Chapter~\ref{ch:profiling} says bounds the $\pi$ kernel.
+\item \exProg{} Give one example from this chapter in which a directive that looks
+  parallel did not produce the mapping you might expect, and say how you would
+  have found out without running the program.
+\item \exProg{} Why can a small loop run faster on CPU threads than in a target
+  region, even on a GPU much faster than the CPU?
+\item \exAlgo{} For the Collatz loop of \code{px10\_sched.cpp}, explain why
+  \code{schedule(static)} with large contiguous blocks gives the threads unequal
+  work, and which schedules would correct it.
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{1} The naive matrix product with $N = 1536$ performs
+  $2N^3$ floating-point operations. From the chapter's table, compute the
+  GFLOP/s of each of the five builds, and the ratios which the chapter quotes
+  (OpenMP against OpenACC, for $\pi$ and for the matrix product).
+\item \exArch{} \exLevel{2} The triad on $2^{25}$ doubles reads two arrays and
+  writes one. Compute the bandwidth of each build in the table. Which builds are
+  indistinguishable, and what single resource sets their speed?
+\item \exArch{} \exLevel{2} Entering a data region which maps 768\,MB took
+  0.0379\,s. Compute the transfer rate. How many executions of the GPU triad
+  kernel (0.003334\,s) does one such entry cost? The Fortran triad took 16.9\,ms
+  with \code{-gpu=mem:separate} and 4.9\,ms in managed or unified mode: what is
+  the cost per call of the separate memory, and what does it suggest about
+  calling a mapped routine inside a time-step loop?
+\item \exAlgo{} \exArch{} \exLevel{2} For \code{mm\_auto} of
+  \code{px10\_acc\_matmul.cpp} the compiler chose \code{gang collapse(2)} over
+  $(i,j)$ and \code{vector(128)} over $k$ with an implicit reduction. Compute the
+  number of gangs, the number of multiply-adds per vector lane, and the depth of
+  the reduction tree. Then explain, from the addresses which neighboring lanes
+  read in \code{pa[i*N+k]} and \code{pb[k*N+j]}, why this mapping is so much
+  slower than the CUDA mapping, in which neighboring threads differ in $j$.
+\item \exArch{} \exProg{} \exLevel{2} For \code{mm\_kernels} the report says that
+  the $i$ loop runs \code{seq} and the $j$ loop \code{gang, vector(128)}. How many
+  thread blocks does one launch have, and what fraction of the 48 SMs of the \GB{}
+  can it occupy? Propose two changes to the source which would let the compiler
+  parallelize the $i$ loop, and say which of them is the safer one.
+\item \exAlgo{} \exArch{} \exLevel{2} \code{px10\_omp\_pi.cpp} sweeps
+  \code{num\_teams} over 48, 480, 4800, 16384, 65535, 262144, 1048576 and
+  4194304, and the report gives 128 threads per team. For each value compute the
+  number of loop iterations per thread for $n = 2^{29}$. How many teams of 128 are
+  needed to fill every thread slot of the \GB{} once (48 SMs, at most 1536
+  resident threads each)? Which settings of the sweep underfill the device, and
+  which leave a single iteration to each thread?
+\item \exProg{} \exLevel{2} Rewrite the merit part of \code{px10\_omp\_kernels.cpp}
+  so that it needs no output array: reduce the packed values directly with a
+  minimum, in both the OpenMP and the OpenACC form, and give the two directives.
+  Compare the amount of data which has to leave the device with that of the
+  original program for $L = 27$.
+\item \exAlgo{} \exLevel{2} Write a short host program which, for
+  $1 \le i < 2^{24}$, sums the Collatz lengths over each of 20 equal contiguous
+  blocks, and reports the ratio of the largest block sum to the mean. Use the
+  ratio to predict \code{busy\_max}/\code{busy\_min} for
+  \code{OMP\_SCHEDULE=static} in \code{px10\_sched.cpp}.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{} \exArch{} \exLevel{2} On any recent NVIDIA GPU, build and run
+  \code{px10\_omp\_pi.cpp}, \code{px10\_omp\_matmul.cpp} and
+  \code{px10\_acc\_matmul.cpp}. Deliverable: two tables, time against
+  \code{num\_teams} for $\pi$, and time and GFLOP/s for each matrix-product
+  variant, each annotated with the mapping from its \code{-Minfo} report. Check
+  every run against the printed checksum, and compare the best variant with the
+  CUDA C++ time of the chapter's table scaled to your GPU.
+\item \exArch{} \exLevel{2} Run \code{px10\_omp\_mem.cpp} with
+  \code{-gpu=mem:separate}, \code{mem:managed} and \code{mem:unified} (where
+  supported), and plot the five phases (allocation, update to, the two kernels,
+  update from, deletion) for each. Explain which phases vanish in which mode, and
+  why the first kernel can differ from the second.
+\item \exProg{} \exAlgo{} \exLevel{3} Write an OpenACC matrix product with
+  explicit \code{tile} or \code{gang}/\code{vector} clauses (and, if your compiler
+  supports it, \code{cache}) which comes within a factor of two of the tiled CUDA
+  kernel of the suite on the same GPU. Deliverable: the source, its
+  \code{-Minfo} report, and a table against the CUDA version; validate the
+  result against a host product in double precision.
+\item \exAlgo{} \exProg{} \exLevel{2} (CPU only.) Run \code{px10\_sched.cpp}
+  with \code{OMP\_SCHEDULE} set to \code{static}, \code{static,1024},
+  \code{dynamic,1024} and \code{guided}, on as many threads as your machine has,
+  and with the extra argument which measures fork/join and barrier cost. Plot
+  \code{busy\_min} and \code{busy\_max} for each schedule, and compare the
+  imbalance with the prediction of the last Problem.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item OpenMP Architecture Review Board, \emph{OpenMP Application Programming
+  Interface, Version 5.2}, 2021. The normative definition of \code{target},
+  \code{teams}, \code{loop} and the map clauses used in this chapter.
+\item OpenACC-Standard.org, \emph{The OpenACC Application Programming Interface,
+  Version 3.3}, 2022. The definitions of \code{parallel}, \code{kernels},
+  \code{routine} and the data clauses.
+\item B.~Chapman, G.~Jost and R.~van der Pas, \emph{Using OpenMP: Portable Shared
+  Memory Parallel Programming}, MIT Press, 2007. The host side of OpenMP,
+  including the schedules of the last section.
+\item R.~van der Pas, E.~Stotzer and C.~Terboven, \emph{Using OpenMP---The Next
+  Step: Affinity, Accelerators, Tasking, and SIMD}, MIT Press, 2017. The device
+  constructs of OpenMP, explained by members of the language committee.
+\item R.~Farber (ed.), \emph{Parallel Programming with OpenACC}, Morgan Kaufmann,
+  2016. Practical OpenACC, with much on loop mapping and data regions.
+\item NVIDIA, \emph{NVIDIA HPC Compilers User's Guide}. The \code{-mp},
+  \code{-acc}, \code{-gpu=mem:\ldots} and \code{-Minfo} options used throughout
+  this chapter.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes; closed book, but a calculator may be used. The answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item Which clause creates device storage for an array without copying it in
+  either direction?
+  \begin{enumerate}
+  \item \code{map(to:\,\ldots)}
+  \item \code{map(alloc:\,\ldots)}
+  \item \code{map(from:\,\ldots)}
+  \item \code{map(tofrom:\,\ldots)}
+  \end{enumerate}
+\item In the default \code{-mp=gpu} build on the \GB, a map clause
+  \begin{enumerate}
+  \item does nothing, since the memory is shared;
+  \item allocates a separate device copy in the same DRAM and copies into it;
+  \item only pins the host pages;
+  \item migrates pages on demand.
+  \end{enumerate}
+\item Compute the GFLOP/s of the OpenACC naive matrix product ($N=1536$,
+  0.1062\,s).
+\item Why did the compiler run the $i$ loop of \code{mm\_kernels} sequentially?
+\item How many teams of 128 threads are needed to occupy all thread slots of 48
+  SMs which hold at most 1536 threads each?
+\item Which build ran the naive matrix product fastest on the \GB?
+  \begin{enumerate}
+  \item \code{nvc++ -mp=gpu}
+  \item \code{nvc++ -acc=gpu}
+  \item CUDA C++
+  \item \code{g++ -fopenmp}
+  \end{enumerate}
+\item State the difference between \code{acc parallel loop} and
+  \code{acc kernels} in one or two sentences.
+\item The \code{g++ -fopenmp} build of \code{omp\_target.cpp} gave correct
+  answers on the \GB. Where did its target regions run, and why?
+\end{extest}
+\end{chapterexercises}

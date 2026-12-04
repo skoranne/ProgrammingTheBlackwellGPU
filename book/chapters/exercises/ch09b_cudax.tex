@@ -1,0 +1,457 @@
+\begin{chapterexercises}
+The exercises of this chapter follow its sections, family by family, and since the chapter is
+long there are more of them than usual. Most of the Questions and Problems need nothing more
+than the tables of the chapter, a pencil and a little arithmetic, and I recommend them to the
+reader working alone; several of them ask you to rederive a measured number from a count of
+bytes or flops, which is the habit I would most like this chapter to leave behind. The Projects
+need a GPU (any recent NVIDIA GPU will do, or the book's machines if you have access to them),
+and where a library has a CPU counterpart I have given a fallback which runs on an ordinary
+workstation.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exProg{} Nearly every library of this chapter follows one pattern: a handle, descriptors
+  of the data, a descriptor of the operation, a heuristic or plan, a workspace whose size is
+  queried first, and an execute call on a stream. Name the objects of this pattern in cuBLASLt
+  and in cuFFT, and explain, with the one-line \code{matmul} of nvmath-python as your example
+  (Section~\ref{cudax:sec:dense:nvmath}), why the planning step must be hoisted out of a loop.
+\item \exArch{}\exProg{} The AmgX build which contained only older SASS and PTX ran on the
+  \GB{}, while the build made for \code{sm\_121} failed in classical AMG with ``invalid device
+  function'' (Section~\ref{cudax:sec:sparse:amgx}). Explain how each of these can happen, what
+  the first run of a library without native code costs, and which tool tells you the
+  architectures a library carries.
+\item \exArch{} On the \GB{} the CUB radix sort of $2^{28}$ 32-bit keys is 32.9 times faster
+  than the parallel \code{std::sort} on 20 threads, whereas the reduction of $2^{28}$ floats is
+  only 1.85 times faster. Explain the difference, and say why such a ratio means something on
+  this chip that it would not mean on a discrete GPU.
+\item \exArch{}\exProg{} What does the \emph{thread scope} of a \code{cuda::atomic\_ref}
+  promise? Explain why the system scope cost nothing extra in the histogram of
+  Table~\ref{cudax:tab:cccl:libcu}, and why a CPU--GPU round trip of 0.86--1.33\,$\mu$s
+  through one atomic is natural on the \GB{} but awkward on a discrete GPU.
+\item \exArch{}\exAlgo{} TensorRT's ``FP32'' engine of Table~\ref{cudax:tab:trt} ran at
+  27.60\,TFLOP/s with a relative error of $6.1\times10^{-4}$. What arithmetic did it actually
+  use, and how would you have detected this had the chapter not told you?
+\item \exProg{} The fused \code{GELU\_BIAS} epilogue of cuBLASLt was free at $n=1024$ but
+  7\,\% slower than a separate elementwise kernel at $n=8192$ (Table~\ref{cudax:tab:epi}). How
+  can a fused operation, which moves less data, be slower, and what should a programmer do
+  about it?
+\item \exAlgo{} Describe the sliced ELL (SELL) format. Why does it beat CSR on the Poisson
+  matrix but fall behind it by almost a factor of two on the irregular random matrix of
+  Table~\ref{cudax:tab:spmv}?
+\item \exAlgo{} The chapter calls the direct solvers ``the wrong tool'' for the 3D Poisson
+  problem. State how the fill-in and the factorization work grow with $N$ for a 3D grid, and
+  give three situations in which cuDSS is nevertheless the right choice.
+\item \exArch{} NVPL FFT with 20 threads took 2.49\,ms for a 1024-point transform which one
+  core computes in 3.5\,$\mu$s. Explain why a threaded FFT is so sensitive to a loaded
+  machine, and why the single thread does not suffer in the same way.
+\item \exArch{}\exAlgo{} Why does the GPU accelerate only part of JPEG decoding on the \GB{},
+  and what then bounds the decode rate of the hybrid backend?
+\item \exAlgo{} Explain why nvCOMP's dictionary coders (LZ4, Snappy, Deflate) compress at
+  about the speed of 20 Arm cores but decompress text 4 to 23 times faster, and why the GPU's
+  ratios are a little lower than the CPU's for the same algorithm.
+\item \exAlgo{} PDLP was slower than dual simplex on every transportation LP, yet it was the
+  only method that solved the random packing LPs beyond 20 thousand variables. Explain both
+  results from the structure of the two families and of the two algorithms.
+\item \exArch{}\exAlgo{} The GPU and CPU builds of cuBQL returned identical answers for every
+  nearest-neighbour query, but disagreed on 0.09\,\% of the line-of-sight queries. Explain why
+  one kind of query is reproducible and the other is not.
+\item \exAlgo{} For each of the four quantum methods of Section~\ref{cudax:sec:quantum}
+  (state vector, tensor-network contraction, MPS, Pauli propagation), name the quantity which
+  limits it and the knob, if any, which trades accuracy for cost.
+\item \exArch{} At 26 qubits and beyond, the \code{nvidia-fp64} target was 8.6--9.5 times
+  slower than the FP32 one, although the state is only twice as large. Explain why, and why
+  the CPU simulator \code{sv\_cpu.c} paid only about the factor of two.
+\item \exAlgo{} The largest speedups of the data-science section (98 for the string
+  operations, 955 for PageRank) were measured against pandas and NetworkX. Why should they be
+  read with caution, and which comparisons of that section are the fairer ones?
+\item \exArch{} Managed memory made the cuDF workload of Table~\ref{cudax:tab:rmm} 2.7 times
+  slower, and \code{malloc} memory about twenty times slower, although on the \GB{} all of
+  them live in the same LPDDR5X. Where does the time go?
+\item \exProg{}\exAlgo{} Why does Warp's \code{wp.Tape} require every time step of the cloth
+  simulation to write new arrays rather than update them in place? What does this cost in
+  memory, and what is the usual remedy for long simulations?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{}\exAlgo{} \exLevel{2} \emph{Radix sort at the bandwidth limit.} The chapter
+  counts 32 bytes per key for a radix sort of 32-bit keys (four 8-bit passes, each reading
+  and writing the key).
+  \begin{enumerate}
+  \item Using the times of Section~\ref{cudax:sec:cccl:big} (48.41\,ms for $2^{28}$ 32-bit
+    keys, 173.92\,ms for 64-bit keys, 92.23\,ms for pairs of 32-bit keys and values), compute
+    the bytes per key and the effective bandwidth of each sort. What do you conclude?
+  \item Explain why the factor over \code{std::sort} falls from 32.9 to 9.6 when the key
+    widens from 32 to 64 bits.
+  \item The default Thrust sort of $2^{26}$ 32-bit keys took 13.13\,ms longer than CUB.
+    Predict this gap from the \code{cudaMalloc}/\code{cudaFree} costs of
+    Section~\ref{cudax:sec:cccl:big}, assuming that Thrust allocates one extra key buffer per
+    call; then predict it for $2^{28}$ 64-bit keys and compare with the measured 268 against
+    174\,ms.
+  \end{enumerate}
+\item \exArch{}\exProg{} \exLevel{2} \emph{Counting passes in the softmax.} For the variants
+  of the row softmax in Table~\ref{cudax:tab:cccl:fused}, count the bytes per element which
+  each must move through DRAM (ignore the per-row scalars).
+  \begin{enumerate}
+  \item Show that the counts are 8, 16 and 24 bytes for the fused kernel, the version with a
+    \code{transform\_iterator} and the four-pass version, and predict their time ratios.
+    Compare with the measured 2.45, 5.22 and 7.18\,ms.
+  \item Listing~\ref{cudax:lst:cccl:fused} keeps a whole row in registers. What limits the row
+    length it can handle with a block of 256 threads, and how would you handle rows of
+    $2^{16}$ elements while still writing the output in a single pass?
+  \end{enumerate}
+\item \exArch{}\exAlgo{} \exLevel{2} \emph{FP64 on a chip with little FP64.} At $n=8192$
+  native DGEMM took 2628.34\,ms and the emulated product 468.44\,ms (NN form).
+  \begin{enumerate}
+  \item Compute both rates from $2n^3$ flops and check them against
+    Table~\ref{cudax:tab:prec}.
+  \item Verify the GFLOP/s of \code{getrf} in Table~\ref{cudax:tab:solve} for FP64 and FP32
+    at $n=8192$ from the $\frac23n^3$ flops of LU.
+  \item \code{DSgesv} took 0.115\,s with seven refinement iterations, against 0.075\,s for
+    the FP32 \code{getrf} alone. Estimate the cost of one refinement iteration from the bytes
+    it must read (the FP64 matrix for the residual, the FP32 factors for the two triangular
+    solves) at about 200\,GB/s, and compare with the measured difference.
+  \item Why did \code{DBgesv} converge at $n=1024$ and $2048$ but not at $4096$ and $8192$?
+  \end{enumerate}
+\item \exArch{} \exLevel{1} \emph{The memory floor of small products.} For the batched FP32
+  products of Table~\ref{cudax:tab:dx}, with 64\,MB per operand:
+  \begin{enumerate}
+  \item check the GFLOP/s of cuBLASDx at $N=8$ and $N=64$, and compute its bandwidth for
+    $C=AB$ and for the fused chain $E=\mathrm{relu}(AB)\,C$;
+  \item compute the minimum traffic of the three-launch cuBLAS chain, and hence the smallest
+    possible ratio between the two chain columns; explain why the measured ratio is close to
+    it at $N=32$ and far from it at $N=8$.
+  \end{enumerate}
+\item \exArch{}\exProg{} \exLevel{2} \emph{A model of one CG iteration.} For the Poisson
+  matrix with $g=128$ ($N=2{,}097{,}152$, 32-bit indices, FP64 values):
+  \begin{enumerate}
+  \item compute the number of nonzeros exactly, and the bytes one SpMV must move (values,
+    column indices, row offsets, $x$ and $y$); check the 181\,GB/s of
+    Table~\ref{cudax:tab:spmv};
+  \item count, from Listing~\ref{cudax:lst:cg}, the cuBLAS level-1 calls of one iteration and
+    the bytes each one moves, and predict the time per iteration at 200\,GB/s; compare with
+    the measured 2.17\,ms;
+  \item the iteration count of plain CG grew from 111 at $g=32$ to 252 at $g=128$. Fit an
+    exponent $\alpha$ in $g^\alpha$ to these numbers, and discuss why $\alpha$ is smaller than
+    the 1 which the condition number suggests;
+  \item explain why AmgX classical, at 24 iterations and 0.266\,s, wins at $g=128$, and
+    predict which solver would win at $g=256$.
+  \end{enumerate}
+\item \exAlgo{} \exLevel{2} \emph{Fill-in.} Between $g=64$ and $g=96$, the factor of cuDSS grew
+  from 131 to 758 million nonzeros, its device memory from 1.4 to 7.0\,GB and its total time
+  by a factor of 6.7.
+  \begin{enumerate}
+  \item Compare the growth of the factor with the $N^{4/3}$ law. Which power of $g$ fits the
+    two measurements?
+  \item Using the measured growth, estimate the factor size, the memory and the numeric
+    factorization time (11.6\,s at $g=96$) for $g=128$, and check the chapter's statement that
+    the factor would exceed 20\,GB.
+  \end{enumerate}
+\item \exArch{} \exLevel{1} \emph{2:4 sparsity in bytes.} Show that a 2:4-compressed FP16
+  matrix of order 16384 takes 302\,MB against 537\,MB dense, given that each kept value
+  carries a 2-bit index. Then, for the thin product $8192\times16\times8192$ of
+  Table~\ref{cudax:tab:lt}, compute the bandwidth of the dense kernel, predict the time of
+  the sparse one if both stream the weight matrix at the same rate, and compare the predicted
+  speedup with the measured 1.51.
+\item \exArch{} \exLevel{1} \emph{The FFT is free, memory is not.} For the SAR range
+  compression of Table~\ref{cudax:tab:sar} (lines of 4096 complex single-precision samples):
+  \begin{enumerate}
+  \item compute the size of a 1024-line frame and the traffic of the three FFT variants, and
+    check the bandwidths of the table;
+  \item predict the three times for 8192 lines from the 1024-line times, and compare;
+  \item compute the flop rate of the batched C2C transform with $N=1024$ in
+    Table~\ref{cudax:tab:fftbatch}, counting $5N\log_2N$ per transform, and compare it with
+    the FP32 SGEMM rate of Table~\ref{cudax:tab:prec};
+  \item the prime length 4099 is twelve times slower than its neighbours. Explain how
+    Bluestein's algorithm computes such a transform and why it needs a large work area.
+  \end{enumerate}
+\item \exArch{}\exAlgo{} \exLevel{2} \emph{Compress before you write?} Use
+  Table~\ref{cudax:tab:nvcomp} for the codecs and Table~\ref{cudax:tab:kvikio} for the disk
+  (KvikIO writes at 5.92\,GB/s and reads at about 14.8\,GB/s). For a 128\,MiB block of the
+  sensor data and one of the text, compute the time to write the block and to read it back,
+  with and without compression, for Bitcomp on the sensor data and for LZ4 and Snappy on the
+  text. For which combinations does compression pay on the write, on the read, or on both?
+  What does this say about where each codec belongs in a pipeline?
+\item \exAlgo{}\exArch{} \exLevel{2} \emph{Where PDLP spends its time.} On the packing LP with
+  $n=100{,}000$, cuOpt's PDLP needed 610 iterations in 0.228\,s.
+  \begin{enumerate}
+  \item Compute the time per iteration, the number of nonzeros, and the bytes of one product
+    with $A$ and one with $A^\top$ in CSR with FP64 values. What fraction of an iteration can
+    the two products account for at 200\,GB/s?
+  \item Repeat for $n=2\times10^6$ (620 iterations, 5.33\,s), and explain why single
+    precision saved only a third of the time at $n=10^5$.
+  \item From Table~\ref{cudax:tab:tol}, compute the cost of each decade of tolerance for both
+    families, and decide which tolerance you would use for a transportation problem whose
+    answer is to be rounded to whole units of flow.
+  \end{enumerate}
+\item \exArch{}\exAlgo{} \exLevel{3} \emph{A roofline for gate fusion.} A fused gate on $k$
+  qubits multiplies each group of $2^k$ amplitudes by a dense $2^k\times2^k$ complex matrix,
+  that is, it performs $2^k$ complex multiply-adds (8 real flops each) per amplitude, and the
+  state is read and written once.
+  \begin{enumerate}
+  \item Derive the arithmetic intensity in flop/byte as a function of $k$, for complex64 and
+    for complex128.
+  \item Take the FP64 rate from native DGEMM (0.42\,TFLOP/s) and the bandwidth from
+    Table~\ref{cudax:tab:svgates} (about 213\,GB/s). Where is the ridge point, and which $k$
+    does it select for FP64? Compare with Table~\ref{cudax:tab:fusion}.
+  \item Does the same model explain why $k=6$ is slower than $k=5$ in FP32? If not, suggest
+    what else changes when $k$ goes from 5 to 6.
+  \item From Tables~\ref{cudax:tab:svgates} and~\ref{cudax:tab:fusion}, estimate how many full
+    passes over the 26-qubit state the circuit makes unfused and at $k=5$.
+  \end{enumerate}
+\item \exArch{} \exLevel{2} \emph{Bytes of a Liouvillian.} For the dissipative Ising chain of
+  Section~\ref{cudax:sec:quantum:dm} with $N=12$ spins in complex128, compute the size of
+  $\rho$, the number of operator products in one action ($7N-2$), the traffic of one RK4 step
+  if each product reads and writes $\rho$ once, and the bandwidth this implies for the
+  measured 1.73\,s. How much faster could a step be if all the diagonal terms were folded into
+  one elementwise pass, as the NumPy code does?
+\item \exArch{}\exAlgo{} \exLevel{2} \emph{Rates in the data-science section.}
+  \begin{enumerate}
+  \item The exact cuVS search of $10^4$ queries against $10^6$ vectors of dimension 128 took
+    0.736\,s. Compute its flop rate and compare it with the FP32 rates of
+    Table~\ref{cudax:tab:prec}. What else must the search do besides the product?
+  \item cuGraph's BFS on the scale-22 graph (64{,}157{,}392 undirected edges) took
+    0.0946\,s. Compute the edge rate, and the bandwidth it would imply if every directed edge
+    entry (4 bytes) were read once. What do you conclude about what limits this BFS?
+  \item A \code{cudaMalloc}/\code{cudaFree} pair costs 684\,$\mu$s and a pooled one
+    2.10\,$\mu$s (Table~\ref{cudax:tab:rmm}). How many allocations would account for the
+    0.095\,s difference in the cuDF workload? Is that number plausible for a groupby, a join
+    and a sort of ten million rows?
+  \end{enumerate}
+\item \exArch{}\exProg{} \exLevel{2} \emph{Warp by the numbers.}
+  \begin{enumerate}
+  \item Check the pair rates of Figure~\ref{cudax:fig:warppdf} for the tile kernel at
+    131{,}072 and 262{,}144 atoms from Table~\ref{cudax:tab:warppdf}. Explain why the literal
+    kernel \emph{c1} runs at $3.4\times10^9$ pairs per second at every size.
+  \item Check the $207\times10^9$ interactions per second of the n-body step at 131{,}072
+    bodies, and the 4.1\,TFLOP/s at 20 flops per interaction.
+  \item From Table~\ref{cudax:tab:tape} and the CUDA-graph timings of
+    Section~\ref{cudax:sec:warptape}, compute the cost per time step with and without the
+    graph for the $32\times32$ cloth. How many operations per step does the eager forward
+    pass issue, and what does each cost?
+  \end{enumerate}
+\item \exAlgo{}\exArch{} \exLevel{2} \emph{The water box.} The test system of
+  Table~\ref{cudax:tab:cupoacc} has 10{,}125 atoms in a cube of side 4.6716\,nm, a cutoff of
+  0.9\,nm and a $5\times5\times5$ cell list.
+  \begin{enumerate}
+  \item Compute the number density and predict the number of neighbours inside the cutoff;
+    compare with the 3{,}042{,}764 ordered pairs of the chapter.
+  \item How many candidates does a thread examine in its 27 cells, and what fraction of them
+    lie inside the cutoff?
+  \item The reciprocal sum uses every $k$ with $|m_\alpha|\le23$. How many $k$ vectors is
+    that, how many atom--$k$ terms does the force kernel evaluate, and at what rate, given
+    15.9273\,ms in FP32 (Table~\ref{cudax:tab:cupotime})? How do the costs of this exact sum
+    and of a particle-mesh method grow when the box is replicated $r^3$ times at fixed
+    accuracy?
+  \item Check the fp64/fp32 factors of about 12 (pair loop) and 19 (whole evaluation), and
+    the speedups of 296 and 15.6 over the 20 Arm cores.
+  \end{enumerate}
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{}\exAlgo{} \exLevel{3} \emph{A segmented reduction that chooses for itself.}
+  Write a segmented sum which inspects the segment offsets on the device (without copying them
+  to the host) and routes every segment to a thread, a warp, a block or a device-wide
+  reduction according to its length. Reproduce the three distributions of
+  Table~\ref{cudax:tab:cccl:seg} with the programs of \code{src/cudax/cccl/}, and show that
+  your routine is within 20\,\% of the best method of each column and never near the worst.
+  Validate every result against a double-precision host sum. Fallback without a GPU: the
+  same exercise with \code{std::execution::par} on a multicore CPU.
+\item \exProg{}\exAlgo{} \exLevel{3} \emph{Mixed-precision refinement by hand.} Implement
+  iterative refinement yourself with cuSOLVER's FP32 \code{getrf}/\code{getrs} and an FP64
+  residual computed with cuBLAS, and then GMRES-based refinement with the FP32 factors as the
+  preconditioner. Generate matrices with prescribed condition numbers from $10^2$ to $10^{10}$
+  (random orthogonal factors and a graded spectrum of singular values) and plot iterations,
+  forward error and time against the condition number for your solvers and for
+  \code{cusolverDnDSgesv}. Deliverable: the plot, and the condition number beyond which FP32
+  factors stop paying. On a CPU, use any LAPACK (NVPL, OpenBLAS, MKL) with \code{sgetrf} and
+  \code{dsgesv}.
+\item \exProg{}\exArch{} \exLevel{3} \emph{CG without the host.} Modify the CG program
+  \code{poisson\_gpu.cu} in \code{src/cudax/sparse/} (Listing~\ref{cudax:lst:cg}) so that it
+  never synchronizes inside the loop: device pointer mode for the dot products, $\alpha$ and
+  $\beta$ computed on the device, a convergence check only every $m$ iterations, and finally
+  the loop body captured in a CUDA graph. Measure the time per iteration for $g=32$ to $128$
+  against the original and explain where the gain is largest. The iteration counts and the
+  solution errors must match Table~\ref{cudax:tab:poisson} (up to the $m-1$ extra iterations
+  of the delayed check).
+\item \exProg{}\exArch{} \exLevel{3} \emph{A fused spectral filter.} Generalize the cuFFTDx
+  kernel of Listing~\ref{cudax:lst:sardx} to an overlap-save FIR filter for signals longer
+  than one thread block can transform (for example $2^{20}$ samples and a 1024-tap filter):
+  first with cuFFT and an LTO load callback which applies a window, then with cuFFTDx on
+  overlapping blocks. Report time, traffic and error against a double-precision NumPy
+  reference, and the bandwidth of each variant as in Table~\ref{cudax:tab:sar}. Fallback: the
+  same variants with FFTW or NVPL FFT on a CPU, counting the passes in the same way.
+\item \exAlgo{}\exProg{} \exLevel{3} \emph{PDLP from scratch.} Write a basic PDHG solver for
+  the packing LPs of \code{src/cudax/optimization/\allowbreak lpgen.py}, in CuPy or in CUDA with
+  cuSPARSE: diagonal (Ruiz) scaling, constant steps with $\tau\sigma\lVert A\rVert_2^2<1$, and
+  then adaptive restarts. Measure iterations and time against cuOpt's PDLP at the tolerances
+  of Table~\ref{cudax:tab:tol}, and verify every answer by recomputing $Ax$ and the objective,
+  and on the 20\,k instance against an exact solver. Fallback: SciPy sparse matrices on the
+  CPU, compared with the PDLP of HiGHS.
+\item \exProg{}\exArch{} \exLevel{3} \emph{A state-vector simulator with fusion.} Write a
+  simulator for the brickwork circuit of Listing~\ref{cudax:lst:build} in CuPy (or CUDA) which
+  fuses consecutive gates acting on at most $k$ qubits into one dense matrix and applies it
+  with one pass over the state. Sweep $k=0,\dots,6$ in complex64 and complex128 at the largest
+  state your GPU holds, compare with Table~\ref{cudax:tab:fusion} and with the roofline of the
+  gate-fusion problem above, and check $\langle Z_0\rangle$ against CUDA-Q or a NumPy
+  simulator up to 20 qubits. Fallback: NumPy on the CPU, where you should expect a different
+  best $k$; explain it.
+\item \exAlgo{}\exProg{} \exLevel{3} \emph{Why was IVF-PQ so poor?} Reproduce the
+  vector-search experiment of \code{src/cudax/datascience/\allowbreak vs\_bench.py} on any recent
+  NVIDIA GPU and investigate the low recall of cuVS IVF-PQ in Figure~\ref{cudax:fig:cuvs}: vary
+  the size of the k-means training set, the number of k-means iterations, \code{n\_lists} and
+  the code size, and measure separately the recall of the coarse quantizer (are the true
+  neighbours in the probed lists at all?) and that of the codes. Deliverable: a
+  recall--throughput plot with the tuned index beside faiss and CAGRA, and a one-page
+  explanation. Without a GPU, carry out the coarse-quantizer part with faiss on a CPU.
+\item \exAlgo{}\exProg{} \exLevel{3} \emph{A short-range force kernel in Warp.} Write the
+  real-space part of the Ewald sum of Table~\ref{cudax:tab:cupotime}, with the Gaussian
+  splitting of \code{src/cudax/cupotential/\allowbreak gauss\_split.h}, as a Warp kernel over a
+  \code{wp.HashGrid}, one thread per atom computing its own force and half of each pair
+  energy as in Listing~\ref{cudax:lst:cuposr}. Validate the short-range energy of the water
+  box against a double-precision loop of your own, then replicate the box $2^3$ and $3^3$ times
+  and compare your pair rate with Figure~\ref{cudax:fig:cuposcale}. Warp's CPU device gives the
+  fallback, and its numbers a second baseline.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item D.~Merrill and A.~Grimshaw, \emph{High Performance and Scalable Radix Sorting: A Case
+  Study of Implementing Dynamic Parallelism for GPU Computing}, Parallel Processing Letters
+  21(2), 2011. The design behind CUB's radix sort, and the bytes-per-key reasoning of
+  Section~\ref{cudax:sec:cccl:big}.
+\item D.~Merrill and M.~Garland, \emph{Single-pass Parallel Prefix Scan with Decoupled
+  Look-back}, NVIDIA Technical Report NVR-2016-002, 2016. The algorithm of the CUB scan
+  measured in Tables~\ref{cudax:tab:cccl:redscan} and~\ref{cudax:tab:cccl:small}.
+\item S.~Ozaki, T.~Ogita, S.~Oishi and S.~M.~Rump, \emph{Error-free Transformations of Matrix
+  Multiplication by Using Fast Routines of Matrix Multiplication and Its Applications},
+  Numerical Algorithms 59(1), 2012. The splitting idea behind the emulated FP64 product of
+  Section~\ref{cudax:sec:dense:lt}.
+\item A.~Haidar, S.~Tomov, J.~Dongarra and N.~J.~Higham, \emph{Harnessing GPU Tensor Cores for
+  Fast FP16 Arithmetic to Speed up Mixed-Precision Iterative Refinement Solvers}, SC18, 2018.
+  The analysis behind the IRS solvers of Table~\ref{cudax:tab:irs}, including the
+  GMRES-based refinement.
+\item N.~Bell and M.~Garland, \emph{Implementing Sparse Matrix-Vector Multiplication on
+  Throughput-Oriented Processors}, SC09, 2009. The classic study of SpMV formats (CSR, COO,
+  ELL and hybrids) on which Section~\ref{cudax:sec:sparse:cusparse} builds.
+\item N.~Bell, S.~Dalton and L.~N.~Olson, \emph{Exposing Fine-Grained Parallelism in
+  Algebraic Multigrid Methods}, SIAM Journal on Scientific Computing 34(4), 2012. How the setup
+  and the cycle of AMG are mapped onto a GPU, as in AmgX
+  (Section~\ref{cudax:sec:sparse:amgx}).
+\item M.~Frigo and S.~G.~Johnson, \emph{The Design and Implementation of FFTW3}, Proceedings
+  of the IEEE 93(2), 2005. The plan-and-execute model which cuFFT and NVPL FFT imitate
+  (Section~\ref{cudax:sec:cufft}).
+\item J.~K.~Salmon, M.~A.~Moraes, R.~O.~Dror and D.~E.~Shaw, \emph{Parallel Random Numbers: As
+  Easy as 1, 2, 3}, SC11, 2011. The counter-based generators, Philox among them, whose cheap
+  initialization Table~\ref{cudax:tab:randdev} shows.
+\item D.~Applegate, M.~D\'iaz, O.~Hinder, H.~Lu, M.~Lubin, B.~O'Donoghue and W.~Schudy,
+  \emph{Practical Large-Scale Linear Programming using Primal-Dual Hybrid Gradient}, NeurIPS
+  2021. PDLP itself: the preconditioning, restarts and step sizes of
+  Section~\ref{cudax:sec:cuopt}.
+\item I.~L.~Markov and Y.~Shi, \emph{Simulating Quantum Computation by Contracting Tensor
+  Networks}, SIAM Journal on Computing 38(3), 2008. Why the cost of a contraction depends on
+  the contraction order and the treewidth rather than on $2^n$
+  (Section~\ref{cudax:sec:quantum:tn}).
+\item Yu.~A.~Malkov and D.~A.~Yashunin, \emph{Efficient and Robust Approximate Nearest
+  Neighbor Search Using Hierarchical Navigable Small World Graphs}, IEEE Transactions on
+  Pattern Analysis and Machine Intelligence 42(4), 2020. HNSW, the CPU graph index against
+  which CAGRA is measured in Figure~\ref{cudax:fig:cuvs}.
+\item U.~Essmann, L.~Perera, M.~L.~Berkowitz, T.~Darden, H.~Lee and L.~G.~Pedersen, \emph{A
+  Smooth Particle Mesh Ewald Method}, Journal of Chemical Physics 103(19), 1995. The mesh
+  method which replaces the exact $k$ sum of our Ewald program, and the kind of computation
+  that cuPotential's convolution plans perform.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Sixty minutes, closed book; a calculator is allowed. The answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item On the \GB{}, Thrust with its default allocator sorted $2^{26}$ 32-bit keys in
+  26.03\,ms, and CUB in 12.90\,ms. The most likely cause is that
+  \begin{enumerate}
+  \item Thrust uses a merge sort for 32-bit keys;
+  \item Thrust synchronizes the device after every radix pass;
+  \item Thrust allocates and frees its temporary storage with \code{cudaMalloc} and
+    \code{cudaFree} on every call, and mapping memory on this chip runs at about 20\,GB/s;
+  \item a co-tenant process was using the GPU during the Thrust runs.
+  \end{enumerate}
+\item A row softmax written as four device-wide passes runs at 74.8\,GB/s, counting 8 bytes
+  per element, and the fused kernel at 219\,GB/s. How many bytes per element does the
+  four-pass version actually move?
+  \begin{enumerate}
+  \item 8; \item 16; \item 24; \item 32.
+  \end{enumerate}
+\item The emulated FP64 product of cuBLAS on the \GB{}, compared with native DGEMM at
+  $n=4096$ (TN form), is
+  \begin{enumerate}
+  \item slower, but more accurate;
+  \item about 5.4 times faster, with an error of about $2\times10^{-15}$;
+  \item equally fast, since both run on the FP64 units;
+  \item about 50 times faster, with single-precision accuracy.
+  \end{enumerate}
+\item \code{cusolverDnDBgesv} returns an iteration count of $-50$ for a system of order 8192.
+  What has happened, what did it cost, and what should the caller do?
+\item A CSR matrix with $10^6$ rows and $7\times10^6$ nonzeros (FP64 values, 32-bit indices)
+  is multiplied by a vector. (a) How many bytes must the SpMV move at least? (b) How long does
+  it take at 200\,GB/s? (c) What rate in GFLOP/s is that?
+\item On the 3D Poisson problem from $g=48$ to $g=128$, which solver kept its iteration count
+  essentially constant?
+  \begin{enumerate}
+  \item unpreconditioned CG on cuSPARSE;
+  \item AmgX PCG with classical AMG;
+  \item AmgX PCG with aggregation AMG;
+  \item NVPL Sparse CG.
+  \end{enumerate}
+\item SAR range compression of 1024 lines of 4096 complex single-precision samples takes
+  1.008\,ms with three kernels (forward cuFFT, multiply, inverse cuFFT). Assuming that every
+  variant runs at the same bandwidth, predict the times of the version with an LTO store
+  callback and of the single cuFFTDx kernel, and compute that bandwidth.
+\item Initializing $10^6$ MRG32k3a states with \code{curand\_init} took 206\,ms, and $10^6$
+  Philox states 0.39\,ms, because
+  \begin{enumerate}
+  \item the MRG32k3a states are copied from the host;
+  \item \code{curand\_init} must jump ahead by $k\times2^{127}$ for subsequence $k$, using
+    precomputed matrix powers, whereas a counter-based generator needs no jump;
+  \item Philox initializes its states lazily, at the first draw;
+  \item MRG32k3a needs double-precision arithmetic, which is slow on the \GB{}.
+  \end{enumerate}
+\item cuOpt's PDLP stops at its default tolerance of $10^{-4}$. This means that
+  \begin{enumerate}
+  \item the objective is correct to four significant digits;
+  \item the relative primal residual, relative dual residual and relative duality gap are
+    all below $10^{-4}$, and the constraints may still be violated slightly;
+  \item the answer is a vertex of the feasible polytope;
+  \item the answer is primal feasible to $10^{-4}$, with no statement about optimality.
+  \end{enumerate}
+\item Give one reason why HiGHS's dual simplex beat PDLP on the transportation LPs, and one
+  reason why the exact CPU methods failed on the random packing LP with 20{,}000 variables.
+\item A complex64 state of $n$ qubits occupies $8\cdot2^n$ bytes. (a) What is the largest
+  state the 121\,GB of the \GB{} can hold, in single and in double precision? (b) A Hadamard
+  gate on a 28-qubit state takes 20.18\,ms; what bandwidth is that? (c) The whole 10-layer
+  circuit of 695 gates took 672\,ms at 28 qubits. About how many full passes over the state is
+  that, and why so few?
+\item With CUDA-Q on the \GB{}, the best gate-fusion size was 5 qubits in FP32 but 3 in FP64,
+  because
+  \begin{enumerate}
+  \item the fused FP64 matrices do not fit in shared memory;
+  \item each added qubit doubles the arithmetic per amplitude, and the low FP64 rate makes a
+    fused gate compute-bound sooner;
+  \item the FP64 state is twice as large, so fewer passes are needed;
+  \item fusion is disabled above 3 qubits in the FP64 target.
+  \end{enumerate}
+\item A \code{cudaMalloc}/\code{cudaFree} pair cost 684\,$\mu$s on average in the RMM
+  benchmark, and 2.1\,$\mu$s from a pool. Give two reasons for the first number, and say what
+  a pool does differently.
+\item Among the variants measured in Section~\ref{cudax:sec:gds}, the fastest way to bring a
+  cold 2\,GiB file into memory which the \GB{}'s GPU can use was
+  \begin{enumerate}
+  \item \code{cuFileRead} into registered \code{cudaMalloc} memory;
+  \item \code{pread} with \code{O\_DIRECT} into \code{cudaMallocManaged} memory;
+  \item \code{pread} into pinned host memory followed by \code{cudaMemcpy};
+  \item a buffered POSIX read followed by a copy to the device.
+  \end{enumerate}
+\item Why can the runtime \code{libcupo.so} of cuPotential not run on the \GB{}, and how was
+  its device-side mathematics used nevertheless?
+\end{extest}
+\end{chapterexercises}

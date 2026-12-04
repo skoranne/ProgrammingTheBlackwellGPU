@@ -1,0 +1,283 @@
+% End-of-chapter exercises for bw05_tile (Tile Programming: CUDA Tile IR and cuTile).
+\begin{chapterexercises}
+The exercises of this chapter practice reading a tile program from both of its
+ends: from the Python source, where we reason about what one block does with whole
+tiles, and from the SASS and the profiler, where we check what \code{tileiras} made
+of it. The Questions and most of the Problems need only pencil, paper and the
+tables of the chapter, and the SASS files in
+\code{book/\allowbreak artifacts/\allowbreak gb10/\allowbreak bw} serve wherever a problem asks you to
+read the compiler's output. The Projects need a GPU on which \code{cuda.tile} runs
+(a recent Blackwell-class NVIDIA GPU, or the book's machines if available); where a
+fallback without such a GPU exists I say so.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exArch{}\exProg{} In the SIMT model the kernel is the program of one thread,
+  and in the tile model it is the program of one block. Name three decisions which
+  move from the programmer to the compiler when we pass from the first model to the
+  second, and three which stay with the programmer
+  (Section~\ref{sec:bw05_tile-models}).
+\item \exArch{} Springer and Chelini give three reasons why SIMT and PTX fit the
+  tensor cores and the TMA unit poorly. State them, and explain what ``forward
+  compatibility'' means for Tile IR and for which form of a program (bytecode or
+  text) it is promised.
+\item \exProg{} A Tile IR \emph{tile} has no address and cannot alias, while a
+  \emph{tensor view} is a pointer with shape and strides whose interface is
+  deliberately smaller than that of MLIR's \code{memref}. Explain what each of these
+  choices buys the compiler, and why a \emph{partition view} carries exactly the
+  information needed to build a TMA descriptor (Table~\ref{tab:bw05_tile-types}).
+\item \exProg{}\exArch{} Distinguish the view-based load (\code{load\_view\_tko}) from
+  the pointer-based load (\code{load\_ptr\_tko}). Which of the two can become a TMA
+  copy, which cuTile calls produce each of them, and why do the designers prefer
+  structured views to recovering a box from pointer arithmetic?
+\item \exArch{} Using Figure~\ref{fig:bw05_tile-tokens}, explain why, without a token,
+  thread~0 may load element~0 before thread~63 has stored it, and what the compiler
+  inserts when the load consumes the store's token. Why is a compile-time token a
+  better design than treating every memory operation as having implicit side effects?
+\item \exProg{} cuTile wraps every array argument in \code{assume\_div\_by} and
+  \code{assume\_bounded} facts derived from the actual arguments. What does this
+  imply for a program which calls the same kernel first with 16-byte-aligned arrays
+  and later with an array whose base is not so aligned
+  (Section~\ref{sec:bw05_tile-jit})?
+\item \exArch{} The same Tile IR bytecode of the FP16 matmul was compiled for
+  \code{sm\_121} and for \code{sm\_100}. Name the tensor-core instruction in each SASS,
+  and say where the accumulator lives and from where the operands are read
+  (Figure~\ref{fig:bw05_tile-datapath}).
+\item \exArch{} The cuTile triad uses no TMA, and yet it reaches the same bandwidth as
+  the SIMT kernel (Table~\ref{tab:bw05_tile-stream}). Describe the mapping which
+  \code{tileiras} chose (Figure~\ref{fig:bw05_tile-map}), and explain why neither TMA
+  nor still wider accesses could make this kernel faster on the \GB.
+\item \exAlgo{}\exArch{} Why does the order in which blocks are mapped to $C$ tiles
+  halve the speed of the FP16 matmul at $n=4096$ but make almost no difference at
+  $n=1536$? Which Nsight Compute metric confirms the explanation, and how did it
+  change?
+\item \exProg{} In the closing rules of Section~\ref{sec:bw05_tile-suits} I suggest
+  reading the SASS of every important cuTile kernel. Which facts can you establish in
+  seconds from the presence or absence of \code{UTMALDG}, \code{HMMA} and \code{STL},
+  and why is \code{STL} in a matmul kernel a warning sign?
+\item \exAlgo{} Explain why a kernel with data-dependent work per element (a sparse
+  matrix with variable row lengths, or a Collatz-like loop) suits the tile model
+  poorly, and what becomes of the work of the masked lanes.
+\item \exArch{} In Table~\ref{tab:bw05_tile-ncu} the cuTile math warps stall mostly
+  on \emph{sleeping}, whereas the warps of the cuBLAS kernel stall on \emph{math pipe
+  throttle} and \emph{barrier}. What is a warp waiting for in each case, and what does
+  the difference tell you about how well each kernel keeps its tensor pipe fed?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{1} Show that every kernel which computes an FP16 product of
+  two $4096\times4096$ matrices with \code{HMMA.16816} must issue
+  $4096^3/(16\cdot8\cdot16)=33\,554\,432$ such instructions. Then account for the same
+  number from the structure of the cuTile kernel with $128\times128\times64$ tiles: the
+  number of blocks, the number of $k$ steps per block, the number of math warps, and
+  the 128 \code{HMMA} per $k$ step and math warp of Figure~\ref{fig:bw05_tile-gemm}.
+\item \exArch{}\exAlgo{} \exLevel{2} Reproduce the estimate of
+  Section~\ref{sec:bw05_tile-mm} for the plain block order at $n=4096$ (FP16,
+  $128\times128$ tiles).
+  \begin{enumerate}
+  \item Compute the size of $A$, the number of columns of $C$ tiles, and the total
+    volume of $A$ which passes through L2 if $A$ is read once per column.
+  \item Convert this volume to a time at 200 and at 240\gbs, and compare it with the
+    time of one product at 32.4\tfs.
+  \item For the grouped order, in which the 48 blocks of a wave cover $8\times6$
+    tiles, compute the bytes of $A$ and $B$ panels which one wave needs, and compare
+    them with the 24~MB of L2.
+  \end{enumerate}
+\item \exArch{}\exProg{} \exLevel{2} The register file of an SM on the \GB{} has 64K
+  32-bit registers, and a thread may have at most 255.
+  \begin{enumerate}
+  \item The $128\times256$ FP32 accumulator of the sample's tile is held by the 128
+    threads which \code{tileiras} gave that kernel. How many registers per thread does
+    the accumulator alone need? Relate your answer to the 380 \code{STL} and 390
+    \code{LDL} of Table~\ref{tab:bw05_tile-sass}.
+  \item Repeat for the $128\times128$ tile held by 4 math warps, and for a
+    hypothetical $128\times256$ kernel with 8 math warps.
+  \item The $128\times128\times64$ kernel has 256 threads at 255 registers. Show that
+    only one block fits on an SM and that this gives the theoretical occupancy of
+    16.7\% reported in Section~\ref{sec:bw05_tile-prof}.
+  \end{enumerate}
+\item \exArch{} \exLevel{2} Estimate the shared memory of the cuTile matmul from its
+  tiles, assuming that it holds only the operand stages and a few barriers.
+  \begin{enumerate}
+  \item For $128\times128\times64$ in FP16, how many bytes does one stage of $a$ and
+    $b$ occupy, and how many stages fit in the 65~KB of Table~\ref{tab:bw05_tile-sass}?
+  \item Repeat for $64\times64\times32$ (41~KB).
+  \item With 99~KB allowed per block, how many stages could the
+    $128\times128\times64$ kernel have had at most? What would a further stage have
+    cost it?
+  \end{enumerate}
+\item \exArch{}\exAlgo{} \exLevel{2} The FP64 $\pi$ kernel of
+  Listing~\ref{lst:bw05_tile-pi} reached $14.4\times10^9$ points/s. Take the FP64
+  rate measured in Chapter~\ref{ch:bwchip}, 1.7 \code{DFMA} lanes per clock per SM,
+  with 48 SMs at 2.418~GHz.
+  \begin{enumerate}
+  \item How many FP64 pipe instructions per point does this rate allow?
+  \item List the FP64 operations which one point needs (the conversion of the index,
+    $x=(i+0.5)h$, $1+x^2$, the division and the accumulation), counting the division
+    as \code{MUFU.RCP64H} followed by Newton--Raphson steps of two \code{DFMA} each and
+    a final correction. Is your count consistent with a kernel bound by the FP64 pipe?
+  \item The FP32 version is 14 times faster, whereas the FP32 pipe is 64 times faster
+    than the FP64 pipe on this chip. What does the smaller ratio suggest about the
+    limit of the FP32 kernel?
+  \end{enumerate}
+\item \exAlgo{} \exLevel{2} Consider the SWAR population count of
+  Listing~\ref{lst:bw05_tile-popc}.
+  \begin{enumerate}
+  \item Prove that the first line leaves in every 2-bit field the number of ones of
+    that field. (Hint: a field with bits $a$ and $b$ has the value $2a+b$.)
+  \item Show that the final multiplication by \code{0x0101010101010101} leaves the
+    sum of the eight byte counts in the top byte, and explain why no byte can
+    overflow.
+  \item Count the logic, shift, add and multiply operations, and compare the count
+    with the ``twelve'' of Section~\ref{sec:bw05_tile-gold}.
+  \item Trace the byte \code{10110111} through the three steps of
+    Figure~\ref{fig:bw05_tile-gold}.
+  \end{enumerate}
+\item \exAlgo{}\exProg{} \exLevel{2} The window of $b$ starting at bit $k=64q+r$ is
+  computed as \code{(lo >> r) | ((hi << 1) << (63 - r))}.
+  \begin{enumerate}
+  \item Show that for $1\le r\le63$ this equals \code{(lo >> r) | (hi << (64 - r))},
+    and that for $r=0$ it equals \code{lo}. Why is the simpler expression unsafe for
+    $r=0$?
+  \item For $n=10$ compute $K$, $N$, the number $W$ of 64-bit words per sequence and
+    the number of correlations $K^2N$, and check the times of
+    Table~\ref{tab:bw05_tile-gold} for \code{gold\_v2} and for the simplest cuTile
+    version.
+  \item From the instruction counts of the table, compute the thread instructions
+    per correlation and per word of $W$ for both kernels.
+  \end{enumerate}
+\item \exProg{} \exLevel{1} The first launch of the triad took 201~ms with an empty
+  cache and 92~ms with the cubin in the disk cache
+  (Section~\ref{sec:bw05_tile-jit}). One launch on $n=2^{25}$ doubles moves 24 bytes
+  per element at about 195\gbs. How many launches must a program make before the
+  first-call cost falls below 5\% of its total time, with and without the disk cache?
+  Ignore the 7--16~\textmu s of each later launch.
+\item \exArch{} \exLevel{2} Read Table~\ref{tab:bw05_tile-ncu} as an accountant.
+  \begin{enumerate}
+  \item Compute the \code{HMMA} instructions per SM per cycle for the three kernels,
+    from the elapsed SM cycles and 48 SMs.
+  \item Show that the ratios of these rates equal the ratios of the ``tensor pipe
+    active'' percentages, and infer the issue rate of \code{HMMA.16816} per SM per
+    cycle at 100\% activity.
+  \item Explain why it would be unwise to turn this into a tensor-core peak in
+    TFLOP/s with the clock of the device query.
+  \end{enumerate}
+\item \exProg{} \exLevel{2} Modify Listing~\ref{lst:bw05_tile-mm} into a kernel which
+  computes $\max(0,\,AB + \mathbf{1}c^{\mathsf T})$, where the bias vector $c$ of
+  length $n$ is added to every row, in the epilogue of the same block. Write the
+  kernel and the launch, and say how you would check the result against PyTorch.
+  Which part of your kernel would a library call such as \code{torch.matmul} force
+  you to run as a separate kernel, and what would that cost in bytes at $n=4096$?
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{}\exArch{} \exLevel{3} \emph{A remark generator.} The \code{tileiras} of
+  CUDA~13.1 emits no remarks, so write a script which reads the output of
+  \code{cuobjdump -sass -res-usage} for one kernel and reports what the designers'
+  remarks would: for each load and store whether it became TMA, whether the matrix
+  product uses a tensor-core instruction or falls back to \code{FMUL}/\code{FADD},
+  the number of \code{STL} and \code{LDL}, and the registers, shared memory and
+  resulting blocks per SM. Validate it without a GPU on the files
+  \code{bw05\_sass\_*.sass} and \code{bw05\_resusage.txt} of
+  \code{book/\allowbreak artifacts/\allowbreak gb10/\allowbreak bw}: it must reproduce every row of
+  Table~\ref{tab:bw05_tile-sass}, including the \code{sm\_100} row.
+\item \exProg{}\exAlgo{} \exLevel{3} \emph{An autotuner for the tile and the block
+  order.} Extend \code{src/\allowbreak bw/\allowbreak bw05\_matmul.py} with a search over
+  $t_m,t_n\in\{64,128,256\}$, $t_k\in\{32,64\}$, the group size of
+  \code{mm\_kernel\_grouped} and the \code{occupancy} hint, for FP16 and BF16 at
+  $n=1536$, 4096 and 8192. Reject every configuration whose SASS contains \code{STL}
+  (use the previous project), check every result against \code{torch.matmul}, and
+  time as the chapter does (fastest of several rounds, with the state of the GPU
+  recorded). The deliverable is a table in the form of Table~\ref{tab:bw05_tile-mm}
+  with the best configuration per size, and a short note comparing your ratios to
+  cuBLAS with those of Table~\ref{tab:bw05_tile-mm} and of Yadav et al.\
+  (Table~\ref{tab:bw05_tile-yadav}).
+\item \exAlgo{}\exProg{} \exLevel{3} \emph{A one-pass softmax in tiles.} Write a cuTile
+  kernel for the row-wise softmax of an $m\times n$ BF16 matrix which reads each row
+  once, keeping a running maximum and a running sum over tiles of the row and
+  rescaling the sum whenever the maximum grows. Prove that the rescaling gives the
+  result of the three-pass algorithm in exact arithmetic, check the kernel against
+  \code{torch.softmax} for $n$ from 1024 to 32768, and measure its bandwidth against a
+  copy of the same bytes. Place the result in Figure~\ref{fig:bw05_tile-map2} and
+  compare it with the three-pass \code{LayerNorm.py} sample of
+  Table~\ref{tab:bw05_tile-samples}. Without a suitable GPU, write the same algorithm
+  over tiles in NumPy and verify the proof numerically.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item P.~Tillet, H.~T.~Kung and D.~Cox, \emph{Triton: An Intermediate Language and
+  Compiler for Tiled Neural Network Computations}, MAPL 2019. The paper which
+  introduced block-level programming of GPUs; read it with
+  Section~\ref{sec:bw05_tile-models} and Table~\ref{tab:bw05_tile-langs}.
+\item C.~Lattner, M.~Amini, U.~Bondhugula, A.~Cohen, A.~Davis, J.~Pienaar, R.~Riddle,
+  T.~Shpeisman, N.~Vasilache and O.~Zinenko, \emph{MLIR: Scaling Compiler
+  Infrastructure for Domain Specific Computation}, CGO 2021. The infrastructure on
+  which the \code{cuda\_tile} dialect of Section~\ref{sec:bw05_tile-ir} is built.
+\item J.~Ragan-Kelley, C.~Barnes, A.~Adams, S.~Paris, F.~Durand and S.~Amarasinghe,
+  \emph{Halide: A Language and Compiler for Optimizing Parallelism, Locality, and
+  Recomputation in Image Processing Pipelines}, PLDI 2013. An early and very clear
+  separation of an algorithm from its schedule, which the tile model makes only in
+  part (Section~\ref{sec:bw05_tile-suits}).
+\item H.~S.~Warren, Jr., \emph{Hacker's Delight}, 2nd ed., Addison-Wesley, 2012. The
+  chapter on counting bits derives the SWAR population count of
+  Listing~\ref{lst:bw05_tile-popc} and its relatives.
+\item D.~B.~Kirk, W.~W.~Hwu and I.~El~Hajj, \emph{Programming Massively Parallel
+  Processors: A Hands-on Approach}, 4th ed., Morgan Kaufmann, 2022. Its chapters on
+  tiled matrix multiplication give the SIMT baseline from which
+  Section~\ref{sec:bw05_tile-models} departs.
+\item Springer and Chelini's talk \bwfcite{tileir} and the evaluation of Yadav, Zhao
+  and Kumar \bwfcite{yadav}, listed among the sources of this chapter, are the primary
+  references for Sections~\ref{sec:bw05_tile-ir} and~\ref{sec:bw05_tile-yadav}.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes; the test is closed book, and the answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item Which instruction carries the tensor-core work of the cuTile FP16 matmul on the
+  \GB{} (\code{sm\_121})?
+  \begin{enumerate}
+  \item \code{UTCHMMA}
+  \item \code{HMMA.16816.F32}
+  \item \code{wgmma.mma\_async}
+  \item \code{DMMA}
+  \end{enumerate}
+\item In CUDA Tile IR a \emph{token} is
+  \begin{enumerate}
+  \item a run-time handle on which a thread can wait;
+  \item a compile-time value which orders memory effects inside a tile thread;
+  \item the descriptor of a TMA copy;
+  \item a lock which orders the blocks of a grid.
+  \end{enumerate}
+\item Which cuTile calls produce view-based loads and stores, and which produce
+  pointer-based ones? Which of the two kinds can the compiler turn into TMA copies?
+\item The sample's $128\times256\times64$ FP16 tile runs at about 6\tfs{} on the \GB{}
+  at every size. The main reason is that
+  \begin{enumerate}
+  \item it uses no TMA;
+  \item with 128 threads the FP32 accumulator needs more registers than a thread
+    may have, and spills to local memory;
+  \item the \GB{} has no FP16 tensor-core instruction;
+  \item its blocks are mapped to $C$ tiles in the plain order.
+  \end{enumerate}
+\item Estimate the time which the plain block order spends re-reading $A$ in an FP16
+  product at $n=4096$ with $128\times128$ tiles, if $A$ passes through L2 once per
+  column of $C$ tiles and the memory delivers 240\gbs.
+\item Why did \ct{mma} on exact FP32 inputs run at only about 1\tfs{} on the \GB?
+\item Show that an FP16 product with $n=4096$ requires 33\,554\,432
+  \code{HMMA.16816} instructions, whichever kernel computes it.
+\item Which of the following can a cuTile programmer \emph{not} set?
+  \begin{enumerate}
+  \item the tile shape;
+  \item the mapping of block indices to $C$ tiles;
+  \item the number of warps per block;
+  \item the \code{occupancy} hint.
+  \end{enumerate}
+\item In the SWAR population count, a 2-bit field with bits $a$ (high) and $b$ (low)
+  is replaced by $x - ((x \gg 1) \wedge \mathtt{0x55\ldots})$. Show that the field
+  then holds $a+b$.
+\end{extest}
+\end{chapterexercises}

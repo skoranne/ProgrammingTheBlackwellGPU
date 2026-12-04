@@ -1,0 +1,28 @@
+\answersfor{ch:los}
+\begin{exanswers}
+\item (a). With one counter per block at most 256 threads contend for a
+  location, instead of every thread of the device.
+\item The walk is along $x$ ($|\Delta x|=5>|\Delta y|=2$, $S=5$) and samples
+  $(1,0)$, $(2,1)$, $(3,1)$, $(4,2)$. With $h_t-h_o=-20$ the test
+  $(H_s-130)\cdot5>-20s$ gives $-50>-20$ (no), $-45>-40$ (no), $-55>-60$
+  (yes): the ray is blocked at $s=3$ (the sight line is at 118 there, the
+  terrain at 119). The target is hidden, and the function returns
+  $3\ll1 = 6$.
+\item (b). $32768\cdot65535 = 2{,}147{,}450{,}880 < 2^{31}$, whereas
+  $32769\cdot65535$ exceeds $2^{31}$.
+\item A ray stops at its first blocking sample, so the number of samples it
+  reads depends on the terrain and on the observer, and is not known in
+  advance. Hence the total work (and the time) changes with the data, which
+  is why the kernel counts its own steps.
+\item (c). This is the symptom the chapter reports; it does not identify the
+  cause in the generated code, and moving the reduction variables into the
+  lambda cured it.
+\item $290\times10^9\cdot0.0946\approx2.74\times10^{10}$ steps over
+  $64\cdot2048^2 = 2.68\times10^8$ rays, about 102 steps per ray.
+\item (b). The loop has data-dependent length and branches, which defeat a
+  vectorizing compiler but not the SIMT model.
+\item $2048^2\cdot1.48\,\text{ms}\approx4.19\times10^6\cdot1.48\times10^{-3}\,\text{s}
+  \approx 6200$\,s, about 1.7 hours. It is arithmetic on one measured number:
+  the watershed analysis was not run, and other observers have different
+  average ray lengths from the 64 measured ones.
+\end{exanswers}

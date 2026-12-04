@@ -1,0 +1,24 @@
+\answersfor{ch:foundations}
+\begin{exanswers}
+\item (b) 20. As $n\to\infty$, $S_n \to 1/\beta = 1/0.05 = 20$.
+\item $S_{10} = 1/(0.1 + 0.9/10) = 1/0.19 \approx 5.26$.
+\item (b). Gustafson normalizes the run time on $n$ processors and lets the
+  parallel part grow with the data, which gives $S_n = n - \beta(n-1)$.
+\item (c). Linear programming is P-complete and believed not to be in NC;
+  the other three are in NC.
+\item $\frac{1}{2}\cdot 10\cdot 11 = 55$ levels.
+\item (b). The Collatz sequences differ greatly in length, so the iterations
+  differ in cost and chunks are handed out on demand.
+\item The grid is rounded up to whole blocks, so the last block may contain
+  threads whose index lies beyond the end of the data; without the test they
+  would read and write out of bounds.
+\item The 32 structures span $32\times16 = 512$ bytes, or 16 sectors of 32
+  bytes, all of which are touched (each sector holds two $x$ values). Only
+  $32\times4 = 128$ bytes are used, so $25\,\%$ of the traffic is useful.
+\item With \code{OMP\_PROC\_BIND=spread} the single thread runs on CPU~0, a
+  slower Cortex-A725 core, whereas the four-thread run already includes
+  Cortex-X925 cores (1.102\,s per thread against 1.791\,s), so the baseline
+  is the slow core and the ratio exceeds 4.
+\item (c) $2^{32}$. An \code{unsigned int} product is computed modulo
+  $2^{32}$.
+\end{exanswers}

@@ -1,0 +1,34 @@
+\answersfor{ch:fortran}
+\begin{exanswers}
+\item (b). \code{-stdpar=gpu} offloads standard parallelism; \code{-acc} is for
+  OpenACC, \code{-mp=gpu} for OpenMP target and \code{-cuda} for CUDA Fortran.
+\item The Fortran 2023 \code{REDUCE} locality clause is rejected by
+  \code{gfortran} 13.3. The program cuts the interval into 32,768 chunks,
+  computes one partial sum per chunk into \code{part(k)} in a
+  \code{DO CONCURRENT} loop, and adds the partial sums with \code{SUM}, which is
+  by hand what a compiler does for a parallel reduction.
+\item (b). It copies the device copy of \code{a} back to the host copy (the
+  compiler reports it as \code{update self}).
+\item $2^{25}\times 24 = 805{,}306{,}368$ bytes; in 4.9\,ms that is about
+  164\,GB/s, and in 16.9\,ms about 47.7\,GB/s.
+\item The build used \code{-cuda}, it used \code{cutensorex} (\code{-DCT}),
+  and the arrays were addressable by the device (unified memory under
+  \code{-stdpar=gpu}, \code{managed} or \code{device}).
+\item (b). The calls return before the device has finished, so the timer
+  measured almost nothing and the result had not yet been written when it was
+  read; hence the need for \code{cudaDeviceSynchronize}.
+\item A kernel argument without \code{value} is passed by reference, that is
+  as an address, and the address of a host scalar is of no use on the device;
+  with \code{value} the number itself is copied into the parameters of the
+  launch, as in CUDA C++.
+\item $2m^3 = 2\times 1536^3 = 7.25\times10^{9}$ operations in 0.402\,ms, about
+  18.0\,TFLOP/s.
+\item $2N^2 \le 2^{31}-1 = 2{,}147{,}483{,}647$ gives $N = 32{,}767$
+  ($2\times 32{,}767^2 = 2{,}147{,}352{,}578$); $N = 32{,}768$ gives exactly
+  $2^{31}$, which overflows. The original $N = 50{,}000$ does not fit.
+\item Compile a CPU baseline and the GPU variant, run both on the same input
+  and compare their checksums, then time (with a synchronization before the
+  clock is read) or profile the hot kernels; the compiler reports and the
+  symbols of the executable show whether a construct was mapped to the device.
+  The most common surprise is a right answer computed quietly on the host.
+\end{exanswers}

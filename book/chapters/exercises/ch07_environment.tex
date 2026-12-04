@@ -1,0 +1,191 @@
+\begin{chapterexercises}
+The exercises of this chapter are about the tools rather than the hardware:
+how one source file becomes two programs, what the compiler driver produces
+and when, how the runs on remote machines are organized, and which debugger
+or profiler answers which question. The Questions and most of the Problems
+can be done by reading the listings of the chapter. The Projects need a host
+with a C++ compiler and OpenMP, and, for the GPU parts, any recent NVIDIA GPU
+with the CUDA toolkit; I have given a CPU-only route wherever one makes sense.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exProg{} Explain why the suite is written to C++11, OpenMP~4.5 and the
+  CUDA~10.2 runtime interface, and name the machine and toolchain of
+  Table~\ref{ch07:tab:tools} which forces each of these choices.
+\item \exProg{} Explain how the preprocessor symbol \code{\_\_CUDACC\_\_} and
+  the macro \code{HD} let one file be compiled into both
+  \code{bin/<kernel>\_cpu} and \code{bin/<kernel>\_gpu}
+  (Fig.~\ref{ch07:fig:builds}). What does \code{HD} expand to in each build?
+\item \exProg{} What does the flag \code{-x cu} tell \code{nvcc}, and why is
+  it needed for the files of \code{src/bench}?
+\item \exArch{} \exProg{} Describe what \code{nvcc}~13.0 generates by default,
+  what therefore happens on the \GB{} at the first launch of a kernel, and
+  how the chapter avoids that step.
+\item \exProg{} Why does \code{bin/matmul\_gpu} have its own rule in the
+  \code{Makefile}, and does it matter that this rule appears before the
+  pattern rule for the other GPU programs? (Consult the GNU \code{make}
+  manual on explicit and pattern rules if you are unsure.)
+\item \exProg{} The header of the \code{Makefile} mentions an \code{ARCH=}
+  variable. What happens if you pass \code{ARCH=sm\_121} on the command line,
+  and how should the architecture be selected instead?
+\item \exArch{} Why does OpenMP see only four cores on the \TX{}, which has
+  six, and how does this affect the comparison of its CPU and GPU?
+\item \exProg{} Explain why the remote commands of the chapter use
+  \code{ssh -4}, and why they name the HPC SDK compilers and Julia by their
+  full path.
+\item \exArch{} The CPU and GPU runs on one machine were started in sequence
+  and never together. Explain why, and name the disturbance on the Spark
+  which this precaution could not remove.
+\item \exProg{} For each of the following, name the tool of the chapter you
+  would reach for first: an out-of-bounds write in a kernel; a time line of
+  launches and copies; the cache hit rate of one kernel; stepping through one
+  thread of a block; the current memory use of the GPU on the \TX{}.
+\item \exProg{} Explain why the CPU build serves as the ``first debugger'' of
+  a GPU program in this suite, and describe the case in which the roles were
+  reversed.
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exProg{} \exLevel{1} Using the \code{Makefile} of the chapter, write
+  out the exact command which \code{make} runs for
+  \code{make bin/pi\_gpu NVCC=/usr/local/cuda/bin/nvcc NVFLAGS="-O3
+  -arch=sm\_121"}, and the one it runs for \code{bin/matmul\_gpu} with the
+  same arguments. Which flag of the default \code{NVFLAGS} has been lost, and
+  does it matter for \code{nvcc}~13?
+\item \exProg{} \exLevel{2} Change the \code{Makefile} so that
+  \code{make gpu ARCH=sm\_121} adds \code{-arch=sm\_121} to the \code{nvcc}
+  command, and so that \code{make gpu} without \code{ARCH} behaves exactly as
+  before. Then explain why no single toolkit of Table~\ref{ch07:tab:tools}
+  can build one binary containing native code for all three of our GPUs
+  (compute capabilities 3.0, 6.2 and 12.1).
+\item \exProg{} \exLevel{1} Count the program runs made by
+  \code{run\_cpu.sh} on each of the four machines with the thread counts
+  given in the chapter. On the \GB{}, list every thread count with which
+  \code{triad} is run.
+\item \exArch{} \exProg{} \exLevel{2} The driver JIT compilation on the \GB{}
+  takes 23\,ms at the first launch with the compute cache disabled. Estimate
+  the total JIT time for one pass of \code{run\_gpu.sh} over the thirteen
+  programs, assuming one such compilation per program, and explain why none
+  of it appears in the times reported by the suite. Then suggest an
+  experiment which would show whether the difference for \code{fplan}
+  (25.7 against 22.4\,ms) comes from the code generated or from run-to-run
+  variation.
+\item \exProg{} \exLevel{2} The \TX{} build links cuBLAS from a Julia
+  artifact. Explain the role of each of \code{-DUSE\_CUBLAS}, \code{-I},
+  \code{-L} and \code{-lcublas} in that command, why the Xeon command needs
+  no \code{-I}, and what else the dynamic loader needs before
+  \code{bin/matmul\_gpu} can start on the \TX{}.
+\item \exProg{} \exLevel{2} Write a short script (in Python, Julia or
+  \code{awk}) which reads files of \code{RESULT} lines in the format printed
+  by \code{report}, groups them by kernel, and reports every kernel whose
+  \code{check} values differ by more than a given relative tolerance. Test it
+  on two hand-made files, one of which contains a deliberately wrong check
+  value.
+\item \exProg{} \exLevel{2} Introduce a bug into a copy of \code{lower.cpp}:
+  replace the bounds test \code{if (i + 8 <= n)} by \code{if (i < n)}, and
+  run it with $n = 2^{20}+3$. Predict which bytes are accessed out of bounds,
+  explain why the program may nevertheless run without a crash and print a
+  plausible result, and state which tool of the chapter would report the
+  error. If you have a GPU, confirm your prediction with that tool.
+\item \exProg{} \exLevel{2} Write a shell script which performs the remote
+  cycle of the chapter for one host (copy the sources, build, start the runs
+  detached, fetch the results), and which waits for the runs to finish by
+  polling for a file which the remote job creates as its last step, instead
+  of relying on the operator to check by hand.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{} \exLevel{2} \emph{A fourteenth kernel.} Add a kernel of your
+  choice (a histogram of bytes, say, or a dot product) to the suite in its
+  own style: a core function marked \code{HD}, an OpenMP driver, a CUDA
+  driver selected by \code{\_\_CUDACC\_\_}, data from \code{mix64}, and a
+  \code{report} line with a check value. Add it to the \code{Makefile} and to
+  both run scripts. Validate by showing that the CPU build on one and on all
+  threads, and the GPU build where available, print identical check values.
+\item \exProg{} \exLevel{3} \emph{A measurement harness.} Build a harness
+  which runs the suite on two or more machines (or, if you have only one, on
+  two build configurations of one machine, such as two compilers), collects
+  the \code{RESULT} files, and produces one table of times and one table of
+  check-value agreement, with tolerances such as those quoted in
+  Chapter~\ref{ch:foundations}. Validate it by injecting a fault into one
+  build and showing that the harness reports it.
+\item \exProg{} \exArch{} \exLevel{2} \emph{Where the time goes.} On any
+  recent NVIDIA GPU, run three kernels of the suite under \code{nsys} and
+  \code{ncu}. Compare the kernel durations reported by the tools with the
+  best-of-$N$ wall-clock times printed by the programs, measure the
+  first-launch JIT cost with \code{CUDA\_CACHE\_DISABLE=1} for a default
+  build and for one built for the native architecture, and explain every
+  difference larger than $10\,\%$.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item NVIDIA, \emph{CUDA Compiler Driver NVCC}. The reference for
+  \code{-x cu}, \code{-arch}, \code{-gencode} and the embedding of device code
+  which Fig.~\ref{ch07:fig:builds} summarizes.
+\item NVIDIA, \emph{CUDA C++ Best Practices Guide}. Its sections on
+  application compatibility across compute capabilities, PTX and
+  just-in-time compilation extend the discussion of the default \code{nvcc}
+  target.
+\item NVIDIA, \emph{Nsight Systems User Guide}, and NVIDIA, \emph{Kernel
+  Profiling Guide} (Nsight Compute). The two profilers listed in the section
+  on debugging and profiling, which Chapter~\ref{ch:profiling} uses.
+\item R.~Mecklenburg, \emph{Managing Projects with GNU Make}, 3rd ed.,
+  O'Reilly, 2004. Pattern rules, conditional assignment and variable
+  overrides, all of which appear in the suite's \code{Makefile}.
+\item T.~Hoefler and R.~Belli, \emph{Scientific benchmarking of parallel
+  computing systems: twelve ways to tell the masses when reporting
+  performance results}, SC15, 2015. On the care which the measurements of
+  this chapter (isolated cores, sequential runs, a loaded server) try to
+  take.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book. The answers are in Appendix~\ref{app:answers}.
+\begin{extest}
+\item Which preprocessor symbol selects the CUDA driver in the suite's
+  source files?
+  \begin{extest}
+  \item \code{\_OPENMP}
+  \item \code{\_\_CUDACC\_\_}
+  \item \code{HD}
+  \item \code{USE\_CUBLAS}
+  \end{extest}
+\item What does \code{HD} expand to under \code{nvcc}, and what under the
+  host compiler?
+\item A program built with the default settings of \code{nvcc}~13.0 is run
+  on the \GB{}. Which statement is true?
+  \begin{extest}
+  \item it contains native code for compute capability 12.1
+  \item it contains code for \code{sm\_75} and PTX, and the driver compiles
+    the PTX for 12.1 at the first launch
+  \item it contains only PTX, which the GPU interprets
+  \item it fails to run
+  \end{extest}
+\item Why does \code{make gpu ARCH=sm\_121} produce the same binaries as
+  \code{make gpu}, and what should you type instead?
+\item Which tool gives a time line of kernel launches, copies and host
+  activity?
+  \begin{extest}
+  \item \code{cuda-gdb}
+  \item \code{compute-sanitizer}
+  \item \code{nsys}
+  \item \code{ncu}
+  \end{extest}
+\item Why do the remote commands use \code{ssh -4} for the Spark?
+\item How many programs does \code{./run\_cpu.sh 4 2} start on the \TX{}?
+  Show the count.
+\item The suite is written in C++11 because
+  \begin{extest}
+  \item \code{nvcc}~13 rejects newer standards
+  \item the oldest toolchain in use, CUDA~10.2, sets the common floor
+  \item C++11 code runs faster
+  \item OpenMP requires C++11
+  \end{extest}
+\item What is the counterpart of \code{nvidia-smi} on the \TX{}?
+\item In two sentences, explain how the CPU build of a kernel helps to debug
+  its GPU build.
+\end{extest}
+\end{chapterexercises}

@@ -1,0 +1,230 @@
+\begin{chapterexercises}
+The exercises of this chapter practice the reading of machine code: finding
+the index computation, the guard, the memory operations and the loop of a
+kernel in a SASS listing, and estimating from counts made on the host what
+divergence costs. Most of the questions and problems need nothing more than
+the listings in \code{\artgb} and a pencil, and the programs among them run on
+any CPU. Since the CUDA toolkit (\code{nvcc}, \code{cuobjdump},
+\code{nvdisasm}) produces SASS without a GPU, only the second project needs a
+recent NVIDIA GPU, on the book's machines if available, and even that one has
+a fallback on the host.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exArch{} Explain the difference between PTX and SASS, and why the same
+  triad kernel compiles to 18 SASS instructions for \code{sm\_75} and to 22 for
+  \code{sm\_121} (\code{\artgb/\allowbreak px05\_sass\_counts.txt}). In which
+  of the two forms can you learn the register count of a kernel?
+\item \exProg{} Name the things which \code{px05\_sass\_clean.py} removes from a
+  \code{cuobjdump} listing, and explain why it matters that the script never
+  retypes an instruction.
+\item \exArch{} What is a predicated instruction such as \code{@P0 EXIT}?
+  Explain how predication differs from a branch with respect to the threads of
+  one warp.
+\item \exArch{} \exAlgo{} The two-sided \code{if} inside \code{collatz\_len}
+  costs almost nothing, whereas its \code{while} loop wastes 40\,\% of the
+  lane-steps. Explain the difference, and point to the instructions of
+  \code{px05\_sass\_collatz\_sm121.sass} which show it.
+\item \exArch{} The Collatz listing for \code{sm\_121} contains two pairs of
+  instructions \code{BSSY.RECONVERGENT} and \code{BSYNC.RECONVERGENT}. From their position
+  relative to the loop and to the early exit, explain what role you take them
+  to play.
+\item \exArch{} What do \code{LOCAL:0} and \code{STACK:512} mean in the output
+  of \code{cuobjdump -res-usage}? Why does \code{power\_k} have a stack frame
+  although nothing was spilled?
+\item \exProg{} Distinguish a stack frame which comes from an explicit array
+  from a register spill. Which tool reports each of them?
+\item \exArch{} Collatz runs 20.4 times faster on the \GB{} GPU than on its 20
+  CPU threads, while the triad gains only a factor of 2.1. Explain why the
+  divergent but compute-bound kernel gains so much more than the memory-bound
+  one.
+\item \exProg{} What do \code{nvdisasm -plr} and \code{nvdisasm -bbcfg}
+  produce, and which question about a kernel does each of them answer?
+\item \exArch{} Why does the chapter advise you to compare the SASS across
+  compiler versions or flags before you attribute a change in performance to a
+  change in the source?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exAlgo{} \exLevel{1} The file
+  \code{\artgb/\allowbreak px05\_sass\_collatz\_work.txt} reports
+  2,694,985,024 thread iterations and 139,840,782 warp iterations for the
+  $2^{24}$ start values.
+  \begin{exproblems}
+  \item Compute the divergence ratio and the fraction of useful lane-steps.
+  \item Compute the mean sequence length per start value.
+  \item The kernel takes 6.11\,ms in the natural order
+    (Section~\ref{sec:px01-collatz}). Predict its time in the order sorted by
+    sequence length from the lane-steps alone, and compare the prediction with
+    the measured 3.58\,ms.
+  \end{exproblems}
+\item \exAlgo{} \exArch{} \exLevel{2} The same file reports that the sum over
+  blocks of 256 threads of the longest sequence in each block is 22,445,740.
+  Compute the lane-steps and the divergence ratio of a hypothetical machine on
+  which all 256 threads of a block advance in lock step. What does the
+  comparison with the ratio of 1.660 for warps of 32 tell you about the width
+  of a warp?
+\item \exArch{} \exProg{} \exLevel{2} The kernel
+  \code{triad\_k(double *a, const double *b, const double *c, double s,
+  size\_t n)} reads its parameters from constant bank 0. In the listing
+  \code{px05\_sass\_\allowbreak triad\_sm121.sass} they are loaded by
+  \code{LDCU.128 UR12, c[0x0][0x380]}, \code{LDCU.128 UR8, c[0x0][0x390]} and
+  \code{LDCU.64 UR6, c[0x0][0x3a0]}.
+  \begin{exproblems}
+  \item Give the offset of each of the five parameters, and say which uniform
+    registers hold each of them.
+  \item Use your answer to check that \code{DFMA R2, R6, UR10, R4} computes
+    $s\cdot c_i + b_i$, and that the \code{STG} writes into \code{a}.
+  \item Repeat (a) for the listing
+    \code{px05\_sass\_\allowbreak triad\_sm75.sass}, whose parameters begin at
+    \code{c[0x0][0x160]}.
+  \end{exproblems}
+\item \exArch{} \exLevel{1} Compare the guards of the two triad listings. The
+  \code{sm\_75} code compares the index with $n$ by \code{ISETP.GE.U32.AND}
+  followed by \code{ISETP.GE.U32.AND.EX}, while the \code{sm\_121} code uses a
+  single \code{ISETP.GE.U64.AND}. Explain what the pair of instructions does.
+  Then find the places where the \code{sm\_121} code uses \code{IADD.64}
+  whereas the \code{sm\_75} code folds the addition into the address operand.
+\item \exArch{} \exLevel{2} Estimate how long the \GB{} needs merely to
+  \emph{issue} the instructions of the \code{sm\_121} triad for $2^{25}$
+  elements: 22 instructions per thread, warps of 32 threads, four schedulers
+  per SM each issuing one warp instruction per clock, and 48 SMs at 2418\,MHz.
+  Compare the result with the 3.371\,ms which the C++ triad takes for $2^{25}$
+  elements (Table~\ref{tab:px07-triad}), and state what this says about the 22
+  against 18 instructions of the previous problem.
+\item \exArch{} \exLevel{2} The loop of \code{px05\_sass\_collatz\_sm121.sass}
+  begins at offset \code{0x120} and ends with the backward branch at
+  \code{0x210}.
+  \begin{exproblems}
+  \item Count its instructions, and explain why the predicated instructions of
+    both arms of the conditional are issued in every iteration.
+  \item Multiply by the warp iterations of Problem~1 and estimate the issue
+    time with the machine parameters of the previous problem. Compare it with
+    the 6.11\,ms measured in Section~\ref{sec:px01-collatz}, and say what the
+    comparison suggests about the resource which limits this kernel.
+  \end{exproblems}
+\item \exArch{} \exLevel{2} Assume 65,536 registers and at most 48 resident
+  warps per SM, and ignore the granularity of register allocation.
+  \begin{exproblems}
+  \item How many warps of \code{power\_k} fit on an SM at its 40 registers per
+    thread for \code{sm\_121}, and how many would fit at the 66 registers of
+    its \code{sm\_75} build on a GPU with the same register file?
+  \item With \code{STACK:512}, how many bytes of stack frames belong to the
+    threads which are resident on all 48 SMs at full occupancy?
+  \end{exproblems}
+\item \exProg{} \exLevel{1} In \code{px05\_sass\_counts.txt} the \code{pi}
+  kernel has 347 instructions for \code{sm\_75} and 721 for \code{sm\_121}, of
+  which 411 are NOPs, and \code{merit} has 404 and 210. Compute the counts
+  without NOPs, and explain why neither these static counts nor their ratios
+  predict the running time of a kernel with a loop.
+\item \exAlgo{} \exProg{} \exLevel{2} Modify
+  \code{px05\_sass\_collatz\_work.cpp} so that it prints the divergence ratio
+  for groups of $w = 1, 2, 4, \ldots, 256$ consecutive threads, together with a
+  second column for which the start values within each block of 256 have been
+  sorted by sequence length before they are cut into warps. Predict the shape
+  of both columns before you run the program (on any CPU), and explain the
+  result.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{} \exLevel{2} Add a \code{diff} mode to
+  \code{px05\_sass\_clean.py} which takes two listings of the same function
+  (for example for \code{sm\_75} and \code{sm\_121}) and prints, side by side,
+  the mnemonic histograms and the mnemonics which occur in only one of them.
+  Validate it on the triad, Collatz and \code{pi} listings of \code{\artgb};
+  its totals must agree with \code{px05\_sass\_counts.txt}.
+\item \exArch{} \exAlgo{} \exLevel{3} Reproduce the divergence experiment of
+  Section~\ref{sec:px01-collatz} on any recent NVIDIA GPU: a Collatz kernel
+  which reads its start values from an array, run in natural, sorted and
+  shuffled order. Compare your time ratios with the ratios predicted from
+  lane-steps (0.602 and 1.168) and with Table~\ref{tab:px01-collatz}. Without a
+  GPU, write a host program which simulates warps in lock step and reports the
+  lane-steps for the three orders and for warp widths 16, 32 and 64.
+\item \exArch{} \exLevel{3} With \code{nvcc} alone (no GPU is needed), compile
+  the kernels of the suite for the targets of \code{px05\_sass\_archsweep.txt},
+  count their instructions with \code{px05\_sass\_clean.py}, and plot the counts
+  per kernel and target. Then use the \code{nonop} mode and
+  \code{nvdisasm -bbcfg} to find where the roughly 410 NOPs of the \code{pi}
+  kernel for \code{sm\_103}, \code{sm\_110} and \code{sm\_121} are placed, and
+  write a page on what you found.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item NVIDIA, \emph{CUDA Binary Utilities}, CUDA Toolkit documentation. The
+  reference for \code{cuobjdump} and \code{nvdisasm}, with the instruction
+  tables of each architecture; read it beside the workflow at the end of this
+  chapter.
+\item NVIDIA, \emph{Parallel Thread Execution ISA}, CUDA Toolkit
+  documentation. The virtual instruction set from which \code{ptxas} produces
+  the SASS of this chapter; compare its predicates and branches with those of
+  the listings.
+\item Z.~Jia, M.~Maggioni, B.~Staiger and D.~P.~Scarpazza, \emph{Dissecting the
+  NVIDIA Volta GPU Architecture via Microbenchmarking}, arXiv:1804.06826, 2018.
+  Shows how far one can get by reading and timing SASS, including the
+  instruction encodings which our cleaning script removes.
+\item W.~W.~L.~Fung, I.~Sham, G.~Yuan and T.~M.~Aamodt, \emph{Dynamic Warp
+  Formation and Scheduling for Efficient GPU Control Flow}, Proc.\ 40th
+  IEEE/ACM International Symposium on Microarchitecture (MICRO), 2007. The
+  classic study of the lane loss which the Collatz counts of this chapter
+  measure, and of hardware which tries to recover it.
+\item J.~L.~Hennessy and D.~A.~Patterson, \emph{Computer Architecture: A
+  Quantitative Approach}, 6th ed., Morgan Kaufmann, 2017. Its chapter on data
+  parallelism explains predication, masks and the execution of conditional
+  code on a GPU.
+\item J.~C.~Lagarias, \emph{The $3x+1$ Problem and Its Generalizations},
+  American Mathematical Monthly 92(1), 1985. For the reader who wonders why the
+  sequence lengths of neighboring start values are so irregular.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book; the answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item Which command prints the live ranges of the registers next to the
+  instructions?
+  \begin{extest}
+  \item \code{cuobjdump -res-usage}
+  \item \code{nvdisasm -plr}
+  \item \code{nvdisasm -bbcfg}
+  \item \code{ptxas -v}
+  \end{extest}
+\item The divergence ratio of the Collatz kernel is 1.660. What fraction of
+  the lane-steps executed by the warps is useful work?
+  \begin{extest}
+  \item 40\,\%
+  \item 60\,\%
+  \item 66\,\%
+  \item 100\,\%
+  \end{extest}
+\item According to the chapter, where are register spills reported?
+  \begin{extest}
+  \item under \code{LOCAL} in \code{cuobjdump -res-usage}
+  \item under \code{STACK} in \code{cuobjdump -res-usage}
+  \item as ``spill stores'' and ``spill loads'' by \code{ptxas -v}
+  \item by the \code{count} mode of \code{px05\_sass\_clean.py}
+  \end{extest}
+\item Explain where the number 512 in \code{STACK:512} for \code{power\_k}
+  comes from.
+\item A warp of 32 threads runs the Collatz loop; 31 of its threads need 100
+  iterations and one needs 700. How many lane-steps does the warp execute, how
+  many of them are useful, and what is the efficiency of the warp?
+\item Why does the guard \code{@P0 EXIT} of the triad cost nothing in
+  divergence for $2^{25}$ elements and blocks of 256 threads?
+\item The \code{sm\_121} triad has 22 instructions and the \code{sm\_75} triad
+  18. Which conclusion is justified?
+  \begin{extest}
+  \item the \code{sm\_121} code runs about 22\,\% slower
+  \item none about speed, since for this memory-bound kernel the issue time is
+    a small fraction of the memory time
+  \item the \code{sm\_75} code should be preferred on the \GB{}
+  \item \code{ptxas} for \code{sm\_121} has a regression
+  \end{extest}
+\item Name four things the chapter tells you to look for in a SASS listing.
+\item The natural order of the Collatz start values takes 6.11\,ms, and the
+  lane-step model predicts a ratio of 0.602 for the sorted order. Predict the
+  sorted time, and compare it with the measured 3.58\,ms.
+\end{extest}
+\end{chapterexercises}

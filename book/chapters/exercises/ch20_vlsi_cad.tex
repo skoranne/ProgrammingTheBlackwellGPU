@@ -1,0 +1,263 @@
+\begin{chapterexercises}
+The exercises of this chapter practice the division of a design flow into host
+work and device work, and the arithmetic of the level kernel which we sketched
+for gate simulation. The questions and most of the problems need nothing more
+than paper, a pencil and Table~\ref{tab:ch20gatesim}. The projects ask for a GPU;
+any recent NVIDIA GPU will do (the book's machines, if you have access to them),
+and since every program is meant to be compiled once for the host and once for
+the device, the CPU build serves as the reference where no GPU is at hand.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exArch{}\exProg{} Name the steps of the standard-cell flow of
+Figure~\ref{fig:ch20flow} which stay entirely on the host, and give two
+properties of their code (not of their size) which make them poor GPU
+workloads.
+\item \exArch{} Explain why a two-state simulator with 64 stimulus lanes per
+word turns $s$ stimuli into a data-parallel program, and why a gate on 64 lanes
+is a single bitwise instruction. What would a four-valued simulator (0, 1, X,
+Z) need per lane, and how would that change the cost of a gate?
+\item \exAlgo{} Define the level of a node in a levelized and-inverter graph.
+Prove that two nodes of the same level never depend on each other, and explain
+why this property allows one kernel launch per level.
+\item \exArch{}\exProg{} In the kernel \code{level\_k} the inversion of an
+input is a conditional statement. Explain why it does not cause warp
+divergence, and describe a different mapping of threads to gates and words in
+which it would.
+\item \exArch{} The reads of \code{level\_k} are gathers. Explain what is
+sequential and what is not in its access pattern, and why the numbering of the
+nodes affects its speed on the GPU as much as it does on a CPU.
+\item \exProg{} The host loop which drives \code{level\_k} issues one launch per
+level and never synchronizes. Which property of the CUDA execution model makes
+the result correct, and which entry of Table~\ref{tab:gpu-launch} therefore
+gives the cost of a level?
+\item \exProg{}\exAlgo{} Registers are handled with one more launch per clock
+cycle which copies the next-state rows to the present-state rows. Explain what
+would go wrong if each register wrote its next value directly into its
+present-state row in the level that computes it.
+\item \exArch{} With 64 lanes, GateSim on the \GB{} runs the out-of-order core
+at 1{,}044 cycles per second on the GPU and 1{,}409 on the CPU, yet with
+65{,}536 lanes the GPU is ahead by a factor of 2.6. Explain the reversal in
+terms of the width of the work per launch.
+\item \exArch{} At $2^{20}$ lanes the small design is again faster on the CPU.
+Explain how the blocking of the CPU backend keeps its working set in cache, and
+why the CUDA backend, as described in the chapter, does not.
+\item \exAlgo{} Random-simulation equivalence checking runs two netlists side
+by side on the same stimuli and compares their outputs. What does a mismatch
+prove, and what does the absence of a mismatch after many lanes prove?
+\item \exAlgo{}\exProg{} The microword search draws its random numbers from
+\code{mix64} seeded with the chain number. Give two reasons why a
+counter-based generator suits independent chains on a GPU better than a
+generator with state shared between threads.
+\item \exProg{} The launch of \code{level\_k} uses
+\code{std::min(count[l], 65535)} for the second grid dimension, and the kernel
+loops over the gates of the level. Explain why both are needed.
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exAlgo{} \exLevel{1} Take the netlist of Figure~\ref{fig:ch20levels} and
+let every node be a two-input AND, with the edge from $b$ to $c$ inverted and
+all other edges plain.
+\begin{exproblems}
+\item List the gates of each level as (output, input, input, inversion flags)
+records, in the form the level kernel reads them.
+\item Evaluate the netlist for $(x_1,x_2,x_3,x_4) = (1,1,0,1)$ and for
+$(1,1,1,1)$.
+\item Now let $x_1, \ldots, x_4$ each be a 64-bit word of random stimuli. How
+many launches, how many word reads and how many word writes does one
+evaluation of all 64 lanes take?
+\end{exproblems}
+
+\item \exArch{} \exLevel{2} The chapter derives a bandwidth of 226\,GB/s from
+the 604 billion evaluations per second of the out-of-order core, assuming that
+every evaluation reads two words and writes one.
+\begin{exproblems}
+\item Repeat the calculation for the CPU figure of the same design at 65{,}536
+lanes (235 billion evaluations per second) and compare the result with the
+113\,GB/s which the 20 CPU threads reach in the triad
+(Chapter~\ref{ch:memory}).
+\item Repeat it for the small design at $2^{20}$ lanes on the GPU (784 billion
+evaluations per second). You should find a figure above the triad bandwidth of
+the device. Since the hardware cannot exceed its memory bandwidth, the model
+must be wrong for this design; say which assumption fails, and suggest a way
+of checking your explanation with a profiler.
+\end{exproblems}
+
+\item \exArch{} \exLevel{2} The out-of-order core has 59 levels, and GateSim's
+CUDA backend costs about 2.4\,$\mu$s per launch.
+\begin{exproblems}
+\item What is the largest number of cycles per second the GPU could reach on
+this design if the launches were the only cost?
+\item Compare that bound with the measured 1{,}044 cycles per second at 64
+lanes. What fraction of the time per cycle do the launches account for?
+\item With 64 lanes the value array has a single word per node. If the sketch
+kernel \code{level\_k} were used with \code{words = 1} and blocks of 128
+threads, what fraction of the launched threads would do useful work?
+Propose a mapping of threads to (gate, word) pairs which keeps the threads busy
+when the number of words is small.
+\end{exproblems}
+
+\item \exArch{} \exLevel{1} The small design runs at 4{,}456 cycles per second
+on the GPU. Assuming that the time per cycle is spent entirely on launches of
+2.4\,$\mu$s, estimate the number of launches per cycle, and compare your
+estimate with the chapter's. Which of the two assumptions (launch bound, or
+2.4\,$\mu$s per launch) is the more doubtful, and why?
+
+\item \exArch{}\exAlgo{} \exLevel{2} Size the value array.
+\begin{exproblems}
+\item How many bytes does the value array of the out-of-order core (516k
+nodes) occupy at 64 lanes and at 65{,}536 lanes?
+\item A Cortex-X925 core of the \GB{} has a 2\,MB second-level cache. How many
+words of lanes per node fit into it for the out-of-order core, and how many for
+the 13.7k-node design? Use your answers to explain why the CPU's blocking
+strategy helps the small design far more than the large one.
+\end{exproblems}
+
+\item \exAlgo{} \exLevel{2} A control store has six signals
+$s_1, \ldots, s_6$. The microinstructions assert the pairs $\{s_1,s_2\}$,
+$\{s_3,s_4\}$, $\{s_5,s_6\}$ and $\{s_1,s_4\}$, and no other two signals are ever
+asserted together.
+\begin{exproblems}
+\item Draw the conflict graph and write its rows as 6-bit masks, as the GPU
+kernel would hold them.
+\item Find an assignment of the signals to fields of minimum total width
+$\sum_f \lceil \log_2(n_f + 1)\rceil$, and prove that no assignment is
+narrower.
+\item Write the legality test of a move (signal $s$ to field $f$) as one
+bitwise expression on the conflict row of $s$ and the membership mask of $f$.
+\end{exproblems}
+
+\item \exProg{} \exLevel{2} Extend the host loop of \code{level\_k} to a
+sequential circuit with $r$ registers: write the copy kernel and the loop over
+clock cycles. Using Table~\ref{tab:gpu-launch}, estimate the launch cost per
+clock cycle of the out-of-order core (59 levels plus the copy) on the \GB{}
+and on the \TX, with queued launches.
+
+\item \exAlgo{} \exLevel{3} Two combinational netlists with $n$ inputs differ on
+exactly $k$ of the $2^n$ input vectors.
+\begin{exproblems}
+\item Show that $L$ independent uniformly random lanes all miss the difference
+with probability $(1 - k/2^n)^L$.
+\item For $n = 32$ and $k = 1$, how many lanes are needed to find the
+difference with probability one half?
+\item Suppose the two netlists have 258k nodes each, so that together they are
+the size of the out-of-order core, and that the GPU evaluates them at the 604
+billion node evaluations per second of Table~\ref{tab:ch20gatesim}. How long
+does the run of part (b) take? What does your answer say about random
+simulation as a proof of equivalence?
+\end{exproblems}
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{}\exArch{} \exLevel{3} \emph{A level-parallel simulator.} Write a
+program which builds an and-inverter graph for an $n$-bit array multiplier (or
+reads one from a file of your choice), levelizes it on the host, and evaluates
+it with a level kernel such as \code{level\_k}, compiled from the same source
+for the host and the device in the manner of the book's suite. Print a check
+value (for instance a hash of all the output words) and make sure the CPU and
+GPU builds agree bit for bit. Then sweep the number of lanes from 64 to
+$2^{20}$ on any recent NVIDIA GPU and on all the cores of its host, and report
+the crossover at which the GPU starts to win. Compare the shape of your curve
+with the three lessons drawn from Table~\ref{tab:ch20gatesim}.
+
+\item \exProg{}\exAlgo{} \exLevel{3} \emph{The microword search.} Implement the
+microword optimization described in the chapter, with one chain per GPU thread,
+\code{mix64} for the random numbers and threshold accepting as in
+Chapter~\ref{ch:floorplan}. Generate random instances with $m = 48$ signals and
+a few hundred microinstructions, and verify that the CPU and GPU builds return
+the same best width for every chain. Measure the GPU against all the threads
+of its host and compare the ratio with the factor of 3.1 measured for the
+floorplanner; explain any difference with Nsight Compute (achieved occupancy,
+local-memory traffic and the number of active threads per warp, as in
+Chapter~\ref{ch:profiling}).
+
+\item \exArch{}\exProg{} \exLevel{3} \emph{Blocking on the device.} The chapter
+notes that the CUDA backend sweeps the whole value array once per level, while
+the CPU backend keeps a block of lanes in cache for all levels. Design and
+implement a device version of the blocked scheme for a small netlist: one
+thread block takes a slice of the lanes and evaluates all levels for it, with
+the rows of its slice in shared memory and \code{\_\_syncthreads()} between
+levels. State the largest netlist your scheme can hold per thread block on your
+GPU, measure it against the one-launch-per-level kernel at $2^{20}$ lanes, and
+check that both produce the same signatures.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item G.~De~Micheli, \emph{Synthesis and Optimization of Digital Circuits},
+McGraw-Hill, 1994. The classical text on the logic synthesis step of
+Figure~\ref{fig:ch20flow}, including two-level and multilevel equation
+processing.
+\item L.-T.~Wang, Y.-W.~Chang and K.-T.~Cheng (editors), \emph{Electronic
+Design Automation: Synthesis, Verification, and Test}, Morgan Kaufmann, 2009.
+A survey of every step of the flow, with chapters on simulation, equivalence
+checking and fault simulation.
+\item A.~Mishchenko, S.~Chatterjee and R.~Brayton, ``DAG-aware AIG rewriting: a
+fresh look at combinational logic synthesis'', \emph{Proceedings of the Design
+Automation Conference}, 2006. The and-inverter graph with structural hashing,
+as used in our section on equation processing.
+\item R.~Brayton and A.~Mishchenko, ``ABC: an academic industrial-strength
+verification tool'', \emph{Computer Aided Verification (CAV)}, 2010. The system
+behind most AIG-based synthesis and verification today.
+\item D.~Chatterjee, A.~DeOrio and V.~Bertacco, ``Event-driven gate-level
+simulation with GP-GPUs'', \emph{Proceedings of the Design Automation
+Conference}, 2009. An early GPU gate-level simulator, which takes the
+event-driven rather than the levelized route.
+\item N.~H.~E.~Weste and D.~M.~Harris, \emph{CMOS VLSI Design: A Circuits and
+Systems Perspective}, 4th edition, Addison-Wesley, 2010. The physical side of
+the flow for the reader who has never seen a standard cell.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book; the answers are in Appendix~\ref{app:answers}.
+\begin{extest}
+\item Which of the following is the least suitable work for the GPU in a
+standard-cell flow?
+\begin{extest}
+\item Parsing Liberty and LEF files and building the netlist graph.
+\item Random-stimulus simulation of a levelized netlist.
+\item Many independent annealing chains on a small floorplan.
+\item The sparse linear solves of analytic placement.
+\end{extest}
+\item Give the levels of the nodes $a$ to $e$ of Figure~\ref{fig:ch20levels}
+and the number of kernel launches needed to evaluate one combinational sweep.
+\item In \code{level\_k}, the threads of a warp do not diverge on the
+inversion test because
+\begin{extest}
+\item the compiler always replaces the test with a select;
+\item all the threads of a block evaluate the same gate, for different words;
+\item each thread evaluates a different gate, but the flags are rarely set;
+\item inversion flags are stored in constant memory.
+\end{extest}
+\item A GPU performs $604 \times 10^9$ node evaluations per second with 64
+lanes per word. Each evaluation of a word reads two words and writes one. What
+memory bandwidth does this imply?
+\item The small design runs at 4{,}456 cycles per second on the GPU, and a
+launch costs about 2.4\,$\mu$s. How long is one cycle, and about how many
+launches would fill it?
+\item At $2^{20}$ lanes the small design is faster on 20 CPU threads than on
+the GPU mainly because
+\begin{extest}
+\item the GPU runs out of memory;
+\item the CPU uses wider SIMD words than the GPU;
+\item the CPU simulates a cache-sized block of lanes through all levels, while
+the GPU sweeps the whole value array once per level;
+\item the GPU kernel diverges on the inversion flags.
+\end{extest}
+\item Ten control signals are encoded into three fields of 3, 3 and 4 signals.
+What is the width of the microword, and why does a field of $n_f$ signals need
+$\lceil\log_2(n_f+1)\rceil$ bits rather than $\lceil\log_2 n_f\rceil$?
+\item Why does a cycle-based simulator need a separate step (a separate launch
+in our scheme) which copies next-state values into the registers?
+\item Two netlists produce identical outputs on $10^9$ random lanes. Which
+statement is correct?
+\begin{extest}
+\item They are equivalent.
+\item They are equivalent with probability $1 - 10^{-9}$.
+\item They may still differ on input vectors that were not drawn.
+\item They differ on fewer than $10^9$ input vectors.
+\end{extest}
+\end{extest}
+\end{chapterexercises}

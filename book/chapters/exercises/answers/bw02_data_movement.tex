@@ -1,0 +1,27 @@
+\answersfor{ch:bwdata}
+\begin{exanswers}
+\item (b) \code{UTMALDG.2D}; \code{LDGSTS} is \code{cp.async}, \code{UBLKCP.S.S} the
+  shared-to-shared bulk copy, and \code{STAS} is \code{st.async}.
+\item When the pending arrival count has reached zero \emph{and} the transaction count is
+  zero; the phase number then advances. A waiter tests only the parity of the phase it
+  expects, with \code{mbarrier.try\_wait.parity} in a loop.
+\item (a). Stage $9 \bmod 4 = 1$, parity $\lfloor 9/4 \rfloor \bmod 2 = 0$.
+\item Dense: all 32 words fall into one bank, 32 wavefronts. 128-byte swizzle: the column
+  is spread over 8 banks with 4 threads each, 4 wavefronts. Padded: thread $t$ hits bank
+  $(t+j) \bmod 32$, 1 wavefront. (Measured: 31.4, 3.3 and 0 extra per store instruction.)
+\item Bytes in flight needed: $200 \times 10^9 \times 0.85 \times 10^{-6} = 170$~KB, that
+  is, about 3.5~KB per SM; with 2~KB boxes this means at least 2 stages. (The measured
+  curve needs 3 to 4, because the round trip grows as the memory fills.)
+\item (b). \code{ptxas} replaces the multicast load on \code{sm\_120a}/\code{sm\_121a} by a
+  call to a driver routine, and it is about $10^4$ times slower than unicast loads.
+\item The queue is the hardware's own list of CTAs not yet launched: \code{try\_cancel}
+  removes one and returns its coordinates. After a failed response the CTA must not issue
+  another request nor decode coordinates from that response (both undefined behavior); it
+  simply exits.
+\item \code{fence.proxy.async.shared::cta}, issued by the writing threads, because their
+  stores go through the generic proxy and the TMA reads through the async proxy, which are
+  not ordered otherwise; a barrier (\code{\_\_syncthreads()}) must follow, so that every
+  thread's fence precedes the store issued by thread~0.
+\item No: the byte stride $1001 \times 4 = 4004$ is not a multiple of 16. The smallest
+  padded row is 1004 floats (4016 bytes $= 251 \times 16$).
+\end{exanswers}

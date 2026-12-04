@@ -1,0 +1,24 @@
+\answersfor{ch:iso}
+\begin{exanswers}
+\item (b). Plain \code{-stdpar} is \code{-stdpar=gpu}.
+\item (b). \code{REDUCE} is a Fortran 2023 feature; loops without it are
+  accepted.
+\item $3\cdot8\cdot2^{25}$ bytes $\approx805$\,MB, which takes
+  $805/239\approx3.37$\,ms.
+\item (b). Every build without \code{-cuda} called the host routine
+  \code{pgf90\_mmul\_real4} and took 0.114--0.117\,s.
+\item The array \code{rowptr}: row $i$ is the segment from \code{rowptr[i]} to
+  \code{rowptr[i+1]-1} of the flat arrays.
+\item Because CUDA.jl compiles a kernel for each new combination of function
+  and argument types at its first call, which takes seconds; timing that call
+  would measure the compiler.
+\item $32768/(48\cdot1536)=32768/73728\approx0.44$ of a wave.
+\item (b). It permits concurrent and unordered execution (including
+  interleaving within one thread), which is the assertion \code{DO CONCURRENT}
+  makes; it guarantees nothing about the order of a reduction.
+\item The Fortran \code{matmul} intrinsic, which stayed on the host
+  (116\,ms in the GPU build, against 0.433\,ms for cuBLAS, or 0.513\,ms once the
+  intrinsic was offloaded with \code{cutensorex} and \code{-cuda}); and the
+  OpenACC naive matrix product, whose inner product became a
+  \code{vector(128)} reduction (106\,ms, against 6.6\,ms with \code{-mp=gpu}).
+\end{exanswers}

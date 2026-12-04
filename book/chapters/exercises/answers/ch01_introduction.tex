@@ -1,0 +1,28 @@
+\answersfor{ch:intro}
+\begin{exanswers}
+\item (b). Eight SPEs times four lanes times two operations per fused
+  multiply-add give $8\times4\times2 = 64$ operations per cycle (and
+  204.8~GFLOP/s at 3.2~GHz).
+\item (c). $6144 \times 2 \times 2.418\ \text{GHz} = 29.7$~TFLOP/s; it is an
+  upper bound, not a measurement (cuBLAS reached 19.8~TFLOP/s).
+\item (b). A warp that waits for memory costs little while other resident
+  warps run, so latency is hidden behind concurrency; this is the GPU's answer
+  to the memory wall.
+\item (c). The Quadro~K600 has 1~GB of its own memory behind a PCI Express
+  link; the \TX{} and the \GB{} share the memory of the system.
+\item What fraction of my program is the kernel? Can the kernel be written so
+  that its iterations are independent? How much time will the data spend in
+  transit? What do I need to get started?
+\item \code{triad}, \code{lower}, \code{matmul} and \code{sar}.
+\item Because the question a programmer actually faces is whether the GPU beats
+  the machine already in hand, and that machine has all its host threads;
+  comparing with one thread would inflate the gain by the host's own parallel
+  speed-up (up to twenty on the \GB).
+\item By Amdahl's law the speed-up is $1/(0.2 + 0.8/20) = 1/0.24 \approx 4.2$.
+  As the kernel becomes infinitely fast it tends to $1/0.2 = 5$; the 20\%
+  outside the kernel sets the limit.
+\item The MacBook was busy with other jobs while the suite ran (load average
+  about 40 on 16 logical processors). Taking the best of several runs removes
+  short interference, but not interference which lasts for the whole run, so
+  its numbers can only underestimate what the processor can do.
+\end{exanswers}

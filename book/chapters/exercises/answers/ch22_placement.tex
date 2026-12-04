@@ -1,0 +1,26 @@
+\answersfor{ch:placement}
+\begin{exanswers}
+\item $x$ spans $2$ to $7$ and $y$ spans $1$ to $9$, so the HPWL is
+$5 + 8 = 13$.
+\item (b). For two pins the bounding-box half perimeter is $|x_1 - x_2| + |y_1 -
+y_2|$; for more pins the Manhattan distance is not defined, and (c) is only a
+special case.
+\item $A = \begin{pmatrix} 2 & -1 \\ -1 & 2\end{pmatrix}$, $b_x = (0, 12)$, so
+$2x_1 - x_2 = 0$ and $-x_1 + 2x_2 = 12$, giving $x_1 = 4$, $x_2 = 8$.
+\item (b). Then $x^{\mathsf T}Ax = 0$ forces every component to be constant and
+equal to zero at its fixed connection; the other conditions neither suffice nor
+are needed.
+\item One sparse matrix-vector product, two inner products, three vector
+updates ($x$, $r$, $p$) and the diagonal scaling $z = D^{-1}r$.
+\item The iteration costs $0.24 + 2 \times 1 = 2.24$\,ms, of which $2/2.24 =
+89\,\%$ is spent fetching the two scalars.
+\item (b). Each move's cost change was computed against positions that the
+other move changes, so the believed cost drifts from the true cost.
+\item $10^6 \times 2 \times 4$ bytes $= 8$\,MB per chain; $16\,\mathrm{GB} /
+8\,\mathrm{MB} = 2000$ chains.
+\item On a grid the neighbors of a cell are found by index arithmetic, so a
+wave needs no adjacency arrays and its memory access is regular, and all cells
+of the frontier are processed in one launch. Routing is hard because nets
+compete for limited capacity: the order matters, and routers need rip-up and
+reroute or negotiated congestion over many nets.
+\end{exanswers}

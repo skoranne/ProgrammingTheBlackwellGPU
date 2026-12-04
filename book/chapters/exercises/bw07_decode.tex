@@ -1,0 +1,271 @@
+% End-of-chapter exercises for bw07_decode (Decoding a Language Model at the Memory Floor).
+\begin{chapterexercises}
+The exercises of this chapter practice the method of the six sessions rather than
+the details of one engine: compute the floor first, split the wall time into kernel
+time and idle time, give every kernel a name and a byte count, and bound a gain
+before building the machinery for it. Nearly all of the Questions and Problems can be
+done with the tables and transcripts of the chapter and a calculator, and they are
+meant for the reader working alone. The Projects need an NVIDIA GPU with Nsight
+Systems (any recent one will do, or the book's machines if available); two of them
+have a CPU fallback, and none needs the \GB.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exArch{} Explain why decoding one token at batch size one is bound by memory
+  bandwidth, and estimate its arithmetic intensity in flop per byte for BF16 and for
+  Q4\_0 weights.
+\item \exArch{} The floor of Table~\ref{tab:bw07-bytes} uses 230\gbs{} rather than the
+  273\gbs{} at which NVIDIA rates the interface. Why is this the more useful choice,
+  and what does it mean that Ollama's F16 model decoded at 16.9 tokens/s
+  (Table~\ref{tab:bw07-results}), slightly above the BF16 floor of 16.3?
+\item \exProg{} Why does the analysis of this engine group kernels by launch shape
+  (grid, block and registers) rather than by name, and which two runtime switches map
+  a shape back to the VCODE and NESL source (Section~\ref{sec:bw07-instrument})?
+\item \exProg{} ``An idle GPU with a host that is ahead means the GPU is busy with
+  something that is not a kernel.'' Explain the reasoning behind this rule, and name
+  the tables of the \code{nsys} export in which such work appears.
+\item \exArch{} A memory-bound kernel was given 3.6 times fewer bytes to read and ran
+  more slowly. What does this tell you, and how do you find the resource which is now
+  limiting it (Section~\ref{sec:bw07-q4})?
+\item \exArch{} Why does \code{dp4a} with int8 activations restore the 4-bit GEMV to
+  the memory limit, and why does it also make the result deterministic from run to run?
+\item \exArch{} Using Little's law, explain why TMA does not help a batch-one GEMV on
+  the \GB, and say in which situation the newer units (TMA, tensor cores) would come
+  into play for this workload.
+\item \exAlgo{} The NESL compiler replicates a variable which is used inside the body
+  of an apply-to-each but bound outside it. Why does flattening need this rule, why
+  did the decode step never suffer from it, and how did it make the prefill attention
+  as expensive as all the weight reads together?
+\item \exProg{} In a language with immutable values, liveness decides whether an
+  update is done in place. Explain this with the PolarQuant copy of
+  Section~\ref{sec:bw07-s4}, and say how the copy appears in a profile.
+\item \exProg{} A blocking 4-byte \code{cudaMemcpy} per step cost far more than the
+  time to move 4 bytes. Explain why, and what the runtime's \emph{data affinity}
+  changed so that a whole run makes a single device-to-host copy.
+\item \exProg{} The program reported 4.94~s for 64 tokens, while the kernels of 64
+  steps added up to 4.29~s. Where did the difference go, and what general rule about
+  timers does this episode illustrate?
+\item \exArch{}\exProg{} CUDA graphs are the standard remedy for launch gaps. Why did
+  they gain almost nothing for this engine, and which measurement told us so before
+  any code was written?
+\item \exProg{} Three bugs of this chapter appeared only in long generations. Name
+  them, and explain for each why a test suite of short programs could not have found
+  it.
+\item \exAlgo{} Two ways of writing the same NESL value can differ by orders of
+  magnitude in their cost. Explain this with the two versions of the embedding gather
+  in Clue~2 of Section~\ref{sec:bw07-s6}.
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{1} Recompute Table~\ref{tab:bw07-bytes}: the weights of
+  each projection per layer, the 28 layers, the LM head and the total, and the bytes
+  and floors for BF16, Q4\_0 (blocks of 32 four-bit codes with one FP16 scale) and
+  Q4\_K\_M at about 5.3 bits per weight. What is the floor, in milliseconds per token,
+  for each format?
+\item \exArch{} \exLevel{2} \emph{The FP64 ceiling.} The first 4-bit kernel executed
+  32 extracts, 32 conversions and 32 \code{DFMA} for every 16 bytes of weights.
+  \begin{enumerate}
+  \item With \code{DFMA} at 1.7 lanes per clock per SM, 48 SMs and 2.418~GHz, derive
+    the ceiling on the weight bandwidth, and compare it with the 98\gbs{} measured.
+  \item The \code{dp4a} kernel needs 8 \code{dp4a} and about one FP32 multiply per
+    block of 32 weights. By what factor does this reduce the instructions per block,
+    and how does the result compare with the ``about ten times fewer'' of the chapter?
+  \item At 230\gbs, how many bytes of weights does each SM receive per clock?
+  \end{enumerate}
+\item \exArch{} \exLevel{2} \emph{Little's law.} Assume a round-trip latency of
+  1\us{} and a target of 230\gbs.
+  \begin{enumerate}
+  \item How many bytes must be in flight on the chip, and per SM?
+  \item How many warps per SM are needed if each lane keeps two 16-byte loads
+    outstanding? If it keeps only one?
+  \item How do your answers change if the latency under load rises to 2\us?
+  \end{enumerate}
+\item \exArch{} \exLevel{2} \emph{The wave tail of a GEMV.} The 3584-row BF16 GEMVs
+  ran as 448 blocks of 8 warps, with four blocks resident per SM.
+  \begin{enumerate}
+  \item Compute the number of waves and the fraction of block slots used in the last
+    one, and the time overhead that a compute-bound kernel would suffer from this
+    tail.
+  \item The measured \code{down} GEMV took 622\us{} against a floor of 590\us. Why
+    is the loss so much smaller than your bound in (a)?
+  \item Verify the 18.7 waves of the block-per-row version (Figure~\ref{fig:bw07-waves}).
+  \end{enumerate}
+\item \exArch{}\exAlgo{} \exLevel{2} \emph{The GEMV sweep against its floor.} Using
+  Table~\ref{tab:bw07-bytes} and 4.5 bits per weight, compute the bytes which each
+  column of Table~\ref{tab:bw07-sweep} (gate/up, down, q/o, k/v, LM head) reads per
+  step, and its floor at 240\gbs. Check that the floors add up to about 16.6~ms, and
+  express the best measured time of each column as a fraction of its floor. Which
+  projection is furthest from its floor, and why should one expect that from its
+  shape?
+\item \exAlgo{} \exLevel{2} \emph{The key--value cache.} The cache holds, per layer
+  and position, 512 key and 512 value elements in FP64.
+  \begin{enumerate}
+  \item Compute the bytes read per step at 104, 296 and about 1064 positions, and
+    their time at 230\gbs.
+  \item From the stream FP64 row of Table~\ref{tab:bw07-results}, compute the growth
+    of the step time between 64 and 1024 tokens. How much of it can the cache bytes
+    explain, averaged over the run?
+  \item PolarQuant packs each rotary pair of a key into one \code{int32}. By what
+    factor does it shrink the key cache, and the whole cache?
+  \end{enumerate}
+\item \exProg{}\exAlgo{} \exLevel{2} \emph{The invisible memset.} Verify that the
+  memset of Session~2 has $4\times28\times296\times512=16\,973\,824$ bytes, and compute
+  the rate at which it was written in 56\us. Then compute the per-step cost of 56
+  such memsets, and compare the growth of the two gaps per layer (9\us{} at 104
+  positions, 59\us{} at 296) with the growth of the idle time in the table of
+  Section~\ref{sec:bw07-s2}.
+\item \exProg{} \exLevel{2} \emph{A query of your own.} Write, in the style of
+  Listing~\ref{lst:bw07-step}, a query over the tables of
+  Figure~\ref{fig:bw07-pipeline} which lists every device-to-host copy of a run
+  together with the runtime call which issued it, its size, and the time which the
+  call spent on the host, sorted by that time. (A copy and the runtime call which
+  issued it share a correlation identifier.) Which rows of
+  Listing~\ref{tr:bw07-p3} would your query have produced?
+\item \exAlgo{} \exLevel{2} \emph{The prefill numbers.} For the 39-token prompt of
+  Section~\ref{sec:bw07-s6}:
+  \begin{enumerate}
+  \item Explain the sizes of the two copies of Clue~2 (8\,945\,664 and 3\,913\,728
+    bytes) and the 126~MB/s at which the first one ran, given that an INT occupies 4
+    bytes.
+  \item Explain the sizes of the uploads of Clue~3 (458\,752 and 200\,704 bytes), and
+    the number of blocks into which the prompt is split.
+  \item With 16-token blocks the 4-bit weights are read once per block. Compute the
+    time this takes at the floor, compare it with the 69~ms which the block GEMVs took
+    after Clue~3, and with a single 128-token block.
+  \end{enumerate}
+\item \exArch{} \exLevel{2} \emph{Bounding the graphs.} A step had about 970 launches,
+  a captured launch cost the interpreter 1.7\us{} instead of about 5\us, and
+  \code{cudaGraphExecUpdate} took about 0.6~ms per 160-node segment. Compute the host
+  time saved per step, the worker's update time per step, and the most the GPU could
+  gain at 96.4\% busy. Under which condition would the host saving have turned into a
+  faster step?
+\item \exAlgo{} \exLevel{3} \emph{Injective scatters.} A segmented scatter writes
+  element $i$ of a segment to index $a_s + i$, where $i$ runs over $0,\dots,\ell_s-1$
+  and $a_s$ is uniform in segment $s$. Prove that the scatter is injective within a
+  segment, state the condition on the $a_s$ and $\ell_s$ under which it is injective
+  over all segments, and show that the cache write of Section~\ref{sec:bw07-s2}
+  satisfies it. What must the runtime do when it cannot prove injectivity, and how
+  does the generic fix avoid clearing the whole owner table?
+\item \exProg{} \exLevel{1} \emph{Reconciling the timer.} From the timestamps of
+  Clue~4 of Section~\ref{sec:bw07-s1} (timer calls at 11.534 and 16.473~s, last kernel
+  ending at 15.889~s) and the two \code{POP}s of 506 and 140~ms, account for the
+  difference between 4.94~s and $64\times67$~ms.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{}\exArch{} \exLevel{3} \emph{Your own floor.} Run a 7B-class model in
+  llama.cpp or Ollama on any recent NVIDIA GPU, measure the streaming bandwidth of the
+  GPU with a STREAM-like kernel, and compute the floor of
+  Section~\ref{sec:bw07-floor} for two weight formats. Profile a 64-token and a
+  1024-token generation with \code{nsys}, export them to SQLite, and apply
+  Listing~\ref{lst:bw07-step} (adapting the step boundary to the engine). The
+  deliverable is a table in the form of Table~\ref{tab:bw07-path} with the fraction
+  of the floor reached and the split into kernel and idle time. Without a GPU, do the
+  same with the CPU build of llama.cpp, taking the bandwidth from STREAM.
+\item \exProg{}\exArch{} \exLevel{3} \emph{Fewer bytes, more slowly.} Write three
+  batch-one Q4\_0 GEMV kernels in CUDA C++ (unpack to FP64 with \code{DFMA}, unpack to
+  FP32, and int8 activations with \code{dp4a}) and a copy kernel which reads the same
+  bytes. Validate each against a CPU reference, measure the bandwidth of all four on
+  the $18944\times3584$ and $3584\times3584$ shapes, and explain the ordering with the
+  FP64 and integer throughputs of your GPU. On a GPU with fast FP64 the FP64 kernel
+  may not be the slowest, and your report should say why.
+\item \exProg{} \exLevel{3} \emph{A trace detective.} Write a script which takes the
+  SQLite export of any CUDA program and prints the three answers of the field kit
+  (where the wall time goes, which launch shapes own the kernel time, and which gaps,
+  copies, memsets and synchronizations lie between kernels). Validate it on a
+  synthetic program into which you inject the three culprits of Session~2 (a large
+  memset before a small scatter, a blocking 4-byte read-back per step, and a
+  pageable upload): the script must find all three and none in the clean version.
+\item \exAlgo{}\exArch{} \exLevel{3} \emph{Block prefill on the tensor cores.}
+  Implement a multi-row Q4\_0 GEMV for 16 to 128 tokens in two versions, with
+  \code{dp4a} and with the int8 \code{mma.sync} on $16\times8\times32$ tiles, and show
+  that both produce identical integer block sums. Measure the time per weight byte
+  against the number of rows, find the crossover at which the tensor-core version
+  wins, and estimate the prompt time of Table~\ref{tab:bw07-prefill} if every weight
+  were read only once.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item R.~Pope, S.~Douglas, A.~Chowdhery, J.~Devlin, J.~Bradbury, A.~Levskaya, J.~Heek,
+  K.~Xiao, S.~Agrawal and J.~Dean, \emph{Efficiently Scaling Transformer Inference},
+  MLSys 2023. The analysis of memory-bound decoding and batching on which the floor of
+  Section~\ref{sec:bw07-floor} rests.
+\item W.~Kwon, Z.~Li, S.~Zhuang, Y.~Sheng, L.~Zheng, C.~H.~Yu, J.~E.~Gonzalez, H.~Zhang
+  and I.~Stoica, \emph{Efficient Memory Management for Large Language Model Serving
+  with PagedAttention}, SOSP 2023. How a serving engine manages the key--value cache
+  which Sessions~2 and~4 fight with.
+\item T.~Dettmers, M.~Lewis, Y.~Belkada and L.~Zettlemoyer, \emph{LLM.int8(): 8-bit
+  Matrix Multiplication for Transformers at Scale}, NeurIPS 2022. The numerical side
+  of int8 activations, which Section~\ref{sec:bw07-q4} uses for speed.
+\item G.~E.~Blelloch, \emph{Programming Parallel Algorithms}, Communications of the
+  ACM 39(3), 1996. NESL and its work--depth model, by its author; the background of
+  Section~\ref{sec:bw07-design}.
+\item G.~E.~Blelloch, J.~C.~Hardwick, S.~Chatterjee, J.~Sipelstein and M.~Zagha,
+  \emph{Implementation of a Portable Nested Data-Parallel Language}, Journal of
+  Parallel and Distributed Computing 21(1), 1994. Flattening and VCODE, including the
+  replication of free variables met in Section~\ref{sec:bw07-s6}.
+\item J.~D.~C.~Little, \emph{A Proof for the Queuing Formula: $L=\lambda W$},
+  Operations Research 9(3), 1961. The law behind the bytes-in-flight argument of
+  Section~\ref{sec:bw07-s3}.
+\item NVIDIA, \emph{Nsight Systems User Guide}, in particular the sections on the
+  SQLite export, and the chapter on CUDA Graphs in the \emph{CUDA C++ Programming
+  Guide}; the references for Sections~\ref{sec:bw07-instrument}
+  and~\ref{sec:bw07-s5}.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 60 minutes; the test is closed book, and the answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item A decoding step reads 14.14~GB of BF16 weights. At 230\gbs{} the floor is
+  \begin{enumerate}
+  \item 16.3 tokens/s;
+  \item 19.3 tokens/s;
+  \item 57.8 tokens/s;
+  \item 61.5 tokens/s.
+  \end{enumerate}
+\item Show that a Q4\_0 block of 32 weights costs 4.5 bits per weight.
+\item The first 4-bit GEMV executed 32 \code{DFMA} per 16 bytes of weights. With
+  \code{DFMA} at 1.7 lanes per clock per SM, 48 SMs and 2.418~GHz, what weight
+  bandwidth can it reach at most?
+\item In a trace, the GPU is idle between two kernels while the host is ahead of it.
+  The most likely explanation is that
+  \begin{enumerate}
+  \item the launches are too expensive;
+  \item the GPU is doing work which is not a kernel, such as a memset or a copy;
+  \item the host cannot keep up;
+  \item the GPU is throttling its clock.
+  \end{enumerate}
+\item By Little's law, how many bytes must be in flight to sustain 230\gbs{} at a
+  latency of 1\us, how many per SM of the \GB, and how many warps per SM suffice if
+  each lane keeps two 16-byte loads outstanding?
+\item TMA does not speed up the batch-one GEMV because
+  \begin{enumerate}
+  \item the \GB{} has no TMA unit;
+  \item the GEMV reuses no data, and plain vector loads already keep enough bytes in
+    flight;
+  \item TMA works only with FP64 data;
+  \item TMA cannot read 4-bit data.
+  \end{enumerate}
+\item Show where the 16\,973\,824 bytes of each memset of Session~2 come from.
+\item The NESL compiler flattens \code{\{f(x, y) : x in xs\}} with \code{y} free. If
+  \code{xs} has 16 elements and \code{y} is a vector of length $L$, how many elements
+  does the replicated \code{y} have?
+\item Before building graph segments, the profile showed the GPU busy 96.4\% of the
+  time. The most that CUDA graphs could gain was therefore
+  \begin{enumerate}
+  \item 36\%;
+  \item 3.6\%;
+  \item 21\%;
+  \item nothing at all.
+  \end{enumerate}
+\item A 3584-row GEMV runs as 448 blocks, with four resident blocks per SM on 48 SMs.
+  How many waves does it take, and how full is the last one?
+\item On identical Q4\_0 bytes Ollama decoded at 54.2 tokens/s and the NESL engine
+  at 44.7. Express both as fractions of the 57.8 tokens/s floor, and give the ratio of
+  the two rates.
+\end{extest}
+\end{chapterexercises}

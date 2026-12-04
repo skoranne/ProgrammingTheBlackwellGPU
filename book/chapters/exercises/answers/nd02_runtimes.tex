@@ -1,0 +1,24 @@
+\answersfor{ch:nesl-runtimes}
+\begin{exanswers}
+\item (c). A reduction is a barrier: it needs concrete data, so the recorded tree is compiled into a
+  kernel; elementwise operations, \texttt{DIST} and \texttt{INDEX} are merely recorded.
+\item 6000 operations. A larger DAG is split at the cut which minimizes the number of live vectors at
+  the boundary, and each piece becomes one fused program.
+\item (b). Under fusion the same replication written as a gather never makes a round trip through
+  memory, whereas a scatter must be materialized.
+\item $s = \lfloor 45/7 \rfloor = 6$, $o = 6\cdot 7 = 42$, local index $45 \bmod 7 = 3$.
+\item $0.952/0.229 \approx 4.2\times$. The price is a different summation order: the last digits of
+  floating-point results change (the NAS-CG residual changes in its 8th digit), so the strict
+  bit-for-bit semantics is given up.
+\item (b). The device path elects an owner by max-wins over a monotonically increasing sequence tag
+  inside \texttt{DO CONCURRENT}; ordered passes are used on the host.
+\item A division which never contributes to a live result would not have been evaluated by a
+  reference whose control flow skips it; deferring the fault until the result is consumed reproduces
+  exactly the faults the reference raises, while still allowing dead branches to be elided.
+\item Unfused: each kernel reads two vectors and writes one, $4 \times 3 \times 8 = 96$ bytes per
+  element. Fused: it reads the five inputs $a,\dots,e$ and writes $r_4$, $6 \times 8 = 48$ bytes, half
+  as much.
+\item The \texttt{RAND} sequence of the reference interpreter is that of glibc; resetting the state with
+  \texttt{vxl\_srandom(1)} makes \texttt{RAND}-heavy programs print the same output as the reference
+  on every backend.
+\end{exanswers}

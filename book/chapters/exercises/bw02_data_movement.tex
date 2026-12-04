@@ -1,0 +1,195 @@
+\begin{chapterexercises}
+The exercises below practice the mechanics of asynchronous data movement (tensor maps,
+transaction-counting barriers, proxy fences, swizzles, rings of stages, clusters and
+Cluster Launch Control) together with the back-of-envelope arithmetic, chiefly Little's
+law and bank counting, which tells us how much of each a kernel needs. The Questions and
+Problems can be worked alone from the chapter and its tables; the Projects need a GPU of
+compute capability 9.0 or later for the TMA and cluster parts (the book's machines, if
+available), and I have indicated where an Ampere-class GPU, or the recorded outputs in
+\code{book/\allowbreak artifacts/\allowbreak gb10/\allowbreak bw}, can take its place.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exArch{}\exProg{} Name the three costs of staging a tile through registers with
+  \code{LDG} and \code{STS}, and say which of them \code{cp.async} removes and which the TMA
+  removes.
+\item \exProg{} What does \code{cp.async.wait\_group N} guarantee, and why does the Ampere
+  pipeline of Section~\ref{sec:bw02-evolution} still need a \code{\_\_syncthreads()} after it?
+\item \exArch{}\exProg{} What does a tensor map describe, and why is a matrix of
+  \code{rows} $\times$ \code{cols} floats encoded with the dimensions
+  \{\code{cols}, \code{rows}\}? Why must the map be passed as a
+  \code{const \_\_grid\_constant\_\_} kernel parameter (or placed in global memory)?
+\item \exArch{} State the two conditions under which a phase of an mbarrier completes.
+  Why may the TMA's \code{complete\_tx} arrive before the producer's \code{expect\_tx}, and
+  why does this property matter for multicast?
+\item \exProg{} Explain the generic and the async proxy. Describe the three situations in
+  Section~\ref{sec:bw02-mbarrier} in which a fence or a wait is needed, and the one situation
+  in which no extra fence is needed.
+\item \exArch{} The SASS instructions \code{UTMALDG}, \code{UBLKCP.S.S} and
+  \code{UGETNEXTWORKID} all take uniform registers. What does this tell us about how they
+  are issued, and why is that natural for a copy engine?
+\item \exArch{} All ten kernels of Table~\ref{tab:bw02-exp1} reach between 201 and
+  224~GB/s. Why does the mechanism not change the bandwidth of a copy, and what does the TMA
+  change instead (Table~\ref{tab:bw02-ncu1})?
+\item \exArch{}\exProg{} Why is the total instruction count of the TMA transpose higher than
+  that of the plain transpose, although it issues no \code{LDG} or \code{STG} at all? How
+  would a production kernel avoid this?
+\item \exArch{} Why does the TMA offer swizzling rather than padding, and why does the
+  128-byte swizzle not make a $32\times32$ float transpose conflict-free, although it is
+  conflict-free for the accesses it was designed for?
+\item \exArch{} Explain what the SASS of a multicast load looks like on \code{sm\_90a} and
+  \code{sm\_100a}, and what it looks like on \code{sm\_121a}. What should a kernel ported from
+  datacenter Blackwell to the \GB{} do about multicast?
+\item \exAlgo{}\exProg{} Compare one CTA per tile, a static persistent kernel and Cluster
+  Launch Control. What does a CTA do when its \code{try\_cancel} fails, and which two things
+  is it then forbidden to do?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exAlgo{} \exLevel{1} For the $32\times32$ float tile with the 128-byte swizzle, use
+  the word index $32r + 4\,((c \gg 2) \oplus (r \bmod 8)) + (c \bmod 4)$ of
+  Section~\ref{sec:bw02-swizzle} to list the banks hit when threads $r = 0, \ldots, 31$ write
+  column $c = 5$. How many wavefronts does the instruction take? Repeat for the padded tile
+  \code{float s[32][33]} and for the dense tile, and compare your three answers with the
+  measured conflicts per store instruction.
+\item \exArch{}\exProg{} \exLevel{2} Decide whether \code{cuTensorMapEncodeTiled} accepts each
+  of the following, using Table~\ref{tab:bw02-mapparams}, and if not, give the smallest change
+  to the data or the box which makes it legal: (a) a row-major FP16 matrix of $1000 \times
+  1000$ with a box of $64\times64$ and no swizzle; (b) a row-major FP32 matrix of $1001 \times
+  1001$; (c) an FP32 box of $64 \times 64$ with \code{SWIZZLE\_128B}; (d) a box of
+  $300 \times 8$ elements.
+\item \exProg{} \exLevel{2} For the ring of Section~\ref{sec:bw02-pipeline} with $S = 4$,
+  tabulate for iterations $i = 0, \ldots, 11$ the stage, the parity on which the consumer
+  waits on \code{full[s]}, and the parity on which the producer waits on \code{empty[s]}.
+  Show that a producer can never overwrite a stage which some consumer warp has not yet
+  released, and explain why one bit of phase suffices.
+\item \exArch{} \exLevel{2} The measured box of Section~\ref{sec:bw02-pipeline} deduces a
+  round trip of about 0.85\,\textmu s per tile. With this round trip and 48 CTAs, compute
+  the bandwidth which Little's law predicts for 4~KB boxes with one stage, and for 2~KB boxes
+  with 2, 3 and 4 stages, assuming the round trip stays fixed. Compare with
+  Figure~\ref{fig:bw02-stages} (115.2, 172.5, 194.2 and 206.6~GB/s for 2~KB, 177.8~GB/s for
+  4~KB with one stage) and explain the systematic difference.
+\item \exArch{} \exLevel{1} From Table~\ref{tab:bw02-ncu1}, compute the number of warp
+  instructions per KB of data moved (read plus written) for each of the eight kernels at
+  $N = 4096$. Which kernel is most frugal, and why are the TMA transposes the least frugal?
+\item \exArch{} \exLevel{2} Apply Little's law to the DSMEM measurement of
+  Table~\ref{tab:bw02-dsmem}: with a latency of 215 clocks and a bandwidth of at most
+  1.9~bytes per clock per SM, how many bytes per SM are in flight on average? Compare this
+  with what 512 threads, each with eight independent 16-byte loads, could have in flight, and
+  decide whether the low bandwidth is a latency effect or a throughput limit.
+\item \exArch{} \exLevel{1} The emulated multicast kernel read 129 million 32-byte L2
+  sectors to deliver 6~MB into shared memory. Compute the read amplification, and the ratio of
+  the cycle counts of the multicast and the unicast forms (422 million against 59\,000).
+  What do the two ratios suggest about where the time goes?
+\item \exAlgo{} \exLevel{2} In the setting of Figure~\ref{fig:bw02-sched} (18 tiles of one
+  time unit each, six SMs, SMs 4 and 5 busy until time 4, prologues ignored), compute the
+  makespan of a static persistent kernel with three tiles per SM and of a dynamic (CLC)
+  schedule, and give a lower bound for any schedule. Then use the measured CLC run
+  (12\,288 items on 288 CTAs, at most 45 per CTA) to compute its load imbalance, and compare
+  it with that of a static stride assignment.
+\item \exProg{} \exLevel{2} A student writes a TMA transpose in which the threads write the
+  output tile into shared memory, thread~0 then issues the TMA store, commits the bulk group,
+  and the loop immediately continues with the next tile, whose first act is to overwrite the
+  same output buffer. The fence \code{fence\_async\_smem()} and the call
+  \code{bulk\_wait\_read0()} are both missing. Describe the two races, the symptoms you would
+  expect, and the corrected order of operations.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{}\exArch{} \exLevel{3} Write a single-precision (or FP16) tiled matrix
+  multiplication whose $A$ and $B$ tiles are loaded by a dedicated producer warp through
+  TMA into an $S$-stage ring with full and empty mbarriers, as in
+  \code{bw02\_pipeline.cu}, on any GPU of compute capability 9.0 or later. Verify it against
+  a host reference, then measure it for $S = 1, \ldots, 6$ and two tile sizes, and report
+  instructions executed and run time against the tiled kernel of
+  \code{src/\allowbreak bench/\allowbreak matmul.cpp}. On an Ampere GPU, build the same ring
+  with \code{cp.async} and \code{wait\_group} instead.
+\item \exArch{} \exLevel{3} Measure DSMEM and TMA multicast on a cluster-capable GPU other
+  than the \GB{} (Hopper, datacenter Blackwell or RTX Blackwell). Deliver the analogue of
+  Table~\ref{tab:bw02-dsmem} and of the multicast table of
+  Section~\ref{sec:bw02-multicast}, the SASS of the multicast load, and a comparison with the
+  \GB{} numbers of this chapter. Without such a GPU, write the report from
+  \code{bw02\_dsmem\_runs.txt}, \code{bw02\_multicast\_runs.txt} and the Nsight Compute
+  outputs in the artifacts, and predict what a GPU with hardware multicast should show.
+\item \exAlgo{}\exProg{} \exLevel{3} Compare three tile schedulers on an imbalanced
+  workload (work per item proportional to \code{item \% 7}, for instance): a static
+  persistent kernel, a dynamic queue built on an atomic counter in global memory, and Cluster
+  Launch Control. Run each alone and with a second, high-priority stream occupying some SMs.
+  On a GPU older than Blackwell, implement only the first two; without a GPU, simulate the
+  three policies as discrete-event schedules on the CPU and reproduce
+  Figure~\ref{fig:bw02-sched}. Report makespan and the spread of items per SM.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item NVIDIA, \emph{NVIDIA A100 Tensor Core GPU Architecture}, whitepaper, 2020. The
+  introduction of the asynchronous copy (\code{cp.async}) with which
+  Section~\ref{sec:bw02-evolution} begins.
+\item NVIDIA, \emph{NVIDIA H100 Tensor Core GPU Architecture}, whitepaper, 2022. The
+  vendor's description of the TMA, thread block clusters and distributed shared memory, the
+  Hopper ancestors of the mechanisms measured in this chapter.
+\item NVIDIA, \emph{Parallel Thread Execution ISA}. The authoritative definitions of
+  \code{cp.async.bulk.tensor}, \code{mbarrier}, the proxies of the memory model and
+  \code{clusterlaunchcontrol}; read it next to Sections~\ref{sec:bw02-bulk}
+  to~\ref{sec:bw02-clc}.
+\item G.~Ruetsch and P.~Micikevicius, \emph{Optimizing Matrix Transpose in CUDA}, NVIDIA,
+  2009. The classic analysis of coalescing and shared-memory bank conflicts in the transpose
+  which Section~\ref{sec:bw02-swizzle} revisits with swizzles.
+\item J.~Shah, G.~Bikshandi, Y.~Zhang, V.~Thakkar, P.~Ramani and T.~Dao,
+  \emph{FlashAttention-3: Fast and Accurate Attention with Asynchrony and Low-precision},
+  NeurIPS, 2024. A real kernel built from TMA, warp specialization and multistage pipelines
+  on Hopper, the techniques of Section~\ref{sec:bw02-pipeline}.
+\item K.~Gupta, J.\,A.~Stuart and J.\,D.~Owens, \emph{A Study of Persistent Threads Style
+  GPU Programming for GPGPU Workloads}, Innovative Parallel Computing (InPar), 2012. The
+  persistent-kernel style which Section~\ref{sec:bw02-clc} compares with Cluster Launch
+  Control.
+\item R.\,D.~Blumofe and C.\,E.~Leiserson, \emph{Scheduling Multithreaded Computations by
+  Work Stealing}, Journal of the ACM 46(5), 1999. The theory of the dynamic work assignment
+  which CLC implements in hardware.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book, with a calculator; the answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item Which SASS instruction does a two-dimensional TMA tile load compile to on
+  \code{sm\_121a}?
+  \begin{extest}
+  \item \code{LDGSTS.E.BYPASS.128}
+  \item \code{UTMALDG.2D}
+  \item \code{UBLKCP.S.S}
+  \item \code{STAS}
+  \end{extest}
+\item When does a phase of an mbarrier complete, and what does a waiter test to find out?
+\item In a ring with $S = 4$ stages, which stage does iteration $i = 9$ use, and on which
+  parity of \code{full[s]} does the consumer wait?
+  \begin{extest}
+  \item stage 1, parity 0
+  \item stage 1, parity 1
+  \item stage 2, parity 0
+  \item stage 3, parity 1
+  \end{extest}
+\item A warp writes column $j$ of a $32\times32$ float tile in shared memory (thread $t$
+  writes row $t$). How many wavefronts does the instruction take for a dense tile, a tile with
+  the TMA 128-byte swizzle, and a tile padded to \code{[32][33]}?
+\item A persistent row-sum kernel runs one CTA on each of 48 SMs with 2~KB TMA boxes and a
+  round trip of 0.85\,\textmu s per box. By Little's law, how many stages are needed, at
+  least, to sustain 200~GB/s?
+\item Which of the following is emulated in software on \code{sm\_121a}?
+  \begin{extest}
+  \item \code{cp.async}
+  \item TMA multicast
+  \item the cluster barrier
+  \item Cluster Launch Control
+  \end{extest}
+\item Why does Cluster Launch Control need no atomic counter in global memory, and what must
+  a CTA do after receiving a failed response?
+\item Threads have written a tile into shared memory and thread~0 is about to issue a TMA
+  store of it. Which fence is required, why, and what else must come between the fence and
+  the store?
+\item Can \code{cuTensorMapEncodeTiled} describe a row-major FP32 matrix with 1001 columns
+  stored without padding? If not, what is the smallest padded row length which works?
+\end{extest}
+\end{chapterexercises}

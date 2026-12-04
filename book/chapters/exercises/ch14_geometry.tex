@@ -1,0 +1,215 @@
+\begin{chapterexercises}
+Since this chapter has no kernel of its own, its exercises lean towards
+algorithms and exactness: evaluating predicates by hand, proving that an integer
+predicate cannot overflow, and arranging operations with a variable amount of
+output so that many threads can produce it. The Questions, the Problems and the
+Practice Test can all be done with paper and pencil. The Projects ask you to
+build and measure the kernels which the chapter only describes; they need a
+CUDA compiler and any recent NVIDIA GPU (the book's machines if available),
+but each has a CPU reference which must be written first, and against which the
+device results are to be checked bit for bit.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exArch{} Explain why a structure of arrays is preferred for the vertices
+  of a polygon set on a GPU, and why the pair distribution kernel may
+  nevertheless store its atoms interleaved as $x,y,z$.
+\item \exAlgo{} Give the reason why layout coordinates are kept as integers on
+  the device, rather than converted to \code{float} for speed.
+\item \exAlgo{} In the crossing test for point in polygon both end points are
+  compared with $>$. Explain how this half-open rule counts a ray through a
+  vertex exactly once, and what goes wrong if one end used $\ge$ instead.
+\item \exAlgo{}\exArch{} Why is the convexity test of a single polygon of a
+  few hundred vertices not worth a kernel launch, and what is the case in which
+  the GPU pays off?
+\item \exAlgo{} Which part of Andrew's monotone chain is inherently
+  sequential, and which steps of the GPU hull pipeline of the chapter remove
+  most of the input before that part runs?
+\item \exAlgo{} Explain why the order in which partial bounding boxes are
+  combined does not matter, while the order in which the terms of a
+  floating-point shoelace sum are added does.
+\item \exProg{} Why can many GPU threads not simply append their output
+  vertices to one list, and what are the three steps which replace the append?
+\item \exProg{} Line clipping writes exactly one output slot per input
+  segment. Why does this make it the easiest operation of the chapter to port?
+\item \exArch{}\exProg{} Name the three sources of differences between CPU and
+  GPU results which the chapter lists, and say which of them the integer
+  orientation predicate is immune to.
+\item \exAlgo{} The histograms of the pair distribution kernel came out
+  identical on all eleven runs. Why does the chapter call this an observation
+  rather than a property, and what would turn it into a property?
+\item \exAlgo{} Describe a floating-point filter for the orientation predicate,
+  and explain why its exact fallback is better finished on the host than in
+  the kernel.
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exAlgo{}\exProg{} \exLevel{2} The function \code{orient} subtracts
+  \code{int} coordinates and multiplies the differences in 64 bits.
+  \begin{exproblems}
+  \item Find the largest $B$ such that the result is exact for all
+    coordinates in $[-B,B]$, and show that the bound of $2^{29}$ in the chapter
+    is safe but conservative.
+  \item Show that if the same predicate is evaluated in \code{double} from the
+    integer differences, it is exact whenever $|x|,|y|\le2^{25}$, and give an
+    example of why it need not be exact for coordinates near $2^{29}$.
+  \end{exproblems}
+\item \exAlgo{} \exLevel{1} Scale the polygon of
+  Figure~\ref{ch14:fig:orient}b by 10, so that its vertices are $(0,0)$,
+  $(28,0)$, $(28,12)$, $(18,12)$, $(18,24)$, $(9,24)$, $(9,15)$, $(0,15)$.
+  Apply the crossing test with a ray to the right from $(4,7)$, $(4,19)$ and
+  $(4,12)$, listing for each point the edges which are counted, and decide
+  whether each point is inside. The third ray passes through two vertices;
+  check that the half-open rule gives the right answer.
+\item \exAlgo{} \exLevel{1} Compute $2A$ for the scaled polygon of the previous
+  problem with the shoelace formula, check its sign against the orientation of
+  the vertex list, and confirm the area by splitting the polygon into
+  rectangles.
+\item \exArch{} \exLevel{1} The 32 threads of a warp read the $x$ coordinates of
+  32 consecutive points, with 4-byte coordinates and 32-byte memory sectors.
+  Compute the number of sectors touched and the fraction of fetched bytes which
+  are used for a structure of arrays, for an array of \code{Point} (8 bytes),
+  and for an array of 16-byte records carrying $x$, $y$, a layer and a padding
+  word.
+\item \exAlgo{} \exLevel{1} For the window $[0,10]\times[0,10]$, with the bit
+  assignment of Figure~\ref{ch14:fig:orient}c, compute the outcodes of the
+  segments $(-2,3)$--$(4,12)$, $(12,2)$--$(15,8)$ and $(1,1)$--$(9,9)$, and
+  classify each segment. Clip the first one, and give its end points; which of
+  them are not integers, and what does that mean for a later test of whether
+  they lie on the original line?
+\item \exAlgo{} \exLevel{2} In one pass of Sutherland--Hodgman, the five edges
+  of a polygon emit $1,2,0,1,1$ vertices.
+  \begin{exproblems}
+  \item Give the offsets produced by the exclusive prefix sum and the output
+    size.
+  \item Prove that clipping a convex polygon with $n$ vertices against one
+    half-plane gives at most $n+1$ vertices, and hence at most $n+4$ against a
+    rectangular window. Use this to size a fixed per-thread output buffer.
+  \end{exproblems}
+\item \exArch{} \exLevel{1} Taking the pair distribution kernel's rates of
+  $164\times10^{9}$ pairs per second on the \GB{} GPU and $10.2\times10^{9}$
+  on its twenty CPU threads as the rates of an all-pairs segment intersection
+  test, estimate the time of the quadratic loop for $32\,768$, $10^{5}$ and
+  $10^{6}$ segments on each, and say where you would switch to a uniform grid.
+\item \exProg{} \exLevel{2} The line-of-sight predicate compares
+  \code{(H - ho) * steps} with \code{dh * s} in 32-bit integers, with heights
+  stored as \code{uint16\_t}. Assuming $0\le h_o\le65535$, find the largest
+  terrain side $n$ for which neither product can overflow, and state the
+  change to the code which would remove the limit.
+\item \exAlgo{} \exLevel{2} A polygon is declared convex when no two of the
+  orientation signs of its consecutive vertex triples are opposite.
+  \begin{exproblems}
+  \item Define the two-bit reduction operator and show that it is associative
+    and commutative, and how a zero (collinear) triple is treated.
+  \item Show that the five points of a regular pentagram, visited in star
+    order, pass the test although the polygon is not convex. What extra
+    condition (on simplicity, or on the total turning angle) makes the test
+    correct?
+  \end{exproblems}
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{}\exAlgo{} \exLevel{2} Implement point-in-polygon for a layer of
+  $10^{5}$ random rectilinear polygons and $10^{7}$ query points: one kernel
+  which computes the bounding boxes, and one which tests each point against the
+  polygons whose box contains it, with integer arithmetic only. Validate the
+  device results against a CPU implementation (they must agree exactly), and
+  report the time with and without the bounding-box pruning.
+\item \exProg{}\exAlgo{} \exLevel{3} Implement Sutherland--Hodgman clipping of
+  many convex polygons against a window in two ways: with one polygon per
+  thread and the fixed output bound of Problem~P\thechapter.6, and with the
+  count, scan and write arrangement (using \code{thrust::exclusive\_scan} or
+  CUB for the scan). Check both against a CPU implementation by comparing the
+  vertex lists and the shoelace areas, and measure both for small and for
+  large polygons.
+\item \exAlgo{}\exProg{} \exLevel{3} Implement a filtered orientation predicate
+  for \code{double} coordinates: evaluate in \code{double}, accept the sign when
+  it exceeds an error bound, and flag the remaining inputs for an exact
+  evaluation on the host. Construct near-degenerate test sets (for example
+  points perturbed from a line by one unit in the last place), count how many
+  inputs fall through the filter, and show that the final signs agree with an
+  exact rational or integer evaluation on every input.
+\item \exAlgo{}\exProg{} \exLevel{3} Build the hull pipeline of the chapter:
+  extreme points by reduction and the quadrilateral filter on the device, a
+  sort of the survivors by $x$, and the monotone chain on the host. For
+  $10^{6}$ to $10^{8}$ uniformly distributed points, report the fraction
+  removed by the filter and the time of each stage, and validate the hull
+  against a CPU implementation of the monotone chain on the full input.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item M.~de~Berg, O.~Cheong, M.~van~Kreveld and M.~Overmars,
+  \emph{Computational Geometry: Algorithms and Applications}, 3rd ed.,
+  Springer, 2008. The standard text for hulls, intersections and the sweep-line
+  methods which this chapter sets aside as sequential.
+\item J.~O'Rourke, \emph{Computational Geometry in C}, 2nd ed., Cambridge
+  University Press, 1998. Implementations of the orientation predicate, point
+  in polygon and segment intersection, with careful treatment of degenerate
+  cases.
+\item J.~R. Shewchuk, \emph{Adaptive precision floating-point arithmetic and
+  fast robust geometric predicates}, Discrete \& Computational Geometry, 1997.
+  The filter with an exact fallback suggested in the section on exactness.
+\item L.~Kettner, K.~Mehlhorn, S.~Pion, S.~Schirra and C.~Yap,
+  \emph{Classroom examples of robustness problems in geometric computations},
+  Computational Geometry: Theory and Applications, 2008. Small inputs on which
+  floating-point predicates give wrong topology, which is why the suite uses
+  integers.
+\item A.~M. Andrew, \emph{Another efficient algorithm for convex hulls in two
+  dimensions}, Information Processing Letters, 1979. The monotone chain used
+  in the hull section.
+\item C.~B. Barber, D.~P. Dobkin and H.~Huhdanpaa, \emph{The Quickhull
+  algorithm for convex hulls}, ACM Transactions on Mathematical Software, 1996.
+  The QuickHull alternative and its practical behavior.
+\item I.~E. Sutherland and G.~W. Hodgman, \emph{Reentrant polygon clipping},
+  Communications of the ACM, 1974. The polygon clipping algorithm of the
+  clipping section.
+\item M.~Harris, S.~Sengupta and J.~D. Owens, \emph{Parallel prefix sum (scan)
+  with CUDA}, in \emph{GPU Gems 3}, Addison-Wesley, 2007. The scan which the
+  count, scan and write arrangement needs.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes; the test is closed book, and a calculator is permitted. The
+answers are in Appendix~\ref{app:answers}.
+\begin{extest}
+\item The value $\operatorname{orient}(a,b,c)$ of (\ref{ch14:eq:orient}) is
+  positive when
+  \begin{extest}
+  \item $c$ lies to the left of the directed line from $a$ to $b$;
+  \item $c$ lies to the right of the directed line from $a$ to $b$;
+  \item the three points are collinear;
+  \item $c$ is farther from $a$ than $b$ is.
+  \end{extest}
+\item Compute $\operatorname{orient}\bigl((0,0),(4,0),(1,3)\bigr)$ and state on
+  which side of the line the third point lies.
+\item In the Cohen--Sutherland scheme a segment is rejected without clipping
+  when
+  \begin{extest}
+  \item both outcodes are zero;
+  \item the OR of the outcodes is non-zero;
+  \item the AND of the outcodes is non-zero;
+  \item exactly one outcode is zero.
+  \end{extest}
+\item With the bits of Figure~\ref{ch14:fig:orient}c, what is the outcode of
+  the point $(-1,12)$ for the window $[0,10]\times[0,10]$?
+\item Compute the signed area of the triangle $(0,0)$, $(4,0)$, $(0,3)$ with
+  the shoelace formula, and state its orientation.
+\item Which operation of this chapter needs the count, scan and write
+  arrangement (or a fixed bound on the output of each thread)?
+  \begin{extest}
+  \item the bounding box of a polygon;
+  \item the orientation test of three points;
+  \item Sutherland--Hodgman polygon clipping;
+  \item Cohen--Sutherland line clipping.
+  \end{extest}
+\item Why is the check value of the line-of-sight kernel guaranteed, and not
+  merely observed, to be identical on all devices?
+\item A warp reads the $x$ coordinates of 32 consecutive 16-byte records. What
+  fraction of the fetched bytes is used?
+\item How many orientation tests decide whether two segments cross properly,
+  and how many divisions?
+\end{extest}
+\end{chapterexercises}

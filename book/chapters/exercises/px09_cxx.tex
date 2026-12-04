@@ -1,0 +1,207 @@
+\begin{chapterexercises}
+The exercises of this chapter practice reading what a C++ compiler has made of a
+template, a lambda or a standard algorithm, and reasoning about floating-point
+contraction on the two sides of a \code{\_\_host\_\_ \_\_device\_\_} function.
+The Questions and most of the Problems need only the listings, the files in
+\code{\artgb} and a pencil, so that the reader working alone can do all of them.
+The Projects need \code{nvcc} and \code{nvc++}, and for their timing parts any
+recent NVIDIA GPU (or the book's machines, if available); since none of the
+programs of this chapter was timed on the \GB, the Projects supply measurements
+which the chapter itself does not have.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exProg{} The file \code{px09\_cxx\_transform.ptx} has five \code{.entry}
+  directives, although the source defines only two kernels. Explain where the
+  entries come from, and why there is no entry for the template
+  \code{transform\_k} itself.
+\item \exProg{} \exArch{} The kernel \code{transform\_k} calls \code{f(x[i], y[i])}.
+  Explain why, on the GPU, this call costs no indirect branch, and what would
+  change if \code{f} were a function pointer chosen at run time, as in case~4 of
+  \code{px09\_cxx\_limits.cpp}.
+\item \exProg{} The lambda of \code{main} in \code{px09\_cxx\_transform.cu} is
+  annotated \code{\_\_device\_\_} and the file is compiled with
+  \code{--extended-lambda}. Explain why both are needed, and what the capture
+  \code{[s]} copies to the device.
+\item \exAlgo{} \exProg{} With \code{-stdpar=gpu}, \code{std::sort} on
+  \code{uint32\_t} keys became the CUB radix sort. Explain why a library may
+  choose a radix sort for \code{std::sort} on arithmetic keys with the default
+  comparison, and why it cannot do so for an arbitrary comparator.
+\item \exProg{} \code{px09\_cxx\_stdpar.cpp} times the sort and, separately, the
+  first host access to the sorted keys. Explain what work the second time can
+  contain under managed or unified memory which the first does not.
+\item \exProg{} Thrust decides where an algorithm runs from its arguments. What
+  happens if \code{thrust::sort} is called on the iterators of a
+  \code{std::vector} rather than of a \code{thrust::device\_vector}?
+\item \exAlgo{} \exArch{} Define floating-point contraction. Explain why
+  $\mathrm{fma}(a,x,y)$ and $\mathrm{fl}(\mathrm{fl}(a x)+y)$ generally differ,
+  and say which of the two is the more accurate.
+\item \exProg{} In the table of the floating-point section, the host and the
+  device agree bit for bit with the default flags but disagree with
+  \code{-fmad=false} alone. Explain both results.
+\item \exAlgo{} In the same table \code{a*x+y} differs in every one of the
+  1,048,576 cases, whereas \code{dist} differs in only 97,211. Give two reasons
+  why the second count is so much smaller.
+\item \exProg{} The \emph{NVIDIA HPC Compilers User's Guide} states that under
+  \code{-gpu=mem:managed} only dynamically allocated data is placed in managed
+  memory. Which of the four cases of \code{px09\_cxx\_limits.cpp} would you then
+  expect to fail at run time, and why does the fact that \code{nvc++} accepted
+  all four settle nothing?
+\item \exProg{} The chapter names templates and lambdas, \code{stdpar} and Thrust
+  as three routes from C++ to the GPU. For each, name one thing it lets you
+  control and one thing it takes out of your hands.
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exProg{} \exLevel{1} Decode the mangled name
+  \code{\_Z11transform\_kId5TriadEvPT\_PKS1\_S4\_mT0\_}: give the template
+  arguments and the full parameter list of the function. Then decode the entry
+  for \code{MaxU}, \code{\_Z11transform\_kIj4MaxUEvPT\_PKS1\_S4\_mT0\_}, and say
+  which letter encodes \code{size\_t} on this platform.
+\item \exProg{} \exLevel{1} Add a sixth instantiation to
+  \code{px09\_cxx\_transform.cu}, a functor which returns $|x-y|$ for
+  \code{int32\_t}. Predict the number of \code{.entry} directives in the new PTX
+  and the mangled name of the new entry, and check the prediction with
+  \code{nvcc -ptx} (no GPU is needed).
+\item \exArch{} \exLevel{2} The program reports $24n$ bytes for every triad
+  variant. For $n = 2^{25}$, compute the number of bytes, and the bandwidth which
+  the hand-written triad achieves if it runs as fast as the CUDA C++ triad of
+  Chapter~\ref{ch:openmp} (0.003371\,s for $2^{25}$ elements). Predict the times
+  of \code{triad\_functor} and \code{triad\_lambda}, and justify the prediction
+  from the PTX.
+\item \exAlgo{} \exLevel{2} In \code{px09\_cxx\_fma.cu} the inputs are chosen so
+  that $y = -\mathrm{fl}(a x)$. Show that a fused multiply-add then returns
+  $a x - \mathrm{fl}(a x)$ exactly (assume no underflow), that this value is zero
+  only when the product is exactly representable, and that its magnitude is at
+  most $2^{-54}$ for $a, x \in [0,1)$. Use the result to explain every
+  ``exact zeros'' line of \code{\artgb/\allowbreak px09\_cxx\_fma.txt}, and check
+  that the first difference reported, $1.511631\times10^{-17}$, respects the bound.
+\item \exProg{} \exLevel{1} The artifact also contains a build with
+  \code{-Xcompiler -ffp-contract=fast}, which the table in the chapter omits.
+  Predict its two counts; then predict the counts for
+  \code{-fmad=false -Xcompiler -ffp-contract=fast}, which was not run. State what
+  the default of \code{g++} on AArch64 must be for the first row of the table to
+  come out as it does.
+\item \exAlgo{} \exProg{} \exLevel{2} In the merit computation of
+  \code{px09\_cxx\_stdpar.cpp} ($L = 27$, \code{CHUNK} $= 1024$), compute the
+  number of chunks and the number of calls of \code{energy}. Show that the packed
+  value \code{(energy << 40) | s} cannot overflow, by bounding the largest
+  possible energy for $L = 27$, and explain why the result of the
+  \code{transform\_reduce} with a minimum does not depend on the order in which
+  the GPU combines the chunks.
+\item \exArch{} \exLevel{2} The Thrust example reports the sort, and the sort
+  followed by the copy to a \code{std::vector}, separately. For $n = 2^{26}$ keys,
+  compute the size of the copy, and estimate its duration from the measurements
+  of Section~\ref{sec:px11-managed} (a 256\,MB copy from device memory took
+  51.6\,ms pageable and 4.5\,ms pinned). What would you change in the program to
+  obtain the lower figure?
+\item \exAlgo{} \exLevel{2} Write a host-only program which, for the inputs of
+  \code{px09\_cxx\_fma.cu}, counts how often the contracted and uncontracted
+  evaluations of \code{dx*dx+dy*dy+dz*dz} differ \emph{before} the square root,
+  and how many of those differences survive \code{sqrtf}. Compare your second
+  count with 97,211. (Use \code{std::fma} for the contracted form, and check that
+  your compiler does not contract the other one.)
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{} \exArch{} \exLevel{2} On any recent NVIDIA GPU, time the three
+  triad variants of \code{px09\_cxx\_transform.cu} and the two other
+  instantiations. Then compare the PTX (and the SASS, with \code{cuobjdump
+  -sass}) of \code{transform\_k<double, Triad>} with that of \code{triad\_k},
+  instruction by instruction. Deliverable: a table of times and bandwidths, and a
+  one-page account of every difference in the generated code. The chapter made
+  neither comparison; the diff itself is the check of your account.
+\item \exProg{} \exAlgo{} \exLevel{3} Build \code{px09\_cxx\_stdpar.cpp} and
+  \code{px09\_cxx\_thrust.cu} and run them on any recent NVIDIA GPU, the
+  \code{stdpar} program in each of the memory modes your compiler offers
+  (\code{-gpu=mem:separate}, \code{mem:managed}, \code{mem:unified} where
+  supported). For $2^{22}$ and $2^{26}$ keys, report the sort time and the time
+  including the first host access or the copy, and compare with
+  \code{std::sort} on the CPU. Use Nsight Systems
+  (Chapter~\ref{ch:profiling}) to confirm which CUB kernels ran. Validate every
+  run with the printed check value, which must agree across builds.
+\item \exProg{} \exLevel{2} Run the four cases of \code{px09\_cxx\_limits.cpp}
+  in each memory mode and record which of them print the correct sum
+  ($2\sum_{i<1024} i = 1{,}047{,}552$ for cases 1 to 3). Without a GPU, build
+  with \code{-stdpar=multicore} instead, and explain which of the questions this
+  fallback cannot answer.
+\item \exProg{} \exAlgo{} \exLevel{3} Extend \code{px09\_cxx\_fma.cu} with three
+  more \code{\_\_host\_\_ \_\_device\_\_} functions (a Horner polynomial of degree
+  six, a three-term dot product, and a complex multiplication), and find, for
+  each, the sets of \code{nvcc} and host-compiler flags which give bitwise
+  agreement between host and device. Deliverable: a table like the one of this
+  chapter, and a short rule which predicts it. Validate with counts of zero
+  differences.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item B.~Stroustrup, \emph{The C++ Programming Language}, 4th ed.,
+  Addison-Wesley, 2013. The chapters on templates and function objects explain
+  the compile-time instantiation on which the first section of this chapter rests.
+\item N.~Bell and J.~Hoberock, ``Thrust: A Productivity-Oriented Library for
+  CUDA'', in W.~W.~Hwu (ed.), \emph{GPU Computing Gems, Jade Edition}, Morgan
+  Kaufmann, 2011. The design of the library of the Thrust section, by its authors.
+\item A.~Adinets and D.~Merrill, ``Onesweep: A Faster Least Significant Digit
+  Radix Sort for GPUs'', arXiv:2206.01784, 2022. The algorithm behind the
+  \code{DeviceRadixSortOnesweepKernel} into which \code{std::sort} was compiled.
+\item D.~Goldberg, ``What Every Computer Scientist Should Know About
+  Floating-Point Arithmetic'', \emph{ACM Computing Surveys} 23(1), 1991. The
+  background for the section on floating-point semantics.
+\item N.~Whitehead and A.~Fit-Florea, \emph{Precision \& Performance: Floating
+  Point and IEEE 754 Compliance for NVIDIA GPUs}, NVIDIA white paper, 2011. The
+  fused multiply-add on the GPU, and why host and device results differ.
+\item NVIDIA, \emph{NVIDIA HPC Compilers User's Guide}. The sections on
+  \code{-stdpar} describe the memory modes and the restrictions which
+  \code{px09\_cxx\_limits.cpp} probes.
+\item NVIDIA, \emph{CUDA C++ Programming Guide}. The sections on C++ language
+  support cover extended lambdas and \code{\_\_host\_\_ \_\_device\_\_} functions.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes; closed book, but a calculator may be used. The answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item How many \code{.entry} directives does \code{px09\_cxx\_transform.ptx}
+  contain?
+  \begin{enumerate}
+  \item 1
+  \item 2
+  \item 4
+  \item 5
+  \end{enumerate}
+\item With \code{nvcc -O3 -fmad=false} and the default host compiler, how many of
+  the $2^{20}$ results of \code{a*x+y} differ between host and device?
+  \begin{enumerate}
+  \item 0
+  \item 97,211
+  \item 1,048,576
+  \item it depends on the GPU
+  \end{enumerate}
+\item Why may \code{std::sort(std::execution::par, \ldots)} on \code{uint32\_t}
+  keys be implemented by a radix sort?
+\item \code{thrust::sort(d.begin(), d.end())} on a
+  \code{thrust::device\_vector<uint32\_t>}
+  \begin{enumerate}
+  \item runs on the host;
+  \item runs a radix sort on the device;
+  \item runs a comparison merge sort on the device;
+  \item copies to the host, sorts, and copies back.
+  \end{enumerate}
+\item Name two combinations of flags which make the host and device results of
+  \code{px09\_cxx\_fma.cu} agree bit for bit.
+\item Give the template arguments and parameter types encoded in the name\\
+  \hspace*{1em}\code{\_Z11transform\_kIj4MaxUEvPT\_PKS1\_S4\_mT0\_}.
+\item The triad on $2^{25}$ doubles moves 24 bytes per element and took
+  0.003371\,s. Compute the bandwidth in GB/s.
+\item Which statement about \code{px09\_cxx\_limits.cpp} does the chapter support?
+  \begin{enumerate}
+  \item all four cases ran correctly on the \GB;
+  \item \code{nvc++} accepted all four cases, but the program was not run;
+  \item \code{nvc++} rejected the function-pointer case;
+  \item \code{nvc++} rejected the stack-array case.
+  \end{enumerate}
+\end{extest}
+\end{chapterexercises}

@@ -1,0 +1,22 @@
+\answersfor{ch:pot3d}
+\begin{exanswers}
+\item $160\,\text{ms}/832\approx0.19$\,ms per iteration.
+\item (c). Every step of the iteration is memory bound, so POT3D tests the
+  memory system and the overhead of reductions and launches; the GPU of the
+  \GB\ shares the host's memory, so no PCIe copy is involved.
+\item $2{,}097{,}152\cdot8$\,B $\approx16.8$\,MB; 15 vectors are about
+  250\,MB; $250\,\text{MB}/2.16\,\text{ms}\approx115$\,GB/s, close to half of
+  the \GB's memory bandwidth.
+\item (b). As stated in the chapter; with eight ranks POT3D gains
+  $3.7\times$ on the medium grid.
+\item $3.818\times10^{-4}/9.481\times10^{-5}\approx4.03$. Eight times as
+  many unknowns in three dimensions halve the mesh size, so the error falls
+  as $h^{\log_2 4.03}\approx h^2$: second order.
+\item (c). The blocked shape is fixed by the data length alone.
+\item $2\cdot16.8\,\text{MB}\cdot2002\approx67$\,GB, the ``68\,GB'' of the
+  chapter.
+\item Small: $0.924/0.368\approx2.5$; medium: $23.5/6.38\approx3.7$. On the
+  small grid each rank's subdomain is small, so communication, the global
+  reductions and the halo exchanges weigh more against the work per
+  iteration.
+\end{exanswers}

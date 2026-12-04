@@ -1,0 +1,18 @@
+\answersfor{ch:nesl-backends}
+\begin{exanswers}
+\item (b). Julia specializes and compiles a method at its first call with concrete argument types,
+  and caches the machine code for later calls.
+\item $n=100$ is padded to 256 (the minimum); $n=3000$ to $2^{12}=4096$.
+\item (b). \texttt{--xla\_cpu\_max\_isa=AVX} removes FMA from the ISA available to the code generator;
+  \texttt{lax.optimization\_barrier} is the aarch64 remedy.
+\item Parent $s$ owns \texttt{offs[s]+1 : offs[s+1]}: parent 3 owns elements 3 to 5, and parent 2 owns
+  \texttt{3:2}, the empty range.
+\item It is the sum of the sizes of the children plus one, so a node reachable along two paths is
+  counted twice; \texttt{recount!} computes the exact number when it matters.
+\item (b). The reduce kernel uses \texttt{each\_seg} and folds each segment strictly from left to
+  right, in parallel over the segments.
+\item $T_M = 1024/32 = 32$, and $\lceil 1000/32 \rceil = 32$ tiles.
+\item $1.49/0.14 \approx 10.6\times$: fusion turns 24 memory-bound passes over the data into one.
+\item No. It lifts the comprehension into lazy DAGs over iteration spaces and generates Julia kernel
+  functions, cached by shape, which Julia compiles natively.
+\end{exanswers}

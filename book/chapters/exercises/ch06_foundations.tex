@@ -1,0 +1,255 @@
+\begin{chapterexercises}
+The exercises of this chapter practice the arithmetic of speed-up (Amdahl and
+Gustafson), the reasoning about work and depth which the class NC asks of us,
+and the habits of the two thread models, OpenMP on the host and CUDA on the
+device. Most of the Questions and Problems need only pencil and paper, and the
+measured numbers they use are those quoted in the chapter. The Projects ask for
+a multicore host and, for some parts, any recent NVIDIA GPU; where no GPU is at
+hand, I have indicated a CPU-only substitute.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exArch{} Explain how a parallel program can show a speed-up $S_n$
+  larger than $n$, and why this does not contradict Amdahl's law.
+\item \exArch{} \exAlgo{} On a GPU the serial fraction $\beta$ of
+  Eq.~\ref{ch06:eq:amdahl} is rarely a serial algorithm. Name the kinds of
+  host work which make up $\beta$ for a single kernel, and state the remedy
+  which the chapter draws from Amdahl's law.
+\item \exAlgo{} State precisely what Amdahl's law holds fixed and what
+  Gustafson's law holds fixed. Explain why the problem sizes of
+  Table~\ref{tab:scale} were enlarged for the \GB{}, and which of the two laws
+  that decision follows.
+\item \exAlgo{} Define the class NC in terms of circuit size and depth. Using
+  Fig.~\ref{ch06:fig:tree}, identify the work and the parallel time of a sum
+  of $n$ numbers.
+\item \exAlgo{} The bitonic sort of Chapter~\ref{ch:basic} does
+  $O(n\log^2 n)$ work, more than an optimal serial sort. Explain why such a
+  trade is typical of NC algorithms and why it can still pay off on a GPU.
+\item \exAlgo{} \exProg{} The floorplan annealer runs 2048 independent chains
+  instead of parallelizing one chain. Explain what this changes in the
+  algorithm, and what it leaves unchanged.
+\item \exProg{} Explain when \code{schedule(static)} and when
+  \code{schedule(dynamic, k)} is the right choice, and assign each of
+  \code{pi}, \code{collatz}, \code{merit} and \code{los} to one of the two,
+  with a reason.
+\item \exArch{} Explain warp divergence, and why a kernel such as
+  \code{collatz}, whose threads run loops of very different lengths, loses
+  part of each warp to it.
+\item \exArch{} Using Fig.~\ref{ch06:fig:layout}, explain why a structure of
+  arrays is the default layout for data-parallel code, and why \code{pdf} and
+  \code{sar} nevertheless keep their fields interleaved.
+\item \exArch{} Explain why ``speed-up over one thread'' is ambiguous on the
+  \GB{}, using the two \code{fplan} single-thread times quoted in the chapter.
+\item \exProg{} Describe the lost-update problem met in the CPU driver of
+  \code{los}, how the code was changed to avoid it, and how the bug was
+  noticed in the first place.
+\item \exProg{} \exAlgo{} Explain why the integer cross-multiplication in
+  \code{los} makes the CPU and GPU answers agree bit for bit, whereas the
+  floating-point kernels \code{matmul} and \code{sar} agree only to a relative
+  $1.2\times10^{-8}$ and $4.2\times10^{-10}$.
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exAlgo{} \exLevel{1} Evaluate Eq.~\ref{ch06:eq:amdahl}
+  for $\beta = 0.01$ and $\beta = 0.05$ with $n = 20$ (the CPU cores of the
+  \GB{}) and $n = 6144$ (its CUDA cores). Then evaluate Gustafson's
+  $S_n = n - \beta(n-1)$ for the same four cases, and explain in two sentences
+  why the two laws give such different answers for $n = 6144$.
+\item \exArch{} \exLevel{2} The chapter estimates that copying the
+  $2^{27}$-byte buffer of the lower-case converter to the \GB{} device and
+  back costs about 4.6\,ms, against 1.13\,ms for the kernel and 5.57\,ms for
+  20 CPU threads.
+  \begin{exproblems}
+  \item Treating the copies as the serial part, compute $\beta$ for one
+    round trip with one kernel.
+  \item Suppose the buffer is copied in once, converted by $k$ kernels (each
+    of 1.13\,ms) and copied out once, while the CPU does $k$ passes of
+    5.57\,ms. Find the smallest $k$ for which the GPU route is faster.
+  \item Explain why this estimate may be pessimistic on the \GB{} in
+    particular (Chapter~\ref{ch:memory}).
+  \end{exproblems}
+\item \exArch{} \exAlgo{} \exLevel{2} On the Xeon \code{merit} runs in
+  2.168\,s on one thread and 0.1033\,s on 24.
+  \begin{exproblems}
+  \item Fit $\beta$ of Eq.~\ref{ch06:eq:amdahl} to the 24-thread speed-up.
+  \item Use the fitted $\beta$ to predict the 48-thread time, and compare it
+    with the measured 0.0968\,s. Explain the discrepancy.
+  \item Fit $\beta$ again to the \TX{} result (7.057\,s and 2.117\,s on four
+    threads). Explain why the same program gives two different values, and
+    what this tells you about interpreting a fitted serial fraction.
+  \end{exproblems}
+\item \exArch{} \exLevel{2} Model the 20 cores of the \GB{} as ten X925 and
+  ten A725 cores which run \code{fplan} at the single-thread rates measured
+  in the chapter (1.102\,s and 1.791\,s for the whole job).
+  \begin{exproblems}
+  \item With a perfect dynamic schedule, predict the 20-thread time and the
+    speed-up over the A725 baseline. Compare with the measured 0.0807\,s and
+    compute the parallel efficiency relative to your model.
+  \item For \code{matmul} under \code{schedule(static)}, using the
+    single-thread times 0.476\,s (A725) and 0.3295\,s (X925), predict the
+    20-thread time if each thread gets one twentieth of the rows and nothing
+    but core speed matters. What fraction of the time are the X925 cores
+    idle?
+  \item Compare your prediction with the measured 0.0635\,s and state what
+    else must limit \code{matmul} (Fig.~\ref{fig:scalingmatmul}).
+  \end{exproblems}
+\item \exAlgo{} \exLevel{2} The bitonic network for $n = 2^m$ keys has
+  depth $\frac{1}{2}m(m+1)$ and $n/2$ compare-exchange operations per level.
+  \begin{exproblems}
+  \item Verify the depth 253 for $n = 2^{22}$, and compute the depth for
+    $n = 2^{26}$ (the size of Table~\ref{tab:scale}).
+  \item Compute the ratio of the network's compare-exchange count to
+    $n\log_2 n$ for $n = 2^{22}$.
+  \item With one launch per level at about 1.9\,$\mu$s per queued launch
+    (Chapter~\ref{ch:hello}), estimate the launch cost of the $2^{26}$-key
+    sort, and compare it with the 761\,ms of Table~\ref{tab:scale}.
+  \end{exproblems}
+\item \exAlgo{} \exLevel{2} Prove that the reduction tree of
+  Fig.~\ref{ch06:fig:tree} on $n$ inputs has $n-1$ nodes and depth
+  $\lceil\log_2 n\rceil$. Then use Brent's principle,
+  $T_p \le W/p + D$ for work $W$ and depth $D$, to bound the time of a sum of
+  $2^{27}$ numbers on 6144 processors, and state which term dominates.
+\item \exProg{} \exLevel{1} The \code{lower} kernel computes its byte offset
+  as \code{((size\_t)blockIdx.x * blockDim.x + threadIdx.x) * 8}. Suppose the
+  cast to \code{size\_t} were removed. Find the smallest buffer size $n$ for
+  which the kernel would then convert the wrong bytes, and explain the type
+  rules that cause it. Do the same for \code{triad}, which indexes
+  \code{double} elements without the factor 8.
+\item \exArch{} \exLevel{1} A structure holds four \code{float} fields
+  $x,y,z,w$. A warp of 32 threads reads the field $x$ of 32 consecutive
+  structures. Counting 32-byte sectors, compute the bytes moved and the
+  fraction used for the AoS and the SoA layout, assuming the arrays start on
+  a 128-byte boundary. Repeat for a 12-byte structure $x,y,z$.
+\item \exProg{} \exLevel{2} Modify the \code{pthread} sum shown in the
+  chapter so that threads take chunks of 65\,536 elements from a shared
+  counter (with \code{std::atomic} or a mutex) instead of one fixed range
+  each, which is the equivalent of \code{schedule(dynamic, 65536)}. Explain
+  why the result may now differ in its last bits from run to run, and how you
+  would make it deterministic again.
+\item \exArch{} \exLevel{2} The Floyd--Warshall driver of the chapter takes
+  1.661\,s on one thread of the \GB{}, 1.543\,s on twenty, and 0.178\,s on
+  ten threads bound to the X925 cores, for 2048 pivots. Compute the time per
+  pivot in each case and the ideal per-pivot time on twenty threads. Explain
+  why adding the ten A725 cores makes the loop slower, and propose two
+  experiments which would separate the cost of the barrier from the cost of
+  the slower cores.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{} \exArch{} \exLevel{2} \emph{Scaling curves on your own host.}
+  Build \code{merit}, \code{fplan} and \code{matmul} from \code{src/bench/}
+  with OpenMP, and measure them on every thread count from 1 to the number of
+  hardware threads, with \code{OMP\_PROC\_BIND=spread} and again with
+  \code{close}. Deliver plots in the style of
+  Figs.~\ref{fig:scalingmerit}--\ref{fig:scalingmatmul}, the fitted Amdahl
+  $\beta$ for each kernel and binding, and a short explanation of every
+  point where the curve leaves the Amdahl fit. Validate by checking that the
+  \code{check} values of all runs of a kernel are identical.
+\item \exArch{} \exProg{} \exLevel{2} \emph{Layout and coalescing.} Write a
+  kernel which sums the field $x$ of $N$ structures of $k$ \code{float}s,
+  for $k = 1, 2, 3, 4, 8, 16$, in AoS and in SoA layout. On any recent NVIDIA
+  GPU, report the effective bandwidth (useful bytes per second) and compare
+  its ratio to the SoA case with your answer to Problem~P\thechapter.8. If
+  Nsight Compute is available, confirm the sector counts. Without a GPU, do
+  the same with an OpenMP SIMD loop on the host and explain why the CPU
+  penalty is different.
+\item \exAlgo{} \exProg{} \exLevel{3} \emph{A sorting network as a circuit.}
+  Implement the bitonic sort in the style of the suite: one \code{HD}
+  compare-exchange function, an OpenMP driver which loops over the levels,
+  and a CUDA driver which launches one kernel per level. Print a
+  \code{RESULT} line with a check value which shows that the output is
+  sorted and a permutation of the input. Measure, for $n = 2^{16}$ to
+  $2^{26}$, the total time and the time of an equal number of empty
+  launches, and plot the fraction spent on launching. Without a GPU, measure
+  the OpenMP version and the cost of its implicit barriers instead.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item G.~M. Amdahl, \emph{Validity of the single processor approach to
+  achieving large scale computing capabilities}, AFIPS Spring Joint Computer
+  Conference, 1967. The original argument behind Eq.~\ref{ch06:eq:amdahl},
+  and shorter than most of its commentaries.
+\item J.~L. Gustafson, \emph{Reevaluating Amdahl's law}, Communications of
+  the ACM 31(5), 1988. The scaled speed-up of our section on Gustafson's law,
+  with the measurements which prompted it.
+\item R.~Greenlaw, H.~J. Hoover and W.~L. Ruzzo, \emph{Limits to Parallel
+  Computation: P-Completeness Theory}, Oxford University Press, 1995. The
+  standard treatment of NC and P-completeness, which our section on NC only
+  sketches.
+\item K.~E. Batcher, \emph{Sorting networks and their applications}, AFIPS
+  Spring Joint Computer Conference, 1968. The bitonic network used as the
+  example of an NC algorithm.
+\item G.~E. Blelloch, \emph{Programming parallel algorithms}, Communications
+  of the ACM 39(3), 1996. Work and depth as a programming model, the natural
+  continuation of Fig.~\ref{ch06:fig:tree}.
+\item D.~R. Butenhof, \emph{Programming with POSIX Threads}, Addison-Wesley,
+  1997. For the reader who wants the \code{pthread} interface of the section
+  on host threads in full.
+\item OpenMP Architecture Review Board, \emph{OpenMP Application Programming
+  Interface, Version 4.5}, 2015. The version to which the suite is written;
+  the scheduling and reduction clauses are defined there.
+\item D.~B. Kirk, W.~W. Hwu and I.~El Hajj, \emph{Programming Massively
+  Parallel Processors: A Hands-on Approach}, 4th ed., Morgan Kaufmann, 2022.
+  Warps, divergence and memory coalescing at greater length than this
+  chapter gives them.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book; a calculator is permitted. The answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item A program is $5\,\%$ serial. By Amdahl's law its speed-up on any number
+  of processors is at most
+  \begin{extest}
+  \item 5
+  \item 20
+  \item 95
+  \item unbounded
+  \end{extest}
+\item Compute the Amdahl speed-up of a program with $\beta = 0.1$ on
+  $n = 10$ processors.
+\item Gustafson's law assumes that
+  \begin{extest}
+  \item the problem size is fixed as $n$ grows
+  \item the run time on $n$ processors is fixed and the parallel part grows
+    with the data
+  \item the serial fraction is zero
+  \item each processor's data fits in its cache
+  \end{extest}
+\item Which of the following problems is believed \emph{not} to be in NC?
+  \begin{extest}
+  \item prefix sums
+  \item sorting
+  \item linear programming
+  \item matrix product
+  \end{extest}
+\item What is the depth of the bitonic sorting network for $n = 2^{10}$ keys?
+\item Which OpenMP schedule does the chapter use for \code{collatz}, and why?
+  \begin{extest}
+  \item \code{static}, because all iterations cost the same
+  \item \code{dynamic}, because the iterations differ in cost
+  \item none, because the GPU version launches all threads at once
+  \item \code{static} with chunk 1, to avoid warp divergence
+  \end{extest}
+\item Why must every kernel in the suite begin with a bounds test such as
+  \code{if (i < n)}?
+\item A warp reads the field $x$ of 32 consecutive 16-byte structures
+  $\{x,y,z,w\}$ of \code{float}s (AoS), with the array aligned to 128 bytes.
+  Counting whole 32-byte sectors, how many bytes are moved, and what fraction
+  of them is used?
+\item On the \GB{}, \code{fplan} takes 1.791\,s on one thread and 0.343\,s on
+  four, a ratio of 5.2. Explain in one or two sentences how the ratio can
+  exceed the thread count.
+\item The product \code{blockIdx.x * blockDim.x} is computed in
+  \code{unsigned int}. It wraps around once the true value reaches
+  \begin{extest}
+  \item $2^{16}$
+  \item $2^{31}$
+  \item $2^{32}$
+  \item $2^{64}$
+  \end{extest}
+\end{extest}
+\end{chapterexercises}

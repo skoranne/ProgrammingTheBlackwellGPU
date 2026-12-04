@@ -1,0 +1,21 @@
+\answersfor{ch:devmem}
+\begin{exanswers}
+\item (b). Global loads are served in 32-byte sectors of 128-byte lines.
+\item $2 \times 2^{24} \times 4 = 134{,}217{,}728$ bytes (128\,MB) in
+  0.561\,ms, about 239\,GB/s, the rate of the suite's triad.
+\item (b). The constant cache serves one address at a time, so a warp is
+  fast only when all its lanes name the same word.
+\item The kernel needs \code{x} and \code{vx}, 8 of the 32 bytes, so it uses
+  one quarter of every sector it reads.
+\item $64 \times 64 \times 8 = 32768$ bytes per block. With the driver's 1024
+  bytes a block is charged 33792, and $\lfloor 102400/33792 \rfloor = 3$
+  blocks fit, that is, 6 warps per SM.
+\item (b). Each block accumulates in its own shared histogram, so updates
+  contend only within the block, and the merge adds at most one global atomic
+  per bin per block.
+\item The PTX declares \code{.local .align 16 .b8 \_\_local\_depot0[512]},
+  and \code{cuobjdump -res-usage} reports \code{STACK:512}.
+\item $5.818/0.823 = 7.1$ and $5.864/2.639 = 2.2$. When the kernel uses six
+  of the eight fields, AoS wastes little of each sector it moves, while SoA
+  now has to read six arrays and write three.
+\end{exanswers}

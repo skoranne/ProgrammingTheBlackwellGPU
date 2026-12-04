@@ -1,0 +1,181 @@
+\begin{chapterexercises}
+In these exercises we practice three things which a tensor-core programmer must do without
+hesitation: count the work and the operand bytes of an instruction, find which lane holds
+which element of a fragment, and decide whether a narrow number format is accurate enough
+for the data at hand. The Questions, and all the Problems except the last two, can be done
+with a pencil from the formulas and tables of the chapter; the Projects need an NVIDIA GPU
+of compute capability 8.0 or later (8.9 or later for FP8, 12.x for the block-scaled FP4
+forms, the book's machines if available), and the quantization project runs on any CPU.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exArch{} Explain, with the numbers of an \code{m16n8k16} tile, why a matrix unit
+  needs far less register-file bandwidth per multiply-add than per-thread \code{FFMA}.
+\item \exArch{} For \code{mma.sync}, \code{wgmma.mma\_async} and \code{tcgen05.mma}, state
+  which threads issue the instruction, where $A$ and $B$ come from, and where the accumulator
+  lives. Which of the three can the \GB{} execute?
+\item \exProg{} In the fragment layouts of Section~\ref{sec:bw03-frag}, what do
+  $g = \lfloor \ell/4 \rfloor$ and $t = \ell \bmod 4$ select? Which rows and columns of the
+  FP32 accumulator of \code{m16n8k16} does lane 13 hold?
+\item \exAlgo{} Why is the largest finite E4M3 value 448 rather than 480, while E5M2 reaches
+  57344? Which of the two formats would you choose for activations, and which for gradients,
+  and why?
+\item \exAlgo{} The relative rounding error of a single E2M1 value can reach 25\,\%. Where
+  on the real line does this happen, and how does a block scale reduce the error of a whole
+  block?
+\item \exAlgo{} NVFP4 has two levels of scaling. What does the UE4M3 block scale achieve
+  that an E8M0 scale cannot, and what does the per-tensor FP32 scale repair? Which of the two
+  is an operand of the \code{mma.sync} instruction?
+\item \exArch{} On the \GB{} FP16 accumulation is no faster than FP32 accumulation, whereas
+  the RTX~5090 table lists the FP32-accumulate rates at half. Explain how the chapter reached
+  this conclusion and why it does not attribute the difference to a different tensor core.
+\item \exArch{} Why does MXFP6 save memory and bandwidth on the \GB{} but no arithmetic
+  time? Which kinds double the FP8 instruction rate?
+\item \exProg{} The block-scaled \code{mma.sync} compiles for \code{sm\_121a} and
+  \code{sm\_121f} but not for \code{sm\_121}, and PTX for \code{sm\_120a} cannot be compiled
+  for \code{sm\_121a}. What does this mean for distributing a library which uses NVFP4?
+\item \exArch{} Why must each warp of a GEMM kernel keep at least two independent
+  accumulator tiles in flight on the \GB, and why is this no burden in practice?
+\item \exAlgo{} Explain why, for independent random operands, the GEMM error of
+  Table~\ref{tab:bw03-quant} is about $\sqrt{2}$ times the element error of one operand, and
+  why the SAR matched filter shows smaller errors than the random sets.
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{1} For every row of Table~\ref{tab:bw03-mma}, compute the FLOP per
+  instruction from the shape, and show that the FLOP per clock and SM correspond to one
+  instruction every 4 clocks per SM. Then convert the FP16 and the NVFP4 rates to TFLOP/s for
+  the whole \GB{} at the lowest and the highest effective clock of the measurement
+  (2.33 and 2.51~GHz).
+\item \exProg{} \exLevel{2} List the $(\text{row}, \text{column})$ of the eight $A$ elements
+  held by lane 22 in \code{mma.m16n8k16} with FP16 inputs, using the formula for $a_i$ in
+  Section~\ref{sec:bw03-frag}. Then evaluate the CuTe layout
+  $((4,8),(2,2,2)){:}((32,1),(16,8,128))$ of Chapter~\ref{ch:cute} for thread 22 (as a
+  column-major index into the $16\times16$ tile) and show that the two descriptions agree.
+\item \exProg{} \exLevel{2} Repeat Problem~2 for the packed FP4 operand of
+  \code{m16n8k64}: which $(\text{row}, k)$ elements does register~$r = 3$ of lane 22 hold, and
+  which scale-factor bytes (row of $A$, $K$ block) does that lane's \code{scale-a} register
+  carry under \code{scale\_vec::4X} with both selectors zero?
+\item \exAlgo{} \exLevel{2} Reproduce three entries of Table~\ref{tab:bw03-example} by hand:
+  the MXFP4 values of 0.31 and 2.71 (scale $X = 0.5$), and the NVFP4 values of $-0.112$,
+  $-0.205$ and 0.031 (effective scale 0.0444). State the rounding rule you used for each, and
+  explain why 0.07 and 0.007 both become zero.
+\item \exAlgo{} \exLevel{2} Show that the OCP scale rule of Equation~\eqref{eq:bw03-mxscale}
+  clamps the block maximum of MXFP4 whenever its mantissa exceeds 1.5, and that the
+  corresponding rule for MXFP8 E4M3 (block maximum mapped into $[256, 512)$) clamps whenever
+  the mantissa exceeds 1.75. If block maxima are distributed so that $\log_2$ of the maximum
+  is uniform modulo 1, what fraction of blocks clamps in each format? Relate your answer to
+  the Uniform column of Table~\ref{tab:bw03-quant}.
+\item \exArch{} \exLevel{2} Using the roofline model of Section~\ref{sec:bw03-cublaslt}
+  ($I = 2n^3 / (2n^2(b+b_s) + c\,n^2)$ with $c$ bytes of output per element and a memory roof
+  of 246.6~GB/s), compute: (a) the intensity and memory bound of an FP8 GEMM with FP32
+  output at $n = 4096$; (b) the intensity of an NVFP4 GEMM at $n = 4096$ with BF16 output;
+  (c) the smallest $n$ at which an NVFP4 GEMM with FP32 output reaches the ridge point of the
+  491.6\tfs{} roof. Which of these are compute-bound?
+\item \exArch{} \exLevel{2} From the latency of 29.1 clocks and the issue interval of 16
+  clocks per sub-partition, predict the throughput of Figure~\ref{fig:bw03-sweep} as a
+  function of the number of warps per SM (one block per SM) for one and for two chains per
+  warp. Explain the measured dip of the two-chain curve at 6 warps (90.2 against 106.9\tfs{}
+  at 4 warps for FP16) by the distribution of warps over the four sub-partitions.
+\item \exArch{}\exProg{} \exLevel{2} A datacenter GEMM keeps a $128 \times N$ FP32
+  accumulator in tensor memory. For $N = 64$, 96, 192 and 256, how many columns must
+  \code{tcgen05.alloc} request (Section~\ref{sec:bw03-tmem}), and how many such accumulators
+  fit in the 512 columns of an SM? Which value of $N$ wastes the most tensor memory?
+\item \exArch{} \exLevel{1} From Table~\ref{tab:bw03-vendor}, compute the dense FP8 rate per
+  SM of the B200 (5~PF/s on 148 SMs) and compare it with the measured \GB{} rate per SM.
+  Why does the chapter warn that this comparison is at unknown clocks?
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exArch{}\exProg{} \exLevel{3} Port \code{src/\allowbreak bw/\allowbreak
+  bw03\_mma\_bench.cu} to an NVIDIA GPU of compute capability 8.0 or later, keeping only the
+  forms that GPU accepts (FP16, BF16, TF32 and INT8 on Ampere, FP8 from 8.9). Deliver a
+  table like Table~\ref{tab:bw03-mma} with FLOP per clock and SM, dependent-chain latency and
+  a passing correctness check for each form, the warp sweep of
+  Figure~\ref{fig:bw03-sweep}, and a comparison with the vendor's peak rates for that GPU
+  divided by SM count and clock. Explain any form whose rate does not follow the rule of the \GB, by which
+  the rate doubles with each halving of the operand width.
+\item \exAlgo{}\exProg{} \exLevel{3} Reimplement the quantizers of
+  \code{src/\allowbreak bw/\allowbreak bw03\_quant.py} in a second language of your choice
+  (Julia, C++ or Fortran) and validate them by reproducing the Gaussian column of
+  Table~\ref{tab:bw03-quant}. Then apply them to the weight matrices of a small publicly
+  available pretrained network and to a matrix from one of the applications of this book,
+  and report which 4-bit variant is best on each. This project needs only a CPU.
+\item \exAlgo{}\exArch{} \exLevel{3} Emulate an FP32-accurate GEMM with BF16 tensor-core
+  instructions by splitting each FP32 operand into a sum of two or three BF16 numbers and
+  accumulating the cross products in FP32. Implement it with cuBLASLt (or with
+  \code{mma.sync}) on any GPU with BF16 tensor cores, measure its error against an FP64
+  reference and its speed against cuBLAS SGEMM, and decide how many terms are needed to
+  match SGEMM accuracy. Without a GPU, carry out the accuracy study with NumPy.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item S.~Markidis, S.\,W.\,D.~Chien, E.~Laure, I.\,B.~Peng and J.\,S.~Vetter, \emph{NVIDIA
+  Tensor Core Programmability, Performance \& Precision}, IEEE IPDPS Workshops, 2018. An
+  early study of the throughput and accuracy of tensor cores, with the precision-refinement
+  idea of the third Project.
+\item P.~Micikevicius et al., \emph{FP8 Formats for Deep Learning}, arXiv:2209.05433, 2022.
+  The proposal of the E4M3 and E5M2 encodings of Section~\ref{sec:bw03-formats}, with the
+  reasoning behind the missing infinities of E4M3.
+\item B.~Darvish Rouhani et al., \emph{Microscaling Data Formats for Deep Learning},
+  arXiv:2310.10537, 2023. The experimental case for the MX formats of
+  Section~\ref{sec:bw03-blockscale}.
+\item N.\,J.~Higham, \emph{Accuracy and Stability of Numerical Algorithms}, 2nd ed., SIAM,
+  2002. Rounding-error analysis of inner products and of summation order, the background for
+  the unspecified summation inside the tensor core.
+\item T.~Dettmers, M.~Lewis, Y.~Belkada and L.~Zettlemoyer, \emph{LLM.int8(): 8-bit Matrix
+  Multiplication for Transformers at Scale}, NeurIPS, 2022. The source of the outlier-channel
+  pattern used as a data set in Section~\ref{sec:bw03-quant}.
+\item \emph{IEEE Standard for Floating-Point Arithmetic}, IEEE Std 754-2019. The reference
+  for FP32 and FP16 against which the narrow formats of Table~\ref{tab:bw03-fmt} are defined.
+\item NVIDIA, \emph{Parallel Thread Execution ISA}, sections on the matrix fragments of
+  \code{mma} and on block scaling. The primary source for Section~\ref{sec:bw03-frag}.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 50 minutes, closed book, with a calculator; the answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item How many floating-point operations does one \code{mma.sync.m16n8k16} perform?
+  \begin{extest}
+  \item 2048
+  \item 4096
+  \item 8192
+  \item 256
+  \end{extest}
+\item What is the largest finite value of FP8 E4M3?
+  \begin{extest}
+  \item 240
+  \item 448
+  \item 480
+  \item 57344
+  \end{extest}
+\item List the non-negative values of FP4 E2M1. To what do the inputs 5 and 5.1 round?
+\item Which rows and columns of the FP32 accumulator of \code{m16n8k16} does lane 13 hold?
+\item On the \GB{} every \code{mma.sync} form issues once per 4 clocks per SM. Compute the
+  FLOP per clock and SM of \code{m16n8k64} with packed FP4, and the rate of the whole chip
+  in TFLOP/s at 2.5~GHz.
+\item On the \GB, which of the following costs additional instruction time?
+  \begin{extest}
+  \item block scaling, compared with the unscaled kind
+  \item FP32 accumulation, compared with FP16 accumulation
+  \item FP6 in 8-bit containers, compared with FP8
+  \item none of these
+  \end{extest}
+\item Why does NVFP4 without its per-tensor FP32 scale return a zero GEMM for data of
+  magnitude $10^{-4}$, while MXFP4 does not?
+\item A block of 32 values has the maximum magnitude 7.0. Compute the MXFP4 scale given by
+  the OCP rule, the value to which the maximum is quantized, and its relative error.
+\item Which of the following can the \GB{} (\code{sm\_121a}) execute?
+  \begin{extest}
+  \item \code{wgmma.mma\_async}
+  \item \code{tcgen05.mma}
+  \item \code{mma.sync} with \code{kind::mxf4nvf4}
+  \item loads from tensor memory
+  \end{extest}
+\item NVFP4 costs 4.5 bits per element and MXFP4 4.25. Where does the difference come from?
+\end{extest}
+\end{chapterexercises}

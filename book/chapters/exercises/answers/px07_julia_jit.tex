@@ -1,0 +1,37 @@
+\answersfor{ch:juliajit}
+\begin{exanswers}
+\item (c). The cache is keyed by the method instance (function and converted
+  argument types) together with the compiler settings such as the target and
+  the debug level.
+\item \code{cudaconvert} of the arguments, \code{cufunction} (compile or find
+  in the cache), and the call of the kernel object, which launches it. All three
+  still run on a hit, but \code{cufunction} then only looks up the cached
+  kernel object (80 to 96\,ns), and the compiler branch of
+  Figure~\ref{fig:px07-steps} is not taken.
+\item (d). A pointer, \code{maxsize}, \code{dims} (one \code{Int64}) and
+  \code{len}, four fields of 8 bytes.
+\item $16 + 2\times 32 + 4 = 84$ bytes: the kernel state, two array
+  structures and the scalar.
+\item The first call compiles the method instance (inference, LLVM, PTX,
+  \code{ptxas}, module load) and also compiles host code for the new kernel
+  object; that costs 188 times the kernel. The second call compiles nothing,
+  but it was timed by a host timer around \code{CUDA.@sync}, which includes the
+  time until the waiting host task wakes up, so it reports more than the
+  1.76\,ms of the kernel.
+\item (b). The scalar is a field of the \code{Broadcasted} object, a run-time
+  value in the parameter area; the type of the tree is unchanged.
+\item $0.331 \le 0.1 \times N \times 0.00176$ gives $N \ge 1{,}880.7$, so
+  1,881 launches.
+\item (c). Without a synchronization the timer stops when the launch has been
+  queued, about 700 times less than the 1.675\,ms of \code{CUDA.@elapsed}.
+\item The return value is rejected on the inferred return type of the method
+  instance, before any code is generated. The allocation passes inference and
+  is found when GPUCompiler checks the LLVM IR, which contains calls into the
+  Julia run-time library (\code{jl\_alloc\_genericmemory\_unchecked},
+  \code{julia.get\_pgcstack}).
+\item Any two of: the slower Cortex-A57 cores; Julia 1.8 cannot keep native
+  code in the cache files of packages, so the compiler's own Julia code is
+  compiled in every session; CUDA.jl 3.13 does not precompile its pipeline with
+  a dummy kernel as CUDA.jl 6.5 does. (Why each further kernel still costs two
+  seconds was not traced.)
+\end{exanswers}

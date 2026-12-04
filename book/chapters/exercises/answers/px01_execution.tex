@@ -1,0 +1,33 @@
+\answersfor{ch:exec}
+\begin{exanswers}
+\item (b). Warps are formed from 32 consecutive threads, so 100 threads make
+  $\lceil 100/32 \rceil = 4$ warps; the last has 4 threads and 28 idle lanes.
+\item A block of 192 threads is 6 warps, so the warp limit is
+  $\lfloor 48/6 \rfloor = 8$ blocks, below the limit of 24 blocks. Thus 8
+  blocks, 48 warps, and 100\,\% theoretical occupancy.
+\item 33 registers are allocated as 40 (units of 8), so a block needs
+  $40 \times 256 = 10240$ registers and $\lfloor 65536/10240 \rfloor = 6$
+  blocks fit: 48 warps, 100\,\%. With 41 registers the allocation is 48, a
+  block needs 12288, only 5 blocks fit, and occupancy falls to
+  $40/48 = 83.3\,\%$.
+\item (b). The warp executes both sides for every divergent iteration,
+  however few lanes disagree; the experiment measured 1.91 to 1.94.
+\item Waves $= 600 / (48 \times 6) = 2.08$. The average SM receives
+  $600/48 = 12.5$ blocks and the busiest 13, so the kernel takes
+  $13/12.5 = 1.04$ times the balanced time.
+\item (b). There is no barrier between blocks, which may not even be resident
+  at the same time; a grid-wide step needs a new kernel launch.
+\item The warp runs until its longest lane is done: $4 \times 10 = 40$
+  lane-steps, of which $2+2+2+10 = 16$ are useful, or 40\,\%.
+\item The arguments have been copied and a command placed in the stream's
+  queue; the kernel has usually not started, let alone finished.
+  \code{cudaDeviceSynchronize()} (or a \code{cudaMemcpy} from the device
+  queued behind it) waits for it.
+\item With 64 threads the grid is one block on one SM, so 47 of 48 SMs are
+  idle, and that SM holds only 2 working warps, too few to keep it busy. The
+  two factors, 48 for the SMs and about 3.4 for the warps, multiply to about
+  164, close to the measured 148.
+\item (c). \code{chase} is limited by the rate at which the memory system
+  delivers random lines, which a few thousand lanes already saturate;
+  \code{merit} and \code{triad} were 7.34 and 6.08 times slower.
+\end{exanswers}

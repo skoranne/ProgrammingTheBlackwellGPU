@@ -1,0 +1,34 @@
+% Practice-test answers for bw06_gemm.
+\answersfor{ch:bwgemm}
+\begin{exanswers}
+\item (c). The feature probe found neither \code{wgmma} nor \code{tcgen05} (and hence no
+  tensor memory and no 2-SM MMA) for \code{sm\_121a}; the GB10 kernels use
+  \code{mma.sync} with TMA loads and mbarriers.
+\item $I=2B_MB_N/((B_M+B_N)b)=2\cdot128\cdot128/(256\,b)=128/b$, so FP16 ($b=2$) gives
+  64 and FP8 ($b=1$) gives 128 flop/byte (and FP32 would give 32).
+\item (c). The instructions and the L2 traffic (2.26 against 2.22~GB) hardly changed;
+  the L2 hit rate rose from 64\% to 91\% and the L2 misses fell from 0.81 to 0.21~GB,
+  because the 48 blocks of a wave now share 14~MB of panels which stay in L2.
+\item $s=7\bmod3=1$; the use is $j=\lfloor7/3\rfloor=2$, so the consumers wait for
+  parity $j\bmod2=0$ on \code{full[1]}, and the producer waits for the release of use
+  $j-1=1$, parity $(j+1)\bmod2=1$, on \code{empty[1]} (Table~\ref{tab:bw06-phases}).
+\item With 123--127 registers per thread, two blocks of 256 threads are resident on
+  each SM; while one block waits at its barrier for loads the other computes, so the
+  warp schedulers already hide the latency that the pipeline would hide inside a block.
+\item (b). The 128-byte swizzle XORs bits 4--6 of the byte address with bits 7--9, so
+  chunk $c$ of row $r$ lands at $c\oplus(r\bmod8)$ (CuTe's \code{Swizzle<3,4,3>}).
+\item There are $(2048/128)^2=256$ tiles, $256/48=5.33$ waves and hence 6 waves, the
+  last with 16 of 48 SMs busy; the machine is used for $5.33/6\approx89\%$ of the run.
+\item $128$ lanes $\times\,512$ columns $\times\,4$ bytes $=256$~KB per SM; a
+  $128\times256$ FP32 accumulator occupies 256 columns, half of it, so that two
+  accumulators fit (Modular's kernel~8).
+\item (c). The SASS tests a condition and then calls
+  \code{\_\_cuda\_syscall\_cp\_async\allowbreak\_bulk\_tensor\allowbreak\_2d\_tile\allowbreak\_multicast}; each load took
+  41--85~ms, about $1$--$2\cdot10^8$ SM cycles, against 0.34~\textmu s for a plain
+  \code{UTMALDG.2D}.
+\item The product has $2\cdot4096^3=1.37\times10^{11}$ flop, so the intensity is
+  $1.37\times10^{11}/0.805\times10^9\approx171$ flop per byte missed. At
+  31.2~TFLOP/s it takes 4.4~ms, during which 0.805~GB come from memory: about
+  183~GB/s (the chapter's ``180''), which is most of what the memory delivered on a
+  GPU that other processes also used.
+\end{exanswers}

@@ -71,8 +71,8 @@ the pattern stays the same. Everything is enqueued on the stream of the
 synchronisation unless we ask for a scalar back.
 
 Listing~\ref{cudax:lst:cg} shows the conjugate-gradient solver of \code{poisson\_gpu.cu},
-which is nothing more than the textbook algorithm written with one cuSPARSE call and five
-cuBLAS level-1 calls per iteration. I have deliberately left it unpreconditioned; a
+which is nothing more than the textbook algorithm written with one cuSPARSE call and six
+cuBLAS level-1 calls per iteration (two dot products, three AXPYs and a scaling). I have deliberately left it unpreconditioned; a
 Jacobi preconditioner would do nothing here, since the diagonal of $A$ is constant, and a
 better preconditioner is the subject of the AmgX subsection below. Note that
 \code{cublasDdot} with the default host pointer mode returns its result to the host, so
@@ -250,7 +250,8 @@ matrix is uploaded in CSR form (here directly from device pointers), the solver 
 label={cudax:lst:amgx}]{../src/cudax/sparse/poisson_gpu.cu}
 
 \paragraph{Rebuilding for sm\_121.} AmgX is distributed as source, and the copy which
-was already on the machine had been built for sm\_75 only. It runs on the \GB{}
+was already on the machine had been built for an older architecture (listed as sm\_75;
+see below for what \code{cuobjdump} shows). It runs on the \GB{}
 nevertheless, because the driver compiles the PTX embedded in the library for sm\_121 the
 first time a kernel is loaded; the INVENTORY of this chapter records that its first run
 took 3\,s and that an AmgX example solve took 33\,ms against 7.1\,ms after a rebuild with
@@ -407,7 +408,7 @@ structure, but it is very useful for the weight matrices of neural networks, whi
 \emph{pruned} to the 2:4 pattern (and fine-tuned afterwards) with little loss of
 accuracy. cuSPARSELt is the library which exposes these instructions; cuBLAS does not.
 
-Its API (Listing~\ref{cudax:lst:lt}) follows that of cuBLASLt. A handle
+Its API (Listing~\ref{cudax:lst:splt}) follows that of cuBLASLt. A handle
 (\code{cusparseLtHandle\_t}, initialised rather than created), matrix descriptors (a
 \emph{structured} one for $A$, dense ones for $B$, $C$ and $D$), a matmul descriptor
 which fixes the operations and the compute type, an algorithm selection and a plan.
@@ -423,7 +424,7 @@ kernels on the actual operands and stores the fastest in the plan, which is then
 
 \lstinputlisting[style=cuda, firstline=39, lastline=61, caption={cuSPARSELt in
 \code{lt\_bench.cu}: descriptors, plan, prune, compress and kernel search.},
-label={cudax:lst:lt}]{../src/cudax/sparse/lt_bench.cu}
+label={cudax:lst:splt}]{../src/cudax/sparse/lt_bench.cu}
 
 The experiment, \code{lt\_bench.cu}, fills $A$ and $B$ with random FP16 values in
 $[-1, 1]$, prunes $A$ to 2:4, and then times the sparse product with cuSPARSELt and the

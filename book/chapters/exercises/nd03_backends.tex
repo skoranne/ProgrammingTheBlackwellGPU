@@ -1,0 +1,157 @@
+\begin{chapterexercises}\sloppy
+The exercises of this chapter follow the two halves of the text. The first half asks whether the code
+which a high-level runtime generates (through Julia and LLVM, through XLA, or through cuTile) is the
+code a programmer would have written, and the second takes the \texttt{@nesl} macro apart, one data
+structure at a time. Several problems ask you to trace the listings of \S\ref{nesl:sec:nesl-impl} by
+hand; this is tedious, but it is the quickest way I know to understand a flattening implementation.
+The projects need Julia (and, for one of them, JAX); a GPU helps but is not required.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exProg{} C++ templates and Julia methods are both monomorphized. When does each happen, and why
+  does the difference matter for a runtime which generates code from a DAG known only at run time?
+\item \exProg{} In the LLVM excerpt of \S\ref{nesl:sec:backend-julia}, what do the \texttt{tbaa},
+  \texttt{alias.scope} and \texttt{noalias} metadata tell the optimizer, and which of them, if any,
+  come from the programmer's \texttt{@inbounds}?
+\item \exProg{} The chapter says that the cost of \texttt{@nesl} is paid ``in compilation time, not
+  execution time''. Name the two caches which make this true, and say what each is keyed on.
+\item \exProg{} JAX builds an XLA graph by tracing a Python function. Why can \texttt{vx-xla} not
+  trace a VCODE program in the same way, and what does it do instead?
+\item \exArch{} \texttt{vx-xla} pads every vector to a power-of-two capacity. What is the largest
+  fraction of a padded vector which can be wasted, and why is that an acceptable price?
+\item \exArch{} XLA:CPU contracts $a\cdot b+c$ into an FMA. Why does that make the result differ from
+  the C reference by one ulp, and how does \texttt{vx-xla} prevent it on x86 and on aarch64?
+\item \exProg{} In cuTile, what is the difference between the tile index and the element index, and
+  what does the \texttt{mask=} argument of \texttt{ct.gather} do?
+\item \exAlgo{} The subiso candidates are bucketed by degree into buckets of 8, 32 and 256. Why does the
+  tile model need such buckets, and what does the chapter conclude from the fact that the gap to the
+  hand-fused CUDA narrows as $K$ grows?
+\item \exAlgo{} In \texttt{Nesl.jl} a lifted scalar \texttt{L} holds a description of its values, not
+  the values. What does this design make possible, and when must the description finally be turned
+  into values?
+\item \exProg{} \texttt{gen} performs common-subexpression elimination with a memo dictionary. Why does
+  this preserve the floating-point results exactly, whereas a general algebraic simplifier would not?
+\item \exProg{} When does \texttt{each\_seg} traverse by segment with a dynamic scheduler, and when does
+  it run serially? When does \texttt{each\_elem} use more than one thread?
+\item \exAlgo{} How does \texttt{@nesl} execute a conditional whose condition is a lifted value, and
+  why is this what makes flattened recursion (quicksort, for example) possible?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{2} The fusion benchmark (Table~\ref{nesl:tab:fusion-bench}) runs 50
+  iterations of a 24-op FLOAT region on 4{,}194{,}304 elements. Assume that each unfused operation
+  reads two vectors of doubles and writes one. Compute the bytes moved by the unfused version over the
+  whole run, and the effective bandwidth it implies on the GB10 (1.49\,s). Do the same for the fused
+  version under the assumption that it reads two input vectors and writes one, and comment on what
+  your answer says about whether the fused kernel is still bound by memory bandwidth.
+\item \exArch{} \exLevel{1} \texttt{vx-xla} pads a vector of length $n$ to $\max(256, 2^{\lceil \log_2
+  n\rceil})$. To what capacity are $n=100$, $n=3000$ and $n=5000$ padded? How many distinct capacities
+  occur for $1 \le n \le 10^6$, and hence how many compilations of one (op, dtype) pair at most, if
+  only one vector size varies?
+\item \exProg{} \exLevel{2} Trace \texttt{each\_elem} of \S\ref{nesl:sec:nesl-impl} by hand for a space
+  with \texttt{offs = [0,3,3,7,10]} (so $n=10$), pretending that the threshold of 32768 has been removed
+  and that four threads are available. For each thread give \texttt{lo}, \texttt{hi}, the starting
+  segment found by \texttt{searchsortedlast}, and the segment assigned to each element. Show that the
+  empty second segment is skipped correctly.
+\item \exProg{} \exLevel{3} Trace \texttt{gen} on the DAG of $(a+b)\cdot(a+b)+c$, where $a$, $b$ and
+  $c$ are \texttt{:arr} leaves and the shared node $a+b$ is a single \texttt{Node}. List the statements
+  it emits in order, and the data vector it returns. (Note that Julia evaluates the arguments of
+  \texttt{Expr(:call, dref(n.f), map(walk, n.args)...)} from left to right, and that a function such
+  as \texttt{+} is an \texttt{isbits} singleton, so \texttt{dref} does not deduplicate it.)
+\item \exAlgo{} \exLevel{2} For the \texttt{@nesl} SpMV with $n$ rows and $S$ nonzeros, compare the
+  memory traffic of (a) materializing the inner product vector and reducing it in a second loop, and
+  (b) the fused reduce kernel. Evaluate the difference for $n=2\cdot10^6$ and $S=1.8\cdot10^7$ with
+  8-byte values.
+\item \exArch{} \exLevel{1} In the cuTile subiso kernel every tile has $T_M D = 1024$ elements. Give
+  $T_M$ for each of the three buckets, and the number of tiles launched for 100{,}000 matches in the
+  bucket $D=32$.
+\item \exAlgo{} \exLevel{2} Prove that a strict left fold per segment gives the same bits as the
+  sequential loop for \emph{any} binary operation, and give a floating-point example which shows that
+  a tree reduction does not, even though $+$ is commutative.
+\item \exProg{} \exLevel{2} On any machine with Julia, write the map kernel of
+  \S\ref{nesl:sec:backend-julia} as an ordinary function over three \texttt{Vector\{Float64\}} and
+  print its \texttt{@code\_llvm}. Identify the loads, the arithmetic and the store of the loop body,
+  check whether LLVM has vectorized the loop (look for \texttt{<4 x double>} or similar), and compare
+  what you see with the excerpt in the chapter.
+\item \exAlgo{} \exLevel{2} In the manner of the spmv walk-through, describe how the flattened model
+  executes \texttt{@nesl [sum(1:n) for n in 0:5]}: which iteration spaces it needs, what the
+  \texttt{offs} vector of the child space is, and which kind of kernel computes the result
+  \texttt{[0,1,3,6,10,15]}. Then read \texttt{Nesl.jl} (or instrument it) to check whether the
+  implementation does what you predicted.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{} \exAlgo{} \exLevel{3} Write a minimal flattening macro in Julia which supports a
+  one-level map and a nested \texttt{sum} over a vector of vectors. Represent the iteration space as
+  in \texttt{Ctx}, build a DAG for the elementwise body, generate the loop with a \texttt{gen} function,
+  and cache the kernels by shape. Deliverable: the package, a differential test against plain Julia on
+  random ragged inputs (including empty rows), and timings of the SpMV of
+  Chapter~\ref{ch:nesl-results} against the plain comprehension.
+\item \exProg{} \exArch{} \exLevel{3} Write the 24-op elementwise region of
+  Table~\ref{nesl:tab:fusion-bench} three ways: in JAX under \texttt{jit}, in Julia with a fused
+  broadcast (\texttt{@.}), and in Julia with one materialized array per operation. Run them on any
+  recent NVIDIA GPU, or on a CPU, for $2^{22}$ doubles. Deliverable: a table in the format of
+  Table~\ref{nesl:tab:fusion-bench}, and a count of the mismatches in the last bit between the three,
+  with and without FMA contraction.
+\item \exProg{} \exLevel{3} Re-express a segmented sum as 2-D tiles: bucket the segments by length
+  (at most 8, 32, 256), pad each bucket to a matrix of shape $[T_M, D]$ with a mask, and reduce each row.
+  Use cuTile if you have it, or CUDA, CUDA.jl or NumPy otherwise. Deliverable: the kernel, a check
+  against a sequential reference, and a measurement of the padding overhead for segment lengths drawn
+  from a uniform and from a Zipf distribution.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item Jeff Bezanson, Alan Edelman, Stefan Karpinski and Viral B. Shah, \emph{Julia: A Fresh Approach to
+  Numerical Computing}, SIAM Review 59(1), 2017. The design behind the compilation pipeline of
+  \S\ref{nesl:sec:backend-julia}.
+\item Chris Lattner and Vikram Adve, \emph{LLVM: A Compilation Framework for Lifelong Program Analysis
+  \& Transformation}, CGO, 2004. The IR whose excerpt we read in \S\ref{nesl:sec:backend-julia}.
+\item Roy Frostig, Matthew James Johnson and Chris Leary, \emph{Compiling Machine Learning Programs via
+  High-Level Tracing}, SysML, 2018. The tracing model of JAX which \texttt{vx-xla} imitates by
+  symbolic execution (\S\ref{nesl:sec:backend-xla}).
+\item Jonathan Ragan-Kelley et al., \emph{Halide: A Language and Compiler for Optimizing Parallelism,
+  Locality, and Recomputation in Image Processing Pipelines}, PLDI, 2013. The classic statement of the
+  recompute-versus-materialize trade-off which both \texttt{vx-cpp} and \texttt{@nesl} face.
+\item Lars Bergstrom and John Reppy, \emph{Nested Data-Parallelism on the GPU}, ICFP, 2012. An
+  earlier port of NESL to GPUs by flattening, to compare with the backends of this chapter.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book; the answers are in Appendix~\ref{app:answers}.
+\begin{extest}
+\item Julia monomorphizes a generic function
+  \begin{extest}
+  \item when the package is precompiled, for all argument types;
+  \item at its first invocation with concrete argument types;
+  \item never, since it dispatches dynamically on every call;
+  \item at link time.
+  \end{extest}
+\item To what capacities does \texttt{vx-xla} pad vectors of lengths 100 and 3000?
+\item To remove FMA contraction from XLA:CPU code on x86, \texttt{vx-xla}
+  \begin{extest}
+  \item wraps every product in \texttt{lax.optimization\_barrier};
+  \item sets \texttt{--xla\_cpu\_max\_isa=AVX};
+  \item switches to double-double arithmetic;
+  \item runs only in strict mode.
+  \end{extest}
+\item A space has \texttt{offs = [0,2,2,5]} (Julia indexing). Which flat elements does parent element
+  3 own, and which does parent element 2 own?
+\item Why is the \texttt{size} field of a \texttt{Node} only an upper bound on the number of distinct
+  nodes?
+\item The reduce kernel generated by \texttt{kernel(:reduce, ...)} traverses the space with
+  \begin{extest}
+  \item \texttt{each\_elem}, in balanced chunks;
+  \item \texttt{each\_seg}, one strict left fold per segment;
+  \item atomic additions into the output;
+  \item a parallel tree within each segment.
+  \end{extest}
+\item In the cuTile subiso kernel $T_M D = 1024$. For the bucket $D=32$ and 1000 matches, give $T_M$
+  and the number of tiles.
+\item By what factor is the fused XLA:GPU region faster than the unfused one in
+  Table~\ref{nesl:tab:fusion-bench}, and why?
+\item Does \texttt{@nesl} emit VCODE? Say in one sentence what it produces.
+\end{extest}
+\end{chapterexercises}

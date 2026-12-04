@@ -1,0 +1,28 @@
+\answersfor{ch:graphs}
+\begin{exanswers}
+\item (b). The array \code{rowptr} has $n+1$ entries, and \code{col} and
+  \code{w} have $m$ each.
+\item Vertex~1 has no edges ($3-3=0$); the edges of vertex~2 are at positions
+  3 and 4; and $m=\code{rowptr[4]}=6$.
+\item (b). In step $k$, $d(i,k)$ becomes $\min(d(i,k), d(i,k)+d(k,k))=d(i,k)$,
+  and likewise for $d(k,j)$, so the cells which every other update reads are
+  never changed.
+\item The matrix has $1024^2\cdot4$ bytes $=4.19$\,MB; a step reads and writes
+  it, $8.39$\,MB; and the 1024 steps move $8\cdot1024^3$ bytes $\approx
+  8.6$\,GB.
+\item (b). Each pivot takes 293\,$\mu$s to read 67.1\,MB, about 229\,GB/s,
+  which is the memory bandwidth measured by the triad; the launches cost about
+  0.7\,\%.
+\item In a connected graph every component selects an edge to another component, so every
+  component is merged with at least one other in the round; the number of
+  components therefore at least halves, and from $n$ it reaches 1 in at most
+  $\log_2 n$ rounds.
+\item Bor\r{u}vka's method; Bellman--Ford sweeps (or delta-stepping, with
+  breadth-first search as the unit-weight case); Luby's algorithm.
+\item Rows are sources:
+  \[
+  \begin{pmatrix} 0 & 5 & 6\\ 3 & 0 & 1\\ 2 & 7 & 0 \end{pmatrix},
+  \]
+  since $0\to2$ is shorter through 1 ($5+1=6<8$), $1\to0$ goes through 2
+  ($1+2=3$), and $2\to1$ goes through 0 ($2+5=7$).
+\end{exanswers}

@@ -1,0 +1,21 @@
+\answersfor{ch:openmp}
+\begin{exanswers}
+\item (b). \code{alloc} only allocates; \code{to} copies in, \code{from} copies
+  out, \code{tofrom} does both.
+\item (b). The default build keeps a separate device memory carved out of the
+  same DRAM, so the clauses allocate and copy; only \code{-gpu=mem:unified} gives
+  truly unified behavior.
+\item $2 \cdot 1536^3 = 7.25\times10^{9}$ operations, and
+  $7.25\times10^{9}/0.1062\,\mathrm{s} \approx 68$\,GFLOP/s.
+\item Through the pointers the compiler could not exclude aliasing between
+  \code{pc} and the inputs, so it assumed a loop-carried dependence of
+  \code{pc->}; with \code{kernels} the compiler must prove independence, and it
+  could not.
+\item $48 \times 1536 / 128 = 576$ teams.
+\item (c), CUDA C++ at 0.00379\,s, ahead of \code{-mp=gpu} at 0.00664\,s.
+\item With \code{parallel} the programmer asserts that the loop is parallel and
+  the compiler maps it; with \code{kernels} the compiler parallelizes only what
+  it can prove safe, and may run a loop sequentially.
+\item On the host: \code{g++} has no offload compiler installed on the \GB, so
+  the target regions fall back to host execution, which is still correct.
+\end{exanswers}

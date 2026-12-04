@@ -1,0 +1,27 @@
+\answersfor{ch:hello}
+\begin{exanswers}
+\item \code{'Z'}: $\mathrm{0x5A}-\mathrm{0x41} = 25 < 26$, so the result is
+  $\mathrm{0x5A}\,|\,\mathrm{0x20} = \mathrm{0x7A}$, \code{'z'}.
+  \code{'@'}: $\mathrm{0x40}-\mathrm{0x41}$ wraps to 255 as an
+  \code{unsigned char}, which is not below 26, so 0x40 is returned unchanged.
+  \code{'a'}: $\mathrm{0x61}-\mathrm{0x41} = 32 \ge 26$, so 0x61 is returned
+  unchanged.
+\item $2^{20}/8 = 131\,072$ threads, and $\lceil 131\,072/256\rceil = 512$
+  blocks.
+\item $t = 3\cdot256 + 10 = 778$; it converts bytes $8t = 6224$ to 6231.
+\item (b). The launch is asynchronous; only after
+  \code{cudaDeviceSynchronize()} returns has the kernel finished.
+\item (b). Interference from other activity can only lengthen a run, so the
+  minimum is the best estimate of the undisturbed time.
+\item Synchronized: $2048\times135\,\mu\mathrm{s} \approx 0.28$\,s; queued:
+  $2048\times14.3\,\mu\mathrm{s} \approx 29$\,ms. The difference is about
+  0.25\,s.
+\item (b). A barrier which some threads of the block skip may never be
+  completed; this is why \code{pdf} puts the bounds test around the counting
+  loop only.
+\item Each byte is read and written, so the memory traffic is about
+  $2\times119 = 238$\,GB/s, the same as the triad's 239\,GB/s. The kernel
+  therefore runs at the speed of memory, not of arithmetic.
+\item (c). There is no barrier across blocks inside a kernel; the end of the
+  kernel, and the next launch from the host, serve as one.
+\end{exanswers}

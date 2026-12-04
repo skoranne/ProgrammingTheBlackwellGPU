@@ -1,0 +1,156 @@
+\begin{chapterexercises}\sloppy
+This chapter made the case for nested data parallelism through NESL programs, and then turned to the
+other direction, mapping the array intrinsics of Fortran (and a complex-number extension) onto VCODE.
+The exercises follow the same path. The first group asks you to read and flatten NESL programs; the
+second to lower Fortran intrinsics to VCODE opcodes; and the third to think about the numerics of
+complex arithmetic, where most of the subtle bugs live. Everything except the projects can be done
+without a computer. The projects need a Fortran compiler, Julia or Python, and (for one of them) the
+CMU NESL distribution.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exAlgo{} The apply-to-each \texttt{\{body : x in xs | guard\}} expresses both a map and a filter.
+  Which VCODE opcode does the filter become after flattening, and what does it do to the segment
+  descriptor?
+\item \exAlgo{} In the function \texttt{order} (the quickselect-like example), why do the two filters
+  create subproblems of irregular size, and what is the expected total work of the algorithm?
+\item \exAlgo{} In \texttt{qsort}, the recursive call is applied to the nested sequence
+  \texttt{[lesser,greater]}. Why is this better, for a flattening compiler, than two separate
+  recursive calls, and what is the expected depth of the recursion?
+\item \exAlgo{} Explain the \texttt{primes} function line by line: what is the nested sequence
+  \texttt{sieves}, what does \texttt{flatten} do to it, and what does the \texttt{<-} update compute?
+\item \exProg{} After flattening, a Fortran shape inquiry such as \texttt{SHAPE} or \texttt{RANK}
+  corresponds to one of three things. Name them, and say which applies to \texttt{SIZE}.
+\item \exProg{} Why is \texttt{MERGE} expressible in base VCODE, whereas \texttt{UNPACK} is proposed as
+  a VCODE-X operation?
+\item \exAlgo{} Why must a generic \texttt{REDUCE} over a user operation carry annotations of
+  associativity and identity, before a runtime may evaluate it as a parallel tree?
+\item \exAlgo{} The complex \texttt{MAXVAL} and \texttt{SORT} need a choice that the real versions do
+  not. What is it, and why?
+\item \exArch{} The chapter recommends SoA storage of complex vectors inside the runtime and AoS at the
+  ABI boundary. Give the main advantage of each, and the cost of converting between them.
+\item \exArch{} Why does the VCODE-X specification require $|z|$ to be computed as
+  $\mathrm{hypot}(r,i)$ and complex division to be scaled, rather than by the textbook formulas?
+\item \exAlgo{} Using the branch-cut rule of the chapter, give $\sqrt{-4+0i}$ and $\sqrt{-4-0i}$. Why
+  does the sign of a zero imaginary part have to survive every operation of the runtime?
+\item \exProg{} Table~\ref{nesl:tab:intr-conf} shows \texttt{TAND} within 1 ULP of the exact value but
+  35 ULP from gfortran. Explain the difference in algorithm which the chapter gives for it.
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exAlgo{} \exLevel{1} For the \texttt{line\_fit} function, count the reductions over the input
+  sequences and give the work and depth of the whole function for $n$ points. Which of the reductions
+  depend on the results of earlier ones, and what does that do to the depth?
+\item \exProg{} \exLevel{2} Write, in the stack notation of \S\ref{nesl:sec:intr-reduce}, VCODE
+  sequences for (a) \texttt{SUM(a, mask=m)}, (b) \texttt{COUNT(m)}, and (c) the base-VCODE emulation of
+  \texttt{PARITY(m)}. State the stack before and after each opcode.
+\item \exAlgo{} \exLevel{2} Design a base-VCODE implementation of \texttt{FINDLOC(a, v)} which returns
+  the zero-based index of the first match, or $n$ if there is none, using only an elementwise
+  comparison, \texttt{SELECT}, an index vector and a \texttt{MIN\_REDUCE}. How do you change it for
+  \texttt{back=.true.}, and how for a segmented version with \texttt{dim=}?
+\item \exAlgo{} \exLevel{2} A complex multiply $(a+ib)(c+id)$ costs four real multiplies and two
+  additions. Show that it can be done with three multiplies and five additions. Explain why the
+  VCODE-X specification nonetheless requires the four-multiply form with separately rounded
+  operations.
+\item \exArch{} \exLevel{2} Let $z = 10^{200} + 10^{200}i$. Show that the textbook formula for $|z|$
+  overflows in double precision while $\mathrm{hypot}$ returns about $1.414\times10^{200}$. Then
+  write Smith's algorithm for $z/w$ and show which intermediate product it avoids.
+\item \exAlgo{} \exLevel{2} The naive DFT of the chapter costs $N^2$ complex multiply-adds. Taking a
+  complex multiply-add as 8 real flops and an FFT as $5N\log_2 N$ flops, compute the ratio of the two
+  for $N=4096$. How large must the per-segment $N$ become before the FFT is worth its extra structure,
+  if the FFT carries a fixed overhead equal to 50 complex multiply-adds per butterfly stage?
+\item \exAlgo{} \exLevel{2} Using the product formula of the chapter, count the real multiplies and
+  additions in a quaternion product. Write the product as four elementwise plane expressions in the
+  SoA form of Table~\ref{nesl:tab:beyond-complex}.
+\item \exAlgo{} \exLevel{2} Write the elementwise addition of two \texttt{INT128} vectors stored as
+  (lo, hi) planes of unsigned 64-bit words, with the carry computed by a comparison. Then explain when a
+  carry chain \emph{does} need a scan, as the chapter suggests, and how a segmented scan over the words
+  of a long integer computes it.
+\item \exProg{} \exLevel{1} From Table~\ref{nesl:tab:intr-conf}, list the intrinsics which nvfortran
+  does not implement, and explain why the reference program of the test suite guards them with
+  \texttt{\#ifdef \_\_NVCOMPILER}. Which other nvfortran behavior required the flag
+  \texttt{-Mnoflushz}?
+\item \exAlgo{} \exLevel{1} Check the two results of the NESL listing in
+  \S\ref{nesl:sec:intr-conformance}: \texttt{maxloc([3, 9, 2, 9])} and
+  \texttt{index\_str("nested data", "data")}. What would \texttt{maxloc} return with \texttt{back=}
+  set?
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{} \exArch{} \exLevel{3} Implement a complex SoA vector type, in Julia or C++, with
+  elementwise \texttt{ADD}, \texttt{MUL}, \texttt{DIV}, \texttt{CONJ} and \texttt{ABSC}, and a
+  \texttt{DOT} which conjugates its first operand. Run the kernels on any recent NVIDIA GPU or on a
+  CPU. Deliverable: the type, the kernels, conversion routines to and from the interleaved layout, and
+  a test which compares every result with \texttt{ComplexF64} (or \texttt{std::complex<double>}) in
+  ULPs, with FMA contraction disabled, including the overflow cases of Problem~5 and signed zeros.
+\item \exAlgo{} \exProg{} \exLevel{3} Write \texttt{order}, \texttt{qsort} and \texttt{primes} in NESL
+  with the CMU distribution, and the same three algorithms in Julia with nested comprehensions. Run
+  both for input sizes from $10^3$ to $10^6$. Deliverable: correctness checks against library
+  routines, and a table of the number of recursion levels and of the VCODE operations executed, as a
+  function of $n$.
+\item \exProg{} \exLevel{3} Build a small conformance suite for ten Fortran intrinsics of your choice
+  (include \texttt{TAND}, \texttt{ERFC\_SCALED}, a Bessel function and a complex \texttt{LOG}). Compare
+  gfortran (and nvfortran, if you have it) against a 50-digit reference computed with mpmath or Julia
+  \texttt{BigFloat}, and report the maximum error in ULPs. Deliverable: the suite, the table of errors,
+  and a list of hard arguments (signed zeros, multiples of 180 degrees, zeros of the Bessel functions)
+  which changed the result.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item Guy E. Blelloch, \emph{Programming Parallel Algorithms}, Communications of the ACM 39(3), 1996.
+  The quicksort, primes and other examples of \S\ref{nesl:sec:neslfeatures}, with their work and depth.
+\item Guy E. Blelloch, \emph{NESL: A Nested Data-Parallel Language (Version 3.1)}, Technical Report
+  CMU-CS-95-170, Carnegie Mellon University, 1995. The language reference for the examples of this
+  chapter.
+\item Michael Metcalf, John Reid and Malcolm Cohen, \emph{Modern Fortran Explained: Incorporating
+  Fortran 2018}, Oxford University Press, 2018. The definitions of the intrinsics mapped in
+  Table~\ref{nesl:tab:intrmap}.
+\item William Kahan, \emph{Branch Cuts for Complex Elementary Functions, or Much Ado About Nothing's
+  Sign Bit}, in A.~Iserles and M.\,J.\,D.~Powell (eds.), \emph{The State of the Art in Numerical
+  Analysis}, Clarendon Press, 1987. The source of the signed-zero convention of \S\ref{nesl:sec:complex}.
+\item Robert L. Smith, \emph{Algorithm 116: Complex Division}, Communications of the ACM 5(8), 1962.
+  The scaled division which the specification of \S\ref{nesl:sec:complex} mandates.
+\item David Goldberg, \emph{What Every Computer Scientist Should Know About Floating-Point Arithmetic},
+  ACM Computing Surveys 23(1), 1991. Background for the discussion of FMA contraction and ULP errors.
+\item Nicholas J. Higham, \emph{Accuracy and Stability of Numerical Algorithms}, 2nd edition, SIAM,
+  2002. Error analysis of summation and of complex arithmetic.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book; the answers are in Appendix~\ref{app:answers}.
+\begin{extest}
+\item After flattening, the core opcode of every NESL filter \texttt{\{x in a | cond\}} is
+  \begin{extest}
+  \item \texttt{DIST};
+  \item \texttt{PACK};
+  \item \texttt{PERMUTE};
+  \item \texttt{INDEX}.
+  \end{extest}
+\item The Fortran intrinsic \texttt{ANY(mask)} maps to
+  \begin{extest}
+  \item \texttt{+\_REDUCE BOOL};
+  \item \texttt{AND\_REDUCE BOOL};
+  \item \texttt{OR\_REDUCE BOOL};
+  \item \texttt{SELECT}.
+  \end{extest}
+\item How is \texttt{PARITY(mask)} emulated in base VCODE?
+\item Compute $(1+2i)(3+4i)$.
+\item Compute the Fortran \texttt{DOT\_PRODUCT} of the one-element complex vectors $[i]$ and $[i]$.
+\item The main advantage of SoA storage of complex vectors inside the runtime is that
+  \begin{extest}
+  \item it matches the C and Fortran ABI;
+  \item the existing real kernels apply to each plane unchanged;
+  \item it uses fewer bytes per element;
+  \item no conversion is needed at import.
+  \end{extest}
+\item Why must $|z|$ be computed with $\mathrm{hypot}$? Give an example of an argument for which the
+  textbook formula fails.
+\item For a naive DFT of $N=1024$ points in the flattened form of the chapter, how many segments are
+  there, how long is each, and how many complex multiply-adds are performed?
+\item What do \texttt{maxloc([3, 9, 2, 9])} and the same call with \texttt{back=} set return
+  (one-based)?
+\end{extest}
+\end{chapterexercises}

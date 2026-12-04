@@ -1,0 +1,201 @@
+\begin{chapterexercises}
+In these exercises we practice reading the two profilers the way the chapter
+reads them: the Nsight Systems summary as a record of where the host waited and
+what ran when, and the Nsight Compute sections as a set of per-cycle counters
+which must agree with each other and with the source. Most of the Problems are
+checks of internal consistency on the numbers of Table~\ref{tab:ncu-gold} and
+Table~\ref{tab:ncu-suite}, and need only a calculator; I recommend them in
+particular to the reader without a GPU, since they teach what a profile can and
+cannot say. The Projects need Nsight Systems and Nsight Compute on any recent
+NVIDIA GPU (the book's machines, if available); where they cannot be run, the
+reports in \code{\artgb/gold\_prof} serve as the data.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exProg{} State the question which each of Nsight Systems and Nsight
+  Compute answers, and explain why a session usually starts with the first
+  (Fig.~\ref{fig:prof-tools}).
+\item \exProg{} In the summary of the CUDA program, \code{cudaMemcpy} takes
+  87.6\,\% of the time in CUDA calls although it copies five numbers. Explain why,
+  and what one must remember when reading any API table.
+\item \exProg{} The first \code{cudaMalloc} of the traced program took 581\,ms.
+  What was the program really waiting for, and why was the figure larger than
+  the 0.185\,s measured on an idle \GB?
+\item \exArch{} Nsight Compute classified \code{gold\_k} as limited by memory,
+  although the kernel reads only 270\,KB which stay in the L2 cache and does
+  nothing but integer arithmetic. Reconcile these facts.
+\item \exArch{} Explain the two stall reasons which dominate the warp state of
+  v0, the long scoreboard on an L1TEX operation and the full queue of the
+  load/store unit, and say which source-level access each points to.
+\item \exArch{} Why are the per-cycle metrics (instructions per cycle, warp cycles
+  per issued instruction) reliable on a shared GPU while the durations are not?
+\item \exArch{} \exAlgo{} The tuned kernel v2 executes about as many
+  instructions as v0 ($8.9\times10^9$ against $9.3\times10^9$), yet it runs more
+  than ten times faster. Where does the time go in v0?
+\item \exArch{} What does the ``memory throughput'' of the Speed of Light section
+  measure, and why does the triad's 11.7\,\% not mean that it used 11.7\,\% of
+  the DRAM bandwidth?
+\item \exArch{} What does the utilization reported by \code{nvidia-smi} measure,
+  and why is it no measure of how well a kernel uses the SMs?
+\item \exProg{} How does the just-in-time compiler of Julia appear in the
+  timeline of Fig.~\ref{fig:nsys-julia}, and how would you show that a second
+  \code{mapreduce} call in the same session does not pay for it again?
+\item \exArch{} How can a trace tell a launch-bound program from a device-bound
+  one? Use the sort of Section~\ref{sec:prof-suite} as the example.
+\item \exArch{} Explain why the \code{fplan} kernel is ``starved'', and why no
+  change of block size alone can raise its occupancy much.
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{2} The \GB{} has 48 SMs. From the executed instructions
+  and the IPC of Table~\ref{tab:ncu-gold}, compute the number of SM cycles for
+  v0 and v2, and compare the first with the 652 million SM active cycles of the
+  Speed of Light section. Convert the v2 figure to milliseconds at the clock of
+  its replay, and compare with its duration under the profiler.
+\item \exArch{} \exLevel{1} Assume four warp schedulers per SM, each issuing at
+  most one instruction per cycle. Convert the IPC of v0, the CUB kernel and v2 to
+  instructions per scheduler per cycle, and verify the chapter's statement that a
+  scheduler of v0 issues only once every 13 cycles. How does this relate to the
+  0.11 eligible warps per scheduler?
+\item \exArch{} \exLevel{2} Take 65,536 registers and at most 1536 resident
+  threads per SM, and ignore the allocation granularity. Compute the theoretical
+  occupancy of v0, v1, v2, the CUB kernel and the Fortran kernel from their
+  registers per thread and block sizes, and compare with the achieved occupancy
+  of Table~\ref{tab:ncu-gold}. Repeat for v2 at $n = 11$, which uses 93
+  registers. Does rounding the registers of a warp up to a multiple of 256 change
+  any of your answers?
+\item \exArch{} \exAlgo{} \exLevel{2} For v0 with $n = 10$, compute the number of
+  warps, the number of warp-level loads of $b$ (two per word, 16 words, 1023
+  shifts per thread), and the number of L1 requests they become when the 32 lanes
+  read 32 different sequences. What fraction of the executed instructions are
+  these loads? Explain why v2, which reads $b$ from shared memory, turns each of
+  them into a single broadcast.
+\item \exArch{} \exLevel{2} In a repetition of the sort the host issued its 253
+  launches in 1.1 to 1.2\,ms while the GPU was busy for 14.3 to 15.2\,ms. Compute
+  the mean duration of a kernel and the mean interval between launches. Below what
+  mean kernel duration would the program become launch-bound? Show that halfway
+  through a repetition the queue holds about half the launches, the last of which
+  will start more than 7\,ms later.
+\item \exArch{} \exLevel{1} The triad on $2^{25}$ doubles moves 24 bytes per
+  element and took 3.48\,ms under Nsight Compute. Compute its bandwidth, compare
+  it with the 239\,GB/s measured by the wall clock, and say which of the two
+  numbers, or the 11.7\,\% of the table, you would use to judge the kernel.
+\item \exArch{} \exLevel{1} The \code{fplan} kernel runs 2048 annealing chains in
+  blocks of 64 threads. Compute the number of blocks, the fraction of the 48 SMs
+  which have any work, and the occupancy of an SM which holds one block; compare
+  the last with the 4.16\,\% of Table~\ref{tab:ncu-suite}.
+\item \exArch{} \exLevel{2} In Table~\ref{tab:gold-opt}, the factor v0/v2 on the
+  \GB{} falls from 12.9 at $n = 10$ to 9.5 at $n = 11$. Using your occupancy
+  figures for v2 at the two sizes, and the fact that v0 does not keep $a$ in
+  registers at all, propose an explanation, and say which Nsight Compute section
+  would confirm it.
+\item \exProg{} \exLevel{2} Write a short script which reads a
+  \code{cuda\_gpu\_trace} CSV exported by \code{nsys stats -f csv}, and prints
+  every interval longer than 1\,ms during which the GPU ran neither a kernel nor
+  a copy, together with the total busy time. Describe what it must print for the
+  Julia trace of Fig.~\ref{fig:nsys-julia}.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exArch{} \exProg{} \exLevel{2} Run \code{src/gold/gold\_profile.sh} (or
+  the commands of Sections~\ref{sec:prof-nsys} and~\ref{sec:prof-ncu}) on any
+  recent NVIDIA GPU, preferably an idle one, and reproduce
+  Table~\ref{tab:ncu-gold}. Deliverable: the table on your GPU next to the
+  chapter's, with every row marked as changed or unchanged, and an explanation of
+  the changes. Without a GPU, do the same analysis on the reports in
+  \code{\artgb/\allowbreak gold\_prof}.
+\item \exArch{} \exLevel{2} Profile \code{gold\_opt} with
+  \code{--section SourceCounters} and find the source line of v0 with the most
+  stall samples. Then run v2 with blocks of 64, 256 and 512 threads, and explain
+  the changes in occupancy and IPC. Deliverable: the annotated source line, a
+  table of block size against occupancy, IPC and time, and a check that every run
+  reproduces the counts of Table~\ref{tab:gold-counts}.
+\item \exArch{} \exProg{} \exLevel{3} For $n = 11$, add
+  \code{\_\_launch\_bounds\_\_} to v2 so as to trade registers for occupancy.
+  Measure the register count (with \code{-Xptxas -v}), the spills, the achieved
+  occupancy and the time for several bounds, and decide whether the trade pays.
+  Explain the result with the stall reasons of the Warp State section.
+\item \exProg{} \exLevel{2} Build \code{gold\_f\_gpu} and
+  \code{gold\_stdpar\_gpu} with \code{-gpu=mem:separate}, trace them, and find
+  the copies which managed memory had removed; then call the Julia
+  \code{mapreduce} twice in one session under Nsight Systems and show that the
+  second call loads no module. Deliverable: two annotated timelines drawn from
+  the exported CSV files.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item NVIDIA, \emph{Nsight Systems User Guide}. The options of
+  \code{nsys profile} and the reports of \code{nsys stats} used in
+  Section~\ref{sec:prof-nsys}.
+\item NVIDIA, \emph{Nsight Compute: Kernel Profiling Guide}. The definitions of
+  the sections, metrics and stall reasons read in Section~\ref{sec:prof-ncu}.
+\item NVIDIA, \emph{CUDA C++ Best Practices Guide}. The assess, parallelize,
+  optimize, deploy cycle, of which the method of Section~\ref{sec:prof-method}
+  is a profiler-centered version.
+\item S.~Williams, A.~Waterman and D.~Patterson, ``Roofline: An Insightful Visual
+  Performance Model for Multicore Architectures'', \emph{Communications of the
+  ACM} 52(4), 2009. The model behind the compute and memory columns of the Speed
+  of Light section.
+\item V.~Volkov, \emph{Better Performance at Lower Occupancy}, GPU Technology
+  Conference, 2010. Why occupancy is a means and not a goal, as the comparison of
+  v0 (76\,\% occupancy) with v2 (63\,\%) shows.
+\item V.~Volkov, \emph{Understanding Latency Hiding on GPUs}, PhD thesis,
+  University of California, Berkeley, 2016. A careful model of the latency
+  hiding which the warp-state counters measure.
+\item S.~L.~Graham, P.~B.~Kessler and M.~K.~McKusick, ``gprof: A Call Graph
+  Execution Profiler'', \emph{Proceedings of the SIGPLAN Symposium on Compiler
+  Construction}, 1982. The ancestor of the CPU profiling mentioned in the
+  Cell note of this chapter.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes; closed book, but a calculator may be used. The answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item Which tool shows that the GPU was idle for about 1.8\,s while Julia
+  compiled its reduction kernels?
+  \begin{enumerate}
+  \item Nsight Compute
+  \item Nsight Systems
+  \item \code{nvidia-smi}
+  \item \code{perf}
+  \end{enumerate}
+\item Why does \code{cudaMemcpy} of five numbers dominate the API summary of the
+  CUDA program?
+\item Of the 121 warp cycles per issued instruction of v0, which stall reason
+  accounts for the largest part?
+  \begin{enumerate}
+  \item a full load/store (LG) queue
+  \item a long scoreboard on an L1TEX operation
+  \item ready but not selected
+  \item a barrier
+  \end{enumerate}
+\item A kernel uses 48 registers per thread in blocks of 128 threads. With
+  65,536 registers and at most 1536 threads per SM, what is its theoretical
+  occupancy?
+\item v2 executes about as many instructions as v0. Why is it more than ten times
+  faster?
+\item The triad shows a memory throughput of 11.7\,\% in the Speed of Light
+  section. This means
+  \begin{enumerate}
+  \item it used 11.7\,\% of the DRAM bandwidth;
+  \item its busiest memory unit ran at 11.7\,\% of that unit's peak;
+  \item its L2 hit rate was 11.7\,\%;
+  \item it spent 11.7\,\% of its time in copies.
+  \end{enumerate}
+\item The \code{fplan} kernel runs 32 blocks of 64 threads on 48 SMs. What
+  occupancy does an SM with one block have?
+\item What evidence in the trace shows that the sort is device-bound and not
+  launch-bound?
+\item Which change produced v1?
+  \begin{enumerate}
+  \item staging $b$ in shared memory
+  \item the number of words as a template parameter, so that $a$ stays in registers
+  \item swapping the roles of $a$ and $b$ in the pair index
+  \item \code{\_\_launch\_bounds\_\_}
+  \end{enumerate}
+\end{extest}
+\end{chapterexercises}

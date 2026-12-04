@@ -1,0 +1,26 @@
+\answersfor{ch:cpu}
+\begin{exanswers}
+\item (b). The X925 cores are logical processors 5--9 and 15--19, five in each
+  cluster; 0--4 and 10--14 are the A725 cores.
+\item (c). Twenty threads take 7.1~ms where one takes 18.7~ms, a factor of
+  2.6, because the memory bandwidth (113~GB/s) and not the number of cores
+  sets the limit.
+\item (b). $16~\text{MiB}/10 = 1.6$~MiB, which fits in the 2~MiB second-level
+  cache of an X925 core.
+\item $10 \times 2~\text{MiB} + 10 \times 0.5~\text{MiB} = 20 + 5 = 25$~MiB.
+\item $24 \times 2^{25} = 805\,306\,368$ bytes; divided by $113\times10^9$~B/s
+  this is 7.13~ms (the table gives 7.12~ms).
+\item About $239/113 \approx 2.1$; both sides share the same memory, and the
+  GPU obtains 239~GB/s against 113~GB/s for all the host threads.
+\item So that every page is first touched, and hence placed, by the thread
+  which will later use it. On the two-socket Xeon (two NUMA nodes) this puts
+  each page in the memory of the socket whose cores read it.
+\item It removes the first-touch page faults of the first repetition and short
+  interference from other processes; it does not remove interference which
+  lasts for the whole run (as on the busy MacBook).
+\item The loop has a barrier in every outer iteration, so each iteration waits
+  for the slowest thread, and half of the twenty threads are on A725 cores
+  with a quarter of the second-level cache; the static schedule assumes equal
+  cores. (Other processes were also running at the time.) The chapter offers
+  this as an interpretation, not a measurement.
+\end{exanswers}

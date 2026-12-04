@@ -1,0 +1,219 @@
+\begin{chapterexercises}
+The exercises of this chapter are about the cost of moving data to the
+accelerator and back, which in the first edition was the cost of DMA: composing
+a program's time from measured parts, finding the point at which a kernel pays
+for its transfers, and choosing between pageable, pinned, asynchronous and
+managed memory. The questions and the first seven problems use only the
+tables of the chapter. The two programming problems and the projects need a
+CUDA-capable machine; any recent NVIDIA GPU will do (the book's machines if
+they are available to you), and it is instructive, though not necessary, to
+compare a discrete card with an integrated device.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exProg{} List the three duties of a program in the separate-memory model
+  of CUDA, and give for each the corresponding operation of a PPE program
+  driving its SPEs.
+\item \exProg{} \code{cudaMemcpy} is synchronous. Explain how the kernels of
+  the suite rely on this for their timing, and what would go wrong if the copy
+  were replaced by \code{cudaMemcpyAsync} without any other change.
+\item \exArch{} Host and device allocations on the \GB{} live in the same
+  physical memory. Why does a copy between them still cost time, and why is
+  the cost about half of what the triad kernel sustains?
+\item \exArch{} A single host thread copies 23.9~GB/s of payload with
+  \code{memcpy} on the \GB, while \code{cudaMemcpy} copies 59~GB/s. What does
+  the chapter suggest as the mechanism, and what evidence supports it?
+\item \exArch{} Pinned host memory makes uploads 5.2 times faster on the \TX{}
+  but makes no difference on the \GB. Explain what pinning saves in general,
+  and suggest why the saving might vanish on the \GB.
+\item \exProg{} Explain how the ordering of operations within a CUDA stream,
+  and the freedom between streams, replace the tag groups, fences and barriers
+  of the MFC, and sketch double buffering with two streams.
+\item \exProg{} With \code{cudaMallocManaged} the first kernel on the \GB{}
+  took 141~ms and the following ones 4.98~ms. What happens during the first
+  use, and why must a benchmark of managed memory report both numbers?
+\item \exProg{} An error inside a kernel is reported asynchronously. Explain
+  what this means, which call will report a \code{cudaErrorIllegalAddress},
+  and why a program which never checks the status of its calls may print
+  garbage and exit normally.
+\item \exAlgo{} State the two conditions under which a kernel pays for its
+  transfers, and classify \code{pdf}, \code{merit}, \code{apsp} and
+  \code{triad} accordingly.
+\item \exArch{} The download into a newly allocated pageable array took
+  51.6~ms on the \GB, against 4.5~ms into pinned memory. Why is the first
+  figure not a fair measure of the transfer?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{1} Composing the triad. From Table~\ref{tab:gpumisc},
+  recompute every entry of Table~\ref{tab:transfer-total}: two uploads and one
+  download of $2^{25}$ doubles ($2^{24}$ on the Quadro~K600), the kernel, and
+  the total. Compute the fraction of the GPU path spent in the kernel on each
+  device.
+\item \exAlgo{} \exLevel{2} Break-even. Suppose the data starts and ends on the
+  host, but the program applies $k$ triad passes to it while it is on the
+  device (two uploads, $k$ kernels, one download), whereas the host simply runs
+  $k$ passes with all its threads.
+  \begin{exproblems}
+  \item Find the smallest $k$ for which the GPU path wins on the \GB{} and on
+    the \TX.
+  \item Show that on the Quadro~K600 no $k$ suffices, and explain why.
+  \item Repeat for the \GB{} with managed memory (141~ms first use, then
+    4.98~ms per kernel, and no explicit copies), and compare.
+  \end{exproblems}
+\item \exArch{} \exLevel{1} Transfers that do not matter. Using the copy rates
+  of Table~\ref{tab:gpumisc}, estimate the upload and download times of the
+  pair distribution function (393~KB of coordinates, 4~KB of histogram) and of
+  Floyd--Warshall on 2048 vertices (16.8~MB each way) on all three devices, and
+  express them as fractions of the GPU times in Table~\ref{tab:allms}. Why will
+  the estimate for the 4~KB histogram be far too optimistic?
+\item \exArch{} \exLevel{2} Double buffering with one copy engine. The \GB{}
+  reports a single copy engine. Split the triad into $m$ chunks, each with its
+  own uploads, kernel and download, and overlap the copies of one chunk with
+  the kernel of another.
+  \begin{exproblems}
+  \item If uploads and downloads cannot overlap each other, show that the
+    total time is at least the sum of all copy times, and compute that bound
+    for the \GB{} from Table~\ref{tab:transfer-total}.
+  \item What is the largest saving double buffering can give over the
+    composed 17.0~ms, and does it ever beat the 7.1~ms of the host?
+  \item Repeat for a hypothetical device with two copy engines.
+  \end{exproblems}
+\item \exArch{} \exLevel{2} Two measurements of one operation. The triad program
+  uploads one array at 2.45~GB/s on the \TX{}, so two arrays take 219~ms; the
+  separate program \code{memkinds.cpp} took 518~ms for the same two pageable
+  uploads, and 98.7~ms from pinned memory.
+  \begin{exproblems}
+  \item Convert the 518~ms and 98.7~ms into GB/s, and verify the factor of 5.2.
+  \item Read \code{src/compilers/memkinds.cpp} and \code{src/bench/triad.cpp}
+    and list every difference in how the two programs time the upload (number
+    of repetitions, buffers touched before timing, what else is timed).
+  \item Propose an experiment which would determine which of these differences
+    explains the gap between 219 and 518~ms.
+  \end{exproblems}
+\item \exAlgo{} \exLevel{2} A transfer model. Model the time of a copy of $s$
+  bytes as $t(s) = t_0 + s/R$. Using the 278~$\mu$s which Nsight Systems shows
+  for the 16.8~MB download of Floyd--Warshall and the 4.53~ms of a 256~MiB
+  download, estimate $t_0$ and $R$ on the \GB. Comment on how well two such
+  large transfers can determine $t_0$, and what measurement you would add.
+\item \exAlgo{} \exLevel{2} Work per byte. For a kernel which reads $D$ bytes
+  from the host, performs $W$ operations at rate $P$ on the GPU and $P_h$ on the
+  host, and returns a negligible result, derive the condition on $W/D$ under
+  which offloading wins, given a copy rate $R$. Evaluate the threshold for the
+  \GB{} with $R = 58.9$~GB/s for a kernel which is 20 times faster on the GPU
+  than on the host and runs at $P_h = 10^{10}$ operations per second on the
+  host.
+\item \exProg{} \exLevel{1} Make the errors of Table~\ref{tab:transfer-errors}
+  happen on purpose on any recent NVIDIA GPU: pass a host pointer to a kernel,
+  copy with the wrong direction flag, write past the end of an array (remove
+  the \code{i < n} guard of the triad and launch one extra block), and allocate
+  more memory than the device has. For each, record which call reports which
+  status through the \code{CK} macro, and repeat the out-of-bounds case under
+  \code{compute-sanitizer}.
+\item \exProg{} \exLevel{2} Add a pinned variant to \code{src/bench/triad.cpp}:
+  allocate \code{b}, \code{c} and \code{a} with \code{cudaHostAlloc}, time the
+  uploads and the download as the original does, and print two extra
+  \code{RESULT} lines. Run it on any recent NVIDIA GPU and compare with the
+  pageable figures of your own machine and with Table~\ref{tab:gpumisc}.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exArch{} \exProg{} \exLevel{3} \emph{A double-buffered triad.} Write a
+  version of the triad whose data starts and ends on the host and which
+  processes it in $m$ chunks with two or three streams and pinned buffers.
+  Measure on any recent NVIDIA GPU for $m$ from 1 to 64, and compare with the
+  composed time of Table~\ref{tab:transfer-total} for your device and with the
+  model of the double-buffering problem above. Deliver the program, a plot of
+  time against $m$, and an Nsight Systems timeline (where available) showing
+  the overlap. The check value must equal that of the original triad.
+\item \exArch{} \exProg{} \exLevel{2} \emph{Transfer rate against size.} Measure
+  \code{cudaMemcpy} in both directions, from pageable and from pinned memory,
+  for sizes from 4~KB to 1~GB (or the memory of your device), with enough
+  repetitions to make the small sizes reliable. Fit the model
+  $t(s) = t_0 + s/R$ to each curve and report $t_0$, $R$ and the half-performance
+  size $s_{1/2} = t_0 R$. If you have both a discrete and an integrated device,
+  compare them. Validate by checking that your large-size rates agree with your
+  own triad program's \code{h2d} and \code{d2h} lines.
+\item \exProg{} \exLevel{3} \emph{One kernel, four kinds of memory.} Port
+  \code{pdf} or \code{sar} from \code{src/bench} to device, pinned, managed and
+  mapped memory in the manner of \code{memkinds.cpp}, add
+  \code{cudaMemPrefetchAsync} to the managed version, and measure the first use
+  and the steady state of each on any recent NVIDIA GPU. Deliver a table like
+  the one in the section on pinned, asynchronous and managed memory, with
+  check values that agree with the original kernel, and a recommendation for
+  each kind of device you measured.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item C.~Gregg and K.~Hazelwood, ``Where is the Data? Why You Cannot Debate CPU
+  vs.\ GPU Performance Without the Answer'', \emph{IEEE International
+  Symposium on Performance Analysis of Systems and Software (ISPASS)}, 2011.
+  The argument of the section on when the transfer decides, made across many
+  kernels.
+\item M.~Gschwind, H.~P. Hofstee, B.~Flachs, M.~Hopkins, Y.~Watanabe and
+  T.~Yamazaki, ``Synergistic Processing in Cell's Multicore Architecture'',
+  \emph{IEEE Micro} 26(2), 2006. The SPE, its local store and the DMA engine
+  whose counterparts are listed at the start of this chapter.
+\item R.~Landaverde, T.~Zhang, A.~K. Coskun and M.~Herbordt, ``An Investigation
+  of Unified Memory Access Performance in CUDA'', \emph{IEEE High Performance
+  Extreme Computing Conference (HPEC)}, 2014. An early measurement of what
+  managed memory costs compared with explicit copies.
+\item R.~W. Hockney, ``The Communication Challenge for MPP: Intel Paragon and
+  Meiko CS-2'', \emph{Parallel Computing} 20(3), 1994. The latency and
+  asymptotic-rate model $t_0 + s/R$ and the half-performance length used in the
+  transfer-model problem and project.
+\item NVIDIA, \emph{CUDA C++ Best Practices Guide}. The section on data
+  transfer between host and device covers pinned memory, asynchronous copies
+  and zero copy.
+\item NVIDIA, \emph{CUDA C++ Programming Guide}. The sections on asynchronous
+  concurrent execution (streams) and on unified memory programming extend
+  the last section of this chapter.
+\item NVIDIA, \emph{CUDA for Tegra}, application note in the CUDA Toolkit
+  documentation. The memory types of integrated devices such as the \TX, and
+  their caching behavior.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book, with a calculator; the answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item Which statement about \code{cudaMemcpy} is true?
+  \begin{extest}
+  \item it returns before the copy has started
+  \item it waits for kernels launched earlier, performs the copy, and returns
+    when the data has arrived
+  \item it requires 16-byte aligned buffers of at most 16~KB
+  \item on an integrated device it does nothing
+  \end{extest}
+\item On the \GB, pinned host memory changed the upload of \code{b} and
+  \code{c} (512~MB) in the following way:
+  \begin{extest}
+  \item it made it 5.2 times faster
+  \item it made no difference (9.09~ms either way)
+  \item it made it twice as slow
+  \item it could not be allocated
+  \end{extest}
+\item When is a \code{cudaErrorIllegalAddress} caused by a kernel reported?
+  \begin{extest}
+  \item at the launch
+  \item by the next runtime call which waits for the device
+  \item never
+  \item only under a debugger
+  \end{extest}
+\item Two arrays of $2^{25}$ doubles are uploaded at 58.9~GB/s. How long does it
+  take?
+\item On the \GB{} the composed GPU path of the triad takes 17.0~ms, of which
+  the kernel is 3.4~ms. What fraction of the path is the kernel, and how does
+  the total compare with the 7.1~ms of twenty host threads?
+\item Why does an integrated device not make transfers free?
+\item State the two conditions under which a kernel pays for its transfers.
+\item On the \GB, the data of a triad is uploaded once (9.1~ms), $k$ kernels of
+  3.37~ms run on it, and it is downloaded once (4.5~ms). Twenty host threads
+  take 7.12~ms per pass. What is the smallest $k$ for which the GPU path wins?
+\item What takes the place of the fences and barriers of the MFC in a CUDA
+  program, and how is double buffering expressed?
+\end{extest}
+\end{chapterexercises}

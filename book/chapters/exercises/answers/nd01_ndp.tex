@@ -1,0 +1,20 @@
+\answersfor{ch:nesl}
+\begin{exanswers}
+\item (b). VCODE operates on stacks of values whose bulk type is the segmented vector: a flat vector
+  together with a segment descriptor.
+\item (c). In compatibility mode every runtime must reproduce the output and exit behavior of the
+  reference serial interpreter \texttt{vinterp.serial}.
+\item The reduce is \texttt{[11,0,24]} ($5+6$, the empty sum, $7+8+9$); the exclusive offsets are
+  \texttt{[0,2,2]}, the exclusive \texttt{+\_SCAN} of the lengths.
+\item Into flat data-parallel operations (elementwise, scan, reduce, permute) over segmented vectors,
+  in which segment descriptors record the nesting.
+\item (b). The Fortran 2018 runtime \texttt{vx-fortran} is named as the primary target.
+\item A head flag marks the first element of a segment; a segment with no elements has no first
+  element, so there is nowhere to put its flag, and the segment disappears. A length vector simply
+  records the zero.
+\item Lengths \texttt{[2,0,3]}; values \texttt{[2,3,3,4,5]} (for $x=2$: $2+0, 2+1$; for $x=0$:
+  nothing; for $x=3$: $3+0,3+1,3+2$).
+\item Standard error and the exit status (for example a SIGFPE raised after the output is flushed).
+\item (d). \texttt{@nesl} neither emits nor runs VCODE; it lifts the comprehension into lazy DAGs and
+  generates cached Julia kernels.
+\end{exanswers}

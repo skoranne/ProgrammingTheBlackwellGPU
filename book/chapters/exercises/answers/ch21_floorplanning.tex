@@ -1,0 +1,28 @@
+\answersfor{ch:floorplan}
+\begin{exanswers}
+\item (d). The pattern $(\langle \ldots b \ldots a \ldots\rangle, \langle \ldots
+a \ldots b \ldots\rangle)$ means $a$ is below $b$; exchanging the roles of $a$
+and $b$ gives $(\langle \ldots a \ldots b \ldots\rangle, \langle \ldots b
+\ldots a \ldots\rangle)$, so $b$ is below $a$, that is, $a$ is above $b$.
+\item $n(n-1)/2 = 190$ comparisons. \code{pp} is 20 bytes and \code{X},
+\code{Y} are 20 \code{int}s each (80 bytes), 180 bytes in all.
+\item $p$ is left of $q$ (before it in both); $r$ precedes $p$ and $q$ in
+$\Gamma_+$ and follows them in $\Gamma_-$, so $p$ and $q$ are below $r$. Then
+$p = (0,0)$, $q = (2,0)$, $r = (0, \max(2,1)) = (0,2)$; $W = \max(2, 5, 1) = 5$,
+$H = \max(2, 1, 5) = 5$, and the area is 25.
+\item (b). Decisions use only integer comparisons, so the CPU and every GPU
+follow the same path; (a) is not claimed, and the GPU does have \code{expf}.
+\item $\lfloor 48 \cdot 1000 / 2000 \rfloor = 24$. It is zero when
+$48(2000 - m) < 2000$, i.e.\ $2000 - m \le 41$, so first at $m = 1959$.
+\item (b). 32 blocks of two warps leave 16 of the 48 SMs idle and the others
+with 2 of 48 possible warps ($2/48 = 4.2\,\%$).
+\item Any two of: the private arrays live in local memory, so every access is
+a load or store; the data-dependent branches diverge (24.1 of 32 threads
+active); the work is byte and integer code, at which the out-of-order CPU
+cores are very good.
+\item $1 - 0.99^k \ge 0.99$ gives $k \ge \ln 0.01 / \ln 0.99 = 458.2$, so 459
+chains.
+\item $2048 \times 2000 = 4.096 \times 10^6$ moves; $4.096\times10^6 / 0.0256\,
+\mathrm{s} = 160 \times 10^6$ moves per second; $80.7/25.6 = 3.15$, about
+3.1.
+\end{exanswers}

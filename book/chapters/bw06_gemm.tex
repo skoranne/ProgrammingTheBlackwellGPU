@@ -146,7 +146,8 @@ $6144\times2\times2.418\ \text{GHz}=29.7$~TFLOP/s in FP32; it has 24~MB of L2;
 and it has LPDDR5X on a 256-bit interface which NVIDIA rates at 273~GB/s, of
 which the STREAM triad and scale kernels of Chapter~\ref{ch:memory} reach 239
 and 247~GB/s. The tuning guide's figures for compute capability 12.0 (it has
-none for 12.1) are 128~KB of shared memory per SM, 99~KB per block and 48
+none for 12.1) are a 128~KB unified L1 and shared-memory store per SM, of which
+at most 100~KB is shared memory (99~KB per block), and 48
 resident warps per SM. NVIDIA states ``up to 1 PFLOP'' of FP4 for the DGX
 Spark, adding in a footnote that the figure uses sparsity; however, it
 publishes no dense FP4, FP8, FP16 or BF16 tensor peak for the GB10, and we
@@ -1089,7 +1090,8 @@ sm\_121a is a direct translation
 (\code{artifacts/gb10/bw/bw06\_mma\_tma\_swz\_f16.sass}). It has
 \code{LDSM.16.M88.4} for each \code{ldmatrix.x4},
 \code{HMMA.16816.F32} for each FP16 MMA (\code{QMMA.16832.F32.E4M3.E4M3} in the
-FP8 instantiation), and \code{LOP3.LUT ... 0x78}, a three-input XOR, for the
+FP8 instantiation), and \code{LOP3.LUT ... 0x78}, a three-input logic operation which here computes
+\code{R15} XOR (\code{R0} AND 7), for the
 swizzled addresses. For each stage of the TMA kernel a warp executes 24
 \code{LDSM} and 64 \code{HMMA}, and the whole block executes 512 MMAs of
 $16\times8\times16$ on 32~KB of operands.
@@ -1532,8 +1534,8 @@ pipeline rather than by the warp scheduler.
 \begin{table}[tbp]
 \centering\small
 \caption{The resources per block of the GB10 kernels (ptxas \code{-v}, Nsight
-Compute launch statistics). The GB10 limits per SM are 64K registers, 128~KB
-of shared memory of which 99~KB per block, and 48 warps.}
+Compute launch statistics). The GB10 limits per SM are 64K registers, 100~KB
+of shared memory (in a 128~KB L1 store), of which 99~KB per block, and 48 warps.}
 \label{tab:bw06-budget}
 \begin{tabular}{@{}lrrrrrr@{}}
 \toprule
@@ -1553,8 +1555,8 @@ With one block per SM, a problem of $T$ tiles runs in $\lceil T/48\rceil$
 \emph{waves}, and a last wave which is only partly filled leaves SMs idle. At
 $n=2048$ there are $16^2=256$ tiles, or 5.33 waves; the sixth wave occupies 16
 of the 48 SMs, so that at best $5.33/6=89\%$ of the machine is used over the
-run. At $n=4096$ (1024 tiles, 21.33 waves) the loss is 1.5\%, and at $n=8192$
-(85.3 waves) it is 0.4\%. This \emph{wave quantization} is the effect which
+run. At $n=4096$ (1024 tiles, 21.33 waves) the loss is 3.0\% (-21.33/2220 20 12 61 79 80 81 98 703 702 701 33 100 204 250 395 398 399 400, and at
+$n=8192$ (85.33 waves) it is 0.8\% (-85.33/8620 20 12 61 79 80 81 98 703 702 701 33 100 204 250 395 398 399 400. This \emph{wave quantization} is the effect which
 Modular's part~4 addresses for the Gemma shape by changing the MMA tile from
 $256\times256$ to $256\times224$, turning 128 CTAs into 148, one per SM of the
 B200; a persistent kernel with a tile scheduler handles it instead by giving
@@ -1922,8 +1924,8 @@ block-scaled FP4 & \code{tcgen05.mma ...mxf4nvf4}, scales in TMEM & \code{mma.sy
   bounds, and only the per-cycle profiler metrics are free of the contention.
 \end{enumerate}
 
-\section*{Exercises}
-\addcontentsline{toc}{section}{Exercises}
+\section*{Laboratory Exercises}
+\addcontentsline{toc}{section}{Laboratory Exercises}
 
 \begin{enumerate}
 \item Run \code{src/bw/bw06\_run.sh} on an idle GB10 and compare the FP32 steps
@@ -1935,7 +1937,8 @@ block-scaled FP4 & \code{tcgen05.mma ...mxf4nvf4}, scales in TMEM & \code{mma.sy
   inside 24~MB, and check your prediction with
   \code{lts\_\_t\_sectors\_lookup\_miss.sum}.
 \item \code{mma\_tma} uses three stages because 96~KB is all that a block can
-  have. Rewrite it for a $128\times64$ block tile with five stages and compare
+  have. Rewrite it for a $128\times64$ block tile with four stages (24~KB each)
+  and compare
   the two. Which of them keeps the tensor pipe busier, and why
   (Table~\ref{tab:bw06-ncu})?
 \item Give \code{mma\_tma} a second accumulator set and make it persistent, with
@@ -1990,3 +1993,5 @@ block-scaled FP4 & \code{tcgen05.mma ...mxf4nvf4}, scales in TMEM & \code{mma.sy
   \code{book/artifacts/gb10/bw/bw06\_*}.
 \end{itemize}
 \endgroup
+
+\input{chapters/exercises/bw06_gemm}

@@ -1,0 +1,251 @@
+\begin{chapterexercises}
+The exercises of this chapter practice the counting which we did throughout
+it: warps per block, blocks per multiprocessor, waves, lane-steps and the
+four limits on occupancy, together with the reading of a profiler report.
+Most of the questions and problems need nothing but the tables of the chapter
+and a pencil, and I would have you work them before you touch a GPU; the
+problems which ask for a measurement, and all of the projects, need a recent
+NVIDIA GPU (the book's machines if they are available), and where it is
+reasonable I have given a simulation on the CPU as the alternative. The eight
+exercises in the body of the chapter are not repeated here.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exArch{} Both GPUs of Table~\ref{tab:px01-dq} have 128 ``CUDA cores''
+  per multiprocessor, yet a multiprocessor of the \GB{} holds 1536 threads.
+  Explain the difference between a core and a thread slot, and say what the
+  surplus of thread slots is for.
+\item \exArch{} Explain why switching from one warp to another costs an SM
+  nothing, whereas a context switch on a CPU core is expensive. Where was the
+  price of the free switch paid?
+\item \exProg{} A program reads the host clock, launches a kernel, and reads
+  the clock again. What has it measured? Name the two ways in which every
+  timed region of the suite is ended, and say why each of them is sufficient.
+\item \exProg{} A kernel is launched with a scalar argument \code{s} and a
+  pointer argument \code{p}, and immediately afterwards the host changes both
+  \code{s} and the array to which \code{p} points. Which of the two changes
+  can the kernel see, and why?
+\item \exArch{} Explain the difference between theoretical and achieved
+  occupancy. Using Table~\ref{tab:px01-ncu}, name three different reasons for
+  which a kernel with 100\,\% theoretical occupancy achieved much less.
+\item \exArch{} In the block-size sweep of Section~\ref{sec:px01-bs} a block
+  of 8 threads takes four times as long as a block of 32. Explain why, and
+  explain why the number of resident warps per SM is the same for every block
+  size $b \le 32$.
+\item \exArch{}\exProg{} Independent thread scheduling changed what programs
+  are legal on the \GB, but not how divergence costs time. State what
+  changed and what did not, and give one example of code that is correct on
+  the \GB{} but could deadlock on an older device.
+\item \exProg{} Why must \code{\_\_syncthreads()} not be placed inside the
+  bounds test \code{if (i < n)} of a kernel? Why does CUDA offer no barrier
+  between the blocks of a grid, and how do \code{sort} and \code{apsp} obtain
+  the effect of one?
+\item \exAlgo{} The chapter distinguishes divergence at an
+  \code{if}/\code{else} (Figure~\ref{fig:px01-simt}) from divergence in a
+  loop of unequal trip counts (Section~\ref{sec:px01-collatz}). Describe what
+  is wasted in each case, and explain why rearranging the threads helped
+  \code{collatz} but cannot help \code{fplan}.
+\item \exArch{} The random-read kernel \code{chase} of
+  Table~\ref{tab:px01-occ} was expected to need the most warps and needed the
+  fewest. Explain, in terms of what limits the kernel, why more resident warps
+  did not make it faster.
+\item \exArch{}\exAlgo{} Why are the check values of the suite integer sums
+  wherever atomic operations are involved? Would \code{atomicAdd} on
+  \code{float} ever lose an update?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{1} A kernel is launched in blocks of 256 threads,
+  uses 48 registers per thread and declares 8192 bytes of static shared
+  memory. Using the rules of Section~\ref{sec:px01-occ} (registers allocated
+  in units of 8 per thread, 102400 bytes of shared memory per SM, 1024 bytes
+  of driver shared memory per block, at most 24 blocks), compute the four
+  block limits on the \GB{} and the theoretical occupancy. How many registers
+  per thread may the kernel use before it loses a block? Repeat the
+  calculation for the \TX{}, with 64 warp slots and the register file of
+  Table~\ref{tab:px01-dq}.
+\item \exArch{} \exLevel{2} The quantization argument of
+  Section~\ref{sec:px01-sched} assumes that an SM finishes in a time
+  proportional to the number of blocks it receives. With this model, predict
+  the time of the merit kernel with blocks of 256 threads (6 resident per SM
+  on the \GB) for grids of 287, 288, 289, 300 and 576 blocks, relative to a
+  perfectly balanced grid. Then give one reason, taken from
+  Table~\ref{tab:px01-occ}, why the model overestimates the loss of the grid
+  of 289 blocks.
+\item \exArch{} \exLevel{2} The chapter accounts for the slow end of the
+  granularity sweep by multiplying an SM factor by a warp factor. Apply the
+  same reasoning to the rows of Table~\ref{tab:px01-gran} with 1024 and 4096
+  threads: take the factor for 4 warps per SM from the \code{merit} column of
+  Table~\ref{tab:px01-occ} (4.82\,ms against 2.70\,ms), the SM factor from the
+  number of SMs used, and the best row of Table~\ref{tab:px01-gran} as the
+  time of a full device. Compare your predictions with 25.9\,ms and
+  6.60\,ms.
+\item \exArch{} \exLevel{2} Little's law states that the number of requests
+  in flight equals throughput times latency. In Table~\ref{tab:px01-occ},
+  \code{triad} with one warp per SM moves its 805\,MB in 20.41\,ms. Assume
+  that each lane has its two 8-byte loads in flight at once, compute the
+  bytes in flight on the whole device, and from them the implied memory
+  latency. With the same latency, how many warps per SM would be needed to
+  reach the plateau of 241\,GB/s, and how does that compare with the
+  measurement? Suggest a reason for the difference.
+\item \exArch{}\exAlgo{} \exLevel{2} Apply Little's law to \code{chase}.
+  It makes $2^{22} \times 16$ dependent reads, so that each lane has exactly
+  one read outstanding at a time. From the time with one warp per SM
+  (28.68\,ms, 1536 lanes on the device) compute the read rate and the implied
+  latency, and compare it with your result for \code{triad} in the previous
+  problem. What does the agreement, or the lack of it, tell you?
+\item \exAlgo{} \exLevel{2} Consider a toy warp of 8 lanes which runs the
+  \code{collatz} loop for the start values 1 to 8. Compute the number of
+  iterations of each lane, the lane-steps which the warp executes, and the
+  fraction of useful lane-steps. Then split the eight start values into two
+  warps of 4 lanes, first in natural order and then sorted by length, and
+  compute the useful fraction in each case. Relate your arithmetic to the
+  function \code{group\_steps} of \code{px01\_execution\_diverge.cpp}.
+\item \exAlgo{} \exLevel{2} A kernel contains an expensive path of cost
+  $a = 100$ and a cheap path of cost $b = 1$, and each thread independently
+  takes the expensive path with probability $q$. Derive the expected cost of
+  a warp of 32 lanes under the model of Section~\ref{sec:px01-div}, and the
+  ratio of that cost to the cost per thread when the expensive threads are
+  gathered into warps of their own. Evaluate it for $q = 0.01$ and
+  $q = 0.5$, and use the result to justify the fourth remedy of the chapter.
+\item \exArch{}\exProg{} \exLevel{2} The shared-memory requests of
+  Table~\ref{tab:px01-occncu} follow the rule
+  $\lfloor 102400 / (S + 1024) \rfloor$ blocks per SM in every row except
+  one: 7500 bytes gave 11 blocks, not 12. Suppose that the request is
+  rounded up to a multiple of 128 bytes before the rule is applied. Check the
+  hypothesis against every row of the table and against the replacement
+  value of 7400 bytes. Which requests would give exactly 5 blocks per SM?
+\item \exProg{} \exLevel{2} The suite's \code{sort} launches 253 kernels. On
+  the \GB{} a queued launch costs 1.93\,\textmu s of host time and a launch
+  followed by a synchronization 4.90\,\textmu s
+  (Table~\ref{tab:px01-launch}). Compute the host time of the 253 launches in
+  both styles, and express each as a fraction of the 15.3\,ms which the
+  kernels of \code{sort} take on the \GB{} (Table~\ref{tab:px03-steady}).
+  Repeat the calculation with the \TX{} costs, and explain why the queued
+  launches may cost nothing at all on the critical path.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{}\exArch{} \exLevel{2} \emph{An occupancy calculator.} Write a
+  host function which computes, from the results of
+  \code{cudaFunc\-GetAttributes} and \code{cudaGetDeviceProperties}, the four block limits of
+  Section~\ref{sec:px01-occ} and the theoretical occupancy of any kernel for
+  a given block size and dynamic shared memory. Validate it in three ways:
+  against \code{cudaOccupancyMaxActiveBlocksPerMultiprocessor}, against the
+  six rows of Table~\ref{tab:px01-ncu}, and against the eleven rows of
+  Table~\ref{tab:px01-occncu}. Report every disagreement and its cause. The
+  table comparison needs no GPU; the API comparison runs on any recent NVIDIA
+  GPU.
+\item \exProg{}\exAlgo{} \exLevel{3} \emph{A collatz kernel that refills its
+  lanes.} The chapter suggests a kernel in which a lane that finishes its
+  sequence takes the next start value, instead of waiting for the longest
+  lane of its warp. Implement it with a global counter advanced by
+  \code{atomicAdd} (one start value or a small batch per request), verify the
+  check value of the suite, and measure it against the natural (6.110\,ms)
+  and sorted (3.583\,ms) orders of Table~\ref{tab:px01-collatz}. Count on the
+  host the lane-steps which your kernel executes, as \code{group\_steps}
+  does, and explain the gap between the count and the clock. Without a GPU,
+  write the lane-step simulation alone and compare it with the 60.2\,\% of
+  the natural order.
+\item \exArch{}\exAlgo{} \exLevel{3} \emph{A SIMT simulator.} Write, in any
+  language, a simulator of one warp executing a small instruction set with
+  conditional branches, a per-warp active mask and a stack of reconvergence
+  points. Run on it the \code{if}/\code{else} of
+  Figure~\ref{fig:px01-simt}, the two-path kernel of the divergence
+  experiment for every $k$ from 0 to 32, and the \code{collatz} loop for the
+  first $2^{16}$ start values. The deliverable is a table of warp steps that
+  reproduces the step function of Table~\ref{tab:px01-div} and the kind of
+  useful fraction given in Table~\ref{tab:px01-collatz}, for your range of
+  start values. This project needs no GPU.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item E.~Lindholm, J.~Nickolls, S.~Oberman and J.~Montrym, \emph{NVIDIA
+  Tesla: A Unified Graphics and Computing Architecture}, IEEE Micro 28(2),
+  2008. The paper which introduced SIMT and the warp; it is the background
+  of Section~\ref{sec:px01-warp}.
+\item J.~Nickolls, I.~Buck, M.~Garland and K.~Skadron, \emph{Scalable
+  Parallel Programming with CUDA}, ACM Queue 6(2), 2008. The programming
+  model of grids, blocks and barriers as its designers explained it, to be
+  read next to Section~\ref{sec:px01-sync}.
+\item W.~W.~L.~Fung, I.~Sham, G.~Yuan and T.~M.~Aamodt, \emph{Dynamic Warp
+  Formation and Scheduling for Efficient GPU Control Flow}, MICRO-40, 2007.
+  Describes the reconvergence stack and a way to regroup divergent threads,
+  which extends Section~\ref{sec:px01-div}.
+\item V.~Volkov, \emph{Better Performance at Lower Occupancy}, GPU
+  Technology Conference, 2010. Argues, with measurements, the point of
+  Section~\ref{sec:px01-occexp}: occupancy is a threshold, and
+  instruction-level parallelism can stand in for warps.
+\item H.~Wong, M.-M.~Papadopoulou, M.~Sadooghi-Alvandi and A.~Moshovos,
+  \emph{Demystifying GPU Microarchitecture through Microbenchmarking}, IEEE
+  ISPASS, 2010. A model for the kind of experiment this chapter makes when
+  the documentation runs out.
+\item NVIDIA, \emph{CUDA C++ Programming Guide}. The sections on the SIMT
+  architecture, independent thread scheduling and occupancy are the official
+  form of Sections~\ref{sec:px01-warp} and~\ref{sec:px01-occ}.
+\item D.~B.~Kirk, W.~W.~Hwu and I.~El~Hajj, \emph{Programming Massively
+  Parallel Processors: A Hands-on Approach}, 4th ed., Morgan Kaufmann, 2022.
+  Its chapters on compute architecture and scheduling treat the same
+  material at textbook pace, with further exercises.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Time allowed: 45 minutes, closed book; a calculator is permitted. The answers
+are in Appendix~\ref{app:answers}.
+\begin{extest}
+\item A block of 100 threads is executed as how many warps?
+  \begin{enumerate}
+  \item 3
+  \item 4
+  \item 100
+  \item it depends on the number of SMs
+  \end{enumerate}
+\item On the \GB{} a kernel uses blocks of 192 threads, few registers and no
+  shared memory. How many blocks are resident per SM, and what is the
+  theoretical occupancy?
+\item On the \GB{} a kernel with blocks of 256 threads uses 33 registers per
+  thread. Compute the register limit on resident blocks and the theoretical
+  occupancy. What happens if the kernel needs 41 registers?
+\item One lane in 32 of every warp takes the other side of an
+  \code{if}/\code{else} whose two sides cost the same. The kernel time
+  \begin{enumerate}
+  \item grows by about $1/32$
+  \item roughly doubles
+  \item grows 32 times
+  \item does not change, because the masked lanes do no work
+  \end{enumerate}
+\item A grid of 600 blocks of 256 threads runs on the \GB, where 6 such
+  blocks are resident per SM. Compute the ``waves per SM'' which Nsight
+  Compute would print, and, with the model of
+  Section~\ref{sec:px01-sched}, the time relative to a perfectly balanced
+  grid.
+\item Which statement about \code{\_\_syncthreads()} is \emph{false}?
+  \begin{enumerate}
+  \item it makes every thread of a block wait for all threads of that block
+  \item it can be used to wait for all blocks of the grid
+  \item every thread of the block must reach the same call
+  \item shared-memory writes made before it are visible to the block after it
+  \end{enumerate}
+\item A toy warp of 4 lanes executes a loop whose trip counts in the four
+  lanes are 2, 2, 2 and 10. How many lane-steps does the warp execute, and
+  what fraction of them is useful?
+\item A kernel launch on the \GB{} returns to the host after about
+  1.93\,\textmu s. What has happened by then, and what has not? Name the call
+  which waits for the kernel.
+\item Explain in two sentences why 64 threads of the merit kernel ran 148
+  times slower than 65536 threads on the \GB, although the total work was the
+  same.
+\item Which kernel of Table~\ref{tab:px01-occ} became slower by a factor of
+  only 1.45 when it was restricted to one warp per SM, and why?
+  \begin{enumerate}
+  \item \code{merit}, because it does not touch memory
+  \item \code{triad}, because it streams
+  \item \code{chase}, because the memory system limits its rate of random
+    reads
+  \item none; all three became about seven times slower
+  \end{enumerate}
+\end{extest}
+\end{chapterexercises}

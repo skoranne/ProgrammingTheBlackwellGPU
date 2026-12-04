@@ -1,0 +1,24 @@
+\answersfor{ch:bwtensor}
+\begin{exanswers}
+\item (b) $2MNK = 2 \times 16 \times 8 \times 16 = 4096$.
+\item (b) 448 $= 2^8 \times 1.75$; only S.1111.111 is NaN, so S.1111.110 is finite. (57344
+  is the maximum of E5M2.)
+\item 0, 0.5, 1, 1.5, 2, 3, 4, 6. The input 5 lies exactly between 4 and 6 and rounds to the
+  even code, 4; 5.1 rounds to 6.
+\item Lane 13 has $g = 3$, $t = 1$: rows $g = 3$ and $g + 8 = 11$, columns $2t = 2$ and
+  $2t + 1 = 3$ (four values).
+\item $2 \times 16 \times 8 \times 64 = 16\,384$ FLOP per instruction, divided by 4 clocks
+  gives 4096 FLOP per clock and SM; $4096 \times 48 \times 2.5 \times 10^9 \approx 492$~TFLOP/s.
+\item (d). On the \GB{} all three pairs run at the same rate: block scaling is free, FP16
+  accumulation is no faster than FP32, and FP6 in containers runs at the FP8 rate.
+\item Each block scale $\max|x|/6 \approx 6 \times 10^{-5}$ lies below the smallest UE4M3
+  value $2^{-9} \approx 0.002$ and rounds to zero, so every element becomes zero; E8M0 scales
+  of MXFP4 reach $2^{-127}$ and cover the range.
+\item $X = 2^{\lfloor \log_2 7 \rfloor - 2} = 2^{0} = 1$; $7/X = 7$ exceeds the largest E2M1
+  value and is clamped to 6, a relative error of $1/7 \approx 14\,\%$.
+\item (c). The \GB{} has neither \code{wgmma} nor \code{tcgen05} and no tensor memory; it
+  executes the block-scaled \code{mma.sync} kinds.
+\item The block scales: NVFP4 stores one 8-bit UE4M3 scale per 16 elements ($8/16 = 0.5$
+  bit), MXFP4 one 8-bit E8M0 scale per 32 ($8/32 = 0.25$ bit). The per-tensor FP32 scale of
+  NVFP4 is not counted.
+\end{exanswers}

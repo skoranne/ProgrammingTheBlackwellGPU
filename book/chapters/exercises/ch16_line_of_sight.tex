@@ -1,0 +1,203 @@
+\begin{chapterexercises}
+In these exercises we practice the three ideas on which the line-of-sight
+kernel rests: an exact integer test, a data-dependent early exit, and the
+reduction of millions of one-bit results through per-block counters. The
+Questions, most of the Problems and the Practice Test need only paper, pencil
+and the tables of this chapter; the Projects, and the Problems which ask you
+to modify \code{los.cpp}, need a C++ compiler with OpenMP and, for the GPU
+part, any recent NVIDIA GPU (a CPU run of the same source is a perfectly good
+fallback for checking the counts).
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exAlgo{} Explain why a single viewshed on an $n\times n$ grid costs
+  $O(n^3)$ ray steps in the worst case, and why the visibility index of every
+  cell costs $O(n^5)$ if computed naively.
+\item \exAlgo{} Show how \eqref{ch16:eq:test} follows from
+  \eqref{ch16:eq:line}, and explain why removing the division makes the
+  visibility test identical on every machine.
+\item \exProg{} The function \code{los\_ray} returns a single 32-bit word.
+  Describe what bit~0 and the upper bits hold, and what value it returns for a
+  target adjacent to the observer.
+\item \exArch{} Why does a warp of 32 threads which own adjacent target cells
+  waste little time on rays of different length, whereas a warp of 32
+  randomly chosen targets would waste a great deal more?
+\item \exArch{}\exProg{} The kernel adds into \code{vis[b]} and \code{work[b]},
+  one slot per block. What would happen to performance if all threads of the
+  device added into a single pair of counters, and why does the per-block
+  layout reduce the problem?
+\item \exProg{} The CPU version uses \code{schedule(dynamic, 8)} over target
+  rows. Explain why a static schedule would leave threads idle on this
+  terrain.
+\item \exArch{} Give two reasons why the line-of-sight loop runs as scalar
+  code on the CPUs, and explain why the GPU does not need it to vectorize.
+\item \exArch{} The $2048\times2048$ terrain occupies 8\,MB. Explain why this
+  matters on the \GB, and what you would expect to change for a terrain of
+  $8192\times8192$ cells.
+\item \exProg{} The four-thread run on the \TX\ once returned 328{,}169
+  visible cells instead of 371{,}765. Why is a lower count on more threads
+  the typical signature of lost updates, and why would the error have gone
+  unnoticed without the cross-machine check?
+\item \exAlgo{} Why does the early exit make the work of the program data
+  dependent, and why does the chapter therefore report rates in steps per
+  second rather than in rays per second?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exAlgo{} \exLevel{1} Trace \code{los\_ray} by hand for an observer at
+  $(0,0)$ and a target at $(7,3)$. List the cells sampled for
+  $s=1,\dots,S-1$, together with the value of the error accumulator after
+  each step, and check that the walk ends next to the target.
+\item \exAlgo{} \exLevel{2} Assume that $|H_s-h_o|$ and $|h_t-h_o|$ never
+  exceed $65535$. Find the largest number of steps $S$ for which both sides
+  of \eqref{ch16:eq:test} are guaranteed to fit in a signed 32-bit integer.
+  How large may $n$ be before \code{los\_ray} must use 64-bit products, and
+  what would that change cost on the GPU?
+\item \exAlgo{} \exLevel{2} Show that for an observer at the center of a
+  square of half-width $a$, the mean of $\max(|\Delta x|,|\Delta y|)$ over
+  uniformly distributed targets is $2a/3$. Use the result, and the measured
+  135.1 steps per ray of Section~\ref{ch16:sec:work}, to bound from below the
+  factor by which the early exit reduces the work.
+\item \exArch{} \exLevel{2} At the measured $314\times10^9$ steps per second
+  (Table~\ref{tab:los}), how many bytes of terrain per second would the \GB\
+  GPU read if every step went to DRAM? Compare the figure with the 273\,GB/s
+  of Table~\ref{tab:appA-gpus}, and explain where the reads must be served
+  from. (Under Nsight Compute the kernel shows an L1 hit rate of 91.88\,\%
+  and 29.68 active threads per warp on average,
+  \code{artifacts/\allowbreak gb10/\allowbreak px12\_ncufull\_los.txt}; say
+  what the second number tells you about divergence.)
+\item \exArch{}\exProg{} \exLevel{2} Count the global atomic operations of
+  the four-observer GPU run, using the 2.22\,\% visible fraction, and compute
+  their rate over 7.22\,ms. Then modify \code{los\_k} so that each warp first
+  sums its results with \code{\_\_reduce\_add\_sync} (or a shuffle
+  reduction) and lane~0 alone performs the atomic additions. By what factor
+  does the number of atomics drop, and does the time change measurably on
+  your GPU?
+\item \exArch{} \exLevel{1} From Table~\ref{tab:los}, compute the parallel
+  efficiency (speed-up divided by thread count) of the Xeon, the \TX\ and the
+  \GB\ CPU. Then recompute the \GB\ figure against the 1.81\,s X925 thread
+  quoted in the chapter. Which of the two \GB\ figures is the fairer
+  measure, and why?
+\item \exAlgo{} \exLevel{2} The watershed estimate of the chapter is
+  $n^2\times1.48$\,ms $\approx 6200$\,s. Suppose a zone of visual influence
+  of radius $R=256$ cells is used, so that only targets with
+  $\max(|\Delta x|,|\Delta y|)\le R$ are walked. Estimate the number of rays
+  per observer and an upper bound on the steps per ray, and from them an
+  upper bound on the time of a full visibility index on the \GB. State which
+  assumption of your estimate is the weakest.
+\item \exProg{} \exLevel{2} Modify \code{los\_k} so that it writes the
+  viewshed itself, one byte per target, in addition to the counters. Verify
+  that the number of non-zero bytes equals the visible count, and estimate
+  from the measured triad bandwidth how much the extra 4\,MB write per
+  observer should cost.
+\item \exProg{} \exLevel{3} Reproduce the pattern of the lost update
+  deliberately: write a small OpenMP program in which a \code{reduction}
+  variable is captured by reference into a lambda, and one in which it is a
+  local of the lambda, as in the repaired \code{los.cpp}. Build both with
+  every compiler you have access to, run them on several thread counts, and
+  report which combinations agree. Do not claim a compiler bug unless you
+  have read the generated code.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exAlgo{}\exProg{} \exLevel{3} Implement a sweep (horizon-propagation)
+  viewshed algorithm on the GPU, with one launch per ring of cells around
+  the observer, as sketched in the chapter. Its interpolation differs from
+  Bresenham's, so its visible count will differ from 371{,}765; validate it
+  instead against a CPU implementation of the same sweep, bit for bit, and
+  compare its work and its time with \code{los.cpp} on any recent NVIDIA
+  GPU for several terrains and observer positions.
+\item \exAlgo{}\exProg{} \exLevel{3} Compute the full visibility index of a
+  $256\times256$ terrain produced by the generator of \code{los.cpp}, with
+  every cell as observer and an $n\times n$ array of counts in place of the
+  per-block counters. Validate the GPU result against a CPU run of the same
+  code for a $64\times64$ terrain, render the index as an image, and check
+  that ridges and summits score high. Compare the measured time with an
+  extrapolation of the kind made in the chapter.
+\item \exArch{}\exProg{} \exLevel{2} Study the effect of the thread-to-target
+  mapping. Replace the $16\times16$ blocks by $32\times8$ and $256\times1$
+  blocks, and by a mapping in which consecutive threads take targets ordered
+  by angle around the observer. Measure the time, the steps per second and
+  (with Nsight Compute, if available) the active threads per warp, and
+  explain the ranking you observe.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item J.~E. Bresenham, \emph{Algorithm for computer control of a digital
+  plotter}, IBM Systems Journal 4(1), 1965. The original of the integer line
+  walk which \code{los\_ray} uses.
+\item L.~De~Floriani and P.~Magillo, \emph{Algorithms for visibility
+  computation on terrains: a survey}, Environment and Planning B: Planning
+  and Design 30(5), 2003. A survey of viewshed and horizon algorithms,
+  including the sweep methods mentioned in the watershed section.
+\item M.~van Kreveld, \emph{Variations on sweep algorithms: efficient
+  computation of extended viewsheds and class intervals}, Proceedings of the
+  7th International Symposium on Spatial Data Handling, 1996. The sweep
+  approach which visits each cell once per observer.
+\item W.~W. Hwu, D.~B. Kirk and I.~El~Hajj, \emph{Programming Massively
+  Parallel Processors: A Hands-on Approach}, 4th ed., Morgan Kaufmann, 2022.
+  The chapters on control divergence and on atomic operations extend the
+  discussion of the kernel's mapping and of its counters.
+\item NVIDIA, \emph{CUDA C++ Programming Guide}. The sections on atomic
+  functions and on warp-level reduction intrinsics, which Problem~5 uses.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book; the answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item Why does the GPU kernel keep one pair of counters per block rather
+  than one pair for the whole device?
+  \begin{enumerate}
+  \item To reduce the contention of the atomic additions.
+  \item Because \code{atomicAdd} cannot address global memory.
+  \item To make the result independent of the order of the blocks.
+  \item Because the host cannot copy a single 8-byte value.
+  \end{enumerate}
+\item An observer at $(0,0)$ has eye height $h_o=130$, and the target at
+  $(5,2)$ has terrain height $h_t=110$. The terrain heights at the cells
+  sampled by \code{los\_ray} are 120, 121, 119 and 112, in walk order. Name
+  the four cells, decide whether the target is visible, and give the value
+  which \code{los\_ray} returns.
+\item Assuming $|H_s-h_o|\le65535$ and $|h_t-h_o|\le65535$, what is the
+  largest $S$ for which \eqref{ch16:eq:test} cannot overflow a signed 32-bit
+  integer?
+  \begin{enumerate}
+  \item 2048
+  \item 32768
+  \item 65535
+  \item $2^{31}$
+  \end{enumerate}
+\item In two sentences, explain why the early exit makes the cost of the
+  program data dependent.
+\item On the \TX, the four-thread OpenMP run once reported fewer visible
+  cells than all other runs. Which explanation fits the evidence of the
+  chapter?
+  \begin{enumerate}
+  \item Floating-point rounding differs between the A57 and other cores.
+  \item The integer test overflowed on the A57.
+  \item Additions to the reduction variables were lost; the variables were
+    captured by reference into a lambda, and the program was built with
+    g++~7.5.
+  \item The dynamic schedule skipped some rows.
+  \end{enumerate}
+\item With 64 observers on the $2048\times2048$ terrain, the \GB\ GPU takes
+  94.6\,ms at $290\times10^9$ steps per second. Compute the mean number of
+  steps per ray in this run.
+\item Why does the GPU do well on this kernel although the loop does not
+  vectorize?
+  \begin{enumerate}
+  \item The compiler unrolls the loop to the maximum ray length.
+  \item It runs thousands of scalar threads side by side and absorbs the
+    differing ray lengths by masking.
+  \item The tensor cores evaluate the integer test.
+  \item The GPU walks every ray to the end, so there are no branches.
+  \end{enumerate}
+\item Estimate the time of a full visibility index for $n=2048$ on the
+  \GB\ from the measured 1.48\,ms per viewshed, and give one reason why the
+  figure is not a measurement.
+\end{extest}
+\end{chapterexercises}

@@ -1,0 +1,33 @@
+% Practice-test answers for bw07_decode.
+\answersfor{ch:bwdecode}
+\begin{exanswers}
+\item (a). $230/14.14=16.3$ tokens/s; equivalently $14.14/230=61.5$~ms per token,
+  which is the trap in option (d).
+\item A block holds 32 four-bit codes (16 bytes) and one FP16 scale (2 bytes), 18 bytes
+  or 144 bits for 32 weights: $144/32=4.5$ bits per weight.
+\item The FP64 pipe processes $1.7\times16/32=0.85$ bytes of weights per clock and SM,
+  so the chip reaches at most $0.85\times48\times2.418$~GHz $\approx99$~GB/s, which is
+  the 98~GB/s measured.
+\item (b). If the host is ahead, the launch queue is full and the host is not the
+  bottleneck; idle time between kernels is then GPU work which the kernel view does
+  not show, such as the 17~MB memsets of Session~2 (read the memset, memcpy and
+  synchronization tables).
+\item $230~\text{GB/s}\times1~\mu\text{s}=230$~KB in flight, or $230/48\approx4.8$~KB
+  per SM. A warp with two 16-byte loads per lane holds $32\times2\times16=1$~KB, so five
+  resident warps per SM suffice.
+\item (b). Each weight is read once, by the lane which multiplies it; TMA pays off when
+  a tile is reused from shared memory or a few threads must cover a large latency, and
+  plain \code{ld.global.nc.v4} loads with two per lane in flight reach the floor.
+\item One 4-byte word per element of the whole FP64 key--value cache: $4$ bytes
+  $\times\,28$ layers $\times\,296$ positions $\times\,512$ elements $=16\,973\,824$,
+  the owner table cleared before every 512-element cache write.
+\item $16L$: the free variable is replicated once per element of \code{xs}, so that the
+  body of every element indexes a copy of its own.
+\item (b). The GPU was idle 3.6\% of the time, and a graph can remove at most the idle
+  time; after paying for \code{cudaGraphExecUpdate} the measured gain was within 1\%.
+\item The SMs offer $48\times4=192$ block slots, so 448 blocks take $448/192=2.33$
+  waves, that is three; the third holds $448-384=64$ blocks and leaves two thirds of
+  the slots idle.
+\item $54.2/57.8\approx94\%$ and $44.7/57.8\approx77\%$ of the floor; the ratio is
+  $54.2/44.7\approx1.21$, so on identical bytes Ollama is 21\% faster.
+\end{exanswers}

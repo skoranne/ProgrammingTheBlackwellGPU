@@ -1,0 +1,22 @@
+\answersfor{ch:optimization}
+\begin{exanswers}
+\item (b). The chapter calls step 2 the one most often skipped; a time means
+  nothing until it is compared, as a rate, with what the device can do.
+\item $2048\cdot1.9\,\mu\text{s}=3.9$\,ms, about 7.8\% of 49.9\,ms (the table
+  gives 7.9\%).
+\item (a). Nsight Compute shows an L1/TEX hit rate of 87.6\% and an L1/TEX
+  throughput of 91.6\% for the naive kernel.
+\item $253\cdot16.8\,\text{MB}/16.1\,\text{ms}\approx263$\,GB/s, more than
+  the 239\,GB/s which memory delivers; the array must stay in the 24\,MB L2.
+\item (c). It is bound by FP64 division (the FP64 pipe 72.5\% busy), and a
+  grid with $2^{20}$ threads gains only 12\%.
+\item $1/(0.5/2.1+0.5/49)=1/(0.238+0.010)\approx4.0$.
+\item $2048/(48\cdot1536)\approx0.028$ of a wave; with one block per SM,
+  $48-32=16$ SMs are idle.
+\item $256\cdot1024=262\,144$ global atomics against $5.4\times10^{8}$ in
+  shared memory, about 0.05\%.
+\item Nsight Compute flushes the caches before each replay of a kernel, so
+  every profiled launch starts cold; Nsight Systems times the kernels as they
+  run, and the median of 27.4\,$\mu$s per pivot implies 612\,GB/s, above what
+  memory can deliver.
+\end{exanswers}

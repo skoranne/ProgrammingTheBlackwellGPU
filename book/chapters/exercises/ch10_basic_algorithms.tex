@@ -1,0 +1,245 @@
+\begin{chapterexercises}
+The exercises of this chapter practice the one skill on which the rest of the
+book depends, namely finding the formulation of a problem in which the
+iterations are independent, and then reading the measured numbers to decide
+whether the GPU has paid off. The Questions, most of the Problems and the
+Practice Test need only paper, the listings of this chapter and its tables of
+measurements. The Projects need a CUDA compiler and any recent NVIDIA GPU (the
+book's machines if they are available); where a GPU is not at hand I have
+suggested a CPU program which teaches most of the same lesson.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exArch{} Nsight Compute reports 19.33 of 32 lanes active on average for
+  \code{collatz\_k}, yet a branch efficiency of 98.35\%. Explain how both
+  figures can be true at once, and say which of the two predicts the cost of
+  the data-dependent loop.
+\item \exProg{} The kernel \code{collatz\_k} stores a result only when
+  \code{i >= 1 \&\& i < n}. Explain what would happen to the warp holding
+  thread~0 if the lower bound were dropped, and why the upper bound is needed.
+\item \exArch{}\exAlgo{} The Collatz counts are stored as 16-bit integers.
+  Using the chapter's figure for the longest sequence below $2^{24}$, explain
+  why this is safe, and what you would have to check before reusing the type
+  for a much larger $N$.
+\item \exAlgo{} The merit-factor search fixes the top bit because complementing
+  a sequence leaves every $C_k$ unchanged. Name two further transformations of
+  a $\pm1$ sequence which leave the energy $E$ unchanged, and estimate by how
+  much they could shrink the search.
+\item \exArch{} The merit-factor launch of 512 blocks of 128 threads fills only
+  0.89 of a wave on the \GB{}, yet the time hardly changes between 32 and 512
+  threads per block. Explain why an under-filled wave does not hurt this kernel
+  as much as one might expect.
+\item \exArch{}\exAlgo{} Explain why the division-based Euclid step is a poor
+  fit for device code, and which operations the binary GCD uses instead.
+\item \exArch{} Nsight Compute finds the issue slots of a bitonic pass busy
+  only 2.76\% of the time. What are the warps waiting for, and why does a
+  single pass have so little arithmetic to hide the wait behind?
+\item \exAlgo{} The \GB{} GPU sorts $2^{22}$ keys 3.4 times faster than the
+  twenty CPU threads, but it is slower at $2^{26}$ keys. Explain, in terms of
+  the number of operations each side performs, why the ratio must keep moving
+  against the network as $n$ grows.
+\item \exProg{} The driver of the bitonic sort queues 253 launches without any
+  synchronization and then copies the array back. Explain why the result is
+  nevertheless correct, and what a host timer stopped immediately after the
+  last launch would measure.
+\item \exProg{}\exAlgo{} The function \code{lower\_index} has no early exit.
+  Explain why that is a virtue on a GPU, and what ``compiles to a select''
+  means for the lanes of a warp.
+\item \exAlgo{} In the construction of Czech, Havas and Majewski the graph of
+  keys must be acyclic. Explain why a cycle can make the equations for $g$
+  unsolvable, and why the construction stays on the host while the evaluation
+  moves to the device.
+\item \exArch{}\exAlgo{} Contrast a single heap shared by all threads with the
+  thousands of independent small structures, one per thread, used for
+  annealing. Why does the first gain nothing from a wide machine while the
+  second does?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{1} Using Table~\ref{tab:collatz}:
+  \begin{exproblems}
+  \item verify the speed-up of 439 over one thread and of 20.4 over the twenty
+    CPU threads, and the factor of 65 between the \GB{} and \TX{} GPUs;
+  \item from 19.33 active lanes of 32, compute the fraction of idle lane slots,
+    and the largest speed-up which any regrouping of start values into warps
+    could give if the instructions per useful step stayed the same;
+  \item estimate how long the 32\,MB result array would take to move at the
+    triad rate of 239\,GB/s, and say whether it matters within the 6.82\,ms.
+  \end{exproblems}
+\item \exAlgo{} \exLevel{1} The Barker sequence of length 13 is
+  \code{+++++-{}-++-+-+} (the signs of $a_0,\dots,a_{12}$). Compute all its $C_k$, and
+  confirm that $E=6$ and $F=14.08$. Then compute $F$ for the optimum $E=37$ at
+  $L=27$, and compare it with the value which \code{merit.cpp} prints.
+\item \exAlgo{}\exProg{} \exLevel{2} The function \code{chunk\_best} packs the
+  energy and the sequence into one word as \code{(energy << 40) | s}.
+  \begin{exproblems}
+  \item Give an upper bound on $E$ in terms of $L$, and show that the energy
+    field cannot overflow for any $L$ for which the sequence fits in its field.
+  \item Find the largest $L$ for which the packed words still order correctly,
+    and the smallest $L$ for which the chunked loop of \code{main} is still
+    correct with \code{CHUNK = 1024}.
+  \item Show that $C_k\equiv L-k \pmod 2$, and hence that a Barker sequence
+    has $|C_k|=1$ exactly when $L-k$ is odd and $C_k=0$ otherwise.
+  \end{exproblems}
+\item \exArch{} \exLevel{2} For the merit-factor kernel at $L=27$ and at
+  $L=35$, compute the number of chunks (that is, of threads), the number of
+  waves on a device of 48 SMs with at most 1536 resident threads each, and the
+  rate in lags per second from the measured times of 2.81\,ms and 0.877\,s.
+  Explain why the rate improves only from $621\times10^{9}$ to
+  $666\times10^{9}$ when the grid grows from less than one wave to hundreds.
+\item \exAlgo{} \exLevel{1} Show that the index expression
+  \code{((t \& \textasciitilde(j - 1)) << 1) | (t \& (j - 1))} of
+  \code{bitonic\_k} is a bijection from $\{0,\dots,n/2-1\}$ onto the positions
+  $i<n$ whose bit $j$ is zero, and write down its inverse. List the pairs
+  $(i,i+j)$ formed for $n=8$, $j=2$, and check them against
+  Figure~\ref{fig:ch10-bitonic}.
+\item \exAlgo{}\exArch{} \exLevel{2} For the bitonic network on $n=2^m$ keys:
+  \begin{exproblems}
+  \item derive the number of passes, $m(m+1)/2$, and of compare-exchanges,
+    $\tfrac{n}{4}m(m+1)$, and evaluate both for $m=22$ and $m=26$;
+  \item compute the ratio $(m+1)/4$ to a merge sort for both sizes;
+  \item using the queued launch cost of 1.9\,$\mu$s on the \GB{} and
+    14\,$\mu$s on the \TX{}, estimate the launch overhead at $m=22$ as a
+    fraction of the measured 16.1\,ms and 242\,ms;
+  \item assuming that every pass reads the whole 16.8\,MB array once, compute
+    the implied read rate at $m=22$ on the \GB{} and compare it with the
+    triad's 239\,GB/s. What must be true of the array for the measured time
+    to be possible?
+  \end{exproblems}
+\item \exAlgo{} \exLevel{2} Suppose that a thread block of 1024 threads holds
+  2048 keys in shared memory, so that all passes with $j\le1024$ of one stage
+  can be done in a single launch, and all stages with $k\le2048$ together in
+  one launch as well. Count the launches, and hence the full passes over
+  global memory, for $n=2^{22}$, and compare the count with the 253 of the
+  plain driver.
+\item \exAlgo{} \exLevel{2} Prove that the loop of \code{gcd64} terminates, and
+  that the product $a\,b$ of the two odd operands at least halves from one
+  iteration to the next. Deduce an upper bound on the number of iterations for
+  64-bit operands, and explain what this bound means for a warp which
+  processes one pair per lane.
+\item \exAlgo{} \exLevel{2} Four keys hash to the edges $k_0{:}\,(0,3)$,
+  $k_1{:}\,(3,5)$, $k_2{:}\,(1,5)$ and $k_3{:}\,(2,7)$ of a graph on $m=9$
+  vertices, and we want $H(k_i)=i$ with $n=4$. Construct the table $g$ by
+  walking each tree from its lowest-numbered vertex, with $g=0$ there and at
+  every unused vertex, and verify all four values. Then add a fifth key with
+  the edge $(0,1)$, and explain why the construction must start again with new
+  hash functions.
+\item \exAlgo{} \exLevel{1} In $GF(2^3)$ with the primitive polynomial
+  $x^3+x+1$, tabulate $\alpha^x$ for $x=0,\dots,6$ as bit vectors, and compute
+  the Zech logarithms $Z(x)$ for $x=1,\dots,6$. Verify that $Z(Z(x))=x$, and
+  explain why this holds in every field of characteristic two.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{}\exArch{} \exLevel{3} Implement the shared-memory variant of
+  Problem~P\thechapter.7: one kernel which performs all passes with
+  $j\le1024$ of a stage on a 2048-key tile in shared memory, keeping
+  \code{bitonic\_k} for the larger distances. Deliver the program, the launch
+  count which it prints, and its time at $2^{22}$ and $2^{26}$ keys on any
+  recent NVIDIA GPU. Validate it with \code{std::is\_sorted} and with the
+  checksum printed by \code{sort.cpp}, and compare the times with the 16.1\,ms
+  and 761\,ms of the chapter and with your own run of the unmodified program.
+\item \exProg{}\exAlgo{} \exLevel{2} Replace the network by the radix sort of
+  CUB (\code{cub::\allowbreak DeviceRadixSort::\allowbreak SortKeys}) or by \code{thrust::sort}, and
+  measure it at $2^{22}$ and $2^{26}$ keys against the bitonic network and
+  against the CPU sort-and-merge on the same machine. Report keys per second
+  for all three, explain the trend with $n$, and check that all three produce
+  the same checksum.
+\item \exAlgo{}\exArch{} \exLevel{2} Write a CPU program which computes the
+  Collatz stopping times below $2^{24}$, groups the start values into warps of
+  32, and reports the fraction of active lane slots (the profile of the chapter
+  gives 19.33 of 32 for consecutive grouping). Then try other groupings, for
+  example by residue modulo 32 or by a cheap predictor of the stopping time,
+  and report the best fraction you can find. If a GPU is available, implement
+  the best grouping in \code{collatz\_k}, measure it, and confirm the totals of
+  $2.695\times10^{9}$ steps and of 704 steps at 15\,733\,191.
+\item \exProg{}\exAlgo{} \exLevel{3} Implement the minimal perfect hash of
+  Czech, Havas and Majewski for $10^{6}$ random 64-bit keys, with the
+  construction on the host (using \code{mix64} under two seeds, and a retry
+  when the graph has a cycle) and the function \code{mph} in a kernel. Report
+  the number of retries for several ratios $m/n$ above 2, verify on the host
+  that the device results form a permutation of $0,\dots,n-1$, and compare the
+  lookups per second with a binary search by \code{lower\_index} over the
+  sorted keys.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item K.~E. Batcher, \emph{Sorting networks and their applications}, AFIPS
+  Spring Joint Computer Conference, 1968. The source of the bitonic network of
+  the sorting section, with the counting argument for its depth.
+\item D.~E. Knuth, \emph{The Art of Computer Programming, Volume 3: Sorting and
+  Searching}, 2nd ed., Addison-Wesley, 1998. Sorting networks, merging and
+  searching, treated with a care that our short sections cannot give them.
+\item N.~Satish, M.~Harris and M.~Garland, \emph{Designing efficient sorting
+  algorithms for manycore GPUs}, IEEE International Parallel and Distributed
+  Processing Symposium (IPDPS), 2009. Radix and merge sorts on the GPU; read it
+  before attempting Project~R\thechapter.2.
+\item D.~Merrill and A.~Grimshaw, \emph{High performance and scalable radix
+  sorting: a case study of implementing dynamic parallelism for GPU computing},
+  Parallel Processing Letters, 2011. The radix sort behind CUB, and the reason
+  why production GPU sorts are not networks.
+\item Z.~J. Czech, G.~Havas and B.~S. Majewski, \emph{An optimal algorithm for
+  generating minimal perfect hash functions}, Information Processing Letters,
+  1992. The construction of the hashing section, with an analysis of how large
+  $m$ must be for the graph to be acyclic with good probability.
+\item M.~J.~E. Golay, \emph{The merit factor of long low autocorrelation binary
+  sequences}, IEEE Transactions on Information Theory, 1982. The definition of
+  the merit factor and its asymptotics, which extend the section on
+  autocorrelation.
+\item J.~C. Lagarias, \emph{The $3x+1$ problem and its generalizations},
+  American Mathematical Monthly, 1985. A survey of what is known about the
+  Collatz iteration and its stopping times.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes; the test is closed book, and a calculator is permitted. The
+answers are in Appendix~\ref{app:answers}.
+\begin{extest}
+\item A warp executes \code{collatz\_len} for 32 consecutive start values. It
+  finishes when
+  \begin{extest}
+  \item the average lane has reached 1;
+  \item the lane with the longest sequence has reached 1;
+  \item the lane with the shortest sequence has reached 1;
+  \item the scheduler preempts it after a fixed number of iterations.
+  \end{extest}
+\item Why does \code{collatz\_k} skip the start value $i=0$?
+\item How many kernel launches does the bitonic driver of this chapter make
+  for $n=2^{20}$ keys?
+\item The number of compare-exchanges of the bitonic network on $n=2^m$ keys is
+  \begin{extest}
+  \item $\tfrac{n}{2}m$;
+  \item $\tfrac{n}{4}m(m+1)$;
+  \item $n\log_2 n$;
+  \item $n^2/2$.
+  \end{extest}
+\item Let $L=5$ and let the sequence be stored as \code{s = 0b11101} (bit $j$
+  holds $a_j$, and bit value 1 stands for $+1$). Compute $C_1$ and $C_2$ with
+  the formula $C_k=(L-k)-2d$, and check them directly.
+\item The merit-factor kernel runs with 32.00 active lanes per warp because
+  \begin{extest}
+  \item its loops have fixed trip counts, and the only data-dependent decision
+    is the comparison which keeps the minimum;
+  \item it performs its reduction in shared memory;
+  \item the population count is executed on the host;
+  \item its launch fills exactly one wave.
+  \end{extest}
+\item The \GB{} GPU takes 2.81\,ms for the search at $L=27$; one CPU thread
+  takes 2.51\,s and twenty threads take 138\,ms. Compute both speed-ups of the
+  GPU.
+\item Which of the following stays on the host in the designs of this chapter?
+  \begin{extest}
+  \item the computation of a table of Zech logarithms;
+  \item the evaluation of a minimal perfect hash;
+  \item the union-find scan of Kruskal's algorithm;
+  \item a batch of binary GCDs.
+  \end{extest}
+\item In $GF(2^3)$ with $\alpha^3=\alpha+1$ the powers of $\alpha$ are
+  $\alpha^0=001$, $\alpha^1=010$, $\alpha^2=100$, $\alpha^3=011$,
+  $\alpha^4=110$, $\alpha^5=111$ and $\alpha^6=101$. Compute $Z(1)$ and
+  $Z(4)$.
+\end{extest}
+\end{chapterexercises}

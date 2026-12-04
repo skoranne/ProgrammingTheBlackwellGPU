@@ -1,0 +1,191 @@
+\begin{chapterexercises}
+The exercises of this chapter practice three things together: the small amount
+of algebra which makes the Gold computation checkable, the arithmetic of its
+packed bit layout and launch configurations, and the comparison of one
+map-and-reduce written in four idioms. The Questions and Problems need only the
+chapter, its tables and a calculator (a few ask for a short program, which any
+CPU will run), so the reader working alone can do them all. The Projects ask
+for new versions of the programs in \code{src/gold}; their correctness checks
+run on a CPU, and their timing parts need any recent NVIDIA GPU, or the book's
+machines if available.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exAlgo{} For $n = 10$, give the period $N$, the number of ones in one
+  period of an m-sequence, the family size $K$ and $t(n)$, and list the three
+  values which the theorem allows.
+\item \exAlgo{} Why does the program store each sequence twice in a row
+  (Fig.~\ref{fig:gold-window})? What would the cyclic shift cost otherwise?
+\item \exAlgo{} Derive $C_{ab}(k) = N - 2\,\mathrm{popcount}(a \oplus T^k b)$
+  from the definition of the correlation.
+\item \exAlgo{} Why must the count of the in-phase peak $C = N$ be exactly $K$,
+  and why is a count of ``other'' equal to zero a stronger check than agreement
+  between the four languages?
+\item \exProg{} Every program also generates the C/A codes of PRN 1 to 10 and
+  compares their first ten chips with the interface specification. What errors
+  does this catch which the correlation spectrum cannot?
+\item \exAlgo{} \exProg{} The reduction combines \code{Counts} structures or
+  five-tuples by addition. Which algebraic property of this operation allows the
+  compilers to choose any reduction tree, and why does the result then not depend
+  on the GPU, the compiler or the number of threads?
+\item \exProg{} Why can a \code{GoldPair} holding a \code{CuArray} not be passed
+  to a GPU kernel, and what are the roles of \code{cudaconvert} and
+  \code{GC.@preserve} in the GPU run of \code{gold.jl}?
+\item \exProg{} Why is \code{pair\_counts} a \code{pure} function in
+  \code{gold.F90}, and why is \code{v} declared \code{local}? What forced this
+  structure on \code{nvfortran}~26.1?
+\item \exArch{} Explain why the five counters went to local memory in the
+  C++ and Fortran versions, and why Julia's version has no such array.
+\item \exArch{} Table~\ref{tab:gold-spread} shows slowest/fastest ratios of 1.29
+  to 2.16 for the GPU programs on the shared \GB. What does this imply for the
+  interpretation of a ratio of 1.5 between two of them?
+\item \exArch{} Why did the first CUDA run with $n = 10$ fail on the Quadro K600,
+  and how did the third argument of the program avoid the failure?
+\item \exArch{} \exAlgo{} What does the option \code{GOLD\_B\_MAJOR} change, and
+  why does it help every language, while the tuned kernel still gains another
+  factor?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exAlgo{} \exLevel{1} Check that each row of Table~\ref{tab:gold-counts}
+  sums to $K^2 N$. Then compute, for $n = 9$ and $n = 10$, the weighted sum
+  $\sum_{v} v \cdot \mathrm{count}(v)$ over the four nonzero columns.
+\item \exAlgo{} \exLevel{3} Explain the value found in the previous Problem.
+  Writing $S_a = \sum_t (-1)^{a_t}$, prove that
+  $\sum_{a,b}\sum_{k} C_{ab}(k) = \bigl(\sum_a S_a\bigr)^2$, show that
+  $S_u = S_v = -1$ for the two m-sequences and that
+  $\sum_s S(u \oplus T^s v) = 1$, and conclude that the weighted sum is 1 for
+  every degree.
+\item \exAlgo{} \exLevel{2} Using the two identities of the previous Problems and
+  the known counts of $C = -1$ and $C = N$, solve for the counts of $C = -t$ and
+  $C = t-2$ when $n = 9$ and $n = 10$, and compare with
+  Table~\ref{tab:gold-counts}.
+\item \exAlgo{} \exLevel{1} For $n = 9$, 10 and 11 compute $W$, $W_2$, the size
+  $K \cdot W_2 \cdot 8$ of the packed family in bytes, and the number of valid
+  bits in the last word of a window. Explain why the last number is the same for
+  all three degrees.
+\item \exArch{} \exLevel{2} Count the word operations $K^2 N W$ for $n = 10$ and
+  $n = 11$. From the times of the tuned kernel on the \GB{} (41.5\,ms and
+  1.25\,s), compute the correlations per second and the word operations per
+  second for each degree. The word rate is lower at $n = 11$; relate this to the
+  register counts of the tuned kernel (56 registers at $n = 10$, 93 at $n = 11$)
+  and the resulting occupancy, assuming 65,536 registers and at most 1536 threads
+  per SM.
+\item \exArch{} \exLevel{1} Verify the speed-up factors which
+  Section~\ref{sec:gold-results} quotes: idiomatic GPU against the best CPU
+  version (3.4 to 10), ISO C++ GPU against its multicore build (12.8), Julia GPU
+  against Julia on twenty threads (7.5), and the \GB{} against the \TX{} for the
+  first and the tuned CUDA kernel (18.5 and 16.8).
+\item \exAlgo{} \exLevel{2} The CUDA kernel and the Fortran kernel use one thread
+  per pair in blocks of 128, the CUB kernel used 720 blocks of 256 at $n = 10$,
+  and the tuned kernel has a grid of $\lceil K/128\rceil \times K$ blocks of 128.
+  For $n = 10$ and $n = 11$, compute the number of blocks of the one-pair-per-thread
+  kernels and of the tuned kernel, and the fraction of threads of the tuned kernel
+  which find \code{i >= P.K} and do no work; for $n = 10$, compute also the pairs
+  per thread of the CUB kernel.
+\item \exAlgo{} \exLevel{2} The theorem requires $q = 2^k + 1$ with
+  $\gcd(n,k) = 1$ for odd $n$ and $\gcd(n,k) = 2$ for $n \equiv 2 \pmod 4$.
+  Check the decimations which \code{gold\_setup} uses for $n = 9$, 10 and 11.
+  Would $q = 5$ for $n = 10$ be covered by the theorem? Would $q = 7$ for $n = 9$?
+  Then change \code{gold\_setup} accordingly, run the CPU build, and report which
+  of the resulting families are three-valued.
+\item \exProg{} \exArch{} \exLevel{2} Change \code{gold\_pair} so that the five
+  counters are scalars, as in the Julia version, and check with
+  \code{cuobjdump -res-usage} that the 24-byte stack of \code{gold\_k}
+  disappears (no GPU is needed to compile). Predict, using Chapter~\ref{ch:profiling},
+  whether this alone should change the speed much.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exAlgo{} \exProg{} \exLevel{2} Generate the GPS C/A codes of all 32 PRNs
+  with the phase selectors of the interface specification, and confirm that each
+  is a member $G_1 \oplus T^s G_2$ of the family; find $s$ for each PRN.
+  Validate the generator against the first ten chips of PRN 1 to 10 quoted in
+  Section~\ref{sec:gold-theory}. (CPU only.)
+\item \exProg{} \exLevel{2} Write a fifth and a sixth version: the Fortran
+  program with OpenACC (\code{!\$acc parallel loop} with a reduction on the five
+  counters), and the Julia CPU program with \code{Threads.@threads} and a vector
+  of per-thread partial counts. Compare the generated kernels and register counts
+  with those of \code{do concurrent}, and the times with
+  Table~\ref{tab:gold-times}, on your machines. Every run must reproduce
+  Table~\ref{tab:gold-counts}.
+\item \exAlgo{} \exLevel{3} The correlation of a pair over all shifts is a cyclic
+  correlation of $\pm1$ sequences, which an FFT of length $N$ computes for all
+  shifts at once. Implement it with cuFFT (or FFTW on a CPU), transforming each
+  sequence once, and compare its operation count and its time with the
+  bit-parallel method for $n = 10$ and $n = 11$. Validate against the counts of
+  Table~\ref{tab:gold-counts}, taking care with rounding.
+\item \exArch{} \exProg{} \exLevel{3} Implement the \code{GOLD\_B\_MAJOR} mapping
+  in the Fortran and Julia versions, run all four languages in both mappings in
+  interleaved rounds as \code{gold\_rounds.sh} does, and report fastest and
+  slowest times. Decide, with the spread of Table~\ref{tab:gold-spread} in mind,
+  which of the differences are real.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item R.~Gold, ``Optimal Binary Sequences for Spread Spectrum Multiplexing'',
+  \emph{IEEE Transactions on Information Theory} 13(4), 1967. The theorem which
+  Section~\ref{sec:gold-theory} verifies by brute force.
+\item D.~V.~Sarwate and M.~B.~Pursley, ``Crosscorrelation Properties of
+  Pseudorandom and Related Sequences'', \emph{Proceedings of the IEEE} 68(5),
+  1980. The classical survey of m-sequences, preferred pairs and their
+  correlation spectra.
+\item S.~W.~Golomb and G.~Gong, \emph{Signal Design for Good Correlation: For
+  Wireless Communication, Cryptography, and Radar}, Cambridge University Press,
+  2005. A modern treatment of m-sequences, their decimations and the Gold
+  families of Section~\ref{sec:gold-theory}.
+\item P.~Misra and P.~Enge, \emph{Global Positioning System: Signals,
+  Measurements, and Performance}, 2nd ed., Ganga-Jamuna Press, 2006. How the
+  C/A codes of Fig.~\ref{fig:gold-lfsr} are used in a receiver.
+\item M.~Harris, \emph{Optimizing Parallel Reduction in CUDA}, NVIDIA, 2007. The
+  two-pass tree reductions which the three compilers generated
+  (Section~\ref{sec:gold-generated}).
+\item N.~Bell and J.~Hoberock, ``Thrust: A Productivity-Oriented Library for
+  CUDA'', in W.~W.~Hwu (ed.), \emph{GPU Computing Gems, Jade Edition}, Morgan
+  Kaufmann, 2011. The library design from which the CUB kernels of the ISO C++
+  version descend.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes; closed book, but a calculator may be used. The answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item How many sequences has the Gold family of degree 11?
+  \begin{enumerate}
+  \item 2047
+  \item 2048
+  \item 2049
+  \item 4095
+  \end{enumerate}
+\item Give $t(10)$ and the three correlation values which the theorem allows for
+  the GPS family.
+\item For $n = 10$, how many words $W_2$ does a doubled sequence occupy?
+  \begin{enumerate}
+  \item 16
+  \item 17
+  \item 32
+  \item 33
+  \end{enumerate}
+\item For $n = 10$ a window gives $\mathrm{popcount}(a \oplus T^k b) = 480$.
+  What is $C_{ab}(k)$, and which class of the theorem does it belong to?
+\item Which idiomatic GPU version was fastest at $n = 10$ on the \GB?
+  \begin{enumerate}
+  \item CUDA C++ (\code{gold.cpp})
+  \item ISO C++ (\code{nvc++ -stdpar=gpu})
+  \item Fortran (\code{nvfortran -stdpar=gpu})
+  \item Julia (CUDA.jl)
+  \end{enumerate}
+\item Why should a ratio of two or less between GPU programs on the shared \GB{}
+  not be read as a difference between languages?
+\item The tuned kernel launches blocks of 128 threads in a grid of
+  $\lceil K/128 \rceil \times K$. For $n = 10$, how many blocks is that, and what
+  fraction of the threads do no work?
+\item Why are the \code{gfortran} rows of Table~\ref{tab:gold-times}
+  single-threaded?
+\item Why does the cyclic shift $T^k b$ become a plain window in the stored
+  layout, and how is one word of the window assembled?
+\end{extest}
+\end{chapterexercises}

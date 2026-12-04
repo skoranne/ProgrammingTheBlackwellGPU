@@ -1,0 +1,231 @@
+\begin{chapterexercises}
+The exercises of this chapter are a reading course continued: decoding
+registers, constants and opcodes, following a kernel from its PTX back to its
+source, and using an instruction count to reason about where the time of a
+kernel goes. The questions and nearly all of the problems can be worked from
+the listings of the chapter alone, with pencil and paper; the problems which
+generate or assemble PTX need a CUDA toolkit, and only the running of
+hand-written code and two of the projects need a recent NVIDIA GPU (the
+book's machines if they are available). The eight exercises in the body of
+the chapter are not repeated here.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exProg{} State the four properties which, according to the chapter,
+  define PTX, and say for each why it matters to someone who reads compiler
+  output.
+\item \exArch{} PTX registers are virtual and unlimited. Who maps them onto
+  the registers of the machine, and why does the declaration \px|%rd<1472>|
+  of \code{fplan} say little about the number of machine registers the kernel
+  will use?
+\item \exProg{} What does \px|.target sm_75| promise, and what does it
+  forbid? Why can a Blackwell GPU run a module with this header, while a
+  module whose target ends in \code{a} runs only on one architecture?
+\item \exProg{} Explain the purpose of \px|cvta.to.global.u64|. The
+  hand-written module of Section~\ref{sec:px04-hand} omits it and still
+  works; why is that not a property of the language?
+\item \exProg{} Decode the mangled name \px|_Z7triad_kPdPKdS1_dm| part by
+  part, and explain what the substitution \code{S1\_} refers to.
+\item \exArch{}\exAlgo{} The \code{sm\_75} build of \code{collatz} computes
+  both continuations and selects with \px|selp|, while the \code{sm\_121}
+  build branches (Figure~\ref{fig:px04-collatz}). Explain why a select can be
+  better for a warp, when the branch can be better, and why the PTX alone
+  does not settle what the machine finally executes.
+\item \exArch{} An \px|add.f64| and an \px|add.rn.f64| compute the same
+  function when they stand alone. Explain why they are different
+  instructions when a multiplication precedes them.
+\item \exProg{} How can you tell from the first five instructions of an entry
+  whether the thread index of a kernel can overflow at $2^{32}$?
+\item \exProg{} Why are loads and stores the first thing to look for when
+  reading an unfamiliar kernel? What do the spaces \px|param|, \px|global|,
+  \px|shared| and \px|local| tell you about where its data lives?
+\item \exAlgo{} The compiler unrolled the loop of \code{pi} eight times but
+  kept the additions in source order. Why is it not permitted to reassociate
+  the sum, and what would a reassociated sum gain and lose?
+\item \exArch{} Why does NVVM keep addresses in the shared space in 32-bit
+  registers, while global addresses take 64 bits?
+\item \exProg{} What does \px|.pragma "nounroll"| say, to whom, and why does
+  the compiler emit it on a loop which it has just created itself?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exProg{} \exLevel{1} Decode the PTX constants
+  \px|0d3FE0000000000000|, \px|0dC000000000000000| and \px|0f3F800000|.
+  Encode 0.25 and the double nearest to $1/3$ in the \px|0d| form, and
+  $-1.5$ in the \px|0f| form. Why does PTX not write constants in decimal?
+\item \exAlgo{} \exLevel{2} In \code{fplan\_sm75.ptx} the remainder by 20 is
+  computed with \px|mul.hi.u64| by $M = \code{0xCCCCCCCCCCCCCCCD}$ and a
+  shift right by 4. Show that $M = (2^{66}+1)/5$, and prove that
+  $\lfloor x M / 2^{68} \rfloor = \lfloor x/20 \rfloor$ for every
+  $0 \le x < 2^{64}$. Which shift turns the same multiplier into a division by
+  10? Then generate the PTX of a small kernel which divides by a constant of
+  your choice, and identify the multiplier and the shift.
+\item \exArch{} \exLevel{2} The \code{triad} kernel executes about 25 PTX
+  instructions per thread, and on the \GB{} it processes $2^{25}$ elements in
+  3.34\,ms (Chapter~\ref{ch:exec}). Compute the warp instructions per second
+  for the whole device and per SM. Using the clock rate of any GPU you can
+  find in a device query, show that the SMs issue far less than one warp
+  instruction per cycle, and compute the arithmetic intensity of the kernel
+  in floating-point operations per byte. What do the two numbers say about
+  the bound of the kernel?
+\item \exArch{}\exAlgo{} \exLevel{2} The loop of the \code{sm\_75} build of
+  \code{collatz} has 9 instructions. Table~\ref{tab:px01-collatz} gives
+  4,474,905,024 lane-steps executed by warps in the natural order. Compute
+  the number of warp instructions which the loop issues, and, with the
+  6.816\,ms of the default build, the warp instructions per second per SM.
+  Given that an SM of the \GB{} has four sub-partitions
+  (Section~\ref{sec:px01-warp}), what does your result suggest? State the
+  assumptions you made.
+\item \exArch{} \exLevel{1} From the PTX of the tiled \code{matmul} in
+  Section~\ref{sec:px04-shared}, count the global loads, shared loads and
+  fused multiply-adds per tile per thread, and compute the floating-point
+  operations per byte of global memory traffic. Do the same for the naive
+  kernel, and relate the ratio of the two to the size of the tile.
+\item \exArch{} \exLevel{2} The local frame of \code{fplan\_k} is 240 bytes
+  in the \code{sm\_75} build and 224 bytes in the \code{sm\_121} build.
+  Compute the total local memory of all threads for 2048 chains and for
+  131072 chains in each build. The kernel executes 247 \px|ld.local| and 138
+  \px|st.local| instructions in its text; explain why their cost depends on
+  the number of chains, and relate this to the observation of
+  Section~\ref{sec:px01-ncu} that 131072 chains delivered no more moves per
+  second than 2048.
+\item \exAlgo{} \exLevel{2} Let $a = b = 1 + 2^{-30}$ and
+  $c = -(1 + 2^{-29})$ in double precision. Compute $a \cdot b + c$ exactly,
+  as \px|fma.rn.f64| computes it, and as \px|mul.rn.f64| followed by
+  \px|add.rn.f64| computes it. Verify both results on a CPU with
+  \code{std::fma}, and explain why the experiment of
+  Section~\ref{sec:px04-hand} found differences in 10.7\,\% of the elements
+  but the check value of \code{pi} did not change.
+\item \exProg{} \exLevel{1} Write the CUDA C++ statement from which the
+  following PTX was generated (\px|%rd1| holds a pointer to \code{int}
+  parameter \code{a}, already converted to a global address):
+\begin{lstlisting}[style=base]
+mov.u32       %r1, %tid.x;
+setp.gt.s32   %p1, %r1, 15;
+selp.b32      %r2, 1, -1, %p1;
+mul.wide.s32  %rd2, %r1, 4;
+add.s64       %rd3, %rd1, %rd2;
+st.global.u32 [%rd3], %r2;
+\end{lstlisting}
+  What can you conclude about the type of the index variable in the source?
+\item \exArch{}\exProg{} \exLevel{1} Using the counts of
+  Figure~\ref{fig:px04-opcount}, verify that the ten most frequent
+  mnemonics account for 5081 of the 6431 instructions. What fraction of all
+  instructions do the ``computation proper'' instructions \px|fma|,
+  \px|popc|, \px|atom|, \px|sqrt| and \px|div| make up, and what does that
+  say about where to look first in an unfamiliar kernel?
+\item \exProg{} \exLevel{2} Write by hand a PTX module with one entry which
+  reads an array of 64-bit words and writes the population count of each
+  word into an array of 32-bit integers, with a bounds test. Assemble it with
+  \code{ptxas -arch=sm\_121 -v} (or for the architecture of your GPU), and
+  read the report. On any recent NVIDIA GPU, extend
+  \code{px04\_loadptx.cpp} to load and run it, and check the result against
+  \code{\_\_builtin\_popcountll} on the host.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{}\exAlgo{} \exLevel{3} \emph{A PTX control-flow viewer.} Write
+  a program, in any language, that reads a PTX file, splits each entry into
+  basic blocks at labels and after branches, and writes the control-flow
+  graph in the Graphviz format, together with a count of instructions by
+  mnemonic. Validate it in two ways: the graphs of \code{collatz\_sm75.ptx}
+  and \code{collatz\_sm121.ptx} must have the shapes of
+  Figure~\ref{fig:px04-collatz}, and the counts over the 21 files must
+  reproduce the 6431 instructions and 29 mnemonics of
+  Figure~\ref{fig:px04-opcount}. This project needs no GPU.
+\item \exProg{}\exArch{} \exLevel{3} \emph{A reduction written in PTX.} Write
+  a block-wide sum of \code{double}s in PTX by hand, using a \px|.shared|
+  array, \px|bar.sync| and a final \px|atom.global.add.f64|, and load it with
+  the driver API as in Section~\ref{sec:px04-hand}. Compare its result and
+  its time, on any recent NVIDIA GPU, with an equivalent CUDA C++ kernel, and
+  set your PTX beside the compiler's. Without a GPU, carry the project as far
+  as a module that \code{ptxas} accepts and a report of its resources.
+\item \exAlgo{}\exProg{} \exLevel{3} \emph{Bit-exact reproduction of a GPU
+  sum.} From the PTX of the naive \code{matmul} kernel, determine the exact
+  order of the accumulation and where the multiply-adds are fused, and write
+  a host loop that performs the same operations with \code{std::fma} in the
+  same order. On any recent NVIDIA GPU, show that it matches the GPU result
+  in every bit. Then measure the largest relative difference between your
+  loop and the host's i-k-j order, and compare it with the spread of
+  $1.17 \times 10^{-8}$ which the book reports. Without a GPU, compare the two
+  host orders alone.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item NVIDIA, \emph{Parallel Thread Execution ISA}. The reference manual of
+  the language; read the chapters on state spaces, instruction operands and
+  the rounding modifiers next to Sections~\ref{sec:px04-triad}
+  and~\ref{sec:px04-fp}.
+\item N.~Whitehead and A.~Fit-Florea, \emph{Precision \& Performance:
+  Floating Point and IEEE 754 Compliance for NVIDIA GPUs}, NVIDIA white
+  paper, 2011. Explains fused multiply-add and the compiler options which
+  control it, the subject of Section~\ref{sec:px04-fp}.
+\item D.~Goldberg, \emph{What Every Computer Scientist Should Know About
+  Floating-Point Arithmetic}, ACM Computing Surveys 23(1), 1991. The
+  background on rounding which the discussion of agreement between machines
+  assumes.
+\item J.-M.~Muller et al., \emph{Handbook of Floating-Point Arithmetic},
+  2nd ed., Birkh\"auser, 2018. A thorough treatment of fused multiply-add and
+  of the error of summation in different orders.
+\item T.~Granlund and P.~L.~Montgomery, \emph{Division by Invariant Integers
+  using Multiplication}, ACM SIGPLAN Conference on Programming Language
+  Design and Implementation (PLDI), 1994. The method behind the
+  \px|mul.hi.u64| remainders of \code{fplan}.
+\item H.~S.~Warren, Jr., \emph{Hacker's Delight}, 2nd ed., Addison-Wesley,
+  2012. Population counts, masks and division by constants, the integer
+  tricks of the \code{merit} and \code{fplan} sections.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Time allowed: 45 minutes, closed book; a calculator is permitted. The answers
+are in Appendix~\ref{app:answers}.
+\begin{extest}
+\item The declaration \px|.reg .b64 %rd<15>;| in compiler output
+  \begin{enumerate}
+  \item creates the registers \px|%rd0| to \px|%rd14|, of which NVVM uses
+    \px|%rd1| to \px|%rd14|
+  \item creates one register named \px|%rd15|
+  \item limits the kernel to 15 machine registers
+  \item declares a local array of 15 words
+  \end{enumerate}
+\item What value is the PTX constant \px|0d4010000000000000|?
+\item Which instruction writes a predicate register?
+  \begin{enumerate}
+  \item \px|selp|
+  \item \px|setp|
+  \item \px|bra|
+  \item \px|bar.sync|
+  \end{enumerate}
+\item One kernel begins its index computation with \px|mad.lo.s32| and
+  another with \px|mul.wide.u32|. What does each tell you about the source?
+\item Which of the following may \code{ptxas} contract into a fused
+  multiply-add?
+  \begin{enumerate}
+  \item \px|mul.rn.f64| followed by \px|add.rn.f64| on its result
+  \item \px|mul.f64| followed by \px|add.f64| on its result
+  \item \px|div.rn.f64| followed by \px|add.f64|
+  \item none of these; only the front end contracts
+  \end{enumerate}
+\item The \code{pdf} kernel contains \px|atom.shared.add.u32| and
+  \px|atom.global.add.u32|. Which threads can contend for the address of
+  each?
+\item Why is the shared histogram of 1024 \code{unsigned} counters declared
+  as \px|.shared .align 4 .b8| with 4096 elements?
+\item \code{fplan\_k} declares a local depot of 240 bytes. How many bytes of
+  local memory do 2048 chains, one per thread, use in all?
+\item The directive \px|.target sm_75| means that the module
+  \begin{enumerate}
+  \item runs only on GPUs of compute capability 7.5
+  \item may use the features of 7.5 and earlier, and runs on 7.5 and later
+  \item must be assembled by the \code{ptxas} of CUDA~7.5
+  \item is written in PTX version 7.5
+  \end{enumerate}
+\item In the tiled \code{matmul}, a thread executes per tile 2 global loads,
+  32 shared loads and 16 fused multiply-adds; the naive kernel executes two
+  global loads per fused multiply-add. By what factor does tiling reduce the
+  global loads per multiply-add?
+\end{extest}
+\end{chapterexercises}

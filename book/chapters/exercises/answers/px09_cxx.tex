@@ -1,0 +1,25 @@
+\answersfor{ch:cxx}
+\begin{exanswers}
+\item (d) 5: the hand-written \code{triad\_k} and four instantiations of
+  \code{transform\_k} (for \code{Triad}, the lambda of \code{main}, \code{Saxpy}
+  and \code{MaxU}).
+\item (c) 1,048,576. The host contracts and the device does not; since
+  $y=-\mathrm{fl}(ax)$, the device gives exactly 0 in every case, while the host
+  gives the rounding error of the product, which is never zero for these inputs.
+\item With the default comparison on unsigned integers the sorted order is
+  determined by the bits of the keys alone, so any algorithm producing that
+  order conforms; a radix sort is even stable, which \code{std::sort} does not
+  require.
+\item (b). Device iterators select the CUDA back end, which sorts arithmetic
+  keys with a radix sort (the comment in \code{px09\_cxx\_thrust.cu}).
+\item Either the default build (both \code{nvcc} and \code{g++} contract), or
+  \code{-fmad=false -Xcompiler -ffp-contract=off} (neither contracts).
+\item \code{transform\_k<unsigned int, MaxU>(unsigned int*, const unsigned int*,
+  const unsigned int*, unsigned long, MaxU)}; \code{j} encodes
+  \code{unsigned int} and \code{m} encodes \code{unsigned long}, that is,
+  \code{size\_t}.
+\item $24 \times 2^{25} = 805{,}306{,}368$ bytes, and
+  $805.3\times10^{6} / 3.371\times10^{-3} \approx 239$\,GB/s.
+\item (b). The chapter states that \code{nvc++} accepted all four cases, and
+  that the program was not run.
+\end{exanswers}

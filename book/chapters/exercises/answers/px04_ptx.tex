@@ -1,0 +1,28 @@
+\answersfor{ch:ptx}
+\begin{exanswers}
+\item (a). A parameterized declaration \code{\%rd<15>} creates
+  \code{\%rd0} to \code{\%rd14}; NVVM numbers from 1, so the kernel uses 14
+  registers. Machine registers are assigned later by \code{ptxas} or the
+  driver.
+\item 4.0. The \code{0d} form is the IEEE~754 bit pattern of a double:
+  exponent field \code{0x401} gives $2^{2}$, and the fraction is zero.
+\item (b). \code{setp} sets a predicate from a comparison; \code{selp} reads
+  one, and \code{bra} may be guarded by one.
+\item \code{mad.lo.s32} keeps the low 32 bits of a 32-bit product, so the
+  source computes the index in 32 bits and it can overflow at $2^{32}$;
+  \code{mul.wide.u32} forms the full 64-bit product, so the source widened
+  (for example to \code{size\_t}) before multiplying.
+\item (b). Instructions without a rounding modifier may be fused by the back
+  end; an explicit \code{.rn} forbids it, and a quotient is not a product.
+\item The shared atomic contends only with threads of the same block, since
+  each block has its own copy of the array; the global atomic contends with
+  the threads of all blocks of the grid.
+\item Memory in PTX is declared in bytes, whatever the element type:
+  $1024 \times 4 = 4096$ bytes, aligned to 4 for the \code{unsigned}
+  elements.
+\item Every thread has its own depot: $240 \times 2048 = 491{,}520$ bytes.
+\item (b). The target is the oldest architecture on which the module may run;
+  it allows the instructions of that architecture and earlier ones.
+\item By 16, the tile size: $2/16 = 1/8$ global load per multiply-add
+  against 2.
+\end{exanswers}

@@ -1,0 +1,167 @@
+\begin{chapterexercises}\sloppy
+In this chapter we have seen that a faithful VCODE interpreter is the easy part, and that the
+performance comes from the machinery around it: lazy fusion, whole-DAG fusion, uniform segment
+tables, warp-per-segment reductions and the removal of host round trips. The exercises below ask you
+to reason about that machinery with numbers, and to rebuild small pieces of it. The questions and most
+of the problems need only pencil and paper; the projects need a C++, Fortran or Julia compiler, and two
+of them are best done on any recent NVIDIA GPU, although each has a CPU fallback.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exArch{} Explain why lazy fusion of a chain of elementwise operations reduces memory traffic.
+  Where do the intermediate values of the fused kernel listed in \S\ref{nesl:sec:deepdive-lazy} live?
+\item \exProg{} What is a \emph{barrier} in the lazy-fusion scheme of \texttt{vx-cpp}? Give three
+  kinds of VCODE operation which act as barriers, and explain why each must see materialized data.
+\item \exProg{} Integer \texttt{DIV} and \texttt{MOD} are fused, but their division-by-zero fault is
+  deferred. Why must a division which never contributes to a live result \emph{not} fault, and what
+  would break in the differential test if it did?
+\item \exArch{} Removing host round trips brought the subiso K=1 time from 1.3--4.4\,s to 0.6--1.6\,s on
+  a contended GB10. Why does the benefit of removing a round trip grow with the load which other users
+  put on the GPU?
+\item \exAlgo{} In whole-DAG fusion a value used twice is \emph{not} a cut point. What is gained by
+  keeping it lazy, and when is it better to recompute a shared leaf than to materialize it?
+\item \exProg{} Fused programs are cached as PTX in \texttt{\textasciitilde/.cache/vx-cpp-jit}, and the
+  CPU JIT caches shared objects per program shape. What must the cache key include for a cached program
+  to be safe to reuse? Why does a warm run pay ``only the load time''?
+\item \exArch{} The warp-per-segment reduction has a strict and a fast form. Describe both, and explain
+  why the fast form changes the last digits of a floating-point sum while the integer form does not.
+\item \exProg{} Why does the Fortran runtime write every result to fresh storage, rather than updating
+  an operand in place? Which Fortran rule is at stake?
+\item \exAlgo{} VCODE scatters are last-writer-wins. Explain how an owner election with an atomic
+  maximum over a sequence tag achieves this on a device where the order of the writes is not defined.
+\item \exProg{} Why does the Julia runtime reset the glibc random-number state with
+  \texttt{vxl\_srandom(1)} before execution, and why does it route all its I/O through C stdio?
+\item \exAlgo{} The optimizing library \texttt{neslopt/opt.lnesl} replaces a \texttt{DIST} followed by
+  a transposing \texttt{PERMUTE} with a gather. State the general principle which the chapter draws
+  from this change, and explain why a gather fuses into its consumer whereas a scatter does not.
+\item \exArch{} Why do the micro-benchmark tables of the Julia runtime distinguish a warm run from a
+  first run, while those of \texttt{vx-cpp} and \texttt{vx-fortran} need not?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{2} Consider the fused kernel \texttt{fused\_0x1a3c} of
+  \S\ref{nesl:sec:deepdive-lazy} (\texttt{float} data, \texttt{int} indices). (a) Count the bytes moved
+  per element if \texttt{ADD}, \texttt{MUL} and \texttt{SUB} run as three separate kernels with
+  materialized intermediates \texttt{a} and \texttt{b}, ignoring any reuse in the caches. (b) Count
+  the bytes moved by the fused kernel. (c) For $n=2^{26}$ elements and a streaming bandwidth of
+  230\,GB/s, estimate the time of each version.
+\item \exArch{} \exLevel{2} Before the changes of \S\ref{nesl:sec:deepdive-sync} the interpreter made
+  about 10{,}500 \texttt{memcpy} calls, 1{,}200 stream synchronizations and 3{,}000 \texttt{cudaMalloc}
+  calls, and afterwards about 5{,}000 device-to-host transfers. Assuming that the whole time saved
+  came from the operations removed, estimate the cost of one removed operation at the fast and at the
+  slow end of the measured bands. Discuss what this number means on a GPU which is shared by time slices.
+\item \exAlgo{} \exLevel{2} For uniform segments of length $l$, the generated code replaces the loads
+  of segment ids and offsets by index arithmetic. Write a CUDA device function which returns the
+  segment index, the segment offset and the local index for a flat index $i$ (zero based). Count the
+  bytes per element which it saves compared with loading a 4-byte segment id and an 8-byte offset, and
+  discuss the cost of the 64-bit division, and how it changes when $l$ is a power of two.
+\item \exAlgo{} \exLevel{3} A fused DAG has inputs $x$ and $y$ and six operations:
+  $t_1=x+y$, $t_2=x\cdot y$, $t_3=t_1\cdot t_2$, $t_4=t_3+x$, $t_5=t_3-y$, $\mathit{out}=t_4\cdot t_5$.
+  The cap is three operations per fused program. Enumerate the ways of cutting the DAG into programs
+  which respect the cap and the dependences, count for each the intermediate vectors which must be
+  materialized at the cuts, and find the cut which \texttt{--dag-cap} splitting would choose. Then
+  explain why, on a real DAG of 11{,}400 operations, the problem must be solved heuristically.
+\item \exArch{} \exLevel{2} The fast warp-per-segment GEMM on the K600 runs in 0.229\,s against
+  0.952\,s for the strict form (\S\ref{nesl:sec:deepdive-warp}). Compute the speed-up. For a segment of
+  length $L=1024$, count the dependent additions on the critical path of (a) a strict left fold and
+  (b) a fold in which each of 32 lanes accumulates $L/32$ elements and the partial sums are combined
+  by a shuffle tree. Relate the ratio to the measured speed-up.
+\item \exProg{} \exLevel{2} Following the Fortran listing of \S\ref{nesl:sec:deepdive-fortran}, write
+  a \texttt{DO CONCURRENT} segmented \texttt{MAX\_REDUCE} over arrays \texttt{start} and \texttt{stop}.
+  What must it return for an empty segment, and why must the inner loop remain sequential in strict
+  mode for \texttt{+} but not for \texttt{max}?
+\item \exAlgo{} \exLevel{2} A scatter writes the values \texttt{[a,b,c,d,e]} to the indices
+  \texttt{[2,0,2,1,0]} of a destination of length 3. (a) Show the owner table after an owner election
+  with \texttt{atomicMax} of the source index, and the final destination. (b) If the destination has
+  $m$ elements and the source $n \ll m$, how much work does clearing the owner table cost, and why
+  might that dominate the scatter? (Chapter~\ref{ch:nesl-results} meets exactly this case.)
+\item \exAlgo{} \exLevel{2} The stock \texttt{prim-dist} replicates a sequence through a scatter. For a
+  GEMM of order $n$ in dot-product form, the replication touches $n^3$ elements. For $n=1024$ and
+  8-byte elements, compute the bytes written and read back through memory, and the time this takes at
+  230\,GB/s. What does the gather form of \S\ref{nesl:sec:deepdive-neslopt} cost instead?
+\item \exArch{} \exLevel{1} With \texttt{--dag-cap=11000} the SHA compression becomes one program which
+  runs in 0.228\,s but needs about 60\,s of \texttt{g++ -O3}; with the default cap the fused runtime
+  takes 0.451\,s (Table~\ref{nesl:tab:kbench-x86}). Ignoring the compile time of the default
+  configuration, after how many cached runs does the larger cap pay for itself?
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{} \exArch{} \exLevel{3} Build a small lazy-fusion engine. Elementwise operations on a
+  vector type record an expression tree instead of computing; a reduction or an explicit
+  \texttt{materialize} generates CUDA C from the tree, compiles it with NVRTC (or, in Julia, generates
+  a function and lets CUDA.jl compile it), caches it by the shape of the tree, and runs it. Measure, on
+  any recent NVIDIA GPU (or on a CPU, generating C and loading it with \texttt{dlopen}), a chain of
+  $k=1,2,4,8,16,24$ elementwise operations on $2^{24}$ doubles, fused and unfused. Deliverable: the
+  engine, a plot of time against $k$, and a check that the fused and unfused results are bit-identical.
+\item \exProg{} \exAlgo{} \exLevel{3} Implement three GPU segmented sum reductions: thread per segment,
+  warp per segment with a strict shuffle-ordered fold, and warp per segment with a shuffle tree.
+  Run them on segment lengths drawn from a constant, a uniform and a Zipf distribution. Deliverable:
+  a table of times, and a test which shows that the first two are bit-identical to a sequential left
+  fold while the third is not (report the largest difference in ULPs).
+\item \exProg{} \exLevel{2} Write \texttt{DO CONCURRENT} kernels in Fortran for an elementwise
+  operation, a gather, a last-writer-wins scatter and a strict segmented sum. Build them with
+  \texttt{gfortran -fopenmp}, and with \texttt{nvfortran -stdpar=gpu} if it is available. Deliverable:
+  the kernels, a test harness against a serial reference, and a short note on any construct which one
+  of the compilers rejected inside \texttt{DO CONCURRENT}.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item Guy E. Blelloch et al., \emph{CVL: A C Vector Library}, Technical Report CMU-CS-93-114, Carnegie
+  Mellon University, 1993. The kernel library which the runtimes of this chapter replace; compare its
+  interface with the kernel layers of \S\ref{nesl:sec:rt}.
+\item Siddhartha Chatterjee, Guy E. Blelloch and Marco Zagha, \emph{Scan Primitives for Vector
+  Computers}, Supercomputing '90, 1990. Segmented scans on a vector machine, the ancestors of the
+  segmented kernels of \S\ref{nesl:sec:deepdive-warp}.
+\item Shubhabrata Sengupta, Mark Harris, Yao Zhang and John D. Owens, \emph{Scan Primitives for GPU
+  Computing}, Graphics Hardware, 2007. The first careful treatment of segmented scan on a GPU.
+\item Tim Besard, Christophe Foket and Bjorn De Sutter, \emph{Effective Extensible Programming:
+  Unleashing Julia on GPUs}, IEEE Transactions on Parallel and Distributed Systems 30(4), 2019. The
+  design of CUDA.jl, on which the Julia runtime of \S\ref{nesl:sec:deepdive-julia} rests.
+\item Michael Metcalf, John Reid and Malcolm Cohen, \emph{Modern Fortran Explained: Incorporating
+  Fortran 2018}, Oxford University Press, 2018. The rules for \texttt{DO CONCURRENT} and aliasing which
+  shape the Fortran runtime of \S\ref{nesl:sec:deepdive-fortran}.
+\item NVIDIA, \emph{CUDA C++ Best Practices Guide}. The sections on minimizing host--device transfers
+  and on asynchronous execution explain the cost model behind \S\ref{nesl:sec:deepdive-sync}.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book; the answers are in Appendix~\ref{app:answers}.
+\begin{extest}
+\item In lazy fusion, which of these operations forces the recorded tree to be compiled and run?
+  \begin{extest}
+  \item an elementwise \texttt{ADD};
+  \item \texttt{DIST};
+  \item \texttt{+\_REDUCE};
+  \item \texttt{INDEX}.
+  \end{extest}
+\item What is the default value of \texttt{--dag-cap}, and what happens to a DAG which exceeds it?
+\item The gather-based \texttt{prim-dist} is cheaper than the stock one because
+  \begin{extest}
+  \item it performs fewer floating-point operations;
+  \item a gather with a computed index fuses into its consumer, so the replicated data is never
+    materialized;
+  \item it uses atomic operations;
+  \item it runs on the host.
+  \end{extest}
+\item For uniform segments of length $l=7$, give the segment index, the segment offset and the local
+  index of the flat index $i=45$ (all zero based).
+\item On the K600 the fast warp-per-segment GEMM takes 0.229\,s against 0.952\,s for the strict form.
+  What is the speed-up, and what is its price?
+\item In the Fortran runtime, the last-writer-wins semantics of a scatter on the device is obtained by
+  \begin{extest}
+  \item sorting the indices first;
+  \item an owner election, max-wins over a monotonically increasing sequence tag;
+  \item a critical section around each write;
+  \item ordered passes over the source.
+  \end{extest}
+\item Why does deferring the division-by-zero fault of a fused \texttt{DIV} preserve compatibility with
+  the reference?
+\item A chain of four binary elementwise operations on $n$ doubles, $r_1 = a \circ b$,
+  $r_2 = r_1 \circ c$, $r_3 = r_2 \circ d$, $r_4 = r_3 \circ e$, is run either as four kernels or as one
+  fused kernel. Give the bytes moved per element in each case, ignoring caches.
+\item Why does the Julia runtime reset the glibc RNG state before it executes a program?
+\end{extest}
+\end{chapterexercises}

@@ -1,0 +1,245 @@
+% End-of-chapter exercises for bw06_gemm (Matrix Multiplication on Blackwell, Step by Step).
+\begin{chapterexercises}
+In these exercises we work through the matrix multiply at every level of its tile
+hierarchy: the intensity of a tile, the bank of a shared-memory access, the phase of
+an mbarrier, the wave of blocks and the panels which a wave keeps in L2. Most of the
+Questions and Problems are paper exercises on the chapter's tables, listings and
+measured numbers, and they are meant for the reader working alone. The Projects
+need a GPU: the CUDA cores and \code{mma.sync} steps run on any NVIDIA GPU since
+Ampere, the TMA steps need compute capability 9.0 or later, and the book's machines
+may be used if they are available; one Project is a simulation which needs no GPU at
+all.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exArch{}\exAlgo{} Explain in words why Equation~(\ref{eq:bw06-intensity})
+  grows with the tile and not with $n$, and why the same argument has to be repeated
+  at the level of the warp, the thread and the tensor-core instruction
+  (Figure~\ref{fig:bw06-hierarchy}).
+\item \exArch{} For \code{mma.sync}, \code{wgmma} and \code{tcgen05.mma}, state who
+  issues the instruction, where its operands come from and where the accumulator
+  lives (Figure~\ref{fig:bw06-gens}). Which of the three does the \GB{} have?
+\item \exArch{} Modular's kernels have a separate MMA warp, whereas our consumer warps
+  on the \GB{} both issue the MMAs and own the accumulators. Explain why the
+  difference follows from the instruction set rather than from a design choice.
+\item \exArch{} Tensor memory has 128 lanes, and warp $w$ of a warpgroup may access
+  only lanes $32w$ to $32w+31$. Why does an epilogue which reads a $128\times N$
+  accumulator need four warps, and what does a second accumulator buy Modular's
+  kernel~8 (Figure~\ref{fig:bw06-tmem})?
+\item \exArch{} Explain, with Figure~\ref{fig:bw06-swizzle}, why reading one 16-byte
+  column of an unswizzled tile with 128-byte rows is an eight-way bank conflict, and
+  why storing chunk $c$ of row $r$ at position $c\oplus(r\bmod8)$ removes it. Why must
+  the TMA tensor map and the reader agree on the swizzle mode?
+\item \exProg{} The three-stage \code{cp.async} pipeline of step~3 gained nothing
+  over step~2 at $n=2048$. What hid the latency instead, and for which kernels of the
+  chapter does a pipeline inside the block matter?
+\item \exProg{} An mbarrier wait names only the parity of a phase. What property of
+  the producer--consumer protocol of Listing~\ref{lst:bw06-tma} makes one bit
+  sufficient, and what could go wrong in a protocol without that property?
+\item \exArch{} What does the SASS of Listing~\ref{lst:bw06-mcsass} show about TMA
+  multicast on \code{sm\_121a}, and why does the control kernel \code{cl\_f16} prove
+  that the cluster protocol itself is not the problem?
+\item \exAlgo{}\exArch{} The grouped tile order changed neither the instructions nor
+  the L2 traffic of the TMA kernel (Table~\ref{tab:bw06-ncu}). What did it change, and
+  why was that enough to triple the rate at $n=4096$?
+\item \exArch{} The TMA kernel runs at 18.75\% theoretical occupancy, one block of
+  nine warps per SM. Why is this enough to keep the tensor pipe busy three quarters
+  of the time, when the SIMT kernels of earlier chapters needed far more warps?
+\item \exArch{} Why are the two tensor-core lines of the roofline of
+  Figure~\ref{fig:bw06-roofline} described as floors of unknown peaks rather than
+  peaks, and what information would turn them into peaks?
+\item \exAlgo{} What does the error column of Table~\ref{tab:bw06-results} measure for
+  the FP8 kernels, and what does it leave out (Section~\ref{sec:bw06-step7})?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{}\exAlgo{} \exLevel{1} Use Equation~(\ref{eq:bw06-intensity}) to compute
+  the intensity of a $64\times64$ and a $128\times128$ FP32 tile, a $128\times128$ FP16
+  tile, a $128\times128$ FP8 tile, a $128\times64$ FP16 tile and the $256\times256$
+  BF16 tile of a 2-SM MMA. Compare the FP16 and FP8 values with the flop per L2 byte
+  which follow from the L2 traffic of Table~\ref{tab:bw06-ncu} at $n=4096$.
+\item \exArch{} \exLevel{2} Section~\ref{sec:bw06-gb10} bounds the tiled kernel at
+  $n=8192$ by about 1~TFLOP/s if all its traffic comes from DRAM at 243~GB/s.
+  \begin{enumerate}
+  \item Repeat the bound for \code{sg2\_vec} ($128\times128$ FP32 tiles).
+  \item The measured rate of \code{sg2\_vec} at $n=8192$ is \RvecC~TFLOP/s. What does
+    the comparison tell you about where its panels come from?
+  \item Give the general bound in terms of $B_M$, $B_N$, $b$ and the bandwidth, and
+    say when it is the binding constraint.
+  \end{enumerate}
+\item \exArch{} \exLevel{2} \emph{Wave quantization.} With one block per SM on 48 SMs
+  and $128\times128$ tiles,
+  \begin{enumerate}
+  \item compute the number of tiles, the number of waves and the fraction of the
+    machine used over the run at $n=2048$, and check the 89\% of
+    Section~\ref{sec:bw06-waves};
+  \item do the same at $n=2560$ and $n=3072$;
+  \item compare your answers with the grouped FP16 rates of
+    Figure~\ref{fig:bw06-sizes} at these three sizes (\code{bw06\_fig\_sizes.tex}:
+    69.5, 73.8 and 84.5~TFLOP/s). How much of the difference does wave quantization
+    explain?
+  \end{enumerate}
+\item \exProg{} \exLevel{2} \emph{Barrier phases.}
+  \begin{enumerate}
+  \item Extend Table~\ref{tab:bw06-phases} to $k_t=8,\dots,11$.
+  \item Rewrite the table for a four-stage pipeline ($k_t=0,\dots,9$), and check that
+    the expressions of Listing~\ref{lst:bw06-tma} still give the right parities with
+    \code{TM\_ST}~$=4$.
+  \item Suppose that the producer did not wait on \code{empty[s]} before a refill.
+    Construct a schedule in which a consumer waiting for parity 0 passes a phase it
+    should not have passed.
+  \end{enumerate}
+\item \exArch{} \exLevel{2} \emph{The shared-memory budget.} A stage of
+  \code{mma\_tma} holds a $128\times128$-byte box of $A$ and one of $B$.
+  \begin{enumerate}
+  \item Compute the bytes of one stage and of three stages, and compare with the
+    99~KB which a block may have.
+  \item For a $128\times64$ block tile with the same 128-byte rows of $K$, how many
+    stages fit? Could the kernel be given five?
+  \item How large is a $128\times256$ FP32 accumulator in tensor memory on the B200,
+    as a fraction of its 256~KB, and how many such accumulators fit?
+  \end{enumerate}
+\item \exArch{} \exLevel{2} \emph{Predicting the cliff.} Derive the values of $n$
+  at which the whole of $B$ reaches 24~MB for FP16 and for FP8 (the vertical lines of
+  Figure~\ref{fig:bw06-sizes}), stating whether you use $10^6$ or $2^{20}$ bytes per
+  megabyte. Then compute the size of $B$ at $n=3072$, 3584, 4096 and 4608 in both
+  formats, and explain why the measured cliffs lie at 18--21~MB rather than 24.
+\item \exAlgo{} \exLevel{2} \emph{The grouped mapping.} For $n=4096$ ($32\times32$
+  tiles) and $G=8$, evaluate \code{tile\_coords<true>}
+  (Section~\ref{sec:bw06-step6}) for $p=0$, 7, 8, 47, 48, 255 and 256. Show that the
+  first 48 blocks cover tile rows 0--7 and tile columns 0--5, and compute the bytes of
+  $A$ and $B$ panels that they need in FP16 and in FP8. What does the code of
+  \code{bw06\_common.cuh} do when the number of tile rows is not a multiple of $G$?
+\item \exArch{} \exLevel{2} \emph{Reading the roofline.} From the L2 misses of
+  Table~\ref{tab:bw06-ncu} and the rates of Table~\ref{tab:bw06-results} at $n=4096$,
+  compute for step~5, step~6 and step~7 (grouped) the intensity in flop per byte
+  missed in L2 and the memory bandwidth which each kernel actually draws. Which of the
+  three is still limited by memory on a machine which delivers 243~GB/s, part of it to
+  other processes?
+\item \exProg{}\exArch{} \exLevel{2} \emph{Reading SASS.} In
+  Listing~\ref{lst:bw06-kstep-sass} the swizzle is computed by
+  \code{LOP3.LUT R15, R15, 0x7, R0, 0x78, !PT}.
+  \begin{enumerate}
+  \item The look-up table of \code{LOP3} is the result of the function on the
+    inputs $a=\mathtt{0xF0}$, $b=\mathtt{0xCC}$, $c=\mathtt{0xAA}$. Find a Boolean
+    expression $f(a,b,c)$ whose table is \code{0x78}, and say what the instruction
+    computes from \code{R15}, the constant \code{0x7} and \code{R0}.
+  \item From Listing~\ref{lst:bw06-kstep}, count the \code{ldmatrix.x4} and the MMAs
+    which one warp executes per 32-byte step of $K$ and per stage, and check the 24
+    \code{LDSM} and 64 \code{HMMA} of Section~\ref{sec:bw06-step4}.
+  \end{enumerate}
+\item \exArch{} \exLevel{1} From the rates of Figure~\ref{fig:bw06-modular-chart},
+  compute the speed-up of each of Modular's steps over the previous one, the fraction
+  of cuBLAS which each kernel reaches, and the fraction of the quoted 2250~TFLOP/s
+  which kernel~8 reaches. Which two steps account for most of the factor between
+  kernel~1 and kernel~8?
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{}\exArch{} \exLevel{3} \emph{The progression on another GPU.} Port
+  \code{src/\allowbreak bw/\allowbreak bw06\_gemm.cu} with steps 0--4 (and steps 5--7 if your GPU
+  has compute capability 9.0 or more and FP8 \code{mma.sync}) to any recent NVIDIA
+  GPU, and add the grouped order to the \code{cp.async} kernel of step~4. Before you
+  measure, predict from the L2 size of your GPU where the row-major kernels will fall
+  off, as Section~\ref{sec:bw06-step6} did for the \GB. The deliverable is your
+  version of Table~\ref{tab:bw06-results} and of Figure~\ref{fig:bw06-sizes}, with
+  your predicted cliffs drawn in; the driver's comparison with cuBLAS validates every
+  kernel.
+\item \exAlgo{} \exLevel{3} \emph{A trace-driven L2 model.} Without a GPU, write a
+  simulator which issues the tiles of an $n\times n$ product in waves of 48 blocks, in
+  the row-major and the grouped orders, and passes the panel requests through an LRU
+  cache of 24~MB with 128-byte lines. Report the bytes missed per product for FP16 and
+  FP8 at the thirteen sizes of \code{bw06\_sizes.sh}. Validate the model against the
+  0.81 and 0.21~GB of L2 misses which Nsight Compute counted at $n=4096$
+  (Table~\ref{tab:bw06-ncu}) and against the positions of the cliffs in
+  Figure~\ref{fig:bw06-sizes}, and explain the remaining differences (the other
+  processes on the GPU, $C$, and the replacement policy of a real L2).
+\item \exAlgo{}\exProg{} \exLevel{3} \emph{Removing the tail.} At $n=2048$ our TMA
+  kernel loses about 11\% to the partly filled last wave. Implement a split-$K$ or a
+  Stream-K variant of \code{mma\_tma} in which the tiles of the last wave are shared
+  among all SMs, with the partial sums reduced in FP32 through global memory or a
+  second kernel. Validate it against cuBLAS with the driver, measure it at $n=2048$
+  and at a size whose tile count is a multiple of the number of SMs, and state whether
+  the gain matches the loss which you computed in Problem~3.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item K.~Goto and R.~A.~van~de~Geijn, \emph{Anatomy of High-Performance Matrix
+  Multiplication}, ACM Transactions on Mathematical Software 34(3), 2008. The
+  layered blocking of a CPU GEMM, which Section~\ref{sec:bw06-problem} repeats level by
+  level on the GPU.
+\item V.~Volkov and J.~W.~Demmel, \emph{Benchmarking GPUs to Tune Dense Linear
+  Algebra}, SC 2008. The paper which showed that register blocking with fewer threads
+  beats high occupancy in GEMM, the lesson of steps 1 and 2.
+\item S.~Williams, A.~Waterman and D.~Patterson, \emph{Roofline: An Insightful Visual
+  Performance Model for Multicore Architectures}, Communications of the ACM 52(4),
+  2009. The model behind Figure~\ref{fig:bw06-roofline}.
+\item J.~Lai and A.~Seznec, \emph{Performance Upper Bound Analysis and Optimization
+  of SGEMM on Fermi and Kepler GPUs}, CGO 2013. An analysis, at the level of the
+  instruction mix, of why a SIMT SGEMM stops below the FP32 peak, which extends
+  Section~\ref{sec:bw06-ncu}.
+\item M.~Osama, D.~Merrill, C.~Cecka, M.~Garland and J.~D.~Owens, \emph{Stream-K:
+  Work-centric Parallel Decomposition for Dense Matrix-Matrix Multiplication on the
+  GPU}, PPoPP 2023. The remedy for wave quantization which Section~\ref{sec:bw06-waves}
+  mentions, and the basis of the third Project.
+\item A.~Kerr, D.~Merrill, J.~Demouth and J.~Tran, \emph{CUTLASS: Fast Linear Algebra
+  in CUDA C++}, NVIDIA Developer Blog, 2017. The hierarchical decomposition of
+  Figure~\ref{fig:bw06-hierarchy}, in the words of the library's authors.
+\item NVIDIA, \emph{Parallel Thread Execution ISA}, the sections on warp-level matrix
+  multiply-accumulate, \code{mbarrier}, \code{cp.async.bulk.tensor} and the
+  fifth-generation tensor-core instructions; the reference for the fragments,
+  descriptors and parities of Sections~\ref{sec:bw06-k2} to~\ref{sec:bw06-step5}.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 50 minutes; the test is closed book, and the answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item Which of the following does the \GB{} (\code{sm\_121a}) provide?
+  \begin{enumerate}
+  \item \code{tcgen05.mma} with tensor memory;
+  \item Hopper's \code{wgmma};
+  \item warp-level \code{mma.sync} together with TMA and mbarriers;
+  \item the 2-SM MMA \code{cta\_group::2}.
+  \end{enumerate}
+\item Compute the tile intensity $I_{\text{tile}}$ of a $128\times128$ tile with FP16
+  inputs and with FP8 inputs.
+\item Grouped tile order raised the FP16 rate at $n=4096$ from 31.2 to 89.4~TFLOP/s
+  because
+  \begin{enumerate}
+  \item it reduced the number of instructions;
+  \item it reduced the bytes moved from L2 into the SMs;
+  \item it raised the L2 hit rate, so that far fewer bytes came from DRAM;
+  \item it raised the occupancy.
+  \end{enumerate}
+\item In the three-stage pipeline of Listing~\ref{lst:bw06-tma}, give for $k_t=7$ the
+  stage, the parity for which the consumers wait on \code{full[s]}, and the parity
+  for which the producer waits on \code{empty[s]}.
+\item Why did the \code{cp.async} pipeline of step~3 bring no gain over step~2 for
+  FP32 at $n=2048$?
+\item With the 128-byte swizzle, chunk $c$ of row $r$ of a tile is stored at chunk
+  position
+  \begin{enumerate}
+  \item $c+r$;
+  \item $c\oplus(r\bmod 8)$;
+  \item $(c+r)\bmod 8$ only for even $r$;
+  \item $r\oplus(c\bmod 8)$.
+  \end{enumerate}
+\item With one block per SM on 48 SMs and $128\times128$ tiles, how many waves does the
+  product at $n=2048$ take, and what fraction of the machine is used over the run?
+\item How large is the tensor memory of one SM on the B200, and what fraction of it
+  does a $128\times256$ FP32 accumulator occupy?
+\item On the \GB, a TMA load with \code{.multicast::cluster}
+  \begin{enumerate}
+  \item runs in hardware and halves the L2 traffic;
+  \item is rejected by \code{ptxas};
+  \item compiles to a call of a driver-provided routine and takes some $10^8$ cycles;
+  \item works only with FP8 operands.
+  \end{enumerate}
+\item Step~5 at $n=4096$ missed 0.805~GB in L2 and ran at 31.2~TFLOP/s. Compute its
+  intensity with respect to memory and the bandwidth it drew.
+\end{extest}
+\end{chapterexercises}

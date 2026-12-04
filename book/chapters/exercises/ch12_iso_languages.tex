@@ -1,0 +1,238 @@
+\begin{chapterexercises}
+The exercises of this chapter are about trust: what a standard-language
+construct promises, what the compiler is free to do with that promise, and how
+you find out where the code actually ran. The Questions, most of the Problems
+and the Practice Test need only the chapter, its listings and
+Table~\ref{tab:iso-languages}. The Projects need the NVIDIA HPC SDK or Julia
+with CUDA.jl on any recent NVIDIA GPU (the book's machines if available); each
+of them also has a CPU half, with \code{-stdpar=multicore}, \code{gfortran} or
+plain Julia threads, which can be done on any machine.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exProg{} What does the programmer assert by writing \code{DO
+  CONCURRENT}, and what is a compiler without a parallel mapping entitled to do
+  with such a loop?
+\item \exProg{} Explain the difference between the execution policies
+  \code{std::execution::par} and \code{std::execution::par\_unseq}, and say
+  which kinds of lambda body are forbidden under the second.
+\item \exProg{} Why does \code{stdpar\_pi.cpp} iterate over
+  \code{std::views::iota} rather than over a vector of indices? What would the
+  vector cost at $n=2^{29}$?
+\item \exArch{}\exProg{} With \code{-stdpar=gpu} on the \GB{}, no data are
+  copied between host and device at any point. Explain why, and why the same
+  is not true of a \code{CuArray} in Julia.
+\item \exArch{} The CUDA C++ triad takes 3.37\,ms on \code{cudaMalloc} memory
+  and 4.98\,ms on \code{cudaMallocManaged} memory. Explain how this pair of
+  measurements shows that the gap between the \code{-stdpar=gpu} triad and the
+  CUDA kernel is due to the kind of memory and not to the language.
+\item \exProg{} Why does the Julia script call every function once before
+  timing it, whereas the Fortran and C++ programs simply take the best of
+  their repetitions?
+\item \exProg{} Describe two independent ways of telling whether the
+  \code{matmul} intrinsic of a given \code{nvfortran} build ran on the host or
+  on the device, using the evidence of this chapter.
+\item \exProg{} The offloaded \code{matmul} once printed 0.52\,ms and a check
+  value of 0.0. What had gone wrong, and what must the program do before it
+  reads the clock?
+\item \exAlgo{} List the VCODE primitives, and name for each one the operation
+  of a GPU array library (or of the C++ standard library) which plays its part
+  today.
+\item \exAlgo{}\exArch{} The shared-memory histogram of Chapter~\ref{ch:pdf}
+  and the tiled matrix product of Chapter~\ref{ch:math} cannot be written with
+  \code{DO CONCURRENT}. What do both of them need from the device which the
+  standard construct cannot express?
+\item \exProg{} The OpenACC build of the naive matrix product took 106\,ms,
+  against 6.6\,ms for the OpenMP build. Where would you look to find out why,
+  and what did that place report?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{1} The triad moves three arrays of 8-byte elements.
+  \begin{exproblems}
+  \item Compute the traffic for $2^{25}$ elements, and the bandwidth of each
+    triad row of Table~\ref{tab:iso-languages}, including the OpenMP row.
+  \item Compute the bandwidth of the Fortran builds with
+    \code{-gpu=mem:managed} (4.89\,ms) and \code{-gpu=mem:separate}
+    (16.9\,ms), and of the CUDA kernel on managed memory (4.98\,ms).
+  \item Compute the bandwidth of the two Julia triads at $2^{24}$ elements on
+    the \GB{}, and say which C++ or Fortran build they resemble.
+  \end{exproblems}
+\item \exArch{} \exLevel{1} The CUDA C++ $\pi$ kernel launches one thread per
+  chunk of $2^{14}$ points. For $n=2^{29}$, compute the number of threads and
+  the fraction of a wave on a device of 48 SMs with 1536 resident threads each.
+  Which chunk size, as a power of two, is the largest that still gives at
+  least one full wave? Relate your answer to the comparison of 37.1\,ms with
+  the 33.0\,ms of the standard-language builds.
+\item \exAlgo{} \exLevel{1} Flatten the nested sequence
+  $[[3,1],[\,],[4,1,5]]$ into a data vector and a segment descriptor (both as
+  lengths and as offsets), and compute its segmented sum. Then multiply the
+  sparse matrix with \code{rowptr = \{0, 2, 2, 5\}},
+  \code{col = \{0, 2, 0, 1, 2\}} and \code{val = \{3, 1, 4, 1, 5\}} by the
+  vector $(1,2,3)$, and show that the computation is a gather, an element-wise
+  product and the same segmented sum.
+\item \exAlgo{} \exLevel{2} A PowerList function defined by \emph{tie}
+  recursion splits its argument into a first and a second half; one defined by
+  \emph{zip} recursion splits it into the elements at even and at odd
+  positions. Write the sum of a list of length $2^k$ in the first form, and the
+  radix-2 FFT in the second, and give the depth of each as a number of parallel
+  steps. Which form describes the pass $j=1$ of the bitonic network of
+  Chapter~\ref{ch:basic}?
+\item \exArch{} \exLevel{1} The matrix product of $1536\times1536$ single
+  precision matrices costs $7.25\times10^{9}$ operations. Compute the rate in
+  GFLOP/s of the host \code{matmul} (116\,ms), of the offloaded intrinsic on
+  allocatable arrays (0.513\,ms) and on \code{device} arrays (0.42\,ms), of
+  cuBLAS (0.433\,ms) and of Julia's \code{mul!} (0.597\,ms), and express each as
+  a fraction of the 29.7\,TFLOP/s of Chapter~\ref{ch:intro}. Verify the
+  ``270-fold'' difference quoted in the chapter.
+\item \exAlgo{} \exLevel{2} The standard bound for summing $n$ terms one after
+  another in floating point is $|\hat s-s|\le(n-1)\,u\sum|x_i|$, with
+  $u=2^{-53}$ in double precision.
+  \begin{exproblems}
+  \item Evaluate the bound for the $\pi$ sum with $n=2^{29}$, where
+    $h\sum|x_i|\approx\pi$.
+  \item Evaluate it for the chunked order of \code{pi.cpp}, where each chunk
+    of $2^{14}$ terms is summed and then the $2^{15}$ chunk sums are added.
+  \item Compare both with the observed error of $1.07\times10^{-14}$ and with
+    the difference in the 14th decimal between the GPU and multicore Fortran
+    builds, and explain why the chunked order gives identical bits on all
+    devices whereas the compiler's reduction need not.
+  \end{exproblems}
+\item \exArch{}\exProg{} \exLevel{2} The Julia $\pi$ function stores $2^{26}$
+  arguments in a \code{CuArray} and applies \code{mapreduce} to it.
+  \begin{exproblems}
+  \item Compute the size of the array and the read rate implied by 3.92\,ms;
+    compare the rate with the 226--229\,GB/s of the Julia triad.
+  \item Scale the CUDA C++ time of 37.1\,ms for $2^{29}$ points down to $2^{26}$
+    points, and suggest why the Julia version is faster in spite of reading
+    memory which the C++ kernel does not.
+  \item Rewrite the Julia function so that it reads no array (for example as an
+    \code{@cuda} kernel which computes $x_i$ from its index), and state what
+    you would measure to decide which version is better.
+  \end{exproblems}
+\item \exProg{} \exLevel{2} In \code{stdpar\_pi.cpp} the lambda captures
+  \code{h} by value. Explain why capture by value is the portable choice for
+  code compiled with \code{-stdpar=gpu}, considering a machine on which only
+  heap memory managed by the CUDA driver is visible to the device. Then write
+  the triad of \code{iso\_kernels.f90} as a single \code{std::transform\_reduce}
+  which also returns the check value $\sum_i a_i$, and say what changes about
+  the reproducibility of that check value between \code{-stdpar=gpu} and
+  \code{-stdpar=multicore}.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{} \exLevel{2} Write the merit-factor search of
+  Chapter~\ref{ch:basic} in ISO C++, as a minimum over packed words computed
+  by \code{std::transform\_reduce}, and in ISO Fortran, as a \code{DO CONCURRENT} loop with a
+  \code{REDUCE(MIN:...)} clause. Build both with \code{-stdpar=gpu} and
+  \code{-stdpar=multicore}, check that they print $E=37$ and the sequence
+  \code{0xf1112d} for $L=27$, and compare the times with the 2.81\,ms of the
+  CUDA kernel and with your own run of \code{merit.cpp}. If no NVIDIA compiler
+  is available, build the C++ version with \code{g++} and TBB and report the CPU
+  times only.
+\item \exProg{} \exLevel{2} Port the Collatz kernel to Julia twice, as a
+  broadcast over a \code{CuArray} of start values and as an \code{@cuda}
+  kernel which computes the start value from its index. Confirm the total of
+  $2.695\times10^{9}$ steps and the longest sequence of 704 steps, and compare
+  the times with the CUDA C++ result of 6.82\,ms on the \GB{} (or with your own
+  run of \code{collatz.cpp}). On a machine without a GPU, run the same function
+  with \code{Threads.@threads} and compare with the OpenMP program.
+\item \exProg{}\exArch{} \exLevel{3} Reproduce the placement study of the
+  \code{matmul} intrinsic. Build \code{iso\_kernels.f90} (or
+  \code{px08\_matmul.F90}) with at least six combinations of
+  \code{-stdpar}, \code{-acc}, \code{-cuda}, \code{-cudalib} and
+  \code{-gpu=mem:...}, with and without \code{use cutensorex}, and tabulate for
+  each the time, the check value (with \code{cudaDeviceSynchronize} before the
+  clock is read) and the matrix-multiply symbol which \code{nm} finds in the
+  executable. Deliver the table, and mark every row whose check value differs
+  from the host build.
+\item \exAlgo{}\exProg{} \exLevel{3} Implement the flattened sparse
+  matrix--vector product of Problem~P\thechapter.3 with the C++ standard
+  library only: a \code{std::transform} for the products, and a segmented sum
+  built from \code{std::inclusive\_scan} over the products and a gather at the
+  segment ends. Test it against a serial loop on random CSR matrices with
+  empty rows, measure it with \code{-stdpar=gpu} and \code{-stdpar=multicore},
+  and compare it with \code{cusparseSpMV} on the same matrix. Discuss what the
+  scan-based formulation costs in rounding, and how you would check it.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item G.~E. Blelloch, \emph{Programming parallel algorithms}, Communications of
+  the ACM, 1996. NESL, apply-to-each and the work-depth model, in the author's
+  own short account; it extends the first section of this chapter.
+\item G.~E. Blelloch, \emph{Vector Models for Data-Parallel Computing}, MIT
+  Press, 1990. The scan primitives and segmented operations on which flattening
+  and VCODE are built.
+\item G.~E. Blelloch, S.~Chatterjee, J.~C. Hardwick, J.~Sipelstein and
+  M.~Zagha, \emph{Implementation of a portable nested data-parallel language},
+  Journal of Parallel and Distributed Computing, 1994. How NESL was compiled to
+  VCODE and CVL, which is the pipeline whose descendants we used.
+\item J.~Misra, \emph{Powerlist: a structure for parallel recursion}, ACM
+  Transactions on Programming Languages and Systems, 1994. The tie and zip
+  constructors of the PowerList, with the FFT and Batcher's networks as
+  examples.
+\item K.~Asanovi\'c et al., \emph{The Landscape of Parallel Computing Research:
+  A View from Berkeley}, Technical Report UCB/EECS-2006-183, University of
+  California, Berkeley, 2006. The ``dwarfs'' of the section which revisits
+  them.
+\item J.~Bezanson, A.~Edelman, S.~Karpinski and V.~B. Shah, \emph{Julia: a
+  fresh approach to numerical computing}, SIAM Review, 2017. The design of the
+  language whose array level we measured.
+\item T.~Besard, C.~Foket and B.~De~Sutter, \emph{Effective extensible
+  programming: unleashing Julia on GPUs}, IEEE Transactions on Parallel and
+  Distributed Systems, 2019. How CUDA.jl compiles broadcasts and kernels at run
+  time, which explains the first-call cost seen in the Julia measurements.
+\item NVIDIA, \emph{NVIDIA HPC Compilers User's Guide}. The reference for
+  \code{-stdpar}, \code{-gpu=mem:...} and \code{-Minfo}, and for which array
+  intrinsics are offloaded under which options.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes; the test is closed book, and a calculator is permitted. The
+answers are in Appendix~\ref{app:answers}.
+\begin{extest}
+\item The option \code{-stdpar} with no value, given to \code{nvfortran} or
+  \code{nvc++}, means
+  \begin{extest}
+  \item \code{-stdpar=multicore};
+  \item \code{-stdpar=gpu};
+  \item both targets at once, chosen at run time;
+  \item no parallelization.
+  \end{extest}
+\item \code{gfortran} 13.3 rejects \code{iso\_kernels.f90} because
+  \begin{extest}
+  \item it does not support \code{DO CONCURRENT};
+  \item it does not support the Fortran 2023 \code{REDUCE} clause;
+  \item it cannot compile the \code{matmul} intrinsic;
+  \item allocatable arrays are not allowed in a \code{DO CONCURRENT} loop.
+  \end{extest}
+\item Compute the traffic of the triad on $2^{25}$ double precision elements,
+  and its time at 239\,GB/s.
+\item On the \GB{}, the \code{matmul} intrinsic of \code{nvfortran} ran on the
+  GPU when
+  \begin{extest}
+  \item the build used \code{-stdpar=gpu};
+  \item the source used \code{cutensorex}, and the build added \code{-cuda}
+    and \code{-cudalib=cutensor,\allowbreak curand};
+  \item the build used \code{-acc=gpu} without \code{mem:managed};
+  \item the arrays were declared \code{device}, without \code{cutensorex}.
+  \end{extest}
+\item In the CSR form of a sparse matrix, which array plays the part of NESL's
+  segment descriptor?
+\item Why must a Julia function be called once before it is timed?
+\item The CUDA C++ $\pi$ kernel launches 32\,768 threads on a device of 48 SMs
+  with 1536 resident threads each. What fraction of a wave is this?
+\item The policy \code{std::execution::par\_unseq} permits the implementation to
+  \begin{extest}
+  \item run the calls only in index order on one thread;
+  \item run the calls for different indices at the same time and in any order;
+  \item run only on a GPU;
+  \item guarantee a deterministic order of the additions in a reduction.
+  \end{extest}
+\item Name the two ``silent slow paths'' of this chapter, with the time of each
+  and the time of the fast alternative.
+\end{extest}
+\end{chapterexercises}

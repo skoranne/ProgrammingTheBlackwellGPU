@@ -1,0 +1,27 @@
+\answersfor{ch:bwchip}
+\begin{exanswers}
+\item (d) 12.1, target \code{sm\_121}; it belongs to the 12.x family of the RTX chips
+  (12.0), not to the datacenter family (10.0, 10.3).
+\item (c). The probe found TMA bulk tensor copies with mbarriers on \code{sm\_121a};
+  \code{wgmma} is absent from all three Blackwell targets, and \code{tcgen05} with its tensor
+  memory exists only on \code{sm\_100a}.
+\item A warp needs $64 \times 32 = 2048$ registers, so a 16\,384-register partition holds
+  $16\,384/2048 = 8$ warps; four partitions give 32 of 48 warps, a theoretical occupancy of
+  $8/12 \approx 67\,\%$.
+\item \code{IMAD} can execute only on \code{fmaheavy}, which is 16 lanes wide, so a
+  32-thread warp instruction takes two clocks and each partition completes 16 lanes per
+  clock ($4 \times 16 = 64$ per SM); \code{FFMA} can also use \code{fmalite} and reaches
+  twice that.
+\item $B \times L = 247 \times 10^9 \times 400 \times 10^{-9} \approx 98\,800$~bytes, about
+  99~KB; that is about 770 lines of 128~bytes, or $770/48 \approx 16$ lines per SM.
+\item (b) 8. The 48 SMs form four groups of 12, and each group holds
+  $\lfloor 12/5 \rfloor = 2$ clusters of five, so $4 \times 2 = 8$.
+\item \GB: the shared-memory limit rises from $\lfloor 100/34 \rfloor = 2$ to
+  $\lfloor 100/17.5 \rfloor = 5$ blocks, so the register limit of 4 blocks now binds, giving
+  32 of 48 warps, 67\,\% (doubled). B200: the registers (4 blocks) were already binding, so
+  the occupancy stays at 50\,\%.
+\item (b) $970/344 \approx 2.8$; the chapter notes that much of the cost of a DRAM access is
+  already paid on the way to the L2.
+\item $48 \times 16 \times 2.418 \times 10^9 \approx 1.86 \times 10^{12}$ exponentials per
+  second.
+\end{exanswers}

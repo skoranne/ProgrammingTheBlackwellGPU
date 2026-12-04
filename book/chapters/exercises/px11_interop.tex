@@ -1,0 +1,243 @@
+\begin{chapterexercises}
+The exercises of this chapter practice what interoperation on the GPU really
+consists of: the driver objects which all the languages share, the agreement
+about addresses and layout at a language boundary, the host-side conventions of
+names, arguments and linking, and the ordering of kernels from different
+runtimes. The Questions and Problems use the listings, the tables and the files
+in \code{\artgb}, and the reader working alone can do all of them; several
+Problems ask for a careful reading of a measured output rather than for a new
+measurement. The Projects need the NVIDIA HPC SDK, CUDA.jl and any recent NVIDIA
+GPU (the book's machines, if available), and most of them are the experiments
+which Table~\ref{tab:px11-matrix} and Table~\ref{tab:px11-status} list as not
+tried or to be repeated.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exArch{} Name the five objects of the driver interface described in
+  Section~\ref{sec:px11-substrate}, and explain why none of them records the
+  language or the compiler which produced it. Why is this the reason
+  interoperation works at all?
+\item \exProg{} The \code{nvcc} object calls \code{\_\_cudaLaunchKernel} and the
+  \code{nvfortran -stdpar=gpu} object calls \code{\_\_pgi\_uacc\_launch}. What do
+  these undefined symbols tell us about how \code{nvfortran} implements
+  DO CONCURRENT?
+\item \exArch{} What is the primary context of a device, and why does every
+  runtime of Fig.~\ref{fig:px11-layers} use it by default? What would go wrong if
+  one library created a context of its own with \code{cuCtxCreate} and handed a
+  device pointer from it to Julia?
+\item \exProg{} Explain why the 0.19\,s of context creation are paid once per
+  process in a mixed-language program, whereas the first-launch cost is paid once
+  per module.
+\item \exArch{} The CPU and GPU of the \GB{} share one DRAM. Why may a
+  \code{cudaMalloc} address nevertheless not be dereferenced on the host, and
+  which kind of allocation removes the question?
+\item \exProg{} Why can a \code{CuArray} not be passed to a kernel as it is, and
+  what does \code{cudaconvert} turn it into? Why, in contrast, can a CUDA Fortran
+  \code{device} array be passed to a C function expecting \code{float*}?
+\item \exProg{} State the practical rule for passing arrays across a language
+  boundary which follows from Fig.~\ref{fig:px11-descriptors}, and explain why
+  an assumed-shape Fortran dummy breaks it.
+\item \exProg{} Why should a CUDA C++ library export an \code{extern "C"} host
+  function which performs the launch, rather than the kernel itself? Give two
+  reasons.
+\item \exProg{} Fortran passes arguments by reference by default. Write the C
+  prototype which corresponds to a \code{bind(C)} interface
+  \code{subroutine f(a, n, s)} with \code{real(c\_float) :: a(n)},
+  \code{integer(c\_long), value :: n} and \code{real(c\_float) :: s} (no
+  \code{value} on \code{s}).
+\item \exArch{} \exProg{} Explain the semantics of the legacy default stream,
+  and why the C++ kernel launched on the null stream was correctly ordered
+  against Julia's stream in all three runs. What would change if Julia's stream
+  had been created as a non-blocking stream?
+\item \exProg{} The \code{nvcc} of the HPC SDK (CUDA 13.1) produced an object
+  whose kernels failed at first launch on the machine's 13.0 driver, while the
+  same source built with \code{-arch=sm\_121} worked. Explain both outcomes.
+\item \exArch{} With \code{-gpu=mem:separate}, the OpenACC runtime used a
+  managed pointer in place but made its own copy of the data behind a
+  \code{cudaMalloc} pointer. Explain the difference, and name the API call which
+  would let the runtime use the \code{cudaMalloc} buffer in place.
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{1} For each of the five hosts of
+  Table~\ref{tab:px11-sgemm}, compute the rate in TFLOP/s of the SGEMM with
+  $n = 1536$. Supposing that the extra 0.164\,ms of the Julia call is a fixed cost
+  per call and that cuBLAS keeps the rate of the CUDA C++ host, find the smallest
+  $n$ for which that cost is below 1\,\% of the call.
+\item \exAlgo{} \exLevel{2} Prove that a row-major program obtains $C = AB$ from
+  the column-major \code{cublasSgemm} by passing \code{dB} as the first operand
+  and \code{dA} as the second, and that the call with the natural order and
+  \code{CUBLAS\_OP\_T} on both operands produces $(AB)^{T}$ as the program reads
+  it. Then generalize to row-major $A$ of size $m\times k$ and $B$ of size
+  $k\times n$: give all the dimension and leading-dimension arguments of the
+  swapped call.
+\item \exArch{} \exLevel{2} Using the managed-memory measurements of
+  Section~\ref{sec:px11-managed}, model a program which initializes three
+  256\,MB arrays on the host, runs the triad $R$ times on the device, and reads
+  the result once on the host. Write the total time for managed memory and for
+  \code{cudaMalloc} with explicit copies (pageable, then pinned), and find the
+  value of $R$ at which the two are equal, if there is one. What, then, does
+  managed memory buy?
+\item \exArch{} \exLevel{2} In Table~\ref{tab:px11-mix}, a Fortran call reads
+  and writes $2^{26}$ floats. Compute the effective bandwidth of the second call
+  in the fastest unified case, and the extra time per call, over that case, of
+  the two \code{mem:separate} rows which copy. Express each extra time as a rate
+  for the 512\,MB which the runtime reported moving, and suggest why the
+  \code{malloc} row is the slower of the two.
+\item \exAlgo{} \exLevel{2} The function \code{alternate!} applies
+  $x \leftarrow x+1$ (Julia) and $x \leftarrow 2x$ (C++) twenty times each,
+  starting from 0. Show that the program order gives $2^{21}-2$. In the failing
+  run on the library's stream every element was 1,048,575. Show that this value
+  is produced by exactly one interleaving of the forty kernels which respects the
+  order within each stream, and describe it. (Hint: write the result as a sum of
+  powers of two, one for each increment, and count the one bits of
+  $2^{20}-1$.)
+\item \exAlgo{} \exLevel{2} In the OpenACC and cuBLAS test the wrong results were
+  2,621,436, 3,145,724 and 2,130,168. Show that each of them is larger than
+  $2^{21}-2$ only because some doublings ran after later increments, and find one
+  interleaving which produces 2,621,436.
+\item \exArch{} \exLevel{1} From the first execution of \code{px11\_threads}
+  (Table~\ref{tab:px11-threads}), reproduce the launches per second and the
+  microseconds per launch of the row $T = 10$ in both modes, given that each
+  column divides $T L$ by a different time. Then compute the time which each
+  thread of the \code{mt} row spent per launch, and compare it with a single
+  thread.
+\item \exArch{} \exLevel{2} The launch cost was 5.48\,\textmu s through
+  \code{@ccall} and 5.69\,\textmu s for a Julia kernel object under load, and
+  1.80 and 1.92\,\textmu s on a quieter machine. If a time step of a simulation
+  launches 40 kernels of 20\,\textmu s each from Julia, half of them through a C++
+  library, estimate the fraction of the step spent in launching under each
+  condition, assuming that launches are not overlapped with kernels. How does the
+  answer change if they are?
+\item \exProg{} \exLevel{2} Following the pattern of \code{px11\_lib.cu} and
+  \code{px11\_f2c.f90}, write a \code{bind(C)} Fortran interface for
+  \code{px11\_scale} (by value) which passes the stream of a CUDA Fortran
+  program, and the corresponding call from a C program with a
+  \code{cudaMalloc} pointer. Give the link lines for both programs, with the
+  options the chapter found necessary.
+\item \exProg{} \exLevel{1} For each row of Table~\ref{tab:px11-sync}, say
+  whether the operation would have made the library's-stream case of
+  \code{alternate!} correct if it were called before every C++ launch, and at what
+  cost.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{} \exAlgo{} \exLevel{2} Rewrite the device-pointer part of
+  \code{px11\_dp\_sgemm.cpp} with \code{\#pragma omp target data use\_device\_ptr}
+  and again with \code{\#pragma acc host\_data use\_device}, and, separately,
+  replace the swapped call with \code{CUBLAS\_OP\_T} on both operands in natural
+  order. Deliverable: the three variants, their row sums and $C_{00}$ against the
+  host reference, and their times against Table~\ref{tab:px11-sgemm} on any
+  recent NVIDIA GPU. The wrong variant must fail the check in the way
+  Fig.~\ref{fig:px11-rowcol} predicts.
+\item \exProg{} \exLevel{3} Implement two of the ``not tried'' rows of
+  Table~\ref{tab:px11-matrix}: Julia calling a \code{bind(C)} Fortran
+  DO CONCURRENT routine in a shared object built with \code{nvfortran -stdpar=gpu
+  -shared -fPIC}, passing \code{pointer(a)} of a \code{CuArray}; and a C++
+  program handing a \code{cudaMalloc} buffer to Julia, which wraps it with
+  \code{unsafe\_wrap(CuArray, ptr, dims)}. Print the context on both sides of each
+  call, as \code{px11\_ccall.jl} does, and verify the result element by element.
+  Deliverable: sources, build lines (including every failed attempt), and the
+  output.
+\item \exProg{} \exArch{} \exLevel{2} Build \code{px11\_mix} with
+  \code{-gpu=mem:separate} and announce the \code{cudaMalloc} buffer to the
+  OpenACC runtime with \code{acc\_map\_data} before the first Fortran call (and
+  \code{acc\_unmap\_data} at the end). Use \code{NVCOMPILER\_ACC\_NOTIFY=3} to show
+  that the uploads disappear, and time the second call against
+  Table~\ref{tab:px11-mix}. Then remove the \code{cudaDeviceSynchronize} calls
+  after the \code{nvcc} launches, run fifty times in each allocation mode, and
+  relate the number of wrong results to rule 2 of
+  Section~\ref{sec:px11-coexist}.
+\item \exArch{} \exLevel{3} On an idle GPU, run \code{px11\_threads} three times
+  with the default placement and three times pinned, and plot the curves of
+  Fig.~\ref{fig:px11-threads}. Then change the kernel so that each launch works on
+  a private array of $2^{k}$ floats, and sweep $k$ from 10 to 20. Deliverable: the
+  value of $k$ at which the device, rather than the launch path, limits the
+  throughput, and an answer, supported by the counters (every counter must equal
+  $L$), to the question whether \code{mt} gains over \code{st} beyond that point.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item NVIDIA, \emph{CUDA C++ Programming Guide}. The sections on the driver API,
+  contexts and streams, including the legacy default stream on which
+  experiment~(c) depends.
+\item NVIDIA, \emph{NVIDIA HPC Compilers User's Guide}. The memory models
+  (\code{-gpu=mem:\ldots}), \code{-Mnomain}, \code{-c++libs} and the
+  \code{NVCOMPILER\_ACC\_NOTIFY} variable used in experiment~(b).
+\item M.~Metcalf, J.~Reid and M.~Cohen, \emph{Modern Fortran Explained:
+  Incorporating Fortran 2018}, Oxford University Press, 2018. The chapter on
+  interoperability with C covers \code{bind(C)}, \code{value} and
+  \code{iso\_c\_binding} (Section~\ref{sec:px11-abi}).
+\item J.~Bezanson, A.~Edelman, S.~Karpinski and V.~B.~Shah, ``Julia: A Fresh
+  Approach to Numerical Computing'', \emph{SIAM Review} 59(1), 2017. The
+  language behind experiment~(c), including its foreign-function call.
+\item T.~Besard, C.~Foket and B.~De Sutter, ``Effective Extensible Programming:
+  Unleashing Julia on GPUs'', \emph{IEEE Transactions on Parallel and Distributed
+  Systems} 30(4), 2019. How \code{CUDA.jl} compiles kernels and talks to the
+  driver directly.
+\item J.~J.~Dongarra, J.~Du~Croz, S.~Hammarling and I.~S.~Duff, ``A Set of
+  Level 3 Basic Linear Algebra Subprograms'', \emph{ACM Transactions on
+  Mathematical Software} 16(1), 1990. The column-major GEMM interface which
+  cuBLAS inherits.
+\item J.~R.~Levine, \emph{Linkers and Loaders}, Morgan Kaufmann, 2000. Symbol
+  names, mangling and the work of the compiler drivers at link time.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 60 minutes; closed book, but a calculator may be used. The answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item Which object of the driver interface records the compiler which produced
+  it?
+  \begin{enumerate}
+  \item the context
+  \item the module
+  \item the device pointer
+  \item none of them
+  \end{enumerate}
+\item On the \GB, creating the CUDA context took about
+  \begin{enumerate}
+  \item 7\,\textmu s
+  \item 0.23\,ms
+  \item 23\,ms
+  \item 0.185\,s
+  \end{enumerate}
+\item Why does the row-major \code{matmul.cpp} pass \code{dB} before \code{dA}
+  to \code{cublasSgemm}?
+\item What type did \code{cudaPointerGetAttributes} report for a buffer from
+  \code{cudaMallocManaged}?
+  \begin{enumerate}
+  \item 0
+  \item 1
+  \item 2
+  \item 3
+  \end{enumerate}
+\item In \code{px11\_mix} built with \code{-gpu=mem:separate} and a
+  \code{cudaMalloc} pointer, how many bytes does the runtime copy per Fortran
+  call, in both directions together?
+\item Which options let \code{nvfortran} link a C++ \code{main} compiled by
+  \code{nvcc} with a DO CONCURRENT object?
+  \begin{enumerate}
+  \item \code{-Mnomain -c++libs}
+  \item \code{-cuda} alone
+  \item \code{-shared -fPIC}
+  \item \code{-lgomp}
+  \end{enumerate}
+\item Show that twenty applications of $x \leftarrow 2(x+1)$ starting from 0 give
+  $2^{21}-2$, and explain why this value is exact in single precision.
+\item In which arrangement was the alternation of a Julia kernel and a C++ kernel
+  correct in every run?
+  \begin{enumerate}
+  \item the C++ kernel on a stream created by the library
+  \item OpenACC and cuBLAS on separate streams
+  \item the C++ kernel on Julia's stream, passed down as a handle
+  \item in none of them
+  \end{enumerate}
+\item SGEMM with $n = 1536$ took 0.433\,ms. Compute the rate in TFLOP/s.
+\item Why did twenty host threads, each with its own stream, not launch kernels
+  faster than one thread?
+\end{extest}
+\end{chapterexercises}

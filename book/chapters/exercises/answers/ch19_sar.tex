@@ -1,0 +1,24 @@
+\answersfor{ch:sar}
+\begin{exanswers}
+\item $4096-256+1=3841$ outputs per line, and
+  $1024\cdot3841\cdot256=1{,}006{,}895{,}104\approx1.007\times10^9$ CMACs.
+\item (b). $(x_r+ix_i)(h_r-ih_i)$ needs four real products, two of which are
+  added to and two subtracted from the running sums: four additions.
+\item $20\,\mu\text{s}\cdot20.83\,\text{MHz}\approx417$ samples, and
+  $TB=20\,\mu\text{s}\cdot18.75\,\text{MHz}=375$.
+\item (b). A block of 128 threads touches only $128+255$ input samples, and
+  Nsight Compute shows the L1 at 94\,\% of its throughput and the L2 at
+  9\,\%.
+\item $1024/2.10\,\text{ms}\approx488{,}000$ lines per second, about 160
+  times the 3000 lines per second which the radar produces; range
+  compression alone is far from the bottleneck.
+\item Direct: $256$ CMACs, i.e.\ $256\cdot8=2048$ flops per sample; FFT
+  route: about $12\cdot10=120$ flops (plus the point-wise product), some 15
+  to 17 times fewer. It is not a prediction of the speed-up, since the FFT
+  passes are memory bound and the chapter did not measure them.
+\item (c). $29.7/3.8\approx7.8$.
+\item The first zero is at $a\tau(T-\tau)=1$, i.e.\ $\tau^2-256\tau+512=0$,
+  so $\tau=(256-\sqrt{256^2-2048})/2\approx2.02$ samples. The compressed
+  peak is thus about two samples from its center to its first null,
+  consistent with a width of $1/B=2$ samples for $B=1/2$ cycle per sample.
+\end{exanswers}

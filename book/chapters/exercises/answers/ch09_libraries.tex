@@ -1,0 +1,21 @@
+\answersfor{ch:libraries}
+\begin{exanswers}
+\item (b) column-major.
+\item A row-major array read in column-major order is its transpose, so
+  cuBLAS sees $B^{T}$ and $A^{T}$; it computes $B^{T}A^{T} = (AB)^{T}$ in
+  column-major order, which is exactly $C = AB$ in row-major order.
+\item $2\cdot1024^3 = 2.147\times10^{9}$ operations in
+  $1.5\times10^{-4}$\,s, or about 14.3\,TFLOP/s.
+\item (b). The Cell SDK's \code{libmpm} has no counterpart in the CUDA
+  toolkit; cuFFT, cuRAND and cuSOLVER cover the other three.
+\item (b). The counter-based mixer gives the same bits on every machine and
+  needs neither state nor library.
+\item That build called the host routine \code{pgf90\_mmul\_real4}, so the
+  product ran on the CPU. Only with \code{use cutensorex} and the
+  \code{-cuda -cudalib=cutensor,curand} flags did it call the device routine.
+\item $19\,820/1572 \approx 12.6$. The chapter attributes the loss (2532 to
+  1572\,GFLOP/s) to the matrices outgrowing the device's cache.
+\item (c) cuSPARSE.
+\item A tuned CPU BLAS on the same four cores, since cuBLAS is itself a
+  tuned library; the chapter did not measure one.
+\end{exanswers}

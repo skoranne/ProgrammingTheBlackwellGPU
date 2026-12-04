@@ -1,0 +1,34 @@
+\answersfor{ch:llvm}
+\begin{exanswers}
+\item (c). LLVM IR is in SSA form; integers carry no sign, and the instructions
+  are the same for every target.
+\item The value \code{\%value\_phi} is 0 when control arrives from the
+  preheader \code{L29}, and \code{\%28} (the incremented counter) when it
+  arrives from \code{L31} itself, that is around the back edge; it is the loop
+  counter of the source in SSA form, and no machine instruction corresponds to
+  it.
+\item (b). Address space 3 is shared memory (\code{ld.shared},
+  \code{st.shared}); 1 is global, 4 constant, 5 local.
+\item (b). None of the loaded values is used, and an ordinary load whose
+  result is unused has no side effect, so dead-code elimination deletes them.
+\item $16 + 2\times 32 + 4 = 84$ bytes: the 16-byte kernel state, two 32-byte
+  \code{\%CuVec} structures passed by value, and the 4-byte scalar.
+\item (c). The IR is strict, but GPUCompiler passes \code{fma\_contraction =
+  true} to the NVPTX back end ``to match nvcc'', so the pair becomes one
+  \code{fma.rn.f64}.
+\item A C pointer is generic (address space 0), so \code{nvcc} must convert each
+  of the three pointers with \code{cvta.to.global.u64} before it may use
+  \code{ld.global}/\code{st.global}. A \code{CuDeviceArray} holds a
+  \code{ptr addrspace(1)}, whose type already says ``global memory''.
+\item The opaque-pointer file \code{px06\_triad\_nvvm20.ll} compiled for
+  \code{compute\_75}. That target uses the older core (NVVM 7.0.1), whose
+  LLVM~7 parser does not know \code{ptr} as a type (``expected type'' at line
+  10, column 19). The newer core for \code{compute\_121} accepts both spellings.
+\item $2^{14}/2 = 8192$ trips; the counter takes the even values $0, 2, \ldots,
+  16382$, and the last trip compares it with 16382 before incrementing. With
+  unrolling by eight there are $2^{14}/8 = 2048$ trips.
+\item $9{,}477/65{,}536 = 14.5\,\%$ differed. All four spellings became the same
+  \code{fma.rn.f64} in the PTX (the back end contracts the plain and
+  \code{@fastmath} forms, \code{muladd} may be fused and was, and \code{fma} is
+  fused by definition), so the bits had to agree.
+\end{exanswers}

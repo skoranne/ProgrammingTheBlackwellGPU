@@ -1,0 +1,61 @@
+\answersfor{ch:cudax}
+\begin{exanswers}
+\item (c). With a pooled allocator Thrust is as fast as CUB at every size, and a
+  \code{cudaMalloc} followed by \code{cudaFree} of 256\,MiB (one extra buffer of $2^{26}$ keys) costs
+  13.24\,ms, almost exactly the measured gap of 13.13\,ms.
+\item (c). $219/74.8=2.93\approx3$, so the four-pass version moves about three times the
+  8 bytes of the fused kernel: the maximum reads 4 bytes, the exponential transform reads 4 and
+  writes 4, the sum reads 4, and the division reads 4 and writes 4, 24 bytes in all.
+\item (b). 2.27 against 0.42\,TFLOP/s is a factor of 5.4, and the error against the FP64
+  product is $2.1\times10^{-15}$, a few units in the last place.
+\item Refinement with BF16 factors did not converge within its limit of 50 iterations, and
+  the solver fell back to a full FP64 LU factorization; the answer is as accurate as FP64 LU
+  (the identical errors show the fallback), but it cost 1.253\,s, more than FP64 LU alone
+  (0.957\,s for \code{getrf}). The caller must test the sign of the iteration count, and for a
+  matrix of this conditioning use FP32 factors (\code{DSgesv}: 7 iterations, 0.115\,s).
+\item (a) Values $7\times10^6\times8=56$\,MB, column indices 28\,MB, row offsets 4\,MB, $x$
+  and $y$ 8\,MB each: 104\,MB. (b) $104\times10^6/200\times10^9=0.52$\,ms. (c)
+  $2\times7\times10^6$ flops in 0.52\,ms is about 27\,GFLOP/s, roughly one seventh of the
+  bandwidth in GB/s, since each nonzero brings 12 bytes or more for 2 flops.
+\item (b). Classical AMG needed 23 to 24 iterations at every size from $g=48$ to $128$; plain
+  CG grew from 128 to 252, and aggregation AMG varied between 24 and 84.
+\item The times scale with the number of round trips of the frame, 3:2:1, so the callback
+  version takes about $\frac23\times1.008=0.672$\,ms and the cuFFTDx kernel about 0.336\,ms
+  (measured: 0.674 and 0.334\,ms). A frame is $1024\times4096\times8$\,B $=32$\,MiB, a round trip
+  67.1\,MB, and three round trips (201\,MB) in 1.008\,ms are 200\,GB/s.
+\item (b). Initialization costs time proportional to the number of bits of $k$, and for
+  MRG32k3a with its large jumps and 64-bit modular arithmetic this dominates; a Philox state is
+  just a key and a counter.
+\item (b). The tolerance bounds relative residuals and the gap, not the objective; on the
+  $300\times300$ transportation problem the objective was off by $1.8\times10^{-4}$ relative and
+  the constraints were violated by 0.0018 units of flow.
+\item Transportation: the problem is a highly degenerate network LP whose optimal face is flat,
+  so that PDLP needed 4100 to 22{,}600 iterations even for $10^{-4}$, while simplex follows the
+  network structure with about two pivots per row. Packing: the matrix has no structure, the
+  dual simplex was still infeasible after 46{,}290 iterations and ten minutes, and the interior
+  point method must factor $ADA^\top$, whose Cholesky factor is nearly dense (it completed 21
+  iterations in that time).
+\item (a) In single precision 33 qubits ($2^{33}\times8$\,B $=64$\,GiB); 34 qubits would need
+  128\,GiB, more than 121\,GB. In double precision 32 qubits ($2^{32}\times16$\,B $=64$\,GiB). In
+  practice workspace, the operating system and the CPU side reduce the margin. (b) The 2\,GiB
+  state is read and written once: $4.29$\,GB in 20.18\,ms is about 213\,GB/s. (c)
+  $672/20.18\approx33$ passes for 695 gates, because the target fuses consecutive gates on up
+  to $k$ qubits into one dense matrix applied in a single pass.
+\item (b). The intensity of a fused gate doubles with each added qubit; in FP64 it reaches the
+  ridge point of the \GB{} (about 0.42\,TFLOP/s over 213\,GB/s, some 2 flop/byte) at $k=3$, and
+  larger blocks are then compute-bound and slower (1.36\,s at $k=6$ against 0.693\,s at $k=3$).
+\item Freeing synchronizes the device, and a large allocation must find and map new physical
+  pages (on the \GB{} device memory is ordinary system memory, mapped at about 20\,GB/s). A pool
+  obtains large blocks once and sub-allocates from them without calling the driver, which made
+  the cuDF workload 1.7 times faster.
+\item (b). 12.8\,GB/s with four threads (11.9 with one), against 10.4\,GB/s for \code{pread}
+  into pinned memory and \code{cudaMemcpy}, and 8.08\,GB/s for \code{cuFileRead}, which in
+  compatibility mode does the same bounce with more machinery; the managed buffer needs no
+  copy at all.
+\item The release v0.3.5 of \code{libcupo.so} is an x86-64 shared object, built for CUDA 13.4
+  to 13.5 (the driver is 13.0) and for sm\_75 to sm\_120 only, and its source is not published.
+  The device half of \code{cupo\_math.cu.o}, however, is LTO-IR, which does not depend on the
+  host: its \code{\_\_nv\_relfatbin} section was extracted to a fatbin, our own kernels were
+  compiled to LTO-IR for \code{compute\_121}, and nvJitLink~13.5 (13.0 rejects the IR) linked
+  both into an sm\_121 cubin, which the 13.0 driver loads with \code{cuModuleLoadData}.
+\end{exanswers}

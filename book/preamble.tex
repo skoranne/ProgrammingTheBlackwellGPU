@@ -95,6 +95,40 @@
   colframe=gpudark, fonttitle=\bfseries\small, title={#1}, boxrule=0.5pt,
   arc=2pt, left=6pt, right=6pt, top=4pt, bottom=4pt, fontupper=\small}
 
+
+% ---- end-of-chapter exercises (Questions, Problems, Projects, Further
+% Reading, Practice Test); answers to the practice tests are in Appendix E ----
+\newcommand{\exArch}{\textsf{\footnotesize[Arch]}}   % computer architecture
+\newcommand{\exProg}{\textsf{\footnotesize[Prog]}}   % programming
+\newcommand{\exAlgo}{\textsf{\footnotesize[Alg]}}    % algorithms
+\newcommand{\exLevel}[1]{\textsf{\footnotesize(#1)}} % difficulty: 1 easy .. 3 hard
+\newenvironment{chapterexercises}{%
+  \section*{Exercises}\addcontentsline{toc}{section}{Exercises}%
+  \markright{Exercises}\small}{}
+\newcommand{\exsubsection}[1]{\subsection*{#1}}
+\newlist{exquestions}{enumerate}{2}
+\setlist[exquestions,1]{label=Q\thechapter.\arabic*, leftmargin=*, widest=Q99.99, itemsep=2pt}
+\setlist[exquestions,2]{label=(\alph*)}
+\newlist{exproblems}{enumerate}{2}
+\setlist[exproblems,1]{label=P\thechapter.\arabic*, leftmargin=*, widest=P99.99, itemsep=3pt}
+\setlist[exproblems,2]{label=(\alph*)}
+\newlist{exprojects}{enumerate}{2}
+\setlist[exprojects,1]{label=R\thechapter.\arabic*, leftmargin=*, widest=R99.99, itemsep=3pt}
+\setlist[exprojects,2]{label=(\alph*)}
+\newlist{exreading}{itemize}{1}
+\setlist[exreading]{label=--, leftmargin=*, itemsep=2pt}
+\newlist{extest}{enumerate}{2}
+\setlist[extest,1]{label=T\thechapter.\arabic*, leftmargin=*, widest=T99.99, itemsep=2pt}
+\setlist[extest,2]{label=(\alph*)}
+% Appendix E: answers.  \answersfor{ch:label} opens the answers of one chapter.
+\newcommand{\answersfor}[1]{\subsection*{Chapter~\ref{#1}: \nameref{#1}}}
+\newlist{exanswers}{enumerate}{2}
+\setlist[exanswers,1]{label=T\arabic*, leftmargin=*, widest=T99, itemsep=2pt}
+\setlist[exanswers,2]{label=(\alph*)}
+
+% Four-digit page numbers (the book passes 1000 pages) need a wider TOC number box.
+\makeatletter\renewcommand{\@pnumwidth}{2.2em}\renewcommand{\@tocrmarg}{3em}\makeatother
+
 % ---- names -----------------------------------------------------------------
 \newcommand{\GB}{GB10}
 \newcommand{\TX}{Tegra~X2}

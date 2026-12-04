@@ -1,0 +1,23 @@
+\answersfor{ch:transfer}
+\begin{exanswers}
+\item (b). \code{cudaMemcpy} is synchronous; many kernels of the suite use it
+  in place of an explicit synchronization. It has no size or alignment rule.
+\item (b). 9.09~ms from pageable and from pinned buffers alike; the factor of
+  5.2 was measured on the \TX.
+\item (b). Errors inside a kernel are reported asynchronously, by whichever
+  runtime call next waits for the device, not at the launch.
+\item Each array is $2^{25}\times 8 = 268\,435\,456$ bytes; two of them at
+  $58.9\times10^{9}$~B/s take 9.1~ms.
+\item $3.4/17.0 = 20\%$. The GPU path is $17.0/7.1 \approx 2.4$ times slower
+  than the host, although the kernel alone is about twice as fast.
+\item The call still copies, because the program asked for a second
+  allocation; the integrated device removes the bus, not the copy.
+\item When it does much work per byte moved, or when the data stays on the
+  device across many kernels.
+\item The GPU wins when $9.1 + 4.5 + 3.37k < 7.12k$, that is
+  $k > 13.6/3.75 \approx 3.6$, so $k = 4$.
+\item The order of operations within one stream replaces the fences and
+  barriers; operations on different streams may overlap, so one stream uploads
+  block $k+1$ with \code{cudaMemcpyAsync} (from pinned memory) while another
+  computes on block $k$.
+\end{exanswers}

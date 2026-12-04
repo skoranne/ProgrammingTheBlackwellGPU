@@ -1,0 +1,23 @@
+\answersfor{ch:math}
+\begin{exanswers}
+\item (b). FP64 is the busiest pipeline (72.5\%), each division is a
+  \code{MUFU.RCP64H} estimate refined by \code{DFMA} steps, and the kernel
+  touches almost no memory.
+\item $2^{29}/2^{14}=32768$ chunk sums of 8 bytes each, that is 256\,kB.
+\item $2\cdot1536^3=7.25\times10^{9}$ operations in 2.86\,ms, about
+  2530\,GFLOP/s (the table gives 2532).
+\item (b). Each of the $n/16$ steps loads one element of $A$ and one of $B$.
+\item cuBLAS stores matrices by columns, so it sees our row-major arrays as
+  their transposes; since $C^{T}=B^{T}A^{T}$, passing \code{dB} first yields
+  $C^{T}$ in column-major order, which is $C$ in row-major order.
+\item (b). The depth is $\lceil\log_2(31+1)\rceil=5$.
+\item When some exponent of the product exceeds 255: the 8-bit field
+  overflows and carries into the next variable's field.
+\item The true change per step is $2\cdot120^\circ=240^\circ$, which the
+  quotient reports as $-120^\circ$; the sum is $-360^\circ$, a winding number
+  of $-1$ instead of 2. Every step is below $\pi$ when $2\cdot360^\circ/M<
+  180^\circ$, that is for $M\ge5$.
+\item Every device adds the $\pi$ terms in the same order, fixed by the
+  chunks; cuBLAS on the \GB{} adds the products of an element in an order of
+  its own, and floating point addition is not associative.
+\end{exanswers}

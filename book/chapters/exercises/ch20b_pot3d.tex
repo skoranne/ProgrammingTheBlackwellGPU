@@ -1,0 +1,173 @@
+\begin{chapterexercises}
+In these exercises we look at a production solver through the numbers of
+Table~\ref{tab:pot3d-gb10}: how its time divides into bandwidth, reductions
+and launches, what bit-reproducibility costs, and how one checks that ten
+builds really compute the same thing. The Questions, the Practice Test and
+the estimation Problems need only the chapter. The Projects need a GPU,
+preferably any recent NVIDIA GPU with CUDA C++, CUDA.jl or nvfortran; a
+multicore CPU is enough for the correctness parts, and the upstream POT3D
+is published by Predictive Science as open source, should you wish to run it.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exAlgo{} Show how a current-free field with zero divergence leads to
+  Laplace's equation for the potential, and state the boundary conditions
+  of the POT3D problem.
+\item \exAlgo{} Why is conjugate gradients applicable to the discretized
+  problem, and what does the point-Jacobi preconditioner cost per
+  iteration?
+\item \exArch{} List the steps of one solver iteration and explain why every
+  one of them is memory bound. Why do the tensor cores play no part?
+\item \exArch{}\exProg{} Why does CUDA.jl beat nvfortran on the small grid,
+  while nvfortran is faster on the medium grid?
+\item \exProg{} Why is the \code{-fopenmp} build of POT3D no faster than one
+  rank, and how does POT3D obtain its CPU parallelism instead?
+\item \exProg{} Why is the Mojo port built with
+  \code{--fp-mode=contract=off}? What would differ if it were not?
+\item \exAlgo{} All the ports perform POT3D's arithmetic in POT3D's order,
+  except in one place. Which, and why can the order there not be fixed
+  without cost on a parallel machine?
+\item \exAlgo{} Explain why a ``strict'' left-fold dot product cannot be
+  shortened by any parallel machine, and why the \code{--fp=blocked} variant
+  gives the same bits on the CPU (at any thread count) and on the GPU.
+\item \exAlgo{} The nvfortran residuals differ in the fifth digit from one
+  run to the next. Explain how differences in the last bit of a reduction can
+  grow to that size over a CG solve, and why this does not make the solution
+  wrong.
+\item \exAlgo{} The chapter checks every run in four ways. Which of the four
+  checks would catch an error in the boundary or pole updates that every
+  port had inherited from a common source?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{1} From Table~\ref{tab:pot3d-gb10}, compute the
+  milliseconds per iteration of every \GB\ build on the small grid (832
+  iterations), and verify the ms/it column for the medium grid (2002
+  iterations). Rank the builds on each grid.
+\item \exArch{} \exLevel{2} Using the chapter's estimate of about 15 vectors
+  of traffic per iteration, compute the bytes moved per iteration on the
+  small and the medium grid. At the measured triad rate of 239\,GB/s
+  (Table~\ref{tab:appA-gpus}), what is the bandwidth-bound time per
+  iteration on each grid? Compare with the best measured times, and estimate
+  from the difference on the small grid the overhead per kernel, assuming
+  about a dozen kernels per iteration.
+\item \exArch{} \exLevel{2} Compute the bandwidth which each GPU build
+  achieves on the medium grid with the 250\,MB estimate, as a fraction of the
+  273\,GB/s interface rate and of the 239\,GB/s triad. How much could a
+  perfect implementation of the same algorithm gain, and what does the
+  chapter propose as the next step?
+\item \exAlgo{} \exLevel{2} Write down one iteration of Jacobi-preconditioned
+  CG and count, vector by vector, the reads and writes of each step. Then
+  design a fusion of the stencil with the dot product which follows it, and
+  of the AXPYs with the preconditioning and the second dot product, and
+  count the traffic again. By what factor does the per-iteration traffic
+  fall?
+\item \exAlgo{} \exLevel{1} From the errors against the analytic solution,
+  $3.818\times10^{-4}$ and $9.481\times10^{-5}$, and the fact that the medium
+  grid has eight times as many unknowns, compute the observed order of
+  convergence. Then compare the growth of the iteration count from 832 to
+  2002 with what the condition number of a second-order Laplacian predicts
+  for CG.
+\item \exArch{} \exLevel{2} Strict mode copies two vectors back per
+  iteration. Verify the 68\,GB of the chapter for the medium solve. Then
+  compute the traffic of the blocked mode if only the 256-element chunk sums
+  of the two dot products were copied, and compare with the 0.53\,GB the
+  chapter reports. What additional transfers could account for the
+  difference?
+\item \exArch{} \exLevel{2} Compute the MPI speed-ups with eight ranks on
+  both machines and both grids. Explain why the Xeon pair gains more on the
+  small grid than on the medium one, using the sizes of the working set
+  (about 15 vectors) and of the last-level caches (two 30\,MB L3 caches on the
+  Xeons, two 12\,MB L3 caches on the \GB, Appendix~\ref{app:machines}).
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exAlgo{}\exProg{} \exLevel{3} Write a Jacobi-preconditioned CG
+  solver for the 7-point Laplacian on a Cartesian grid with Dirichlet
+  boundaries and a manufactured exact solution, in CUDA C++ or CUDA.jl, with
+  a blocked dot product of fixed shape (256-element chunks, chunk sums folded
+  in order). Show that the CPU and GPU versions give the same bits at every
+  thread count and launch configuration, that the error falls at second
+  order, and measure the milliseconds per iteration against the bandwidth
+  bound of Problem~2.
+\item \exArch{}\exProg{} \exLevel{3} Starting from your solver, implement the
+  fusions of Problem~4 and measure each step on any recent NVIDIA GPU.
+  Report the bytes per iteration (from Nsight Compute if available) and the
+  time, and plot both against the unfused version. Check after each step
+  that the iteration count and the residual history are unchanged.
+\item \exAlgo{}\exProg{} \exLevel{3} Implement a pipelined CG variant in
+  which the two reductions of an iteration are combined into one and
+  overlapped with the stencil. Compare its time per iteration, its iteration
+  count and its final error with standard CG on a small and a large grid,
+  and explain on which grid the change pays.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item M.~R. Hestenes and E.~Stiefel, \emph{Methods of conjugate gradients
+  for solving linear systems}, Journal of Research of the National Bureau of
+  Standards 49(6), 1952. The original of the solver which every port runs.
+\item J.~R. Shewchuk, \emph{An Introduction to the Conjugate Gradient Method
+  Without the Agonizing Pain}, Technical Report CMU-CS-94-125, Carnegie
+  Mellon University, 1994. A gentle derivation, with the convergence bound
+  used in Problem~5.
+\item R.~Barrett et al., \emph{Templates for the Solution of Linear Systems:
+  Building Blocks for Iterative Methods}, SIAM, 1994. Preconditioned CG
+  step by step, with the vector operations counted in Problem~4.
+\item P.~Ghysels and W.~Vanroose, \emph{Hiding global synchronization latency
+  in the preconditioned conjugate gradient algorithm}, Parallel Computing
+  40(7), 2014. The pipelined CG of the third project.
+\item J.~Demmel and H.~D. Nguyen, \emph{Fast reproducible floating-point
+  summation}, Proceedings of the 21st IEEE Symposium on Computer Arithmetic
+  (ARITH), 2013. Reproducible reductions without a fixed summation shape, an
+  alternative to the blocked mode of the chapter.
+\item R.~M. Caplan, C.~Downs, J.~A. Linker and Z.~Miki\'c, \emph{Variations
+  in finite-difference potential fields}, The Astrophysical Journal 915,
+  2021. The POT3D code and its use for coronal potential fields.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book; the answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item CUDA.jl solves the small problem (832 iterations) in 0.160\,s. How many
+  milliseconds per iteration is this?
+\item What limits the speed of a POT3D iteration?
+  \begin{enumerate}
+  \item The floating-point rate of the CUDA cores.
+  \item The tensor cores.
+  \item Memory bandwidth, together with reductions and kernel launches.
+  \item The PCIe bus between host and device.
+  \end{enumerate}
+\item A medium-grid vector has 2{,}097{,}152 double-precision entries. What
+  is its size, what is the traffic of about 15 vectors, and what bandwidth
+  does one iteration of 2.16\,ms imply?
+\item Why is the \code{-fopenmp} build no faster than one rank?
+  \begin{enumerate}
+  \item OpenMP is not supported by gfortran.
+  \item The \code{!\$omp target} loops become host parallel regions, and
+    POT3D gets its CPU parallelism from MPI instead.
+  \item The OpenMP build runs on the GPU.
+  \item The OpenMP build uses single precision.
+  \end{enumerate}
+\item The errors on the small and medium grids are $3.818\times10^{-4}$ and
+  $9.481\times10^{-5}$, and the medium grid has eight times as many
+  unknowns. What order of convergence does this show?
+\item Why does \code{--fp=blocked} give the same bits on the CPU and the
+  GPU?
+  \begin{enumerate}
+  \item It uses integer arithmetic.
+  \item It turns off fused multiply-adds.
+  \item The shape of the sum (256-element chunks, folded in order) depends
+    neither on the device nor on the launch configuration.
+  \item It runs all reductions on the CPU.
+  \end{enumerate}
+\item In strict mode two vectors of 16.8\,MB are copied to the host in each
+  of 2002 iterations. Estimate the total traffic.
+\item Compute the speed-up of eight MPI ranks over one on the \GB\ for the
+  small and the medium grid, and give one reason why it is smaller on the
+  small grid.
+\end{extest}
+\end{chapterexercises}

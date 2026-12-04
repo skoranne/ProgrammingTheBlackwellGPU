@@ -1,0 +1,24 @@
+\answersfor{ch:profiling}
+\begin{exanswers}
+\item (b). Nsight Systems records every kernel, copy and API call with its start
+  time, so the gap before the first kernel is visible in the timeline.
+\item The copy of the result is synchronous and waits for the kernel launched
+  before it; the API table records where the host waited, which here is the
+  whole duration of the kernel (828\,ms median).
+\item (b). 75.7 of the 121.3 cycles (62.4\,\%) wait for an L1TEX scoreboard
+  dependency; the full LG queue accounts for 41.9 cycles.
+\item $65536/(48\cdot128) = 10.7$, so 10 blocks of 128, 1280 threads:
+  $1280/1536 = 83.3\,\%$ (the thread limit alone would allow 12 blocks).
+\item It spends ten times fewer cycles waiting between instructions (9.8 against
+  121 warp cycles per issued instruction, IPC 3.07 against 0.30): $b$ comes from
+  shared memory as a broadcast and $a$ lives in registers, so the kernel becomes
+  compute-bound.
+\item (b). The Speed of Light memory figure is the utilization of the busiest
+  memory unit relative to its own peak, not the fraction of DRAM bandwidth.
+\item Two warps of the 48 an SM can hold: $2/48 = 4.2\,\%$, as measured.
+\item The host issued all 253 launches in 1.1 to 1.2\,ms while the GPU was busy
+  for 14.3 to 15.2\,ms; the launches ran ahead of the device, and the queue held
+  launches which started more than 7\,ms later.
+\item (b). v1 makes the number of words a template parameter, so that the word
+  loop is unrolled and the 16 words of $a$ stay in registers.
+\end{exanswers}

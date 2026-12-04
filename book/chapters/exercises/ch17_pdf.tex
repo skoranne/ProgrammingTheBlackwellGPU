@@ -1,0 +1,188 @@
+\begin{chapterexercises}
+The exercises of this chapter revolve around one small kernel, the two-level
+histogram of pair distances, and around the annealing search which would use
+it. The Questions, the Practice Test and most of the Problems can be done
+with the chapter, its tables and a calculator; the Problems which change
+\code{pdf.cpp}, and all of the Projects, need a C++ compiler and any recent
+NVIDIA GPU (the OpenMP path of the same source serves as the reference, and
+as a fallback where no GPU is at hand).
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exAlgo{} Why is the pair distribution function a \emph{multiset} of
+  distances, and what information about the structure is lost when we pass
+  from coordinates to the histogram $h_b$ of \eqref{ch17:eq:energy}?
+\item \exAlgo{} After a single-atom move, how many distances change, and
+  how many histogram updates does an incremental evaluation of $h$ need?
+\item \exArch{} Explain why the GPU kernel cannot keep a private histogram
+  per thread, as the CPU program does, and why a histogram per block fits.
+\item \exProg{} Why is \code{atomicAdd} needed in phase~2 of the kernel,
+  where every thread works on its own row of the pair triangle?
+\item \exArch{} A block flushes at most 1024 bins to global memory. Why does
+  this bound make the global atomics negligible, however many pairs the
+  block has binned?
+\item \exArch{} Block~0 has the longest rows and the last block almost none.
+  Explain why this imbalance costs little in a large launch, and why it
+  costs a great deal in the 32{,}768-atom launch.
+\item \exAlgo{} Explain how the contraction of $dx\cdot dx+dy\cdot dy$ into a
+  fused multiply-add can move a pair into the neighboring bin, and why the
+  histograms of the chapter nevertheless agreed.
+\item \exAlgo{} Distinguish the two ways of putting the annealing search on
+  a GPU, ``parallel inside the cost function'' and ``parallel over
+  chains''. For which structure sizes is each one appropriate?
+\item \exAlgo{} The program reports a single broad peak at $r=67.41$. What
+  does this peak describe, and what would a real sample show instead?
+\item \exArch{} The Quadro~K600 is slower on this kernel than its own
+  24-thread host. Which feature of the kernel does the chapter suggest is to
+  blame?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exAlgo{} \exLevel{1} Verify the pair counts of the chapter for
+  $N=32{,}768$ and $N=262{,}144$, and the rates of $164\times10^9$ and
+  $384\times10^9$ pairs per second (Table~\ref{tab:pdf},
+  Table~\ref{tab:scale}).
+\item \exAlgo{} \exLevel{2} The bin scale of \code{pdf.cpp} is
+  \code{scale = 1024 / (100 * 1.7321)}. Compute it, show that the longest
+  possible distance in the box falls into a valid bin, and find the bin
+  index of the reported peak at $r=67.41$ (the program prints the bin
+  center).
+\item \exAlgo{} \exLevel{2} The distance between two random points of a
+  cube of side 100 has a peak density about three times its average over
+  $[0,100\sqrt3]$. Using this, estimate the number of atoms at which the
+  fullest 32-bit global counter would overflow, and compare your answer
+  with the chapter's statement that a problem ``some tens of times larger''
+  would need 64-bit counters.
+\item \exArch{}\exAlgo{} \exLevel{2} An annealer evaluates the histogram
+  incrementally, $2(N-1)$ bin updates per move, for $N=32{,}768$. At the
+  measured $164\times10^9$ pairs per second, how long does one incremental
+  update take on the \GB, and how does that compare with the 4.9\,$\mu$s cost
+  of a launch followed by synchronization (Chapter~\ref{ch:transfer})? What
+  does this tell you about how moves must be organized on the GPU?
+\item \exArch{} \exLevel{2} Read the PTX of the kernel in
+  \code{artifacts/\allowbreak gb10/\allowbreak pdf\_sm121.ptx}, around lines
+  115--160. Identify the unroll factor of the inner loop, count the
+  instructions per pair, and explain the roles of \code{sqrt.rn.f32},
+  \code{cvt.rzi.s32.f32} and \code{atom.shared.add.u32}. Which of these
+  would change if you compiled with \code{-use\_fast\_math}, and what would
+  that do to the histogram?
+\item \exArch{}\exAlgo{} \exLevel{2} The launch has 256 blocks of 128 threads.
+  Assume blocks are assigned to the 48 SMs round-robin and that all of them
+  are resident at once. Taking the work of block $k$ as proportional to
+  $N-128k-64$, compute the work of the busiest SM and of the average SM. Then
+  explain, using the Nsight Compute occupancy of 19.5\,\% quoted in the
+  chapter, why the imbalance between threads matters more here than the
+  imbalance between SMs.
+\item \exProg{} \exLevel{2} Rewrite \code{pdf\_k} so that thread $t$ handles
+  both row $i$ and row $N-1-i$ of the triangle, which makes every thread's
+  work exactly $N-1$ pairs. How many threads and blocks does the launch now
+  have, and what does this do to the occupancy problem? Measure both
+  versions on your GPU, and verify that the histograms are identical.
+\item \exProg{}\exAlgo{} \exLevel{3} Make the binning exact. Quantize the
+  coordinates to integers (for example in units of $10^{-4}$ of the box),
+  compute squared distances in 64-bit integer arithmetic, and find the bin
+  by comparing with precomputed squared bin boundaries. Prove that the
+  result no longer depends on contraction or on the square root, and verify
+  that the CPU and GPU histograms agree for any compiler flags.
+\item \exArch{} \exLevel{2} The \GB\ GPU is 123 times faster than the \TX\
+  GPU on this kernel (Table~\ref{tab:pdf}), while the ratio of cores times
+  clock (Table~\ref{tab:appA-gpus}) is about 45. List the factors which could
+  account for the difference, and say which measurement would separate them.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exAlgo{}\exProg{} \exLevel{3} Build the annealing search which minimizes
+  \eqref{ch17:eq:energy}, with the GPU as cost function: a full
+  histogram at the start and after every batch of accepted moves, and an
+  incremental kernel (or a batch of independent incremental updates) per
+  step. Take the PDF of a known structure (a fragment of a face-centered
+  cubic lattice with a few hundred atoms will do), start from random
+  coordinates, and report whether, and how often, the search recovers the
+  structure up to a rigid motion. Validate the incremental histogram
+  against the full one after every batch.
+\item \exAlgo{}\exProg{} \exLevel{3} Implement the ``parallel over chains''
+  variant for small structures (tens to a few hundred atoms): one GPU thread
+  per annealing chain, each with its own coordinates and histogram, and an
+  integer threshold acceptance rule as in Chapter~\ref{ch:floorplan}, so
+  that a CPU run of the same chains gives the same results. Compare the
+  quality of the best structure found, per second, with that of the first
+  project.
+\item \exArch{}\exProg{} \exLevel{2} Study privatization. Give each warp,
+  instead of each block, its own copy of the 1024 bins in shared memory (and
+  try two copies per block as a middle ground). Measure the kernel on any
+  recent NVIDIA GPU for $N=2^{15}$ and $N=2^{18}$, compare with the
+  original, and explain the result in terms of shared-memory atomic
+  contention and shared-memory capacity.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item T.~Egami and S.~J.~L. Billinge, \emph{Underneath the Bragg Peaks:
+  Structural Analysis of Complex Materials}, Pergamon, 2003. The standard
+  text on the pair distribution function, for the physics behind the
+  picture of Figure~\ref{ch17:fig:concept}.
+\item P.~Juh\'as, D.~M. Cherba, P.~M. Duxbury, W.~F. Punch and
+  S.~J.~L. Billinge, \emph{Ab initio determination of solid-state
+  nanostructure}, Nature 440, 2006. The PDF-based structure search which the
+  chapter's energy function follows.
+\item S.~Kirkpatrick, C.~D. Gelatt and M.~P. Vecchi, \emph{Optimization by
+  simulated annealing}, Science 220(4598), 1983. The annealing method used to
+  minimize \eqref{ch17:eq:energy}.
+\item N.~Metropolis, A.~W. Rosenbluth, M.~N. Rosenbluth, A.~H. Teller and
+  E.~Teller, \emph{Equation of state calculations by fast computing
+  machines}, Journal of Chemical Physics 21, 1953. The origin of the
+  Metropolis acceptance rule.
+\item W.~W. Hwu, D.~B. Kirk and I.~El~Hajj, \emph{Programming Massively
+  Parallel Processors: A Hands-on Approach}, 4th ed., Morgan Kaufmann, 2022.
+  Its chapter on parallel histograms treats atomic operations and
+  privatization, the two ideas of the GPU kernel.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book; the answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item How many pair distances does the benchmark bin for $N=32{,}768$
+  atoms, and what rate does the \GB\ GPU's time of 3.27\,ms correspond to?
+\item Why does the kernel keep its private histogram per block rather than
+  per thread?
+  \begin{enumerate}
+  \item Shared memory cannot be indexed by a thread number.
+  \item 128 private copies of 1024 four-byte bins would need 512\,KB, far
+    more than the 48\,KB of shared memory available to a block.
+  \item Per-thread histograms would give a different result.
+  \item The GPU has no per-thread memory.
+  \end{enumerate}
+\item Why is \code{atomicAdd} needed on the \emph{shared} histogram?
+  \begin{enumerate}
+  \item Because shared memory is visible to the host.
+  \item Because two threads of the block may increment the same bin at the
+    same time.
+  \item Because rows of different blocks overlap.
+  \item Because the counters are 64-bit.
+  \end{enumerate}
+\item What is the largest number of atomic updates which one block can make
+  on the global histogram, and what is the bound for the whole
+  32{,}768-atom launch?
+\item An annealer moves one atom. How many distances change, and how many
+  bin updates does an incremental evaluation perform?
+\item What can happen when the compiler contracts $dx\cdot dx+dy\cdot dy$
+  into a fused multiply-add?
+  \begin{enumerate}
+  \item The kernel computes a negative distance.
+  \item The square root fails for some pairs.
+  \item A pair whose distance lies within a rounding error of a bin
+    boundary may move to the neighboring bin.
+  \item The pair count changes.
+  \end{enumerate}
+\item The \GB\ has 48 SMs with at most 1536 threads each. How many waves does
+  a launch of 256 blocks of 128 threads make, and what does that imply for
+  the 32{,}768-atom run?
+\item At $N=262{,}144$ the mean number of pairs per bin is about
+  $3.4\times10^7$. By what factor is this below the capacity of a 32-bit
+  counter? If the fullest bin holds three times the mean, by roughly what
+  factor could $N$ grow before overflow?
+\end{extest}
+\end{chapterexercises}

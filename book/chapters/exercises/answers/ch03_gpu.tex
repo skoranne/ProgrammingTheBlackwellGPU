@@ -1,0 +1,32 @@
+\answersfor{ch:gpu}
+\begin{exanswers}
+\item (b). The device query of the \GB{} reports 1536 threads per
+  multiprocessor (2048 on the Quadro~K600 and the \TX).
+\item (b). One wave is $48 \times 1536 = 73728$ threads, and
+  $32768/73728 = 0.44$.
+\item (b). Nsight Compute shows \code{sar} at 11\% of the FP32 peak with its
+  L1/TEX throughput at 96.5\%, so its loads limit it.
+\item (c). \code{\_\_syncthreads()} is a barrier within a block; there is no
+  barrier across blocks inside a kernel, and the end of the kernel serves as
+  one.
+\item A block needs $64 \times 256 = 16384$ registers, so
+  $\lfloor 65536/16384 \rfloor = 4$ blocks fit, that is 1024 threads, and the
+  occupancy is $1024/1536 = 2/3 \approx 67\%$.
+\item The warp issues 30 iterations for all 32 lanes, 960 lane-iterations, of
+  which $16\times10 + 16\times30 = 640$ are useful: $2/3 \approx 67\%$.
+\item $2048 \times 1.93~\mu\text{s} \approx 3.95$~ms, about 8\% of 49.9~ms; this
+  agrees with the chapter's ``roughly a tenth'' and with the 4.5~ms (7.2\%) of
+  idle time seen by Nsight Systems.
+\item The grid is rounded up to a whole number of blocks, so the last block may
+  contain threads whose index lies beyond the end of the arrays; without the
+  test they would read or write out of bounds.
+\item The \GB{} has a 24~MiB L2 cache (against 512~KiB on the \TX), which
+  already serves most of the repeated operand loads of the direct product, so
+  staging the tiles in shared memory saves less.
+\item The spread among compute kernels runs from 41 to 132, so landing near
+  44.6 can be a coincidence; and the profiles show other limits, for instance
+  the tiled product is limited by shared-memory and L1 throughput. Other
+  properties change between the devices as well (the L2 cache grows by 48,
+  and a small launch fills a different fraction of a wave), so a ratio near
+  44.6 may come from them.
+\end{exanswers}

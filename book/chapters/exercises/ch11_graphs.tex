@@ -1,0 +1,224 @@
+\begin{chapterexercises}
+In these exercises we practice two things: recognizing which formulation of a
+graph algorithm has independent steps, and counting the bytes which a dense
+graph kernel moves, since, as we saw, it was the bytes and the caches which
+decided the measurements of this chapter. The Questions, most Problems and the
+Practice Test are for the reader working alone with paper and the tables of the
+chapter. The Projects need a CUDA compiler and any recent NVIDIA GPU (the
+book's machines if available); each of them can also be done first as an
+OpenMP program on a multicore CPU, which is a good way to obtain the reference
+answers against which the GPU version is checked.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exAlgo{} A graph has $n=10^{6}$ vertices and $m=8\times10^{6}$ directed
+  edges. Compare the storage, in words, of its adjacency matrix and of its CSR
+  form, and say which algorithms of this chapter could still use the matrix.
+\item \exAlgo{}\exArch{} When one thread per vertex loops over its CSR slice,
+  vertices of very different degree produce threads of very different length.
+  Explain why this is the same problem as the Collatz kernel of
+  Chapter~\ref{ch:basic}, and suggest one way of assigning work which avoids
+  it.
+\item \exAlgo{} Explain why the union-find scan of Kruskal's method is
+  sequential, and why a round of Bor\r{u}vka's method is not.
+\item \exAlgo{} The chapter replaces Dijkstra's algorithm rather than porting it.
+  What makes the priority queue inherently sequential, and what does
+  Bellman--Ford give up in exchange for fully parallel sweeps?
+\item \exAlgo{} Delta-stepping keeps vertices in buckets of width $\Delta$.
+  Describe what the method becomes as $\Delta$ tends to zero and as $\Delta$
+  becomes larger than every path length.
+\item \exAlgo{} In Floyd--Warshall, only the loop over the pivot $k$ is
+  sequential. State precisely which reads and writes of step $k$ would
+  conflict if two pivots were processed at the same time.
+\item \exArch{} At $n=2048$ the GPU kernel reads its matrix at about
+  612\,GB/s, far above what the memory can deliver. Where do the data come
+  from, and why can Nsight Compute not show this, while Nsight Systems can?
+\item \exArch{} On the \GB{}, twenty CPU threads (1.54\,s) barely improve on
+  one (1.66\,s), whereas ten threads bound to the Cortex-X925 cores take
+  0.122--0.178\,s. Give the two reasons which the chapter identifies.
+\item \exArch{} The Xeon's single-thread data rate for Floyd--Warshall is
+  three times its own memory bandwidth. Explain how that is possible, and why
+  more threads then help on the Xeon but not on the TX2.
+\item \exAlgo{} Karger's min-cut algorithm is sequential within one trial.
+  Explain why it nevertheless suits the GPU, and what each thread must hold.
+\item \exAlgo{} In Luby's algorithm the priorities are recomputed from the
+  vertex number with \code{mix64}. Why is this better than storing an array of
+  random numbers, and why are ties between two neighbors impossible?
+\item \exAlgo{}\exProg{} Spectral partitioning needs an eigenvector of the
+  graph Laplacian. Which single operation dominates its cost, and why does
+  that make it a library call rather than a kernel of our own?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{1} The CPU loop of Floyd--Warshall reads and writes
+  the whole matrix in every step.
+  \begin{exproblems}
+  \item Reproduce the chapter's figures of 16.8\,MB for the matrix, 33.6\,MB
+    per step and 68.7\,GB in total at $n=2048$, and the data rates of 41 and
+    102\,GB/s for one A725 and one X925 thread.
+  \item Repeat the count for $n=4096$, and compute the data rate of the twenty
+    CPU threads (4.86\,s) and of the ten big cores (6.59\,s). Compare the
+    first with the 113\,GB/s which the triad of Chapter~\ref{ch:memory} reaches
+    on twenty threads, and say what this tells you about where the data now
+    come from.
+  \end{exproblems}
+\item \exArch{} \exLevel{2} For the GPU kernel \code{fw\_k} at $n=2048$ with
+  $32\times8$ blocks:
+  \begin{exproblems}
+  \item compute the number of blocks and threads per launch, and the number of
+    waves on a device of 48 SMs with 1536 resident threads each;
+  \item from the total of 49.9\,ms, compute the time per pivot and the implied
+    read rate of the matrix, and compare it with the 612\,GB/s computed from the
+    Nsight Systems median of 27.4\,$\mu$s;
+  \item from Table~\ref{tab:scale}, compute the time per pivot and read rate at
+    $n=4096$, and compare them with the triad's 239--247\,GB/s.
+  \end{exproblems}
+\item \exAlgo{}\exProg{} \exLevel{2} Show that \code{fw\_k} has no data race
+  even though thread $(i,j)$ reads \code{d[i*n+k]}, a cell which thread
+  $(i,k)$ of the same launch might write. Then show that with integer weights
+  from 1 to 100 on $n=2048$ vertices every finite distance is computed exactly
+  in single precision, and that the value \code{INF = 1e9f} can never produce
+  a false path.
+\item \exAlgo{} \exLevel{1} Run Floyd--Warshall by hand on the graph of
+  Figure~\ref{fig:ch11-repr}, showing the matrix after each pivot, and give the
+  final distance matrix.
+\item \exAlgo{} \exLevel{1} Write down the CSR arrays \code{rowptr},
+  \code{col} and \code{w} of the \emph{transpose} of the graph of
+  Figure~\ref{fig:ch11-repr}, with the edges of each vertex sorted by target.
+  Explain why a kernel which needs the in-edges of each vertex wants this
+  second copy.
+\item \exAlgo{} \exLevel{2} Trace Luby's algorithm, as written in the kernel
+  \code{mis\_round}, on the path $0-1-2-3-4$ with the priorities
+  $(5,9,2,7,1)$ in the first round (later priorities do not matter here). Give
+  the state after each round, and check that the result is independent and
+  maximal. State what the host must do with \code{state} and \code{next}
+  between two launches, and how it detects that it is finished.
+\item \exAlgo{} \exLevel{2} Bor\r{u}vka's method selects the lightest outgoing
+  edge of every component with an atomic minimum. Show by an example with
+  equal weights that the selected edges can form a cycle, and explain how
+  packing the weight and the edge index into one 64-bit key for
+  \code{atomicMin} prevents it. Then show that the number of components at
+  least halves in every round.
+\item \exArch{} \exLevel{2} Assuming that a matrix fits in a cache when
+  $4n^2$ bytes do not exceed its capacity, find the largest $n$ for which the
+  matrix fits in the 30\,MB L3 of one Xeon socket and in the 24\,MiB L2 of the
+  \GB{} GPU. Predict how the GPU rate in updates per second should behave
+  between $n=2048$ and $n=4096$, and describe the experiment which would test
+  the prediction.
+\item \exArch{} \exLevel{2} With a static schedule, thread $t$ of $T$ always
+  processes the same band of $n/T$ rows. Compute the band size for $n=2048$
+  with ten and with twenty threads, and for $n=4096$ with ten threads, and
+  compare each with the 2\,MiB L2 of a Cortex-X925 and the 512\,KiB L2 of a
+  Cortex-A725. Use the result to explain why binding to the big cores helps at
+  $n=2048$ and not at $n=4096$.
+\item \exAlgo{}\exArch{} \exLevel{3} In the blocked Floyd--Warshall algorithm,
+  each of $n/B$ rounds processes the matrix in $B\times B$ tiles, applying $B$
+  pivots to a tile while it is in fast memory. Assume that each round reads and
+  writes the whole matrix once, that the GPU moves 229\,GB/s from memory, and
+  that a min-plus update costs two instructions at 6144 lanes and 2.418\,GHz.
+  Estimate the time at $n=4096$ for $B=32$ from the memory traffic and from the
+  arithmetic, say which bound applies, and compare with the measured 1.20\,s.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{}\exArch{} \exLevel{3} Implement blocked Floyd--Warshall on the
+  GPU (the three phases per round: the diagonal tile, its row and column of
+  tiles, and the remaining tiles), with tiles in shared memory. Measure it at
+  $n=2048$, 4096 and 8192 on any recent NVIDIA GPU and compare with the plain
+  \code{apsp.cpp} at the same sizes (49.9\,ms and 1.20\,s on the \GB{}).
+  Validate it with the checksum and the mean distance of 102.96 which
+  \code{apsp.cpp} prints at $n=2048$. Compare the time you measure with your
+  estimate from Problem~P\thechapter.10.
+\item \exProg{}\exAlgo{} \exLevel{2} Complete the sketch \code{mis\_round} into
+  a working program: generate a random graph in CSR form with \code{mix64} as
+  \code{apsp.cpp} does, drive the rounds from the host, and check on the host
+  that the result is independent and maximal. Report the number of rounds for
+  $n=2^{16}$ to $2^{24}$ and compare it with $\log_2 n$. Run the same code as an
+  OpenMP loop on the CPU if no GPU is available.
+\item \exProg{}\exAlgo{} \exLevel{3} Implement single-source shortest paths on
+  the GPU by Bellman--Ford sweeps with one thread per edge and
+  \code{atomicMin} on integer distances, and then by a frontier (or
+  delta-stepping) variant which relaxes only the vertices whose distance
+  changed. Compare both with Dijkstra's algorithm on one CPU core, on random
+  graphs and on a two-dimensional grid graph, checking that all three produce
+  identical distances; report the work (edges relaxed) as well as the time.
+\item \exAlgo{}\exProg{} \exLevel{3} Implement Bor\r{u}vka's minimum spanning
+  tree with the 64-bit packed keys of Problem~P\thechapter.7, and check that the
+  total weight equals that of Kruskal's method on the CPU for several random
+  graphs. Report the number of rounds and the time per round.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item R.~W. Floyd, \emph{Algorithm 97: Shortest path}, Communications of the
+  ACM, 1962. The one-page original of the triple loop which we measured.
+\item G.~Venkataraman, S.~Sahni and S.~Mukhopadhyaya, \emph{A blocked
+  all-pairs shortest-paths algorithm}, ACM Journal of Experimental
+  Algorithmics, 2003. The cache-blocked form recommended at the end of the
+  Floyd--Warshall section, and the starting point of Project~R\thechapter.1.
+\item M.~Luby, \emph{A simple parallel algorithm for the maximal independent
+  set problem}, SIAM Journal on Computing, 1986. The randomized rule of the
+  section on independent sets, with the proof of the logarithmic number of
+  rounds.
+\item U.~Meyer and P.~Sanders, \emph{$\Delta$-stepping: a parallelizable
+  shortest path algorithm}, Journal of Algorithms, 2003. The bucketed
+  relaxation which lies between Dijkstra and Bellman--Ford.
+\item D.~R. Karger, \emph{Global min-cuts in RNC, and other ramifications of a
+  simple min-cut algorithm}, ACM-SIAM Symposium on Discrete Algorithms (SODA),
+  1993. The contraction algorithm and its probability of success.
+\item R.~Preis, \emph{Linear time $1/2$-approximation algorithm for maximum
+  weighted matching in general graphs}, Symposium on Theoretical Aspects of
+  Computer Science (STACS), 1999. The matching by local domination mentioned in
+  the section on matching.
+\item P.~Harish and P.~J. Narayanan, \emph{Accelerating large graph algorithms
+  on the GPU using CUDA}, International Conference on High Performance
+  Computing (HiPC), 2007. An early account of BFS, SSSP and APSP in CUDA, with
+  the per-vertex formulations discussed in this chapter.
+\item D.~Merrill, M.~Garland and A.~Grimshaw, \emph{Scalable GPU graph
+  traversal}, ACM Symposium on Principles and Practice of Parallel Programming
+  (PPoPP), 2012. How to balance the uneven degrees of a sparse graph across the
+  threads of a GPU.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes; the test is closed book, and a calculator is permitted. The
+answers are in Appendix~\ref{app:answers}.
+\begin{extest}
+\item The CSR form of a graph with $n$ vertices and $m$ weighted edges occupies
+  \begin{extest}
+  \item $n^2$ words;
+  \item $n+1+2m$ words;
+  \item $3m$ words;
+  \item $2n+m$ words.
+  \end{extest}
+\item A graph in CSR form has \code{rowptr = \{0, 3, 3, 5, 6\}}. How many
+  edges does vertex~1 have, at which positions are the edges of vertex~2, and
+  what is $m$?
+\item Floyd--Warshall can update its matrix in place because
+  \begin{extest}
+  \item the GPU executes the updates atomically;
+  \item row $k$ and column $k$ do not change in step $k$, since $d(k,k)=0$;
+  \item the matrix fits in the L2 cache;
+  \item the distance matrix is symmetric.
+  \end{extest}
+\item The CPU loop reads and writes four bytes per cell per step. For
+  $n=1024$, compute the size of the matrix, the bytes moved per step and the
+  bytes moved in total.
+\item At $n=4096$ the GPU Floyd--Warshall kernel on the \GB{} is bound by
+  \begin{extest}
+  \item the cost of its 4096 launches;
+  \item the memory bandwidth of the device;
+  \item single precision arithmetic;
+  \item atomic operations.
+  \end{extest}
+\item Why does Bor\r{u}vka's method need at most $\log_2 n$ rounds?
+\item Name the data-parallel replacement which the chapter proposes for each
+  of: Kruskal's method, Dijkstra's algorithm, the greedy scan for a maximal
+  independent set.
+\item A directed graph on vertices 0, 1, 2 has the edges $0\to1$ (weight 5),
+  $1\to2$ (1), $0\to2$ (8) and $2\to0$ (2). Give the final Floyd--Warshall
+  distance matrix.
+\end{extest}
+\end{chapterexercises}

@@ -1,0 +1,26 @@
+\answersfor{ch:memory}
+\begin{exanswers}
+\item (c). Two 8-byte reads (\code{b}, \code{c}) and one 8-byte write
+  (\code{a}).
+\item (b). The device query answers ``Integrated GPU sharing Host Memory:
+  Yes''; the reported global memory is the main memory of the system. Copies
+  are not free (Chapter~\ref{ch:transfer}).
+\item (b). The GPU reaches 239~GB/s and twenty host threads 113~GB/s on the
+  same memory, a factor of about 2.1 (2.15 measured at $2^{28}$ elements).
+\item $256 \times 8533\times10^{6} / 8 \approx 273$~GB/s.
+\item $239/273 \approx 0.88$, that is 88\% (and 90\% for the 247~GB/s at
+  $2^{28}$ elements).
+\item The measured triad (33.5~GB/s) exceeds 20.8~GB/s, which is impossible if
+  that were the bound; read as double-rate the bound is 41.6~GB/s, and the
+  measurement is 80\% of it.
+\item The first kernel moves 24 bytes per element (reads $x$, $z$, writes $y$)
+  and the second 16 (reads $y$, writes $w$), 40 in all; the fused kernel reads
+  $x$ and $z$ and writes $w$, 24 bytes, saving 40\% of the traffic.
+\item At 2048 vertices the 16~MiB matrix fits in the 24~MiB L2 cache; at 4096
+  vertices it occupies 64~MiB, which does not, so each of the 4096 sweeps must
+  go to memory.
+\item The L2 fills count the data read from memory, which is \code{b} and
+  \code{c} ($2 \times 2^{25} \times 8$ bytes $\approx 537$~MB); the 268~MB written
+  to \code{a} are not fills, although they are part of the 24 bytes per element
+  counted.
+\end{exanswers}

@@ -1,0 +1,202 @@
+\begin{chapterexercises}
+The exercises of this chapter take the lower-case converter apart once more:
+its bit trick, its grid, its host program, its timing and its result line,
+and then the means of synchronization (atomics and barriers) which the later
+kernels use. The Questions and the estimates among the Problems need only the
+listings and the measured tables of the chapter. The programming Problems and
+the Projects need a CUDA toolkit and any recent NVIDIA GPU; for each of them
+the OpenMP build of the same source is a reasonable fallback, although it
+will not show the effects which belong to the device.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exProg{} \exAlgo{} Explain how \code{lower1} selects the upper-case
+  letters with a single unsigned comparison, and why setting bit 5 converts
+  such a letter to lower case. Why does the subtraction have to be performed
+  on an \code{unsigned char}?
+\item \exProg{} Why does a \code{\_\_global\_\_} function return
+  \code{void}, and how do its results reach the host?
+\item \exArch{} Using Fig.~\ref{ch08:fig:grid}, give the range of the global
+  thread number $t$ for a launch of \code{grid} blocks of \code{bs} threads,
+  and the bytes which thread $t$ of \code{lower\_k} converts.
+\item \exArch{} The chapter reports that the compiled kernel performs eight
+  single-byte loads per thread and that Nsight Compute measured an L1 hit
+  rate of 93.7\%. Explain how these two facts fit together.
+\item \exProg{} What happens to a buffer whose length is not a multiple of
+  eight, and how would a general program deal with the tail?
+\item \exProg{} Which one-time costs does the untimed first launch absorb,
+  and why do they belong to the program rather than to the kernel?
+\item \exProg{} Why does the suite keep the minimum of several runs rather
+  than their mean? When would the mean be the better statistic?
+\item \exProg{} Using Fig.~\ref{ch08:fig:async}, explain what a program
+  measures if it reads the clock immediately after a launch, and why the
+  drivers of \code{collatz} and \code{pi} need no separate call to
+  \code{cudaDeviceSynchronize}.
+\item \exArch{} Why does the line-of-sight kernel keep one counter per block
+  instead of one for the whole grid?
+\item \exProg{} Why must \code{\_\_syncthreads()} not appear inside a
+  conditional which some threads of the block skip? How does the
+  \code{pdf} kernel respect this rule?
+\item \exArch{} There is no barrier across blocks inside a kernel. Explain
+  what plays its role, and why a spin-wait on a global flag is not a safe
+  substitute.
+\item \exAlgo{} Why does an accumulation with \code{atomicAdd} give the same
+  result in every run when the values are integers, but not when they are
+  floating-point numbers?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{1} For the launch configuration of
+  \code{lower} (256 threads per block, eight bytes per thread), compute the
+  number of blocks and threads for $n = 2^{27}$, $2^{30}$ and $2^{27}+5$
+  bytes, using the integer arithmetic of the GPU driver. Which bytes of the
+  last buffer remain unconverted?
+\item \exArch{} \exLevel{1} From the triad bandwidth of 239\,GB/s on the
+  \GB{} (Chapter~\ref{ch:memory}), predict the kernel time of \code{lower}
+  for $2^{27}$ and for $2^{30}$ bytes, and compare with the 1.13\,ms of
+  Table~\ref{tab:lower} and the 8.82\,ms quoted for $2^{30}$ bytes. What
+  does the agreement tell you about the kernel?
+\item \exArch{} \exLevel{2} Using the launch-cost table of the chapter,
+  compute the launch overhead, synchronized after every launch and queued,
+  of the 253 launches of the bitonic sort and of the 2048 launches of
+  Floyd--Warshall, on the \GB{} and on the \TX{}. Express each as a fraction
+  of the kernel times quoted in the chapter where they are given.
+\item \exArch{} \exLevel{2} Consider the first load instruction of a warp
+  in \code{lower\_k}, issued by the 32 threads of one warp for their byte
+  $8t$. How many 32-byte sectors does it touch, and how many bytes does it
+  use? Assuming the first of the eight loads misses in L1 and the other
+  seven hit, what L1 hit rate would you expect for the loads? Compare with
+  the measured 93.7\% and suggest why the two differ.
+\item \exProg{} \exAlgo{} \exLevel{3} Rewrite \code{lower\_k} so that each
+  thread loads one \code{uint64\_t}, converts its eight bytes in registers
+  with word-wide operations (no per-byte loop), and stores one
+  \code{uint64\_t}. Your conversion must be correct for all 256 byte values,
+  not only for the printable characters which \code{mix64} produces. Prove
+  its correctness (or test it exhaustively on every byte value in every byte
+  position), and state the alignment conditions under which the 64-bit
+  accesses are legal.
+\item \exProg{} \exLevel{1} Replace the \code{now()}/\code{dev\_sync()} pair
+  in the timed loop of \code{lower} by a pair of CUDA events
+  (\code{cudaEventRecord}, \code{cudaEventSynchronize},
+  \code{cudaEventElapsedTime}). Explain what each version measures, and on
+  any recent NVIDIA GPU compare the two times.
+\item \exAlgo{} \exArch{} \exLevel{2} The \code{pdf} kernel runs one thread
+  per atom $i$ over all $j > i$, with $n = 32\,768$ atoms, 128 threads per
+  block and a 1024-bin histogram.
+  \begin{exproblems}
+  \item How many bytes of shared memory does one block use, and how many
+    blocks are launched?
+  \item How many atomic additions go to shared memory, and at most how many
+    go to global memory?
+  \item Thread $i$ computes $n-1-i$ distances. Compute the ratio of the work
+    of the first and the last block, and propose a mapping of pairs to
+    threads which gives every thread nearly the same work without changing
+    the result.
+  \end{exproblems}
+\item \exArch{} \exProg{} \exLevel{2} The line-of-sight kernel uses
+  $16\times16$ blocks on a $2048\times2048$ terrain. Compute the number of
+  blocks, the size of the two counter arrays which the host copies back, and
+  the number of atomic additions per observer. Then show how a warp-level
+  reduction with \code{\_\_shfl\_down\_sync} (or \code{\_\_reduce\_add\_sync}
+  where available) before the atomic would divide the number of atomics, and
+  by what factor.
+\item \exAlgo{} \exLevel{1} Show that floating-point addition in single
+  precision is not associative by evaluating $(a+b)+c$ and $a+(b+c)$ for
+  $a = 10^8$, $b = -10^8$, $c = 1$. Relate the result to the remark of the
+  chapter about atomic accumulation of floating-point values.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{} \exArch{} \exLevel{2} \emph{Hello World at full speed.} On any
+  recent NVIDIA GPU, measure the original \code{lower\_k}, your 64-bit
+  version of Problem~P\thechapter.5, and a 128-bit version using
+  \code{uint4}, for $n = 2^{20}$ to $2^{30}$ bytes. Deliver a plot of GB/s
+  against $n$ together with the triad bandwidth of the same GPU, and show
+  that all versions print the same check value. Explain where each version
+  stops gaining. Without a GPU, do the same with the OpenMP build and the
+  host's \code{memcpy} bandwidth as the reference.
+\item \exProg{} \exArch{} \exLevel{2} \emph{The price of a launch.} Extend the
+  launch measurement of \code{triad} with two more variants: the 2000 empty
+  launches captured once in a CUDA graph and replayed, and the 2000 launches
+  spread over four streams. On any recent NVIDIA GPU, report the cost per
+  launch of all four variants next to the chapter's table, and estimate what
+  the graph variant would save in the bitonic sort.
+\item \exAlgo{} \exProg{} \exLevel{3} \emph{Histograms three ways.} Implement
+  a 1024-bin histogram of $2^{26}$ values with (i) one global
+  \code{atomicAdd} per value, (ii) a shared-memory histogram per block as in
+  \code{pdf}, and (iii) a privatized histogram per warp. Measure all three on
+  a uniform input and on a skewed one in which half the values fall into one
+  bin, and validate them against an OpenMP version which must give identical
+  counts. Explain the measured ranking in terms of contention.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item NVIDIA, \emph{CUDA C++ Programming Guide}. The programming model, the
+  built-in variables, the atomic functions and \code{\_\_syncthreads()} as
+  this chapter uses them, and streams and events, which it only mentions.
+\item NVIDIA, \emph{CUDA C++ Best Practices Guide}. Timing with events
+  versus host clocks, and coalesced access to global memory.
+\item J.~Nickolls, I.~Buck, M.~Garland and K.~Skadron, \emph{Scalable
+  parallel programming with CUDA}, ACM Queue 6(2), 2008. A short account of
+  the grid, block and thread model from its designers.
+\item M.~Herlihy and N.~Shavit, \emph{The Art of Multiprocessor
+  Programming}, Morgan Kaufmann, 2008. Atomic read-modify-write operations,
+  consensus and barriers, the theory behind the synchronization section.
+\item D.~Goldberg, \emph{What every computer scientist should know about
+  floating-point arithmetic}, ACM Computing Surveys 23(1), 1991. Why the
+  order of floating-point additions changes the result.
+\item T.~Hoefler and R.~Belli, \emph{Scientific benchmarking of parallel
+  computing systems: twelve ways to tell the masses when reporting
+  performance results}, SC15, 2015. On minimum versus mean and on reporting
+  timings, which the section on measuring time touches.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book; a calculator is permitted. The answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item What does \code{lower1} return for the bytes \code{'Z'} (0x5A),
+  \code{'@'} (0x40) and \code{'a'} (0x61)? Show the comparison in each case.
+\item How many blocks does the driver of \code{lower} launch for
+  $n = 2^{20}$ bytes?
+\item Thread 10 of block 3 of \code{lower\_k} (256 threads per block): what
+  is its global thread number, and which bytes does it convert?
+\item Which of the following measures the kernel time correctly?
+  \begin{extest}
+  \item reading the clock immediately after the launch returns
+  \item reading the clock after \code{cudaDeviceSynchronize()} returns
+  \item reading the clock only before the launch
+  \item reading the clock after \code{cudaMalloc}
+  \end{extest}
+\item The suite keeps the minimum of several runs because
+  \begin{extest}
+  \item the minimum always makes the GPU look better
+  \item for a deterministic kernel, disturbances can only add time
+  \item the mean includes the memory bandwidth
+  \item CUDA reports only the minimum
+  \end{extest}
+\item On the \TX{}, how much more time do 2048 launches cost when the host
+  synchronizes after every launch than when it synchronizes once at the end?
+  Use the chapter's per-launch figures.
+\item Where may \code{\_\_syncthreads()} be placed?
+  \begin{extest}
+  \item inside \code{if (i < n)}, so that only valid threads wait
+  \item only where every thread of the block reaches it
+  \item after the kernel has returned
+  \item in thread 0 of each block only
+  \end{extest}
+\item The GPU of the \GB{} converts 119\,GB of text per second. Why does the
+  chapter conclude that the kernel is memory-bound?
+\item In the kernels of this chapter, all blocks of a grid are synchronized
+  with each other by
+  \begin{extest}
+  \item \code{\_\_syncthreads()}
+  \item an \code{atomicAdd} on a flag in global memory
+  \item the end of the kernel, followed by the next launch
+  \item \code{cudaMemcpy} inside the kernel
+  \end{extest}
+\end{extest}
+\end{chapterexercises}

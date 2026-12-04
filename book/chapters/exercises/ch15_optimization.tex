@@ -1,0 +1,236 @@
+\begin{chapterexercises}
+The exercises of this chapter put the loop of Figure~\ref{ch15:fig:loop} to
+work: convert a time into a rate, compare the rate with what the device can
+do, name the bound, and only then change something. Most Problems use the
+measurements already in the chapter and can be done at a desk, and so can the
+Practice Test. The Projects are experiments; they need any recent NVIDIA GPU
+(the book's machines if available) and, for some of them, Nsight Systems or
+Nsight Compute, and I would ask you to write down your prediction before you
+run each one.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exProg{} Explain why a host timer must be stopped only after
+  \code{cudaDeviceSynchronize()} or a blocking copy, and what a timer stopped
+  earlier measures.
+\item \exProg{}\exArch{} Why should the first run of a kernel be discarded,
+  and which two costs, one of them specific to unified memory, does it carry?
+\item \exProg{} An optimization made a kernel faster and changed its check
+  value in the ninth digit. Is it verified? Discuss with reference to the
+  check values of Chapter~\ref{ch:math}.
+\item \exArch{} Shared-memory tiling gains a factor of about three on the K600
+  and the \TX{} but only 1.32 on the \GB{}. What property of the \GB{} explains
+  the difference, and which counters confirm it?
+\item \exArch{} Merging the passes of the sort or the pivots of
+  Floyd--Warshall into fewer launches is the first idea one has. Why would it
+  gain little on the \GB{}, and on which device and under which programming
+  mistake would launches dominate?
+\item \exArch{} At $n=2048$ the implied read rates of the sort and the graph
+  kernel exceed the memory bandwidth. Explain how, and why Nsight Compute
+  cannot be used to show it.
+\item \exArch{}\exProg{} Why does the pair distribution kernel keep a private
+  histogram per block in shared memory? What would all threads compete for
+  without it?
+\item \exArch{} ``A loop whose \emph{length} varies wastes lanes, but it does
+  not serialize them.'' Contrast this with a branch whose two sides are
+  different code, and say which of the two the Collatz kernel has.
+\item \exArch{}\exProg{} Why does the compiler place the permutation arrays of
+  the floorplanning kernel in local memory, and how can you confirm this from
+  the executable?
+\item \exArch{} The profile of the floorplanning kernel at the default size
+  names a different first cause than divergence. What is it, and why does it
+  stop being the cause at 131072 chains?
+\item \exArch{} Why is Nsight Compute's ``Memory Throughput'' percentage not
+  usable on the \GB{}, and what should be computed instead?
+\item \exArch{}\exAlgo{} For each of these bounds, name one kernel of the
+  suite which has it and the first remedy the chapter proposes: memory
+  bandwidth, launch count, shared counters, per-thread arrays, FP64 division.
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{1} Reproduce the columns ``Per launch'', ``Launch
+  cost'' and ``Read traffic'' of Table~\ref{ch15:tab:launch}. Then build the
+  same table for the \TX{} for the sort at $2^{22}$ keys (242\,ms) and the graph
+  kernel at $n=2048$ (2.41\,s), using its queued launch cost of 14.3\,$\mu$s,
+  and add a column for a synchronization after every launch at 135\,$\mu$s.
+\item \exArch{} \exLevel{2} The naive matrix product performs two floating
+  point operations for every eight bytes it requests, and the tiled kernel
+  sixteen times as many.
+  \begin{exproblems}
+  \item Using the triad rates of Table~\ref{ch15:tab:ref}, compute the rate
+    which each kernel would reach on each of the three devices if every request
+    went to memory.
+  \item Compare with the measured rates of Figure~\ref{ch15:fig:mm}, and say
+    for each device and kernel whether caches must be serving requests, or
+    whether something other than memory limits the kernel.
+  \item Express the naive, tiled and cuBLAS rates of the \GB{} at $n=1536$ as
+    fractions of the 29.7\,TFLOP/s peak.
+  \end{exproblems}
+\item \exArch{} \exLevel{2} The block-size sweep of the merit-factor kernel
+  launches 65\,536 threads in total. Assume that a multiprocessor of the \GB{}
+  holds at most 1536 threads, that the 48 SMs work independently, and that the
+  time is proportional to the largest number of threads any one SM has to run.
+  \begin{exproblems}
+  \item For 128 threads per block, find how many blocks the busiest SM runs and
+    whether they are all resident at once.
+  \item Repeat for 1024 threads per block, and predict the ratio of the two
+    times. Compare it with the measured 0.00389\,s and 0.00280\,s.
+  \item With one thread per block, only one lane of each warp does work.
+    Compare the measured 0.0820\,s with the prediction of a factor of 32.
+  \end{exproblems}
+\item \exArch{} \exLevel{2} For the floorplanning kernel:
+  \begin{exproblems}
+  \item compute the fraction of a wave filled by 32 blocks of 64 threads, and
+    the number of idle SMs;
+  \item compute the bytes of the 163 million 32-byte sector writes, and the rate
+    they would represent if spread over the 25.6\,ms of the kernel;
+  \item compute the total per-thread stack (224 bytes each) at the default size
+    and at 131072 chains, and compare both with the 24\,MB L2.
+  \end{exproblems}
+\item \exArch{} \exLevel{1} For the pair distribution kernel with 128 threads
+  per block, compute the number of blocks, the number of global atomics in the
+  final merge, and their fraction of the shared-memory atomics, at 32\,768
+  atoms. Then compute the number of pairs and the expected time at 262\,144
+  atoms from the rate of $384\times10^{9}$ pairs per second, the number of
+  blocks, and the number of waves if twelve blocks fit on each of the 48 SMs.
+\item \exArch{} \exLevel{1} A program on the \GB{} spends half of its CPU time
+  in a triad-like loop and half in a merit-factor-like search. Using the GPU
+  to CPU ratios of 2.1 and 49 from Figure~\ref{ch15:fig:ratio}, compute the
+  speed-up of the whole program if both parts move to the GPU, and the speed-up
+  if only the search moves. What does this tell you about where to spend the
+  effort?
+\item \exArch{} \exLevel{1} The power kernel keeps a 512-byte ring buffer per
+  thread. Compute the total at the default 32\,768 threads and at $2^{20}$,
+  compare both with the 24\,MB L2, and relate the comparison to the fall of the
+  rate from 1853 to $1090\times10^{9}$ gate-patterns per second.
+\item \exArch{}\exAlgo{} \exLevel{1} Decompose the drop of the sort from
+  $260\times10^{6}$ to $88.2\times10^{6}$ keys per second into the factor due to
+  the larger network and the factor due to leaving the cache, and do the same
+  for the graph kernel from $172\times10^{9}$ to $57.3\times10^{9}$ updates per
+  second.
+\item \exArch{}\exProg{} \exLevel{2} Nsight Systems recorded 6144
+  \code{cudaLaunchKernel} calls for the graph kernel (three repetitions of 2048
+  pivots), 2823 of them longer than 20\,$\mu$s and with a mean of
+  15.1\,$\mu$s. Compute the host time spent in launch calls per repetition,
+  compare it with the 62.9\,ms per repetition of the device, and explain why
+  the long calls cost nothing here. Under what change to the kernel would they
+  start to matter?
+\item \exProg{} \exLevel{2} A student times a kernel as follows: start a host
+  clock, launch the kernel once, stop the clock, then call
+  \code{cudaMemcpy} to fetch the result, and report the time of this single
+  run. List every departure from the three habits of the chapter, and rewrite
+  the timing with CUDA events (\code{cudaEventRecord},
+  \code{cudaEventSynchronize}, \code{cudaEventElapsedTime}), a warm-up run, the
+  best of five runs and a check value.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exArch{}\exProg{} \exLevel{2} Write the block-size sweep for four
+  kernels of the suite (merit factor, Collatz, $\pi$ and pair distribution),
+  from 32 to 1024 threads per block, on any recent NVIDIA GPU. For each
+  configuration, compute the number of waves from the device query and predict
+  the time with the model of Problem~P\thechapter.3 before you measure it.
+  Deliver a table of predictions and measurements, and explain every case in
+  which they differ by more than 20\%.
+\item \exProg{}\exArch{} \exLevel{3} Implement the global-atomic variant of the
+  pair distribution kernel which the chapter did not measure, and a variant
+  with one private histogram per warp. Check that all three produce identical
+  histograms, and measure them at 32\,768 and 262\,144 atoms. Report the factor
+  between the global and the per-block versions, and use Nsight Compute (or the
+  timings alone) to name the bound of each.
+\item \exProg{}\exArch{} \exLevel{3} Reduce the per-thread state of the
+  floorplanning kernel of Chapter~\ref{ch:floorplan}, for example by keeping the
+  arrays in shared memory indexed by thread, or by fixing the problem size at
+  compile time so that loops can be unrolled into registers. Use
+  \code{cuobjdump -sass} to count the local loads and stores before and after,
+  check that every chain produces the same result as before, and measure the
+  moves per second at 2048 and at 131072 chains.
+\item \exProg{}\exArch{} \exLevel{2} Capture the 2048 launches of the
+  Floyd--Warshall kernel in a CUDA graph and replay it, and compare the time
+  with the queued launches of \code{apsp.cpp} and with a version which
+  synchronizes after every launch, at $n=512$, 2048 and 4096. Use Nsight Systems
+  to measure the idle time between kernels in each case, and compare your
+  findings with Table~\ref{ch15:tab:launch}.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item S.~Williams, A.~Waterman and D.~Patterson, \emph{Roofline: an insightful
+  visual performance model for multicore architectures}, Communications of the
+  ACM, 2009. The model behind step 3 of our loop, naming the bound by
+  comparing a rate with what the machine can do.
+\item J.~L. Hennessy and D.~A. Patterson, \emph{Computer Architecture: A
+  Quantitative Approach}, 6th ed., Morgan Kaufmann, 2017. Amdahl's law, caches
+  and the GPU chapter, which supply the quantitative habits of this chapter.
+\item NVIDIA, \emph{CUDA C++ Best Practices Guide}. The vendor's own version of
+  the measure-and-change cycle, with sections on timing, occupancy and memory
+  access.
+\item NVIDIA, \emph{Kernel Profiling Guide} (Nsight Compute documentation). What the counters
+  quoted in this chapter mean, including cache control during replay, which is
+  why the profiler hides cache residency.
+\item V.~Volkov, \emph{Better performance at lower occupancy}, GPU Technology
+  Conference, 2010. Why occupancy is not the goal in itself, which extends the
+  section on block size.
+\item M.~Harris, \emph{Optimizing parallel reduction in CUDA}, NVIDIA
+  Developer Technology, 2007. A classic sequence of single changes, each
+  measured, applied to one kernel.
+\item H.~Wong, M.-M. Papadopoulou, M.~Sadooghi-Alvandi and A.~Moshovos,
+  \emph{Demystifying GPU microarchitecture through microbenchmarking}, IEEE
+  International Symposium on Performance Analysis of Systems and Software
+  (ISPASS), 2010. How to measure the latencies and limits of a GPU when the
+  documentation does not give them.
+\item S.~L. Graham, P.~B. Kessler and M.~K. McKusick, \emph{gprof: a call
+  graph execution profiler}, SIGPLAN Symposium on Compiler Construction, 1982.
+  The host-side profiler which the original chapter used and which still
+  serves.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes; the test is closed book, and a calculator is permitted. The
+answers are in Appendix~\ref{app:answers}.
+\begin{extest}
+\item According to the chapter, which step of the optimization loop is most
+  often skipped?
+  \begin{extest}
+  \item measuring a synchronized kernel;
+  \item converting the time into a rate;
+  \item changing one thing;
+  \item verifying the check value.
+  \end{extest}
+\item The graph kernel at $n=2048$ makes 2048 queued launches at 1.9\,$\mu$s
+  each and takes 49.9\,ms. What fraction of the time do the launches cost?
+\item On the \GB{} shared-memory tiling gains only 1.32 for the matrix product
+  because
+  \begin{extest}
+  \item the naive kernel's loads are already served from cache, mostly from the
+    L1 of each SM;
+  \item the \GB{} has no shared memory;
+  \item the tiled kernel is bound by launch overhead;
+  \item cuBLAS runs in the background.
+  \end{extest}
+\item The sort at $2^{22}$ keys reads its 16.8\,MB array in each of 253
+  launches within 16.1\,ms. Compute the implied read rate, and say what it
+  shows.
+\item Which kernel is at a hardware bound, so that ``stop'' is the right exit
+  from the loop?
+  \begin{extest}
+  \item the tiled matrix product;
+  \item the floorplanning annealer;
+  \item the $\pi$ kernel;
+  \item the global-atomic histogram.
+  \end{extest}
+\item Half of a program's CPU time is a triad (GPU 2.1 times faster) and half
+  a merit-factor search (49 times faster). What is the overall speed-up when
+  both run on the GPU?
+\item The floorplanning kernel launches 32 blocks of 64 threads on 48 SMs
+  holding 1536 threads each. What fraction of a wave is that, and how many SMs
+  have no work?
+\item The pair distribution kernel at 32\,768 atoms runs 256 blocks, each
+  merging 1024 bins into the global histogram. What fraction of all atomic
+  operations are global?
+\item Why does Nsight Systems, and not Nsight Compute, show that the
+  Floyd--Warshall matrix stays in the L2 cache at $n=2048$?
+\end{extest}
+\end{chapterexercises}

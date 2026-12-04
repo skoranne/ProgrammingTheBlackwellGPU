@@ -1,0 +1,24 @@
+\answersfor{ch:pdf}
+\begin{exanswers}
+\item $N(N-1)/2 = 32768\cdot32767/2 = 536{,}854{,}528$ pairs; divided by
+  3.27\,ms this is about $164\times10^9$ pairs per second.
+\item (b). $128\cdot1024\cdot4$\,B $=512$\,KB, whereas one 4\,KB copy per
+  block fits easily in 48\,KB.
+\item (b). Rows are private, but bins are not: two threads may hit the same
+  bin simultaneously, and a plain increment would lose one of the updates.
+\item 1024 per block, since only non-zero bins are flushed; the launch has
+  $32768/128=256$ blocks, so at most $256\cdot1024=262{,}144$ global atomic
+  updates for 537 million pairs.
+\item $N-1$ distances change. The incremental update removes the old ones and
+  adds the new ones, $2(N-1)$ bin updates.
+\item (c). The rounding of the sum changes, and only a pair at a bin
+  boundary is affected; the number of pairs is unchanged.
+\item One wave holds $48\cdot1536/128 = 576$ blocks, so 256 blocks are
+  $256/576 = 0.44$ waves. The device is far from full (the chapter quotes an
+  achieved occupancy of 19.5\,\%), and the long rows of the first blocks
+  form a tail during which most SMs are idle.
+\item $2^{32}/3.4\times10^7\approx126$ (about 128 with the exact mean of
+  $3.36\times10^7$). With the fullest bin at three times the mean, the pair
+  count may grow about $128/3\approx43$ times; since pairs grow as $N^2$,
+  $N$ may grow by about $\sqrt{43}\approx6.5$, to some 1.7 million atoms.
+\end{exanswers}

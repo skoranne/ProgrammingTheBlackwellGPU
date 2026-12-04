@@ -1,0 +1,181 @@
+\begin{chapterexercises}
+Since no polytope kernel was written for this chapter, its exercises are of
+two kinds. Most of them ask you to work with the combinatorics of simple
+polytopes and with the division of labor between host and device, and they
+need only paper and pencil; the Problems and Projects marked \exProg{} ask
+you to build the pieces which the chapter describes but did not measure, and
+they need a C++ compiler and, for the device part, any recent NVIDIA GPU
+(every kernel here can be checked first as plain C++ on the CPU).
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exAlgo{} Define a simple $d$-polytope, and explain why the enumeration
+  can work on graphs and incidence tables without ever computing
+  coordinates.
+\item \exAlgo{} Check Euler's relation for the tetrahedron, the triangular
+  prism and the cube, and explain why it is a useful but weak test of an
+  enumerated polytope.
+\item \exAlgo{} State the three necessary conditions for a vertex set $C$ to
+  be a valid cut, and give for each an example of a set in the cube which
+  violates it.
+\item \exAlgo{} Why does each cut add exactly one facet, and how many cuts of
+  the simplex produce the polytopes with $n$ facets?
+\item \exArch{}\exAlgo{} The recursive cut search prunes by symmetry. What
+  does the flat scan over $2^v$ masks give up, and where are the resulting
+  duplicates removed?
+\item \exArch{} Why does representing the graph as one 64-bit neighbor mask
+  per vertex make the validity test suitable for a GPU thread? What limit
+  on $v$ does the representation impose?
+\item \exArch{} On the Cell, one mailbox message per polytope was cheap.
+  Explain, with the launch costs quoted in the chapter, why the GPU version
+  must collect candidates into batches.
+\item \exArch{}\exProg{} Give three reasons why the face-lattice update,
+  canonical labeling and the hash table of known polytopes stay on the host.
+\item \exAlgo{} Why does the two-pass compaction (count, prefix sum, write)
+  give a result whose order does not depend on the device, whereas a single
+  pass with a global atomic counter does not?
+\item \exAlgo{} Why do the integer-relation searches on $f$- and
+  $h$-vectors need more than 64-bit arithmetic, although the vectors
+  themselves fit in 64 bits?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exAlgo{} \exLevel{1} Let $P$ be a simple $d$-polytope, and let $C$ be
+  a valid cut with $c$ vertices and $e_C$ edges inside $C$. Show that the
+  cut polytope has $f_0-c+(dc-2e_C)$ vertices and $f_{d-1}+1$ facets. Apply
+  the formula to the three cuts described in the chapter (a vertex and an
+  edge of the tetrahedron, a vertical edge of the prism), and check each
+  result against Figure~\ref{ch18:fig:cut} and Euler's relation.
+\item \exAlgo{} \exLevel{2} The chapter quotes the 6-polytope with
+  $f=(74,222,295,220,91,18)$. Verify that it is consistent with simplicity
+  ($2f_1=df_0$) and with the Euler--Poincar\'e formula. Then compute its
+  $h$-vector, through the dual simplicial polytope, and check the
+  Dehn--Sommerville relations $h_i=h_{d-i}$.
+\item \exAlgo{} \exLevel{1} Enumerate by hand the vertex sets of the
+  tetrahedron which pass the three tests of \code{valid\_cut}. How many are
+  there, and to how many combinatorial types of result do they lead?
+\item \exProg{} \exLevel{2} Turn the sketch of \code{connected} and
+  \code{valid\_cut} into a program which counts the masks passing the three
+  tests, first on the CPU and then as a kernel with one thread per chunk of
+  1024 masks, in the style of \code{merit.cpp}. As a check, your program
+  should find 10 masks for the tetrahedron, 27 for the triangular prism and
+  76 for the cube. (These are masks which pass the combinatorial tests;
+  the chapter calls the conditions necessary, and you should not assume
+  that every mask is realized by a hyperplane.)
+\item \exArch{}\exAlgo{} \exLevel{2} At $L=35$ the merit kernel evaluates
+  $1.96\times10^{10}$ candidates per second, each with 34 steps. Suppose,
+  generously, that a validity test runs at a tenth of that rate. Estimate the
+  time to scan all masks of one polytope with $v=20$, 30 and 40 vertices,
+  and compare with the 4.9\,$\mu$s cost of a launch. Where does the flat scan
+  stop being sensible, and does your answer agree with the chapter's ``about
+  40''?
+\item \exAlgo{}\exProg{} \exLevel{2} Write the second pass of the cut
+  search: given the per-chunk counts, compute an exclusive prefix sum and
+  let each thread rescan its chunk and write its valid masks at its offset.
+  Show that the output is in increasing mask order on any device and for
+  any launch configuration, and estimate the cost of the rescan relative to
+  the first pass.
+\item \exArch{} \exLevel{2} Model the batched property checker: a launch
+  costs $L$ (4.9\,$\mu$s on the \GB, 135\,$\mu$s on the \TX), and checking
+  one polytope costs $t_c=2\,\mu$s on one thread. Compute the useful fraction
+  of the time when each polytope gets its own launch, on both devices. Then
+  find the batch size above which the launch accounts for less than 5\,\% of
+  the time on the \GB, assuming the batch fits in one wave of resident
+  threads.
+\item \exAlgo{}\exProg{} \exLevel{2} Write a function \code{diameter} which
+  computes the diameter of a graph from its neighbor masks by running the
+  flood fill of \code{connected} from every vertex, and give its cost in
+  word operations. Compute the diameters of the prism and of the cube, and
+  compare them with the Hirsch bound $n-d$.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exAlgo{}\exProg{} \exLevel{3} Implement the pipeline of the chapter
+  for $d=3$: host-side face-lattice update and canonical form (a canonical
+  labeling of the graph is enough for simple 3-polytopes), a device kernel
+  for the cut scan, and a batched device kernel for the property checks.
+  Enumerate the simple 3-polytopes with up to 10 facets. Simple
+  3-polytopes with $n$ facets are dual to simplicial 3-polytopes with $n$
+  vertices, whose numbers are known (1, 1, 2, 5, 14, 50 and 233 for
+  $n=4,\dots,10$); compare your counts with these, and if they disagree,
+  find out whether your code or the cut operation misses some types.
+\item \exArch{}\exProg{} \exLevel{3} Measure the batched property checker:
+  generate random simple 3-polytopes (for example by random cuts), check
+  connectivity, Euler's relation and the graph diameter in one kernel, and
+  plot the throughput against the batch size from 1 to $10^6$ on any recent
+  NVIDIA GPU. Compare the knee of the curve with the prediction of
+  Problem~7, and compare the plateau with a multithreaded CPU version.
+\item \exAlgo{}\exProg{} \exLevel{3} For polytopes with more than 40
+  vertices the flat scan is hopeless. Design and implement a GPU enumeration
+  of the connected vertex sets of a graph which grows sets breadth first and
+  keeps each set exactly once (for example by a ``smallest vertex'' rule),
+  with a frontier array and a prefix sum per level. Validate it against a
+  CPU enumeration on small graphs, and report how far in $v$ it reaches.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item G.~M. Ziegler, \emph{Lectures on Polytopes}, Graduate Texts in
+  Mathematics 152, Springer, 1995. Face lattices, simple polytopes,
+  $f$- and $h$-vectors and the Dehn--Sommerville relations used in
+  Problem~2.
+\item B.~Gr\"unbaum, \emph{Convex Polytopes}, 2nd ed., Graduate Texts in
+  Mathematics 221, Springer, 2003. The classic treatment of the
+  combinatorial types which the enumeration catalogs.
+\item G.~Kalai, \emph{A simple way to tell a simple polytope from its
+  graph}, Journal of Combinatorial Theory, Series A 49(2), 1988. Why the graph
+  of a simple polytope determines its face lattice, which the chapter relies
+  on.
+\item F.~Santos, \emph{A counterexample to the Hirsch conjecture}, Annals of
+  Mathematics 176(1), 2012. The refutation mentioned in the chapter.
+\item B.~D. McKay and A.~Piperno, \emph{Practical graph isomorphism, II},
+  Journal of Symbolic Computation 60, 2014. The canonical-labeling methods
+  (nauty and Traces) which the host-side canonical form could use.
+\item G.~E. Blelloch, \emph{Prefix sums and their applications}, Technical
+  Report CMU-CS-90-190, Carnegie Mellon University, 1990. The scan behind
+  the two-pass compaction of valid cuts.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book; the answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item Give the $f$-vector of the polytope obtained by cutting one vertex off
+  the tetrahedron, and verify Euler's relation for it.
+\item How many vertex masks of the tetrahedron pass all three tests of
+  \code{valid\_cut}?
+  \begin{enumerate}
+  \item 4
+  \item 6
+  \item 10
+  \item 14
+  \end{enumerate}
+\item Verify that $f=(74,222,295,220,91,18)$ satisfies the Euler--Poincar\'e
+  relation for $d=6$, and that it is consistent with a simple polytope.
+\item Which part of the enumeration does the chapter keep on the host?
+  \begin{enumerate}
+  \item The scan of candidate cuts.
+  \item The connectivity test of a candidate.
+  \item The canonical labeling of new polytopes.
+  \item The Euler--Poincar\'e check.
+  \end{enumerate}
+\item A property check costs 2\,$\mu$s on one thread. What fraction of the
+  time is useful when every polytope gets its own launch on the \GB\
+  (4.9\,$\mu$s per launch) and on the \TX\ (135\,$\mu$s)?
+\item Why does the flat scan over masks return cuts which are equivalent
+  under a symmetry of the polytope, and where are they removed?
+\item A flat scan tests $2^v$ masks. At $10^{10}$ masks per second, roughly
+  how long does the scan of one polytope with $v=40$ take?
+  \begin{enumerate}
+  \item About 0.1\,s.
+  \item About 2\,minutes.
+  \item About 3\,hours.
+  \item About 3\,years.
+  \end{enumerate}
+\item Cut one edge (two adjacent vertices) off the cube. Using the vertex
+  formula for simple polytopes, give the $f$-vector of the result and check
+  Euler's relation.
+\end{extest}
+\end{chapterexercises}

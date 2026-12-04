@@ -1,0 +1,224 @@
+\begin{chapterexercises}
+The exercises of this chapter practice the three ways from Fortran to the GPU,
+and above all the habit which I recommended in it: to find out where a
+construct actually ran before trusting its time. The questions and the
+estimates need only the chapter and the files it cites in \code{\artgb}. Most
+programming problems can be done with \code{gfortran} or with
+\code{nvfortran -stdpar=multicore} on any computer; the parts which time
+device code need the NVIDIA HPC SDK and a recent NVIDIA GPU, on the book's
+machines if available.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exProg{} For each of the three styles of
+  Figure~\ref{fig:px08-fortran-paths} (standard parallelism, directives, CUDA
+  Fortran), say who decides where the work runs and who decides when data
+  moves.
+\item \exAlgo{} \exProg{} In \code{px08\_portable.f90} the pi sum is computed
+  as 32,768 partial sums followed by \code{SUM}. Explain why this is ``by hand
+  what the compiler generates for \code{REDUCE}'', and why the partial sums are
+  computed by a \code{pure} function.
+\item \exProg{} \code{gfortran} 13.3 rejects the \code{REDUCE(+:s)} locality
+  clause. Name the three ways the chapter gives for a code base which needs
+  both GPU offload and portability.
+\item \exArch{} On the \GB{} the CPU and the GPU share the DRAM, yet
+  \code{!\$acc data create(a, b, c)} took 0.170\,s with \code{-acc=gpu}.
+  Explain why, and why the same program built with \code{-acc=multicore} spends
+  no measurable time there.
+\item \exArch{} The Fortran triad of Chapter~\ref{ch:iso} takes 16.9\,ms with
+  \code{-gpu=mem:separate} and 4.9\,ms with \code{mem:managed} or
+  \code{mem:unified}. What does each memory mode mean, and which work does the
+  separate mode add to the timed loop?
+\item \exProg{} Explain the parts of the OpenMP target directive in
+  \code{px08\_pytriple.F90}: \code{target teams}, \code{distribute parallel do
+  simd}, \code{map(tofrom: total\_found)}, \code{private} and
+  \code{reduction}.
+\item \exProg{} In \code{cuda\_fortran.f90}, what do \code{attributes(global)},
+  the \code{value} attribute and the \code{device} attribute mean, and how are
+  data copied between host and device?
+\item \exProg{} \exArch{} Why does the \code{-cuda -DDEV} build of
+  \code{px08\_matmul.F90} still call the host routine
+  \code{pgf90\_mmul\_real4}, although its arrays are device arrays? What happened
+  when it ran?
+\item \exProg{} A build of \code{px08\_matmul.F90} without \code{-DSYNC}
+  printed 0.000520\,s and \code{check= 0.0}. Explain both numbers.
+\item \exArch{} The Rayleigh iteration with cuBLAS took 1.26--1.29\,s on the
+  GPU against 0.92\,s for the multicore host build. Give reasons why a host loop
+  of small library calls may fail to profit from the GPU.
+\item \exProg{} Describe the workflow which the author follows on a GPU
+  machine, and the ``most common surprise'' which it is meant to catch.
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{1} The triad of \code{iso\_kernels.f90} works on
+  $2^{25}$ doubles and moves 24 bytes per element. Compute its bandwidth for
+  16.9\,ms (\code{mem:separate}) and for 4.9\,ms (\code{mem:managed}), and for
+  the hand-written CUDA Fortran triad, which took 3.334\,ms
+  (\code{data/\allowbreak raw/\allowbreak compilers.txt}). Compare with the
+  239\,GB/s of the C++ triad (Table~\ref{tab:px07-triad}).
+\item \exArch{} \exLevel{1} The \code{!\$acc update host(a)} copied one array of
+  $2^{25}$ doubles in 0.0615\,s. Compute the array size and the copy rate, and
+  compare the rate with that of the triad on the device. Propose two
+  explanations for the difference, and an experiment which would distinguish
+  them.
+\item \exArch{} \exLevel{2} For the $1536 \times 1536$ single-precision product
+  of \code{px08\_matmul.F90}:
+  \begin{exproblems}
+  \item compute the number of floating-point operations, and the rates of the
+    host build (0.114\,s), of the \code{-DCT -DDEV -DSYNC} build (0.419\,ms)
+    and of \code{cublasSgemm} from CUDA Fortran (0.402\,ms);
+  \item compute the arithmetic intensity, counting each matrix once in
+    memory, and say whether the product should be bound by memory or by
+    arithmetic.
+  \end{exproblems}
+\item \exAlgo{} \exLevel{2} The program \code{px08\_pytriple.F90} tests
+  $c^2 = a^2 + b^2$ for all $a, b, c \le N$ with $N = 3000$ and finds 6344.
+  \begin{exproblems}
+  \item How many tests does it make? With the OpenMP target build at
+    0.170\,s (\code{\artgb/\allowbreak px08\_gpu\_session.txt}), how many tests
+    per second is that?
+  \item Explain why the count is even, and how many triples with $a < b$ there
+    are.
+  \item The header of the file says that $N^2$ must fit a default integer.
+    What is the largest $N$ for which $a^2 + b^2$ cannot overflow a 32-bit
+    integer?
+  \item Restructure the loops so that only $a < b < c$ is tested, and then so
+    that $c$ is computed from $a$ and $b$. How many tests remain in each case?
+  \end{exproblems}
+\item \exProg{} \exLevel{2} In \code{cuda\_fortran.f90} the index is computed
+  as \code{i = (blockidx\%x - 1) * blockdim\%x + threadidx\%x}, with
+  \code{i} of kind 8.
+  \begin{exproblems}
+  \item In which kind is the right-hand side evaluated? For blocks of 256
+    threads, from which array length on does it overflow, and how much memory
+    would three \code{real(8)} arrays of that length need? Could they exist on
+    a \GB{} with 128\,GB?
+  \item Rewrite the statement so that it is correct for every length, and
+    check the launch configuration \code{int((n + 255) / 256)} in the same way.
+  \end{exproblems}
+\item \exAlgo{} \exLevel{2} In \code{px08\_portable.f90}, $n = 2^{29}$ points
+  are summed in 32,768 chunks.
+  \begin{exproblems}
+  \item What is the length of a chunk?
+  \item Compare the worst-case rounding-error bounds, proportional to the
+    number of additions in the longest chain, for a single sequential sum and
+    for the chunked sum (sequential within the chunks, sequential over the
+    partial sums).
+  \item The host runs of \code{\artgb/\allowbreak px08\_host\_runs.txt} print
+    \code{3.141592653589793} for \code{nvfortran -stdpar=multicore} and
+    \code{3.141592653589804} for \code{gfortran}, from the same source and
+    the same chunks. Suggest what in the code generation could cause the
+    difference, and how you would test your suggestion.
+  \end{exproblems}
+\item \exArch{} \exLevel{2} In the cuBLAS Rayleigh run, one \code{cublasDgemv}
+  with $n = 8192$ followed by \code{cudaDeviceSynchronize} took 15.4 to
+  17.0\,ms (\code{\artgb/\allowbreak px08\_gpu\_session.txt}). Compute the bytes
+  of the matrix which one product must read, the bandwidth achieved, and the
+  time the product would take at 239\,GB/s. What would 50 iterations then cost,
+  against the 1.26--1.29\,s measured, and what does that suggest about the run?
+\item \exProg{} \exLevel{2} Write the pi integral of \code{px08\_acc.f90} in
+  CUDA Fortran, as a kernel with \code{attributes(global)} in which every block
+  reduces its partial sums in shared memory and one thread per block adds the
+  block sum to a device result. Check the result against
+  \code{3.141592653589793} on any recent NVIDIA GPU, or check the logic of the
+  reduction first in a host version with \code{-stdpar=multicore}.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{} \exArch{} \exLevel{2} Audit the placement of every construct in
+  the \code{px08\_*} programs. For each program and build, collect the
+  \code{-Minfo=all} report, the symbols of the executable (as in
+  \code{px08\_matmul\_symbols.txt}), and a timing with and without
+  synchronization, and produce a table ``construct, build, where it ran,
+  evidence''. On a machine without a GPU, do the parts which need no device
+  (\code{-Minfo} and the symbols) and mark the rest as not measured.
+\item \exAlgo{} \exProg{} \exLevel{3} Move the whole Rayleigh iteration of
+  \code{px08\_rayleigh\_cublas.f90} to the device: keep the matrix and vectors
+  in device memory, replace the host-side scalar work by device code, and
+  synchronize once per convergence test rather than after every call. On any
+  recent NVIDIA GPU, compare your time with the 0.92\,s of the multicore host
+  build and the 1.26--1.29\,s of the cuBLAS version, and check that the
+  eigenvalue estimate agrees with the host runs
+  (\code{\artgb/\allowbreak px08\_host\_runs.txt}).
+\item \exProg{} \exLevel{2} Build a portability matrix: compile
+  \code{px08\_portable.f90}, \code{iso\_kernels.f90}, \code{px08\_acc.f90} and
+  \code{px08\_pytriple.F90} with every Fortran compiler you can reach
+  (\code{gfortran}, \code{nvfortran} with \code{-stdpar} and \code{-acc} in
+  their GPU and multicore forms, and others if available). Record for each
+  whether it is accepted, where it runs, its check value and its time. Then
+  write a version of \code{iso\_kernels.f90} which keeps \code{REDUCE} where it
+  is supported and falls back to the chunked form elsewhere, selected by the
+  preprocessor.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item M.~Metcalf, J.~Reid and M.~Cohen, \emph{Modern Fortran Explained:
+  Incorporating Fortran 2018}, Oxford University Press, 2018. The language
+  reference for \code{DO CONCURRENT}, \code{pure} procedures and the array
+  intrinsics used in this chapter.
+\item G.~Ruetsch and M.~Fatica, \emph{CUDA Fortran for Scientists and
+  Engineers}, Morgan Kaufmann, 2013. The explicit style of
+  \code{cuda\_fortran.f90}, from kernels and device arrays to libraries.
+\item S.~Chandrasekaran and G.~Juckeland (eds.), \emph{OpenACC for
+  Programmers: Concepts and Strategies}, Addison-Wesley, 2017. Data regions,
+  \code{update} and reductions of \code{px08\_acc.f90}, at length.
+\item R.~van der Pas, E.~Stotzer and C.~Terboven, \emph{Using OpenMP---The
+  Next Step}, MIT Press, 2017. Covers the \code{target}, \code{teams} and
+  \code{distribute} constructs of \code{px08\_pytriple.F90}.
+\item NVIDIA, \emph{NVIDIA HPC Compilers User's Guide}, HPC SDK documentation.
+  The options \code{-stdpar}, \code{-acc}, \code{-gpu=mem:...} and
+  \code{-Minfo} with which every result of this chapter was produced.
+\item NVIDIA, \emph{CUDA Fortran Programming Guide}, HPC SDK documentation. The
+  reference for \code{attributes(global)}, the \code{device} and
+  \code{managed} attributes, and the \code{cutensorex} module.
+\item N.~J.~Higham, \emph{Accuracy and Stability of Numerical Algorithms},
+  2nd ed., SIAM, 2002. Its chapter on summation is the background for
+  Problem~6 and for the chunked reduction of \code{px08\_portable.f90}.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book; the answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item Which \code{nvfortran} option maps \code{DO CONCURRENT} loops to GPU
+  kernels?
+  \begin{extest}
+  \item \code{-acc=gpu}
+  \item \code{-stdpar=gpu}
+  \item \code{-cuda}
+  \item \code{-mp=gpu}
+  \end{extest}
+\item Why does \code{px08\_portable.f90} avoid the \code{REDUCE} clause, and
+  what does it do instead?
+\item What does \code{!\$acc update host(a)} do?
+  \begin{extest}
+  \item it allocates \code{a} on the device
+  \item it copies \code{a} from the device to the host
+  \item it frees the device copy of \code{a}
+  \item it launches a kernel which writes \code{a}
+  \end{extest}
+\item The triad on $2^{25}$ doubles (24 bytes per element) took 4.9\,ms with
+  managed memory and 16.9\,ms with separate memory. Compute both bandwidths.
+\item Under which three conditions did the intrinsic \code{matmul} run on the
+  GPU in the experiments of this chapter?
+\item Without \code{-DSYNC}, the fast \code{matmul} build printed 0.000520\,s
+  and \code{check= 0.0}. Why?
+  \begin{extest}
+  \item the GPU computed a zero matrix
+  \item the overloaded \code{random\_number} and \code{matmul} returned before
+    the device had finished
+  \item cuTENSOR was not linked
+  \item the resolution of \code{system\_clock} is too coarse
+  \end{extest}
+\item In \code{triad\_k} of \code{cuda\_fortran.f90}, why are \code{s} and
+  \code{n} declared with the \code{value} attribute?
+\item Compute the rate of \code{cublasSgemm} for $m = 1536$ in 0.402\,ms.
+\item What is the largest $N$ for which $a^2 + b^2$ with $a, b \le N$ fits a
+  32-bit signed integer?
+\item Describe in two or three sentences the check the author recommends
+  before trusting that a Fortran construct ran on the device.
+\end{extest}
+\end{chapterexercises}

@@ -1,0 +1,232 @@
+\begin{chapterexercises}
+These exercises practice what this chapter followed through one kernel: the
+stages of the Julia compiler, the key under which a compiled kernel is cached,
+the conversion of arguments, the rules for device code, and the arithmetic of
+compile time against run time. They complement the exercises of the last
+section of the chapter, which modify and rerun its scripts. The questions and
+most of the problems need only the tables of this chapter; two problems and
+one project run on any CPU with Julia, and the rest need a recent NVIDIA GPU
+with CUDA.jl, on the book's machines if available.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exProg{} Define \emph{function}, \emph{method}, \emph{method instance}
+  and \emph{specialization}, and give an example of each from this chapter.
+\item \exProg{} Which stages of Figure~\ref{fig:px07-pipeline} run once per
+  method, and which once per method instance? Where does the device path leave
+  the host path?
+\item \exProg{} The lowered form of the triad has fifteen dynamic calls, the
+  typed form none. Explain what ``dynamic'' means here, and why a GPU kernel
+  can only be compiled once there are none.
+\item \exProg{} \exArch{} What is a bits type? Why can a \code{CuArray} not be
+  passed to a kernel as it is, and what does \code{cudaconvert} pass instead?
+\item \exProg{} Name the four things which GPUCompiler.jl changes when it
+  drives Julia's compiler for the device, and explain with \code{sin} how the
+  overlay method table lets one source text mean two things.
+\item \exProg{} List the rules for kernel code given in
+  Section~\ref{sec:px07-gpucompiler}, and for each of the five errors of the
+  chapter say at which stage of the pipeline it was detected.
+\item \exProg{} \code{k\_alloc} builds a two-element array and compiled, while
+  the kernel which calls \code{zeros(Float64, i)} did not. Explain the
+  difference, and why the author recommends a tuple instead of relying on the
+  first.
+\item \exArch{} Why does CUDA.jl run \code{ptxas} as a separate process
+  instead of letting the driver compile the PTX, and what does the choice cost
+  per kernel on the \GB{}?
+\item \exProg{} \exAlgo{} Why is broadcast fusion a guarantee of the language
+  rather than an optimization which may or may not happen? Why does
+  \code{a .= b .+ 2.5 .* c} reuse the kernel compiled for
+  \code{a .= b .+ 3.0 .* c}?
+\item \exProg{} Explain the world age, and what happens to a compiled kernel
+  when a function which it calls is redefined in the session.
+\item \exArch{} Why did a host-side timer report 2.4\,$\mu$s for the triad
+  broadcast, and why did a host timer around \code{CUDA.@sync} report more
+  than \code{CUDA.@elapsed}?
+\item \exArch{} A JIT depends on the operating system in ways an
+  ahead-of-time compiler does not. Explain this with the \TX{} episode of
+  Section~\ref{sec:px07-gap}.
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{1} Amortizing the compiler.
+  \begin{exproblems}
+  \item How many launches of the triad (1.76\,ms per launch on the \GB{}) are
+    needed before the first-call cost of 0.331\,s falls to 1\,\% of the
+    kernel time? Repeat for the \TX{} (3.20\,s and 9.31\,ms).
+  \item Repeat the calculation for the \GB{} when the 3.5 to 3.9\,s of process
+    start (packages and context) are counted as well.
+  \item Check the chapter's statements that 190 launches double the GPU time
+    and that a single call spends 99.5\,\% of its time in the compiler.
+  \end{exproblems}
+\item \exProg{} \exLevel{1} A fresh session runs the following, in this order,
+  with \code{a}, \code{b}, \code{c} of type \code{CuArray\{Float64\}} and
+  \code{x}, \code{y}, \code{z} of type \code{CuArray\{Float32\}}, all of the
+  same length:
+  (1) \code{@cuda ... triad\_kernel!(a, b, c, 3.0)};
+  (2) the same with \code{2.5};
+  (3) \code{@cuda ... triad\_kernel!(x, y, z, 3f0)};
+  (4) \code{@cuda ... triad\_kernel!(a, b, c, 3)};
+  (5) \code{a .= b .+ 3.0 .* c};
+  (6) \code{a .= c .+ 2.5 .* b};
+  (7) \code{a .= b .* 3.0 .+ c};
+  (8) \code{triad\_kernel!} is redefined with the same text, and (1) is run
+  again. Which of the eight lines compile a kernel? Justify each answer by the
+  cache key.
+\item \exArch{} \exProg{} \exLevel{2} In the SASS of the Julia triad
+  (Section~\ref{sec:px07-ptx}) the parameter area begins at \code{0x380}.
+  \begin{exproblems}
+  \item Derive from Figure~\ref{fig:px07-layout} the constant-bank offsets of
+    the pointer and the length of \code{a}, the pointers of \code{b} and
+    \code{c}, and \code{s}, and compare them with the operands of the listing.
+  \item The value of \code{maxsize} printed for \code{a} is 134217728. Explain
+    this number.
+  \item The PTX forms the byte offset as $8i - 16$ with a displacement of
+    $+8$, the SASS as $8i$ with a displacement of $-8$. Show that both give
+    $8(i-1)$, and say how many instructions the one-based index costs in each.
+  \end{exproblems}
+\item \exArch{} \exLevel{1} From Figure~\ref{fig:px07-stack}, confirm the total
+  of 57\,ms and the 32.9\,ms of the whole compilation. What fraction of the
+  compilation is \code{ptxas}, and what fraction is Julia's own work
+  (inference, LLVM, NVPTX)? Would it help to let the driver compile the PTX
+  instead, if that took the 23\,ms which the driver needed for an \code{sm\_75}
+  binary (Chapter~\ref{ch:nvcc})?
+\item \exAlgo{} \exLevel{1} Account for the first call of
+  \code{julia\_pipeline.jl} as Section~\ref{sec:px07-cache} does: add the
+  ranges of compilation, first launch and kernel time, and compute the range of
+  the unexplained remainder against 0.331\,s. Do the same for the
+  \code{Float32} call against 0.060\,s.
+\item \exArch{} \exLevel{1} Compute the bandwidths of
+  Table~\ref{tab:px07-triad} from $24n$ bytes. Then compute the bandwidth of the
+  \code{mapreduce} pi line ($2^{26}$ elements of 8 bytes in 3.92\,ms), and the
+  time it would take if it read its array at the 228\,GB/s of the triad.
+\item \exAlgo{} \exArch{} \exLevel{2} Suppose broadcast fusion did not exist,
+  and \code{a .= b .+ 3.0 .* c} first computed \code{t = 3.0 .* c} into a
+  temporary and then \code{a .= b .+ t}. Count the bytes moved per element in
+  both cases, and predict the time of the unfused form for $2^{24}$ doubles
+  from the 226\,GB/s of the fused broadcast.
+\item \exArch{} \exLevel{2} An iterative solver launches ten kernels per
+  iteration, each of which runs for 20\,$\mu$s on the device. Using
+  Table~\ref{tab:px07-launch}, estimate the time per iteration on the \GB{}
+  (a) with queued launches from Julia, (b) when the program synchronizes after
+  every launch, taking the 4.9\,$\mu$s of the synchronized C++ launch as the
+  cost of each launch, and (c) with queued Julia launches on the \TX{}. Which
+  of the three is limited by the host?
+\item \exArch{} \exLevel{2} Use Tables~\ref{tab:px07-pipeline}
+  and~\ref{tab:px07-fresh} to explain why a new element type costs 18\,\% of the
+  first call on the \GB{} and 85\,\% on the \TX{}. Compute the ratio of
+  \TX{} to \GB{} for the second and third fresh kernels, and say which part of
+  it the processors can explain.
+\item \exProg{} \exLevel{2} On any computer with Julia (no GPU), write a host
+  version of the triad as a loop over \code{eachindex(a)} with \code{@inbounds},
+  and follow it through \code{@code\_lowered}, \code{@code\_typed},
+  \code{@code\_llvm} and \code{@code\_native}. Count the dynamic calls of the
+  lowered form, find the \code{fmul}/\code{fadd} (or \code{fma}) in the LLVM IR,
+  and say whether the host loop was vectorized. Compare each stage with the
+  device forms of this chapter.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{} \exArch{} \exLevel{2} Measure how compilation time grows with
+  the size of a kernel. Generate fresh kernels with metaprogramming, for
+  instance the evaluation of a polynomial of degree $d = 1, 2, 4, \ldots, 1024$
+  by Horner's rule with literal coefficients, and time \code{@cuda
+  launch=false}, and where your CUDA.jl version provides them the stages of
+  Table~\ref{tab:px07-breakdown}, on any recent NVIDIA GPU. Plot the stages
+  against $d$, fit a model, and say at which size \code{ptxas} stops being the
+  largest stage. Without a GPU, do the same for the host compiler, timing the
+  first call of each fresh function.
+\item \exProg{} \exLevel{3} Build a kernel cache for CUDA C++ in the style of
+  Figure~\ref{fig:px07-steps}: compile a kernel template for a given element
+  type at run time with NVRTC, keep the loaded function in a table keyed by
+  kernel name and type, and add a disk cache of cubins keyed by a hash of the
+  source and the options. On any recent NVIDIA GPU, measure the first call,
+  the call that hits the memory cache and the call in a new process that hits
+  the disk cache, and set them beside Table~\ref{tab:px07-pipeline}. Without a
+  GPU, build the same structure for host code with a C compiler and
+  \code{dlopen}.
+\item \exAlgo{} \exProg{} \exLevel{2} Implement fusion yourself: write C++
+  expression templates (or a small expression compiler in Python) for which
+  \code{a = b + s*c} on vectors becomes a single loop without temporaries.
+  Measure the fused and the unfused forms on a CPU for vectors much larger than
+  the caches, and compare the ratio with your prediction from Problem~7.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item J.~Bezanson, A.~Edelman, S.~Karpinski and V.~B.~Shah, \emph{Julia: A
+  Fresh Approach to Numerical Computing}, SIAM Review 59(1), 2017. The design
+  of the language whose compiler this chapter follows: multiple dispatch, type
+  inference and specialization.
+\item J.~Bezanson, J.~Chen, B.~Chung, S.~Karpinski, V.~B.~Shah, J.~Vitek and
+  L.~Zoubritzky, \emph{Julia: Dynamism and Performance Reconciled by Design},
+  Proceedings of the ACM on Programming Languages 2 (OOPSLA), 2018. Why type
+  inference on method instances removes the dynamic calls of
+  Section~\ref{sec:px07-lowered}.
+\item T.~Besard, C.~Foket and B.~De Sutter, \emph{Effective Extensible
+  Programming: Unleashing Julia on GPUs}, IEEE Transactions on Parallel and
+  Distributed Systems 30(4), 2019. The design of CUDA.jl and of the compiler
+  interfaces which GPUCompiler.jl uses (Section~\ref{sec:px07-gpucompiler}).
+\item J.~Aycock, \emph{A Brief History of Just-In-Time}, ACM Computing Surveys
+  35(2), 2003. Places the trade-offs of Section~\ref{sec:px07-cache} in the
+  longer history of run-time compilation.
+\item C.~Lattner and V.~Adve, \emph{LLVM: A Compilation Framework for Lifelong
+  Program Analysis \& Transformation}, Proc.\ International Symposium on Code
+  Generation and Optimization (CGO), 2004. The infrastructure which makes it
+  possible to build, optimize and lower IR inside a running process.
+\item NVIDIA, \emph{CUDA Driver API}, CUDA Toolkit documentation. The calls
+  \code{cuModuleLoadData}, \code{cuModuleGetFunction} and
+  \code{cuLaunchKernel} with which every launch of this chapter ends.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book; the answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item What is the key under which CUDA.jl caches a compiled kernel?
+  \begin{extest}
+  \item the function name
+  \item the method
+  \item the method instance together with the compiler settings
+  \item the source file and line
+  \end{extest}
+\item Name the three steps of \code{@cuda}, and say what changes in them on a
+  cache hit.
+\item How large is a \code{CuDeviceVector\{Float64, 1\}}?
+  \begin{extest}
+  \item 8 bytes
+  \item 16 bytes
+  \item 24 bytes
+  \item 32 bytes
+  \end{extest}
+\item How many bytes of parameters does a Julia kernel with two
+  one-dimensional device arrays and one \code{Float32} scalar receive? Show the
+  sum.
+\item The first call of the triad took 0.331\,s and the second 9.7\,ms, while
+  the kernel runs in 1.76\,ms. Explain both differences.
+\item After \code{a .= b .+ 3.0 .* c} has run once, \code{a .= b .+ 2.5 .* c}
+  is evaluated. Which statement is true?
+  \begin{extest}
+  \item a new kernel is compiled, since the constant has changed
+  \item the kernel is reused, since it is specialized on the type of the tree
+    and not on the values in it
+  \item the expression is evaluated on the CPU
+  \item a temporary array is allocated for \code{2.5 .* c}
+  \end{extest}
+\item How many launches of the 1.76\,ms triad are needed before the 0.331\,s
+  of the first call is at most 10\,\% of the total kernel time?
+\item What did \code{@elapsed f\_triad()} without a synchronization report for
+  the triad broadcast on $2^{24}$ doubles?
+  \begin{extest}
+  \item 1.675\,ms
+  \item 4.2\,ms
+  \item 2.4\,$\mu$s
+  \item 9.7\,ms
+  \end{extest}
+\item At which stage is a kernel that returns a value rejected, and at which
+  stage a kernel that calls \code{zeros(Float64, i)}?
+\item Give two reasons why every fresh kernel costs about 2\,s to compile on
+  the \TX{}, against 0.03 to 0.04\,s on the \GB{}.
+\end{extest}
+\end{chapterexercises}

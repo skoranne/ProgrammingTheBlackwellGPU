@@ -1,0 +1,265 @@
+\begin{chapterexercises}
+The exercises of this chapter practice the two formulations of placement, the
+search and the linear system, and the cost model of the PCG iteration on which
+the chapter's measurements turn. Most of the questions and problems are for the
+reader working alone; a few ask you to read the solver in
+\code{src/\allowbreak juliaxls/\allowbreak placement/\allowbreak cuda\_backend.jl}.
+The projects need a GPU (any recent NVIDIA GPU, or the book's machines if you
+have access to them), but each of them can be developed and checked first on
+the CPU, and I would recommend doing so.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exAlgo{} Why is the half-perimeter wirelength a reasonable proxy for
+routability and timing, and what does it ignore? For which nets is it exact as
+a measure of the wire needed?
+\item \exProg{} The device form of the netlist holds both the net-to-cell
+arrays (\code{net\_ptr}, \code{net\_pin}) and their transpose (\code{cell\_ptr},
+\code{cell\_net}). Which part of an annealing move needs each of them?
+\item \exArch{} Why can an annealing chain for placement not keep its state in
+thread-private storage, as the floorplanner did, and what bounds the number of
+chains as a result?
+\item \exAlgo{} In the scheme of parallel moves on one placement, explain how
+two accepted moves which share a net make the believed cost drift from the true
+cost. Describe the two remedies mentioned in the chapter and the cost of each.
+\item \exAlgo{} Why do the $x$ and $y$ problems of quadratic placement
+separate, and why do they share the same matrix $A$?
+\item \exAlgo{} What happens to $A$ if a connected component of the movable
+cells has no connection to a fixed pin? Give the physical interpretation.
+\item \exAlgo{} Why does the solution of the quadratic problem overlap heavily,
+and what does a real placer do between two solves?
+\item \exAlgo{}\exArch{} List the operations of one Jacobi-preconditioned CG
+iteration. Which of them are reductions, which are purely elementwise, and why
+is none of them data-dependent in its control flow?
+\item \exArch{}\exProg{} Explain why the solver keeps $\alpha$, $\rho$ and
+$\rho'$ in one-element device arrays, and why the convergence test is made only
+every ten or twenty iterations. What is lost by testing less often?
+\item \exArch{} On the \TX{} the GPU solver is 2.4 times faster than four CPU
+threads. Why does the chapter compare this factor with the ratio of triad
+bandwidths (3.85), rather than with the ratio of peak arithmetic rates?
+\item \exAlgo{}\exArch{} Why does a wave expansion on a routing grid need no
+adjacency arrays, and why is its memory access regular? Why is routing many
+nets nevertheless much harder than routing one?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exAlgo{} \exLevel{1} Half-perimeter wirelength.
+\begin{exproblems}
+\item Compute the HPWL of a net with pins at $(1,2)$, $(4,7)$, $(3,3)$ and
+$(6,1)$.
+\item Prove that for a net of three pins the HPWL equals the length of a
+rectilinear Steiner minimal tree.
+\item Show that for the four pins $(0,0)$, $(0,2)$, $(2,0)$, $(2,2)$ the HPWL is
+smaller than the length of any rectilinear tree connecting them, and give that
+smallest length.
+\end{exproblems}
+
+\item \exAlgo{} \exLevel{1} Two movable cells $c_1$ and $c_2$ lie on a line
+between a fixed pad at $x = 0$ and one at $x = 10$, connected as the chain
+pad--$c_1$--$c_2$--pad.
+\begin{exproblems}
+\item With unit spring weights, write down $A$ and $b_x$ and solve for $x_1$ and
+$x_2$.
+\item Repeat with weight 2 on the spring between $c_1$ and $c_2$ and unit
+weights elsewhere. Verify that each cell sits at the weighted mean of its
+neighbors.
+\end{exproblems}
+
+\item \exAlgo{} \exLevel{3} Let $A = L + D_f$, where $L$ is the weighted
+Laplacian of the movable cells and $D_f$ is the diagonal matrix of the weights
+of the connections to fixed pins. Show that $x^{\mathsf T} A x =
+\sum_{(i,j)} w_{ij}(x_i - x_j)^2 + \sum_i (D_f)_{ii}\, x_i^2$, and use this to
+prove that $A$ is positive definite if and only if every connected component
+has at least one fixed connection.
+
+\item \exArch{} \exLevel{2} Size the device netlist of a design with one
+million cells and one million nets of four pins each, with 32-bit indices and
+single-precision positions.
+\begin{exproblems}
+\item Compute the size of each of the six arrays listed in the chapter, and
+the total.
+\item An annealing chain needs its own \code{x} and \code{y}. How many chains
+fit into 64\,GB of device memory beside the shared netlist? Compare with the
+131{,}072 chains of the floorplanner.
+\end{exproblems}
+
+\item \exArch{} \exLevel{2} The solver in \code{cuda\_backend.jl} stores the
+off-diagonal part of $A$ in CSR with \code{Float64} values and \code{Cint}
+column indices. Assume a matrix with 300{,}000 rows and the 1.5 million
+nonzeros of the chapter's microbenchmark.
+\begin{exproblems}
+\item Estimate the bytes that one matrix-vector product must move (values,
+column indices, row pointers, the input vector once and the output vector
+once).
+\item How long would that take at the 239\,GB/s of the triad, and what
+effective bandwidth does the measured 0.24\,ms correspond to?
+\item Give two reasons why a sparse product falls short of the triad even when
+it is limited by memory.
+\end{exproblems}
+
+\item \exArch{} \exLevel{2} Build a cost model of one PCG iteration on the \GB{}
+from the chapter's microbenchmarks: 0.24\,ms for the matrix-vector product,
+0.04\,ms per on-device reduction, 1 to 4\,ms per reduction returned to the
+host. Ignore the vector updates.
+\begin{exproblems}
+\item Give the time per iteration of the obvious version (both inner products
+returned to the host) and of the version of Figure~\ref{fig:ch22pcg}.
+\item Add a residual check, returned to the host every $k$ iterations. For
+which $k$ does the check cost less than ten percent of an iteration, at 1\,ms
+and at 4\,ms per returned scalar?
+\item What is the worst-case number of wasted iterations for a given $k$, and
+how would you choose $k$ if the solver typically converges in 150 iterations?
+\end{exproblems}
+
+\item \exProg{}\exArch{} \exLevel{2} Read the loop of \code{cuda\_pcg!} in
+\code{cuda\_backend.jl}. Each broadcast assignment and each \code{sum!} launches
+at least one kernel, and \code{mul!} calls cuSPARSE.
+\begin{exproblems}
+\item Count the launches per iteration (as a lower bound).
+\item Using the queued launch cost of Table~\ref{tab:gpu-launch}, estimate the
+host time spent issuing them, and compare it with the 0.24\,ms of the product.
+\item Propose a fusion of the vector updates and the second reduction into as
+few kernels as possible, and give the new launch count.
+\end{exproblems}
+
+\item \exAlgo{} \exLevel{2} Two cells $A$ and $B$ form one two-pin net, with
+$A$ at $x = 0$ and $B$ at $x = 10$ (ignore $y$). In one batch of parallel moves
+thread 1 proposes to move $A$ to $x = 8$ and thread 2 proposes to move $B$ to
+$x = 0$, each evaluated against the current positions.
+\begin{exproblems}
+\item What cost change does each thread compute, and what total change does the
+algorithm believe after both moves are committed?
+\item What is the true change? By how much has the believed cost drifted?
+\item Which of the two remedies of the chapter would have prevented this, and
+how?
+\end{exproblems}
+
+\item \exAlgo{}\exArch{} \exLevel{2} Lee's algorithm runs one launch per
+wavefront on an $N \times N$ grid without obstacles, from one corner to the
+opposite corner.
+\begin{exproblems}
+\item How many wavefronts are needed, and what is the size of the largest
+one?
+\item For $N = 1000$, estimate the launch cost alone with queued launches and
+with a synchronization after every wave (Table~\ref{tab:gpu-launch}).
+\item The host must learn when the target has been reached. Propose a way of
+checking this which does not synchronize after every wave, and state what it
+costs in wasted waves.
+\end{exproblems}
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{}\exAlgo{} \exLevel{3} \emph{A quadratic placer.} Generate a
+synthetic netlist (for example a $k\times k$ grid of cells with random extra
+nets and pads on the boundary), assemble $A$, $b_x$ and $b_y$ on the host, and
+solve them with a Jacobi-preconditioned CG written in CUDA C++ or CUDA.jl.
+Write two versions: one which returns both inner products to the host in every
+iteration and one which keeps them on the device. On any recent NVIDIA GPU,
+measure the time per iteration of both for systems of $10^4$ to $10^6$
+unknowns, and plot the ratio. Validate the device solution against a CPU
+solution of the same system to a stated tolerance.
+
+\item \exProg{}\exArch{} \exLevel{3} \emph{Fewer launches.} Starting from your
+solver of Project~R\thechapter.1, or from \code{cuda\_backend.jl}, fuse the
+vector updates and the reductions into as few kernels as you can (a single
+kernel for $x$, $r$, $z$ and the partial sums of $r\cdot z$ is a good target).
+Count the launches with Nsight Systems before and after, and report the change
+in time per iteration for a small and a large system. Explain why the gain
+depends on the size.
+
+\item \exAlgo{}\exProg{} \exLevel{3} \emph{A maze router.} Implement Lee's
+algorithm on a grid with obstacles as a frontier-parallel kernel, one launch
+per wave, with a CPU breadth-first search as the reference; the path lengths
+must agree exactly. Then route a set of nets in batches whose bounding boxes do
+not overlap (form the batches by a greedy coloring of the overlap graph), and
+measure how the time splits between waves, launches and host work as the grid
+grows.
+
+\item \exArch{}\exAlgo{} \exLevel{3} \emph{Testing the chapter's conjecture.}
+The chapter expects independent annealing chains for placement to do no better
+on the GPU than the floorplanner's factor of about three. Write such a placer
+for a netlist of a few thousand cells, with the positions of every chain in a
+device array, and measure it against all the threads of the host. Report the
+ratio and use Nsight Compute to explain it.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item A.~B.~Kahng, J.~Lienig, I.~L.~Markov and J.~Hu, \emph{VLSI Physical
+Design: From Graph Partitioning to Timing Closure}, Springer, 2011. A textbook
+treatment of placement, including the quadratic formulation and global
+routing.
+\item C.~J.~Alpert, D.~P.~Mehta and S.~S.~Sapatnekar (editors), \emph{Handbook
+of Algorithms for Physical Design Automation}, CRC Press, 2008. Surveys of
+analytic placement, legalization and routing by the people who built the
+tools.
+\item P.~Spindler, U.~Schlichtmann and F.~M.~Johannes, ``Kraftwerk2---a fast
+force-directed quadratic placement approach using an accurate net model'',
+\emph{IEEE Transactions on Computer-Aided Design of Integrated Circuits and
+Systems}, 27(8), 2008. The Bound2Bound net model whose systems the solver of
+this chapter solves.
+\item J.~Lu, P.~Chen, C.-C.~Chang, L.~Sha, D.~J.-H.~Huang, C.-C.~Teng and
+C.-K.~Cheng, ``ePlace: electrostatics-based placement using fast Fourier
+transform and Nesterov's method'', \emph{ACM Transactions on Design Automation
+of Electronic Systems}, 20(2), 2015. The density model that replaces the
+spreading step of quadratic placers.
+\item Y.~Lin, S.~Dhar, W.~Li, H.~Ren, B.~Khailany and D.~Z.~Pan, ``DREAMPlace:
+deep learning toolkit-enabled GPU acceleration for modern VLSI placement'',
+\emph{Proceedings of the Design Automation Conference}, 2019. Analytic
+placement run entirely on a GPU.
+\item Y.~Saad, \emph{Iterative Methods for Sparse Linear Systems}, 2nd edition,
+SIAM, 2003. Conjugate gradients and preconditioning, behind the PCG iteration
+of this chapter.
+\item N.~Bell and M.~Garland, ``Implementing sparse matrix-vector
+multiplication on throughput-oriented processors'', \emph{Proceedings of the
+Conference on High Performance Computing Networking, Storage and Analysis
+(SC)}, 2009. Why a sparse product reaches less than the stream bandwidth, and
+what to do about it.
+\item C.~Y.~Lee, ``An algorithm for path connections and its applications'',
+\emph{IRE Transactions on Electronic Computers}, EC-10(3), 1961. The maze
+router of our section on global routing.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book; the answers are in Appendix~\ref{app:answers}.
+\begin{extest}
+\item Compute the HPWL of a net with pins at $(2,5)$, $(7,1)$ and $(4,9)$.
+\item The HPWL of a net equals the Manhattan distance between its pins
+\begin{extest}
+\item for every net;
+\item for two-pin nets;
+\item only for nets whose pins lie on a horizontal line;
+\item never.
+\end{extest}
+\item Two movable cells lie between fixed pads at $x = 0$ and $x = 12$,
+connected pad--$c_1$--$c_2$--pad by unit springs. Find $x_1$ and $x_2$.
+\item The matrix $A$ of quadratic placement is symmetric positive definite
+provided that
+\begin{extest}
+\item every cell has at least two neighbors;
+\item every connected component of movable cells has at least one connection
+to a fixed pin;
+\item all spring weights are equal;
+\item the netlist graph is a tree.
+\end{extest}
+\item List the operations of one Jacobi-preconditioned CG iteration, with their
+number.
+\item A matrix-vector product takes 0.24\,ms and each scalar returned to the
+host costs 1\,ms. What fraction of an iteration is spent fetching the two
+inner products if both are returned?
+\item In the scheme of parallel moves on one placement, the main difficulty is
+\begin{extest}
+\item that the placement does not fit in device memory;
+\item that moves sharing a net are evaluated against stale positions;
+\item that the random numbers are correlated;
+\item that the moves cannot be undone.
+\end{extest}
+\item An annealing chain keeps \code{x} and \code{y} of one million cells in
+single precision. How many chains fit into 16\,GB, ignoring the shared
+netlist?
+\item Why is one wave of Lee's algorithm well suited to a GPU, and why does
+that not make global routing easy?
+\end{extest}
+\end{chapterexercises}

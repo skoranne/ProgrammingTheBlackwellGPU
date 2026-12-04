@@ -1,0 +1,204 @@
+\begin{chapterexercises}
+The exercises of this chapter are of two kinds. The first asks you to find
+your way among the libraries of the toolkit and the HPC SDK, and to say which
+of them answers a given need; the second works with the one measurement of
+the chapter, cuBLAS against our own matrix-multiply kernels, and with the
+question of what a fair comparison is. The Questions and the estimates can be
+done with Table~\ref{ch09:tab:gemm} and a calculator. The Projects need any
+recent NVIDIA GPU with the CUDA toolkit; for the first of them I have given a
+CPU route, which also fills a gap that the chapter leaves open.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exProg{} Describe the layers of Fig.~\ref{ch09:fig:stack} from the
+  driver upward, and explain in what sense \code{nvcc} is ``really a front
+  end''.
+\item \exProg{} The libraries carry version numbers of their own. Which
+  \code{libcublas} does a program built with the HPC SDK~26.1 compilers load
+  on the \GB{}, and how can you find out for any given binary?
+\item \exProg{} \exAlgo{} Why do the kernels of the suite use the mixer
+  \code{mix64} rather than cuRAND? Explain what ``counter-based'' means and
+  why such a generator needs no state.
+\item \exProg{} Explain the difference between the host interface and the
+  device interface of cuRAND, and give one situation in which each is the
+  better choice.
+\item \exArch{} \exAlgo{} Why does \code{sar} compute its chirp on the host,
+  and why does \code{fplan} replace the exponential of simulated annealing by
+  an integer threshold?
+\item \exAlgo{} cuBLAS stores matrices in column-major order, and ours are
+  row-major. Explain why passing \code{dB} before \code{dA} to
+  \code{cublasSgemm} computes the row-major product without any copy.
+\item \exProg{} The Fortran intrinsic \code{matmul} compiled with
+  \code{nvfortran -stdpar=gpu} took 0.116\,s for $n=1536$, exactly as long as
+  its multicore build. Explain why, and what change made it reach cuBLAS
+  speed.
+\item \exArch{} Explain why our two matrix-multiply kernels lose speed when
+  $n$ grows from 1536 to 8192 on the \GB{}, whereas cuBLAS gains.
+\item \exAlgo{} On the \TX{} the GPU is 13 times faster than the four CPU
+  cores with our tiled kernel, and 119 times faster with cuBLAS. Explain why
+  neither number is wrong, and what the CPU side of the second comparison
+  ought to be.
+\item \exProg{} Which Cell SDK libraries have no counterpart in the CUDA
+  toolkit, and which CUDA libraries have no counterpart in the Cell SDK
+  (Table~\ref{ch09:tab:map})?
+\item \exArch{} Explain how unified memory takes the place of the Cell's
+  software-managed cache, and what is different about it on the \GB{}.
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{1} Using $2n^3$ operations, recompute the cuBLAS
+  rates of Table~\ref{ch09:tab:gemm} from the times in its last column, and
+  account for any difference from the printed rate. Then convert the other
+  times quoted in the chapter for $n=1536$ (Julia \code{mul!} 0.597\,ms,
+  CUDA Fortran \code{cublasSgemm} 0.402\,ms, the Fortran intrinsic at 0.51
+  and 0.42\,ms, and the host fallback at 0.116\,s) into GFLOP/s.
+\item \exArch{} \exLevel{2} For $n=1536$ in single precision, compute the
+  size of one matrix and the minimum traffic of a product (each matrix
+  touched once), and from it the arithmetic intensity in FLOP per byte.
+  Then compute the intensity of the direct kernel if every operand of every
+  multiply-add came from DRAM, and the rate this would allow at the
+  239\,GB/s of the \GB{}. Compare both with the measured 1914\,GFLOP/s of
+  the direct kernel and state what must be supplying the operands.
+\item \exAlgo{} \exProg{} \exLevel{2} Prove the identity behind the cuBLAS
+  call of the chapter: a row-major $m\times n$ array read in column-major
+  order with leading dimension $n$ is its transpose. Then write the
+  \code{cublasSgemm} calls which compute, on row-major data,
+  \begin{exproblems}
+  \item $C = A^{T}B$ for square $n\times n$ matrices, and
+  \item $C = AB$ for a rectangular $m\times k$ matrix $A$ and $k\times n$
+    matrix $B$, giving all three leading dimensions.
+  \end{exproblems}
+\item \exAlgo{} \exLevel{1} The function \code{unit\_float} of
+  \code{bench.h} returns the top 24 bits of \code{mix64(x)} multiplied by
+  \code{1.0f/16777216.0f}. Show
+  that every value it returns is exactly representable in \code{float}, that
+  the values lie in $[0,1)$, and how many distinct values there are. Why does
+  the result not depend on the number of threads which generate the data?
+\item \exArch{} \exLevel{1} From Table~\ref{ch09:tab:gemm}, compute the
+  speed-up of cuBLAS over the best CPU result at $n=1536$ on the \GB{}, and
+  the speed-up of our tiled kernel over the same CPU result. Relate the two
+  to the speed-ups of 20.3 and 314 in Table~\ref{tab:scale} for $n=8192$,
+  and state which of them follows the book's rule that a speed-up compares
+  code of equal sophistication.
+\item \exAlgo{} \exLevel{2} Range compression correlates $N$ samples with a
+  reference of $M$ taps. In the time domain this costs $NM$ complex
+  multiply-adds (8 real operations each). With FFTs it costs two forward
+  transforms and one inverse transform of length $L$, the next power of two
+  at least $N+M-1$, plus $L$ complex multiplications (6 operations each);
+  take $5L\log_2 L$ operations per transform. For $N = 8192$, find the
+  smallest power of two $M$ for which the FFT route needs fewer operations.
+  Explain why the chapter nevertheless keeps the time-domain loop.
+\item \exProg{} \exLevel{2} Add to the cuBLAS section of \code{matmul.cpp}
+  a call to \code{cublasGetVersion} and print the version on
+  \code{stderr}. Explain how you would use it, together with \code{ldd}, to
+  confirm which copy of cuBLAS a binary uses on a machine on which several
+  are installed.
+\item \exProg{} \exLevel{2} Replace the host-side reduction of \code{pi}
+  (the loop over \code{out}) by a call to \code{thrust::reduce} on the device
+  array. Does the result remain bit-identical to the CPU build? Explain your
+  answer in terms of the order of the additions.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exArch{} \exProg{} \exLevel{2} \emph{The library curve.} On any recent
+  NVIDIA GPU, measure the direct kernel, the tiled kernel and cuBLAS
+  \code{SGEMM} of \code{matmul.cpp} for $n = 256, 512, \ldots, 8192$, and plot
+  GFLOP/s against $n$. Mark where our kernels begin to lose speed and relate
+  it to the cache size of your GPU. Without a GPU, carry out the comparison
+  which the chapter did not make: the OpenMP loop of \code{matmul} against a
+  tuned CPU BLAS (OpenBLAS, BLIS or the vendor's) on the same host, with
+  identical check values within the tolerance of the suite.
+\item \exProg{} \exAlgo{} \exLevel{3} \emph{A library the chapter did not
+  measure.} Choose one of cuFFT, cuSOLVER or cuSPARSE, and write a program in
+  the style of the suite which compares it with a hand-written kernel or an
+  OpenMP loop on the same core computation (for instance, a time-domain
+  correlation against cuFFT, or a CSR sparse matrix--vector product against
+  cuSPARSE). Deliver the program, a \code{RESULT} line per variant, and a
+  short report of the speed-up and the agreement of the check values.
+\item \exProg{} \exLevel{2} \emph{Algorithms instead of kernels.} Re-implement
+  \code{triad}, \code{lower} and the reduction of \code{pi} with Thrust (or
+  with C++17 parallel algorithms compiled by \code{nvc++ -stdpar=gpu}), and
+  compare times and check values with the CUDA versions on any recent NVIDIA
+  GPU. Compare your results with those of Chapter~\ref{ch:iso}.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item NVIDIA, \emph{cuBLAS Library User Guide}. The column-major convention,
+  the operation flags and the leading dimensions used in
+  Section~\ref{ch09:sec:gemm}.
+\item C.~L. Lawson, R.~J. Hanson, D.~R. Kincaid and F.~T. Krogh, \emph{Basic
+  linear algebra subprograms for Fortran usage}, ACM Transactions on
+  Mathematical Software 5(3), 1979; and J.~J. Dongarra, J.~Du Croz,
+  S.~Hammarling and I.~S. Duff, \emph{A set of level 3 basic linear algebra
+  subprograms}, ACM Transactions on Mathematical Software 16(1), 1990. The
+  origins of the interface which cuBLAS implements.
+\item K.~Goto and R.~A. van de Geijn, \emph{Anatomy of high-performance
+  matrix multiplication}, ACM Transactions on Mathematical Software 34(3),
+  2008. The register and cache blocking which, as the chapter says, separate
+  a tuned \code{GEMM} from a short kernel.
+\item V.~Volkov and J.~W. Demmel, \emph{Benchmarking GPUs to tune dense
+  linear algebra}, SC08, 2008. How a GPU matrix multiply was first brought
+  close to peak, and why it beat the vendor library of the time.
+\item M.~Frigo and S.~G. Johnson, \emph{The design and implementation of
+  FFTW3}, Proceedings of the IEEE 93(2), 2005. The plan-based interface on
+  which cuFFT is modeled.
+\item J.~K. Salmon, M.~A. Moraes, R.~O. Dror and D.~E. Shaw, \emph{Parallel
+  random numbers: as easy as 1, 2, 3}, SC11, 2011. Counter-based generators
+  (Philox, which cuRAND offers), the idea behind our use of \code{mix64}.
+\item D.~H. Bailey, \emph{Twelve ways to fool the masses when giving
+  performance results on parallel computers}, Supercomputing Review, 1991.
+  The classic warning behind the chapter's rule that a speed-up compares code
+  of equal sophistication.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book; a calculator is permitted. The answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item In what order does cuBLAS store a matrix in memory?
+  \begin{extest}
+  \item row-major
+  \item column-major
+  \item in $16\times16$ tiles
+  \item in compressed sparse rows
+  \end{extest}
+\item In one or two sentences, explain why passing the operands in the order
+  \code{dB}, \code{dA} makes \code{cublasSgemm} compute the row-major product
+  $C = AB$.
+\item An \code{SGEMM} with $n = 1024$ takes 0.15\,ms. What is its rate in
+  TFLOP/s, counting $2n^3$ operations?
+\item Which library of the Cell SDK has no counterpart in the CUDA toolkit?
+  \begin{extest}
+  \item the FFT library
+  \item multiprecision math
+  \item the Monte Carlo library
+  \item LAPACK
+  \end{extest}
+\item The suite generates its input data with \code{mix64} instead of cuRAND
+  because
+  \begin{extest}
+  \item cuRAND is too slow for large arrays
+  \item every CPU and GPU must see identical data, and the $i$-th number is a
+    pure function of $i$
+  \item cuRAND does not exist for compute capability 12.1
+  \item \code{mix64} is a cryptographic generator
+  \end{extest}
+\item Why did the Fortran intrinsic \code{matmul}, compiled with
+  \code{nvfortran -stdpar=gpu}, run no faster than its multicore build?
+\item From Table~\ref{ch09:tab:gemm}, compute the speed-up of cuBLAS over our
+  tiled kernel on the \GB{} at $n = 8192$, and give the reason the chapter
+  offers for the tiled kernel's loss of speed at that size.
+\item Which library provides sparse matrix--vector products?
+  \begin{extest}
+  \item cuFFT
+  \item NPP
+  \item cuSPARSE
+  \item cuRAND
+  \end{extest}
+\item The \TX{} GPU with cuBLAS is 119 times faster than the four CPU cores
+  running the OpenMP loop. What would the CPU side of a fair comparison be?
+\end{extest}
+\end{chapterexercises}

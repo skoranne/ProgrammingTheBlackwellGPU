@@ -1,0 +1,233 @@
+\begin{chapterexercises}
+These exercises practice the probabilistic view of switching activity, the
+bit tricks of the simulation kernel in \code{src/\allowbreak bench/\allowbreak
+power.cpp}, and the reading of Table~\ref{tab:power}. The questions and the
+derivations among the problems are for the reader working alone; a few
+problems ask for a short program, which any C compiler will run, since the
+kernel is ordinary C++ on the host. The projects need a GPU (any recent NVIDIA
+GPU, or the book's machines if you have access to them), with the OpenMP build
+of the same source as the reference.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exArch{} Explain the dynamic power formula of the chapter term by term.
+Why is the switched capacitance $\sum_g C_g\alpha_g$ the only quantity the
+kernel needs to compute?
+\item \exAlgo{} Compare dynamic and static methods of estimating $\alpha$:
+what does each cost, and on what does the accuracy of each depend?
+\item \exAlgo{} What is a disjoint cover, and why does the probability of a
+function written as a sum of products require one?
+\item \exAlgo{} Equation~\eqref{eq:ch23alpha} assumes that the values of a
+signal in successive cycles are independent. Why does this hold for the
+combinational gates of our kernel, and why does it fail for a sequential
+circuit? What must be tracked instead?
+\item \exAlgo{} Give the smallest example of reconvergent fanout and explain
+why it defeats Equation~\eqref{eq:ch23nand}.
+\item \exAlgo{}\exProg{} In the Parker--McCluskey method, why are exponents
+reduced to one, and why does the product of two monomials become a bitwise OR
+when monomials are stored as bit vectors?
+\item \exArch{}\exAlgo{} Give three reasons why the symbolic method is a poor
+fit for a GPU thread.
+\item \exProg{} In the expression for the toggles of a word, why is the result
+masked with $2^{63} - 1$, and how many cycle boundaries does a word contribute?
+\item \exArch{} The synthetic netlist lets a thread work in a ring of 64
+words. What would a real netlist require instead, and which kernel of
+Chapter~\ref{ch:vlsi} would it resemble?
+\item \exArch{} Both the power kernel and the floorplanner keep a run-time
+indexed array in local memory, yet the power kernel gains a factor of 6.5 over
+the 20 CPU threads of the \GB{} and the floorplanner only 3.1. Which
+difference between the two kernels does the chapter point to?
+\item \exProg{} Why do all eleven device configurations return identical
+counters, even though the words are summed in a different order on each?
+\item \exAlgo{} The simulated mean signal probability, 0.6188, is close to the
+fixed point of $p \mapsto 1 - p^2$. Explain why the chapter refuses to take
+this as confirmation of the independence model.
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exAlgo{} \exLevel{1} Assume independent inputs, each with probability
+$1/2$.
+\begin{exproblems}
+\item Using disjoint covers, give the output probability and the switching
+activity of a two-input OR, a two-input XOR and a three-input majority gate.
+\item For $z = (x \wedge c) \vee (c \wedge y)$ compute the correct $p_z$ and the
+value given by the (wrong) sum $p_xp_c + p_cp_y$.
+\end{exproblems}
+
+\item \exAlgo{} \exLevel{2} Let $u = \overline{a \wedge b}$ and $z =
+\overline{a \wedge u}$, with $P(a) = x$ and $P(b) = y$.
+\begin{exproblems}
+\item Compute $P(z)$ by Equation~\eqref{eq:ch23nand}, treating the inputs of
+each gate as independent.
+\item Compute $P(z)$ exactly with the Parker--McCluskey rules, and simplify $z$
+as a Boolean function to confirm your result.
+\item Evaluate both at $x = y = 1/2$, and the resulting activities.
+\end{exproblems}
+
+\item \exAlgo{} \exLevel{2} Iterate $p_{k+1} = 1 - p_k^2$ from $p_0 = 1/2$ for
+six steps. Show that the iterates move away from $(\sqrt 5 - 1)/2$, compute the
+derivative of the map at the fixed point, and find the limit cycle. What does
+this say about a long chain of NAND gates under the independence model?
+
+\item \exAlgo{}\exArch{} \exLevel{2} The loads of the 16{,}384 gates sum to
+73{,}380 units (check this with a few lines of code which call \code{mix64}
+as \code{sim\_word} does).
+\begin{exproblems}
+\item Using Equation~\eqref{eq:ch23alpha} with the simulated mean probability
+0.6188 for every gate, predict the switched capacitance per cycle, and compare
+it with the simulated 21{,}219.97.
+\item Since successive cycles are independent in this kernel, each gate does
+satisfy $\alpha_g = 2p_g(1-p_g)$ with its own $p_g$. Show that
+$\frac{1}{G}\sum_g p_g(1-p_g) = \bar p(1 - \bar p) - \mathrm{Var}(p)$, where
+$\bar p$ and $\mathrm{Var}(p)$ are the mean and the variance of the $p_g$.
+\item Assuming that the loads are uncorrelated with the probabilities, estimate
+$\mathrm{Var}(p)$ from the simulated switched capacitance. What does the result
+say about the distribution of the $p_g$?
+\item Modify \code{sim\_word} to record the count of ones per gate, run it on
+the CPU, and check your estimate.
+\end{exproblems}
+
+\item \exArch{} \exLevel{2} The ring takes 512 bytes of local memory per
+thread.
+\begin{exproblems}
+\item How many threads' rings fit into the 24\,MiB L2 cache of the \GB? Compare
+with the standard run (32{,}768 words) and the large run ($2^{20}$ words).
+\item Could the ring be held in registers? Consider the number of 32-bit
+registers it needs and the way it is indexed.
+\item Propose keeping the rings in shared memory, and compute the shared memory
+needed per block of 128 threads. Look up the limit of your own GPU and decide
+whether the idea is feasible.
+\end{exproblems}
+
+\item \exArch{} \exLevel{2} One A725 core of the \GB{} evaluates about 6
+gate-patterns per clock cycle, and one X925 core about 9.
+\begin{exproblems}
+\item Convert these into clock cycles per gate per word of 64 patterns.
+\item Count the operations in one iteration of the gate loop of
+\code{sim\_word} (do not forget \code{mix64}), and estimate the number of
+instructions per cycle each core must sustain.
+\end{exproblems}
+
+\item \exAlgo{} \exLevel{2} A net toggles at a rate of $\alpha = 10^{-4}$ per
+cycle boundary. Treating the boundaries as independent trials, how many of them
+are needed to estimate $\alpha$ to a relative standard error of 1\,\%? How many
+words of 64 patterns is that, how many gate-pattern evaluations for the 16{,}384
+gates, and how long would the run take at the GPU rate of the large run
+($1.09\times10^{12}$ per second)?
+
+\item \exProg{} \exLevel{2} Extend \code{sim\_word} to count crosstalk events
+between two given nodes $u$ and $v$: cycle boundaries at which one of them rises
+and the other falls. Derive the bit expressions for ``rises'' and ``falls''
+from the word and its shifted copy, taking care with the direction of the
+shift and with bit 63.
+
+\item \exArch{} \exLevel{1} Let one load unit be 1\,fF, $V_{dd} = 0.8$\,V and
+$f = 1$\,GHz. What dynamic power does the switched capacitance of the standard
+run (21{,}219.97 units per cycle) correspond to?
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{}\exAlgo{} \exLevel{3} \emph{Activity of a real netlist.} Read a
+combinational benchmark (for instance one of the ISCAS-85 circuits, see Further
+Reading) into a levelized device array, simulate it with random words as in
+Figure~\ref{fig:ch20levels}, and accumulate ones and toggles per gate. Compute
+the static estimates of Equations~\eqref{eq:ch23nand}
+and~\eqref{eq:ch23alpha} for the same circuit and plot the static against the
+simulated activity per gate. The deliverable is the plot, the list of the gates
+with the largest error, and a check that the CPU and GPU builds produce
+identical counters.
+
+\item \exAlgo{} \exLevel{3} \emph{Exact probabilities.} Implement the
+Parker--McCluskey method on the CPU, with monomials as bit vectors, for
+circuits of up to 20 inputs. Validate it against exhaustive simulation, which
+for 20 inputs is only $2^{20}$ patterns, that is, 16{,}384 words (run it on the
+GPU if you have one). Report how the number of monomials grows with logic
+depth, and where truncation would become necessary.
+
+\item \exArch{} \exLevel{2} \emph{The open question of the large run.} On any
+recent NVIDIA GPU, profile \code{power} at $2^{15}$ and $2^{20}$ words with
+Nsight Compute (Chapter~\ref{ch:profiling}), recording the L2 hit rate, the
+DRAM traffic and the local-memory traffic. Decide whether the local-memory
+hypothesis of the chapter explains the drop in rate on your device, then try
+the shared-memory variant of Problem~P\thechapter.5 and compare.
+
+\item \exProg{} \exLevel{2} \emph{Other counters.} Add to the kernel the
+crosstalk counter of Problem~P\thechapter.8 and a random-pattern testability
+counter (how often a stuck-at-0 fault on a chosen node would be both excited
+and observed at a chosen output). Check every counter against a scalar
+simulation of a few thousand patterns.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item K.~P.~Parker and E.~J.~McCluskey, ``Probabilistic treatment of general
+combinational networks'', \emph{IEEE Transactions on Computers}, C-24(6), 1975.
+The symbolic method of our section on spatial correlations.
+\item F.~N.~Najm, ``A survey of power estimation techniques in VLSI circuits'',
+\emph{IEEE Transactions on VLSI Systems}, 2(4), 1994. Static and dynamic
+methods side by side, with their assumptions.
+\item A.~Ghosh, S.~Devadas, K.~Keutzer and J.~White, ``Estimation of average
+switching activity in combinational and sequential circuits'',
+\emph{Proceedings of the Design Automation Conference}, 1992. Symbolic
+estimation including correlations in time, for the sequential case we left
+aside.
+\item R.~Burch, F.~N.~Najm, P.~Yang and T.~N.~Trick, ``A Monte Carlo approach
+for power estimation'', \emph{IEEE Transactions on VLSI Systems}, 1(1), 1993.
+How many random patterns are enough, the question behind our accuracy
+discussion.
+\item A.~P.~Chandrakasan, S.~Sheng and R.~W.~Brodersen, ``Low-power CMOS
+digital design'', \emph{IEEE Journal of Solid-State Circuits}, 27(4), 1992.
+Where the dynamic power formula leads when one designs for it.
+\item F.~Brglez and H.~Fujiwara, ``A neutral netlist of 10 combinational
+benchmark circuits and a target translator in Fortran'', \emph{Proceedings of
+the IEEE International Symposium on Circuits and Systems}, 1985. The ISCAS-85
+circuits, for the first project.
+\item H.~S.~Warren, Jr., \emph{Hacker's Delight}, 2nd edition, Addison-Wesley,
+2012. Population counts and the other word-level tricks of the kernel.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book; the answers are in Appendix~\ref{app:answers}.
+\begin{extest}
+\item A two-input NAND gate has independent inputs of probability $1/2$. Give
+its output probability and its switching activity.
+\item The formula $\alpha_z = 2p_z(1-p_z)$ assumes
+\begin{extest}
+\item that the inputs of every gate are independent;
+\item that the values of $z$ in successive cycles are independent;
+\item that $p_z = 1/2$;
+\item that the circuit is sequential.
+\end{extest}
+\item The values of a signal in eight successive cycles are
+$0,1,1,0,1,0,0,0$. How many ones, and how many toggles, does it have?
+\item For $z = \overline{a \wedge \overline a}$ with $p_a = 1/2$, what does
+Equation~\eqref{eq:ch23nand} give, what is the true probability, and what does
+the Parker--McCluskey polynomial give?
+\item On the GPU, simulation is preferred to the symbolic method because
+\begin{extest}
+\item simulation is exact for every circuit with any number of patterns;
+\item simulation works on fixed-size words and allocates no memory, while
+polynomials grow unpredictably;
+\item the GPU cannot perform bitwise operations on polynomials;
+\item symbolic methods ignore correlations.
+\end{extest}
+\item The standard run simulates 32{,}768 words through 16{,}384 gates in
+18.5\,ms. How many input patterns is that, how many gate-pattern evaluations,
+and what rate?
+\item With one load unit of 1\,fF, $V_{dd} = 1$\,V and $f = 500$\,MHz, what
+dynamic power corresponds to a switched capacitance of 20{,}000 units per
+cycle?
+\item The fixed point $p^\ast = 0.618$ of $p \mapsto 1 - p^2$ is
+\begin{extest}
+\item attracting, since $|{-2p^\ast}| < 1$;
+\item repelling, since $|{-2p^\ast}| = 1.24 > 1$;
+\item neutral;
+\item not a fixed point at all.
+\end{extest}
+\item The statistical error of a probability estimated from $N = 2.1$ million
+patterns is at most $3.5\times10^{-4}$. How many patterns are needed to halve
+it?
+\end{extest}
+\end{chapterexercises}

@@ -1,0 +1,223 @@
+\begin{chapterexercises}
+In these exercises we practice what this chapter did with the host processors:
+reading what the operating system reports about the cores and caches,
+accounting for the bytes which a loop moves, and deciding which part of a
+measured number is due to the memory, the caches, or the placement of the
+threads. The questions and most of the problems need nothing more than the
+tables of the chapter. The programming problems and the projects need a
+multicore machine with OpenMP; a machine with two kinds of core, or with two
+sockets, makes them more interesting, but any Linux or macOS machine will do
+for a first attempt.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exArch{} The sorting network of Chapter~\ref{ch:basic} issues 253
+  launches. Which two numbers of the chapter show that on the \GB{} the host
+  does not limit it, and what would you expect to change on a machine whose
+  launches were ten times more expensive?
+\item \exArch{} A program binds ten OpenMP threads to logical processors
+  0--9 of the \GB. Which cores does it get, and why is that probably not what
+  its author intended? Write the \code{GOMP\_CPU\_AFFINITY} setting which
+  selects the ten X925 cores.
+\item \exArch{} \code{lscpu} reports 25~MiB of second-level cache in 20
+  instances. Explain how the chapter arrives at 2~MiB per X925 and 512~KiB per
+  A725, and say what evidence would confirm or refute that split.
+\item \exProg{} Why do the benchmarks initialize their arrays in a parallel
+  loop with the same static schedule as the timed loop? On which of the four
+  machines does this matter most, and why?
+\item \exArch{} A single thread moves 43.0~GB/s on an A725 core and 42.5~GB/s
+  on an X925 core, although their clocks differ by about 40\%. What does this
+  tell you about what limits a single-thread triad?
+\item \exArch{} Explain why the triad gains a factor of only 2.6 from twenty
+  threads on the \GB, whereas kernels such as \code{merit} and \code{pi}
+  scale to twenty threads.
+\item \exProg{} The CPU builds are compiled with \code{-O3 -march=native} and
+  contain no intrinsics. State the case for this baseline, and name one kernel
+  of the suite where hand-written SIMD code could change the CPU number
+  substantially and one where it could not.
+\item \exProg{} The function \code{best\_of} in \code{bench.h} keeps the
+  minimum of several runs. Which effects does this remove, and which does it
+  leave in the measurement?
+\item \exAlgo{} Explain why a static OpenMP schedule combined with a barrier in
+  every outer iteration is a poor match for a processor with two kinds of core.
+  What alternatives does OpenMP offer?
+\item \exArch{} The out-of-order host cores are at their best on loops with
+  unpredictable exits, pointer chasing and small integer state machines. Why,
+  and what consequence does this have for the GPU speed-ups of \code{collatz}
+  and \code{fplan}?
+\item \exProg{} Why could the author not use \code{perf stat} on the \GB, and
+  what would you need in order to test the cache explanation offered for
+  Table~\ref{tab:cpu-apsp}?
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{1} Bandwidth accounting. The triad uses three arrays
+  of $2^{25}$ doubles.
+  \begin{exproblems}
+  \item Compute the bytes moved per run at 24 bytes per element, in bytes and
+    in MiB, and check the 768~MB of the chapter.
+  \item From the times in Table~\ref{tab:triad} (Chapter~\ref{ch:memory}),
+    18.7~ms for one A725 thread and 7.12~ms for twenty threads, recompute the
+    rates of Table~\ref{tab:cpubw}.
+  \item The \code{memcpy} of 256~MB is counted at 16 bytes per element. Compute
+    the time of one copy on the \GB{} from the 47.7~GB/s of the table.
+  \end{exproblems}
+\item \exArch{} \exLevel{2} Write-allocate traffic. On a cache which allocates a
+  line on a store miss, every store to \code{a} first reads the line, so the
+  triad actually moves 32 bytes per element rather than 24. Recompute the
+  single-thread and twenty-thread rates of the \GB{} under that assumption.
+  Many Arm cores detect streaming stores and avoid the read; describe a
+  measurement which would tell you which of the two accountings is right on a
+  given machine.
+\item \exArch{} \exLevel{2} Little's law. Assume (the chapter does not measure
+  it) that a load which misses all caches of the \GB{} host takes 100~ns. How
+  many bytes, and how many 64-byte lines, must a single thread have in flight
+  to sustain 43~GB/s? What does your answer imply about the hardware
+  prefetchers of these cores?
+\item \exArch{} \exLevel{2} A saturation model of thread scaling. Model the
+  triad time on $p$ threads as $T(p) = \max\bigl(W/(p\,b_1),\, W/B\bigr)$, with
+  $b_1 = 43$~GB/s per thread and $B = 113$~GB/s for the whole machine.
+  \begin{exproblems}
+  \item At how many threads does the model saturate?
+  \item Compare the predicted speed-ups at 2, 4, 10 and 20 threads with the
+    measured ones of Figure~\ref{fig:scalingtriad} (1.863, 2.261, 2.368 and
+    2.632), and explain the largest discrepancy.
+  \item Apply the same model to the Xeon server (11.1 and 38.2~GB/s) and
+    compare with its curve.
+  \end{exproblems}
+\item \exAlgo{} \exArch{} \exLevel{2} Heterogeneous load balance. Give the X925
+  cores speed 1 and the A725 cores speed $s$, and split a loop of $W$ units of
+  work over all twenty cores.
+  \begin{exproblems}
+  \item With an equal static split, show that the time is $W/(20s)$, and that a
+    split proportional to speed gives $W/(10 + 10s)$.
+  \item Evaluate both for $s = 718/1024$ (the \code{cpu\_capacity} ratio) and
+    compare them with the ten X925 cores alone, $W/10$.
+  \item Repeat with $s = 0.675/1.661$, the ratio of the single-thread
+    Floyd--Warshall times of Table~\ref{tab:cpu-apsp}. Which conclusion
+    changes, and what does that say about using \code{cpu\_capacity} to
+    balance memory-bound loops?
+  \end{exproblems}
+\item \exArch{} \exAlgo{} \exLevel{2} Floyd--Warshall on the host. For 2048
+  vertices, verify the 8.6~billion updates and the 41~GB/s and 102~GB/s of the
+  chapter at eight bytes per update. Compute the slice of the 16~MiB matrix
+  owned by each thread with 10 and with 20 threads, and compare it with the
+  second-level caches of the two core types. Use the result to argue why
+  twenty spread threads can be slower than ten, independently of the barrier.
+\item \exArch{} \exLevel{2} Cycles per step. Using the maximum clocks of
+  Table~\ref{tab:cpu-cores}, convert the single-thread rates of the chapter
+  into cycles per unit of work: the Collatz iteration at $1.34\times10^9$
+  (X925) and $0.90\times10^9$ (A725) steps per second, and the midpoint rule at
+  $1.91\times10^9$ (X925) and $0.85\times10^9$ (A725) points per second. Look
+  at the loop of \code{collatz\_len} in Chapter~\ref{ch:gpu} and estimate the
+  length of its loop-carried dependence chain in cycles; is the measured rate
+  consistent with a loop limited by that chain? Why is the midpoint rule not
+  limited in the same way, although a division has a long latency?
+\item \exProg{} \exLevel{2} Write a small OpenMP program in which every thread
+  reports \code{omp\_get\_\allowbreak thread\_num()} and \code{sched\_getcpu()}, and run it
+  under \code{OMP\_PROC\_BIND=spread}, \code{close}, unbound, and with
+  \code{GOMP\_CPU\_AFFINITY}, for 1, 2, 10 and 20 threads (or the counts that
+  suit your machine). Tabulate where each thread lands, and use the table to
+  explain why a single thread under \code{spread} landed on an A725 core on
+  the \GB.
+\item \exProg{} \exLevel{2} Modify the CPU loop of \code{src/bench/triad.cpp}
+  so that the initialization uses a different schedule from the timed loop
+  (for instance \code{schedule(static, 1)} for the first and the default for
+  the second). Run both versions on a two-socket machine if you have one, or
+  on any multicore machine otherwise, and explain the difference (or the
+  absence of one).
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exArch{} \exProg{} \exLevel{2} \emph{A placement study.} On any multicore
+  machine (a heterogeneous or two-socket one if available), run \code{apsp},
+  \code{merit} and \code{triad} from \code{src/bench} for every thread count and
+  every placement policy you can express (\code{OMP\_PROC\_BIND},
+  \code{OMP\_PLACES}, \code{GOMP\_CPU\_AFFINITY}, \code{taskset}), repeating
+  each run at least three times and recording the placement with each result.
+  Deliver a table in the style of Table~\ref{tab:cpu-apsp} for each kernel and
+  a short explanation of every anomaly. Validate by showing that the check
+  values agree across all runs and that the spread between repetitions is
+  small compared with the effects you report; where \code{perf} is available,
+  support your explanation with cache-miss counts.
+\item \exAlgo{} \exProg{} \exLevel{3} \emph{Heterogeneity-aware
+  Floyd--Warshall.} Rewrite the CPU loop of \code{apsp} so that the rows of the
+  matrix are divided among the threads in proportion to a measured speed per
+  core (determined by a short calibration run at start-up), and compare it with
+  \code{schedule(static)}, \code{schedule(dynamic)} and
+  \code{schedule(guided)} at 10 and 20 threads. Deliver the code, a table of
+  times, and a comparison with the model of the load-balance problem above.
+  The check value must equal that of the unmodified \code{apsp\_cpu}.
+\item \exArch{} \exProg{} \exLevel{2} \emph{A cache-size sweep.} Write a
+  triad-based benchmark which sweeps the array length so that the working set
+  runs from 16~KiB to 1~GiB, and which repeats the inner loop enough times to
+  take at least 100~ms per size. Plot bandwidth against working set for one
+  thread on each core type you have, and for all threads. Identify the
+  plateaus, and check them against the cache sizes of
+  Table~\ref{tab:cpu-cores} or the \code{lscpu} output of your own machine; in
+  particular, test the 2~MiB / 512~KiB split which the chapter infers.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item J.~D. McCalpin, ``Memory Bandwidth and Machine Balance in Current High
+  Performance Computers'', \emph{IEEE Computer Society Technical Committee on
+  Computer Architecture (TCCA) Newsletter}, December 1995. The origin of the
+  STREAM triad which this chapter uses as its bandwidth measure.
+\item U.~Drepper, \emph{What Every Programmer Should Know About Memory}, Red
+  Hat, 2007. A long and practical account of caches, prefetching and NUMA
+  first-touch, which extends the sections on memory bandwidth and cache
+  utilization.
+\item R.~Kumar, K.~I. Farkas, N.~P. Jouppi, P.~Ranganathan and D.~M. Tullsen,
+  ``Single-ISA Heterogeneous Multi-Core Architectures: The Potential for
+  Processor Power Reduction'', \emph{Proceedings of the 36th International
+  Symposium on Microarchitecture (MICRO)}, 2003. The idea behind a host with
+  two kinds of core implementing one instruction set.
+\item M.~D. Hill and M.~R. Marty, ``Amdahl's Law in the Multicore Era'',
+  \emph{IEEE Computer} 41(7), 2008. Amdahl's law for symmetric, asymmetric and
+  dynamic multicore chips; it frames the X925/A725 discussion of this chapter.
+\item J.~L. Hennessy and D.~A. Patterson, \emph{Computer Architecture: A
+  Quantitative Approach}, sixth edition, Morgan Kaufmann, 2017. The chapters on
+  memory hierarchy design and on instruction-level parallelism explain the
+  caches and the out-of-order pipelines discussed here.
+\item OpenMP Architecture Review Board, \emph{OpenMP Application Programming
+  Interface}, Version 5.2, 2021. The definitions of \code{OMP\_PROC\_BIND},
+  \code{OMP\_PLACES} and the loop schedules used in the placement experiments.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book, with a calculator; the answers are in
+Appendix~\ref{app:answers}.
+\begin{extest}
+\item On the \GB{}, the logical processors of the Cortex-X925 cores are
+  \begin{extest}
+  \item 0--9 \item 5--9 and 15--19 \item 0--4 and 10--14 \item 10--19
+  \end{extest}
+\item The speed-up of the triad on the \GB{} host from one thread to twenty is
+  about
+  \begin{extest}
+  \item 20 \item 10 \item 2.6 \item 1.0
+  \end{extest}
+\item Floyd--Warshall on 2048 vertices keeps a 16~MiB matrix. With ten threads
+  on the X925 cores, each thread's slice of the matrix is
+  \begin{extest}
+  \item 0.8~MiB \item 1.6~MiB \item 2~MiB \item 16~MiB
+  \end{extest}
+\item \code{lscpu} reports 25~MiB of second-level cache in 20 instances on the
+  \GB. Show that 2~MiB per X925 and 512~KiB per A725 is consistent with this
+  total.
+\item The triad moves 24 bytes per element over $2^{25}$ elements. How long does
+  one run take at 113~GB/s?
+\item Using the measured rates of the chapter, what is the largest speed-up the
+  \GB{} GPU can obtain over all twenty host threads on a kernel which merely
+  streams through memory?
+\item Why do the benchmarks initialize their arrays in a parallel loop with the
+  same static schedule as the timed loop?
+\item What does taking the best of several repetitions remove from a
+  measurement, and what does it not remove?
+\item Why is ``all threads'' not automatically the best setting for
+  Floyd--Warshall on the \GB{} host? Give two reasons from the chapter.
+\end{extest}
+\end{chapterexercises}

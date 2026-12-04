@@ -1,0 +1,169 @@
+\begin{chapterexercises}\sloppy
+The exercises of this chapter practice the vocabulary on which the whole of Part~V rests: nested
+sequences, segmented vectors, flattening, and the division of labor between the NESL compiler,
+VCODE, CVL and the reference interpreter. Most of them can be done with pencil and paper, and I
+recommend that you do them that way, since computing a segmented scan by hand once is worth more than
+reading about it twice. The projects need a working C, Julia or Python installation; the second of
+them benefits from any recent NVIDIA GPU, but it has a CPU fallback.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exAlgo{} The chapter names quicksort, the rows of a sparse matrix and subgraph-isomorphism
+  search as problems which do not fit the ``one thread per item'' model of the earlier chapters.
+  Explain, for each of the three, what is irregular, and what goes wrong with load balance when it is
+  mapped onto warps and blocks directly.
+\item \exAlgo{} Define a segmented vector. Give two representations of the nested sequence
+  \texttt{[[3,1],[],[4,1,5]]}: one as a flat value vector with a vector of segment lengths, and one with
+  a vector of head flags. Which of the two cannot represent the empty segment, and why does that matter
+  for NESL?
+\item \exAlgo{} What does the flattening transformation do to the nested expression
+  \texttt{\{sum(r) : r in rows\}}, where \texttt{rows} is a sequence of sequences? Name the flat
+  operation which replaces the outer apply-to-each.
+\item \exArch{} VCODE is a stack machine rather than a register or dataflow IR. Give one reason why this
+  made the historical system easy to port, and one property of a stack program which a modern fusing
+  back end has to recover before it can generate kernels.
+\item \exProg{} Describe in one or two sentences each the roles of the NESL compiler, VCODE, CVL,
+  \texttt{vinterp} and \texttt{vinterp.serial} in the original toolchain.
+\item \exProg{} In compatibility mode a runtime must match the reference byte for byte on standard
+  output, and must also match its exit behavior. Why is the exit status part of the contract? Give an
+  example of a program on which two runtimes could print the same output and still differ.
+\item \exArch{} Why does the reimplementation keep separate \emph{strict} and \emph{fast}
+  floating-point modes? Which classes of VCODE operation are affected by the choice, and which are not?
+\item \exProg{} What does the shared front end \texttt{libvxfront} provide to every runtime, and what
+  kind of semantic drift between the runtimes does sharing it prevent?
+\item \exArch{} The chapter says that segmented algorithms must scale ``from many short segments to a
+  few long ones''. Explain why a single mapping of segments onto GPU threads cannot be efficient at
+  both ends of that range.
+\item \exProg{} How does the Julia \texttt{@nesl} macro differ from the path NESL $\to$ VCODE $\to$
+  runtime? What does it gain, and what does it give up?
+\item \exAlgo{} Of the four advantages of nested data parallelism listed in
+  \S\ref{nesl:sec:background} (expressiveness, portability, performance potential, composability),
+  which one depends most on the quality of the runtime, rather than on the language? Justify your answer.
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exAlgo{} \exLevel{1} Let the values be \texttt{[3,1,4,1,5,9,2,6]} and the segment lengths
+  \texttt{[3,0,4,1]}. Compute by hand (a) the exclusive segmented \texttt{+\_SCAN}, (b) the segmented
+  \texttt{+\_REDUCE}, and (c) the exclusive scan of the lengths, which gives the segment offsets.
+  Check that your answer to (b) handles the empty segment correctly.
+\item \exAlgo{} \exLevel{2} A segmented scan can be computed with an \emph{unsegmented} scan by
+  scanning pairs (flag, value) with the operator
+  $(f_1,v_1)\oplus(f_2,v_2) = (f_1 \lor f_2,\; f_2\,?\,v_2 : v_1 + v_2)$.
+  Prove that $\oplus$ is associative, and use it to recompute the inclusive version of part (a) of the
+  previous problem. Which vector do you feed in place of the segment lengths?
+\item \exAlgo{} \exLevel{2} Flatten the NESL expression
+  \texttt{\{\{x*y : y in [0:x]\} : x in xs\}} for \texttt{xs = [1,2,3,4]} (recall that
+  \texttt{[0:x]} excludes \texttt{x}). Write down (a) the segment lengths, (b) the result of replicating
+  \texttt{x} over each segment (the \texttt{DIST} step), (c) the per-segment index vector (the
+  \texttt{INDEX} step), and (d) the flat result vector. List the VCODE opcodes, in order, which a
+  flattening compiler would emit for it.
+\item \exAlgo{} \exLevel{2} A CSR matrix has $n=2\cdot10^6$ rows of 4 nonzeros each, plus one row of
+  $9\cdot10^6$ nonzeros (this is the skewed matrix of Chapter~\ref{ch:nesl-results}). Compare the
+  parallel time of a row-per-thread SpMV with that of a flattened segmented reduction over all the
+  nonzeros, using Brent's bound $T_P \le W/P + D$ with $P=6144$ concurrent threads. Express both in
+  units of one dependent addition, and give the ratio.
+\item \exArch{} \exLevel{1} Show that $(10^{16} + 1) - 10^{16} = 0$ in IEEE double precision, whereas
+  $(10^{16} - 10^{16}) + 1 = 1$. Use the example to explain why a parallel tree reduction on the GPU
+  can fail the byte-for-byte differential test against \texttt{vinterp.serial}.
+\item \exArch{} \exLevel{2} The flattened subgraph-isomorphism program of
+  Chapter~\ref{ch:nesl-results} executes 175{,}661 vector operations over 205 levels. Compute the
+  average number of operations per level. If every operation were a separate kernel with a launch and
+  synchronization cost of $5\,\mu$s, how much time would be spent on launches alone? Compare your
+  figure with the 0.59\,s which the fused runtime achieves (Table~\ref{nesl:tab:subiso}), and draw the
+  conclusion which motivates Chapter~\ref{ch:nesl-runtimes}.
+\item \exAlgo{} \exLevel{2} Give an algorithm with $O(n)$ work and $O(\log n)$ depth which converts a
+  vector of segment lengths into a vector of segment ids (one per element), using only scans,
+  scatters and elementwise operations. Make sure that it is correct when some segments are empty.
+\item \exProg{} \exLevel{2} Write a small script (in shell, Python or Julia) which runs two
+  interpreters on every \texttt{.vc} file in a directory and compares standard output, standard error
+  and exit status byte for byte. It should read a list of known divergences, and report a known
+  divergence differently from a new one. Explain why a list of known divergences is safer than a
+  numeric tolerance.
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exProg{} \exAlgo{} \exLevel{3} Write a toy VCODE interpreter, in a language of your choice, for
+  a subset of the opcodes: \texttt{CONST}, elementwise \texttt{+} and \texttt{*}, segmented
+  \texttt{+\_SCAN} and \texttt{+\_REDUCE}, \texttt{DIST}, \texttt{INDEX}, \texttt{PACK},
+  \texttt{MAKE\_SEGDES} and \texttt{LENGTHS}, together with \texttt{COPY} and \texttt{POP}. Use the
+  \emph{VCODE Reference Manual} for the stack effects. Deliverable: the interpreter and ten
+  hand-written programs, among them the flattened expression of Problem~3, whose output you check
+  by hand; if you install the CMU NESL distribution, compare your output with that of its
+  interpreter as well.
+\item \exProg{} \exArch{} \exLevel{3} Implement a segmented exclusive scan in CUDA on any recent
+  NVIDIA GPU (or with OpenMP on a multicore CPU if no GPU is available), using the operator of
+  Problem~2. Generate test inputs with (a) $10^6$ segments of length 4, (b) 64 segments of length
+  $2^{16}$, and (c) one segment of length $2^{22}$. Deliverable: a table of time and effective
+  bandwidth for the three inputs, checked against a sequential reference, and a paragraph which
+  relates the results to Question~9.
+\item \exAlgo{} \exLevel{2} Install the CMU NESL distribution, compile the quicksort and primes
+  examples of Chapter~\ref{ch:nesl-language} to VCODE, and count the opcodes by class (elementwise,
+  scan/reduce, permute, segment descriptor, control). Deliverable: a table of counts and a short
+  explanation, for each program, of which source construct gave rise to the dominant class.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item Guy E. Blelloch, \emph{Programming Parallel Algorithms}, Communications of the ACM 39(3), 1996.
+  The most readable introduction to NESL and to the work-depth cost model; read it alongside
+  \S\ref{nesl:sec:background}.
+\item Guy E. Blelloch, \emph{Vector Models for Data-Parallel Computing}, MIT Press, 1990. The book
+  behind the scan and segmented-vector primitives of VCODE and CVL.
+\item Guy E. Blelloch and Gary W. Sabot, \emph{Compiling Collection-Oriented Languages onto Massively
+  Parallel Computers}, Journal of Parallel and Distributed Computing 8(2), 1990. The original
+  description of the flattening transformation.
+\item Guy E. Blelloch, \emph{NESL: A Nested Data-Parallel Language (Version 3.1)}, Technical Report
+  CMU-CS-95-170, Carnegie Mellon University, 1995. The manual of the language whose back end this
+  part reimplements.
+\item Guy E. Blelloch and Siddhartha Chatterjee, \emph{VCODE: A Data-Parallel Intermediate Language},
+  Frontiers of Massively Parallel Computation, 1990; and G.\,E.~Blelloch, S.~Chatterjee, J.~Sipelstein
+  and M.~Zagha, \emph{VCODE Reference Manual (Version 2.0)}, Carnegie Mellon University, 1994. The
+  definition of the intermediate language of \S\ref{nesl:sec:background}.
+\item Guy E. Blelloch, Jonathan C. Hardwick, Jay Sipelstein, Marco Zagha and Siddhartha Chatterjee,
+  \emph{Implementation of a Portable Nested Data-Parallel Language}, Journal of Parallel and
+  Distributed Computing 21(1), 1994. How the original NESL, VCODE and CVL fitted together; compare it
+  with the architecture of \S\ref{nesl:sec:arch}.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book; the answers are in Appendix~\ref{app:answers}.
+\begin{extest}
+\item In VCODE the primary bulk data type is
+  \begin{extest}
+  \item a dense two-dimensional matrix;
+  \item the segmented vector;
+  \item a linked list of sequences;
+  \item a tile of fixed shape.
+  \end{extest}
+\item Which component serves as the semantic oracle of the reimplementation?
+  \begin{extest}
+  \item \texttt{vx-cpp};
+  \item CVL;
+  \item \texttt{vinterp.serial};
+  \item \texttt{libvxfront}.
+  \end{extest}
+\item The values are \texttt{[5,6,7,8,9]} and the segment lengths \texttt{[2,0,3]}. Give the segmented
+  \texttt{+\_REDUCE} and the exclusive offsets of the segments.
+\item In one sentence, what does flattening turn nested parallel computations into?
+\item Which runtime does the chapter describe as the primary target?
+  \begin{extest}
+  \item \texttt{vx-julia};
+  \item \texttt{vx-fortran};
+  \item \texttt{vx-xla};
+  \item \texttt{vx-cpp}.
+  \end{extest}
+\item Why can a head-flag representation of segments not express an empty segment?
+\item Flatten \texttt{\{\{x+y : y in [0:x]\} : x in [2,0,3]\}}: give the segment lengths and the flat
+  value vector.
+\item Besides standard output, which two observable behaviors are compared in the differential test?
+\item The \texttt{@nesl} macro
+  \begin{extest}
+  \item compiles Julia to VCODE and runs it on \texttt{vx-julia};
+  \item calls the CMU NESL compiler at run time;
+  \item runs only on the GPU;
+  \item executes nested comprehensions natively in Julia, without VCODE.
+  \end{extest}
+\end{extest}
+\end{chapterexercises}

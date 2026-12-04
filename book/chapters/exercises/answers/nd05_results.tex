@@ -1,0 +1,23 @@
+\answersfor{ch:nesl-results}
+\begin{exanswers}
+\item (b). The Fortran/OpenMP DFS (0.10, 0.36 and 1.36\,s) is fastest at every $K$: work stealing on
+  fat cores absorbs the imbalance of the search trees.
+\item $1.99/0.22 \approx 9.0\times$.
+\item $448/(48\cdot4) = 448/192 \approx 2.33$, that is three waves; the last holds 64 blocks in 192
+  slots, so two thirds of the SM slots are idle in it.
+\item (b). Segments longer than 256 elements are cut into fixed chunks of 256, each left-folded, and
+  the chunk sums are left-folded in order; this order is a property of the data alone.
+\item $14.1\,\mathrm{GB} / 230\,\mathrm{GB/s} \approx 61.5$\,ms per token, or about 16.3 tokens per
+  second.
+\item A memset is GPU work, but it is not a kernel; it is recorded in the
+  \texttt{CUPTI\_\allowbreak ACTIVITY\_\allowbreak KIND\_\allowbreak MEMSET} table, so a view of the kernels alone shows a gap.
+\item (c). Emulation changes the rounding of a GEMM, so it is permitted only under \texttt{--fp=fast},
+  and below $2^{28}$ multiply-adds (\texttt{VX\_GEMMEMU\_MIN}) the native kernel is faster.
+\item $K \le \lfloor (2^{31}-1)/127^2 \rfloor = 133{,}144$, since $127^2 = 16{,}129$ and
+  $16{,}129\cdot133{,}144 = 2{,}147{,}479{,}576 < 2^{31} = 2{,}147{,}483{,}648$.
+\item Second order: each error is about 4 times smaller than the previous one
+  ($1.55\times10^{-3}/3.82\times10^{-4} \approx 4.06$, $3.82\times10^{-4}/9.48\times10^{-5} \approx 4.03$),
+  and $4 = 2^2$ when the spacing halves.
+\item One \texttt{int32} code, 4 bytes, holds the radius and the quantized angle of a pair, against 16
+  bytes for two FP64 values: the key cache is four times smaller.
+\end{exanswers}

@@ -1,0 +1,230 @@
+\begin{chapterexercises}
+Since this chapter looks back over the whole book, its exercises are of a
+different kind from those of the other chapters. Most of the questions are for
+discussion, in a seminar or in a written essay, and they ask you to defend a
+position with the measurements of the book rather than to recall a fact; the
+few problems use Table~\ref{tab:ch24gen} and the launch costs of
+Table~\ref{tab:gpu-launch}. The projects are capstones which span several
+parts of the book and are meant to take weeks rather than days. They need a GPU
+(any recent NVIDIA GPU, or the book's machines if you have access to them) and,
+where stated, a second machine for comparison; the reproduction scripts of
+Appendix~\ref{app:reproduce} are the natural starting point for all of them.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exArch{} The chapter claims that the division of labor between the
+Cell's control processor and its data processors is exactly the division into
+host and device. Where does the analogy hold on the \GB, and where does it break
+down? Consider the unified memory of Chapter~\ref{ch:memory}, the warp against
+the SPU's SIMD register, and the local store against shared memory and the L2.
+\item \exArch{} ``The device is first of all a memory machine.'' Argue for and
+against this statement using the triad (239 against 113\,GB/s), the lower-case
+conversion, and the matrix products of cuBLAS. Which kernels of the book
+would you cite on each side?
+\item \exProg{} Every kernel of the suite is one source file compiled for the
+host and for the device. Discuss what this rule bought the book (a reference
+for every device result, one code to maintain) and what it cost (no
+intrinsics, no tensor cores, no architecture-specific tuning). For which
+chapters of Part~\ref{part:ndp} and of the Blackwell chapters
+(Chapters~\ref{ch:bwchip} to~\ref{ch:bwdecode}) would you abandon it, and why?
+\item \exAlgo{}\exArch{} Three kernels show that the GPU does not always win:
+the midpoint rule for $\pi$, the bitonic sort at $2^{26}$ keys, and the
+annealing of Chapter~\ref{ch:floorplan}. For each, decide whether the cause
+lies in the hardware, in the algorithm, or in the code, and propose the change
+that would most likely reverse the result.
+\item \exArch{} Launches have a price, but the chapter finds it small for the
+sort (3\,\%) and Floyd--Warshall (8\,\%). Describe the class of programs in
+which it is not small, with examples from Chapters~\ref{ch:vlsi}
+and~\ref{ch:placement}, and the remedies the book offers.
+\item \exProg{} Floyd--Warshall on $n = 2048$ took 1.66\,s on one \GB{} thread,
+1.54\,s on twenty and 0.18\,s on ten threads bound to the X925 cores. What
+does this teach about the column ``vs.\ 1 thread'' in the tables of this book,
+and about speed-ups reported in the literature generally?
+\item \exProg{}\exAlgo{} Eleven of the thirteen kernels agree in every digit
+across eleven device configurations. Explain why integer kernels agree
+exactly, why \code{matmul} and \code{sar} do not, and how you would design a
+check value for a floating-point kernel that is strict enough to catch the
+OpenMP bug of Chapter~\ref{ch:los} but tolerant of reordering.
+\item \exArch{} In Table~\ref{tab:ch24gen} the GPU ratios between the \TX{}
+and the \GB{} run from 7 to 132 although the core count grew by 24. Explain the
+low end (\code{triad}), the high end (\code{matmul}, \code{pdf}, \code{sar})
+and the kernels below the core ratio (\code{fplan}, \code{power},
+\code{sort}).
+\item \exArch{} For several kernels the GPU's advantage over its own host is
+smaller on the \GB{} than on the \TX. What does this imply for a decision to
+port a program written for an older machine, and for the claim that ``GPUs get
+faster faster than CPUs''?
+\item \exArch{} The Quadro K600 is slower than the 24 threads of its host on
+every kernel. Which figures would you look up for a GPU before porting a
+program to it (bandwidth, SM count, double-precision rate, launch cost,
+\ldots), and which chapters of this book measure each of them?
+\item \exProg{} The chapter says that the hand work of the Cell (SIMD
+intrinsics, mailboxes, DMA lists, double buffering) has not survived. The
+Blackwell chapters, however, describe asynchronous copies, the TMA, mbarriers
+and clusters (Chapter~\ref{ch:bwdata}) and the layouts of CuTe
+(Chapter~\ref{ch:cute}). Has the hand work really gone, or has it moved into
+libraries? Defend your answer with the matrix products of
+Chapter~\ref{ch:bwgemm}.
+\item \exAlgo{} Choose one item of the future-work list and write a one-page
+plan for it: what to measure, on which machines, what you expect, and what
+result would surprise you.
+\item \exArch{}\exAlgo{} The measured advantage of the \GB's GPU over its 20
+cores ranges ``from nothing at all to a factor of about fifty for simple
+kernels''. Compare this range with the speed-ups of 100 or more often reported
+for GPU ports, and discuss the methodological reasons for the difference.
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exArch{} \exLevel{1} From Table~\ref{tab:ch24gen}, compute the geometric
+mean of the GPU ratios (the chapter gives 35) and of the CPU ratios. Explain why
+the geometric mean, rather than the arithmetic mean, is the right summary of
+ratios, and what the arithmetic mean of the GPU ratios would be.
+
+\item \exArch{} \exLevel{2} For every kernel of Table~\ref{tab:ch24gen},
+compute the speed-up of each GPU over all the threads of its own host. For
+which kernels is the speed-up smaller on the \GB{} than on the \TX? Group them
+by the explanation the book gives for their behavior.
+
+\item \exArch{} \exLevel{1} Using the queued and synchronized launch costs of
+Table~\ref{tab:gpu-launch}, compute the launch overhead of the bitonic sort (253
+launches) and of Floyd--Warshall (2048 launches) as a fraction of their GPU
+times, on the \GB{} (16.1\,ms and 49.9\,ms) and on the \TX{} (242\,ms and
+2{,}411\,ms). Explain why the \TX's much larger launch cost is nevertheless a
+smaller fraction.
+
+\item \exArch{}\exAlgo{} \exLevel{2} A design flow spends 40\,\% of its time in
+a kernel like \code{power} and the rest in host-only work (parsing,
+heuristics). Using the measured factor of the \GB's GPU over its 20 CPU
+threads for \code{power}, compute the speed-up of the whole flow. What factor
+would the kernel need for the flow to run twice as fast, and what does Amdahl's
+law say about the limit?
+
+\item \exArch{} \exLevel{2} The book measured time only. Suppose, purely for the
+sake of the exercise, that the \GB's GPU draws 60\,W while running
+\code{power} and that the 20 CPU threads draw 40\,W (these are assumptions, not
+measurements). Compute the energy of the standard run on each, the ratio of
+work per joule, and the power draw at which the GPU would lose its advantage in
+energy. Which measurement would replace the assumptions?
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exArch{}\exProg{} \exLevel{3} \emph{The energy column.} Add energy to
+the suite. On every machine you can reach, sample the power during each run
+(\code{nvidia-smi} on a discrete GPU or the \GB, \code{tegrastats} on a Jetson,
+RAPL counters on an x86 host), integrate it over the run and report joules and
+work per joule for all thirteen kernels. Validate your method by repeating each
+run and reporting the spread, and by checking the idle power separately.
+
+\item \exAlgo{}\exProg{} \exLevel{3} \emph{SAR in the frequency domain.}
+Implement the frequency-domain matched filter with cuFFT, followed by azimuth
+compression, for the scene of Chapter~\ref{ch:sar}. Compare the image with the
+time-domain result of the chapter (the peak positions must agree, and you should
+state a tolerance for the amplitudes) and the times of both methods on the GPU
+and on all the threads of its host.
+
+\item \exProg{}\exAlgo{} \exLevel{3} \emph{A fourteenth kernel.} Write one of
+the kernels that the book describes but does not measure (the placement
+annealer or PCG solver of Chapter~\ref{ch:placement}, the maze router, the
+microword search of Chapter~\ref{ch:vlsi}, or a primitive of
+Chapter~\ref{ch:geometry}) in the conventions of the suite: one source file,
+\code{bench.h}, a deterministic input from \code{mix64}, a check value, and the
+\code{report} line that the aggregation scripts read. Run it on at least one
+CPU and one GPU, show that the check values agree, and add a row for it to
+your own copy of Table~\ref{tab:ch24gen}.
+
+\item \exProg{}\exArch{} \exLevel{3} \emph{One kernel through every route.}
+Take one kernel of the suite (\code{merit} or \code{power} are good choices)
+and write it in CUDA C++, in Julia with CUDA.jl, in Fortran with
+\code{do concurrent} or OpenACC, and as vector code in the style of
+Part~\ref{part:ndp}. For each route, inspect the PTX and the SASS
+(Chapters~\ref{ch:ptx} and~\ref{ch:sass}), count the instructions of the inner
+loop, and measure the time. Explain every difference of more than 20\,\%
+between the routes from the code the compilers produced.
+
+\item \exArch{} \exLevel{2} \emph{Settling the open questions.} Profile the
+large runs of Table~\ref{tab:scale} for the floorplanner and the power kernel
+with Nsight Compute, and either confirm or refute the local-memory explanations
+of Chapters~\ref{ch:floorplan} and~\ref{ch:power}. Then rebuild the CPU
+baselines cleanly: pin the threads, use a tuned BLAS for the CPU matrix
+product, and recompute the speed-up figure of Appendix~\ref{app:machines}.
+Report which conclusions of this chapter change.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item S.~Koranne, \emph{Practical Computing on the Cell Broadband
+Engine}, Springer, 2009. The first edition of this book, against which every
+\code{cellnote} is written.
+\item J.~L.~Hennessy and D.~A.~Patterson, \emph{Computer Architecture: A
+Quantitative Approach}, 6th edition, Morgan Kaufmann, 2017. The quantitative
+method of this book in its general form, with a chapter on GPUs.
+\item D.~B.~Kirk, W.~W.~Hwu and I.~El~Hajj, \emph{Programming Massively Parallel
+Processors: A Hands-on Approach}, 4th edition, Morgan Kaufmann, 2022. The
+standard textbook on CUDA programming, for the reader who wants a second view of
+Parts~II and~III.
+\item S.~Williams, A.~Waterman and D.~Patterson, ``Roofline: an insightful
+visual performance model for multicore architectures'', \emph{Communications
+of the ACM}, 52(4), 2009. The model behind ``the device is first of all a
+memory machine''.
+\item V.~W.~Lee et al., ``Debunking the 100X GPU vs.\ CPU myth: an evaluation
+of throughput computing on CPU and GPU'', \emph{Proceedings of the
+International Symposium on Computer Architecture}, 2010. Careful CPU baselines,
+with conclusions close to those of our measurements.
+\item T.~Hoefler and R.~Belli, ``Scientific benchmarking of parallel computing
+systems: twelve ways to tell the masses when reporting performance results'',
+\emph{Proceedings of the International Conference for High Performance
+Computing, Networking, Storage and Analysis (SC)}, 2015. Rules for reporting
+measurements, against which the tables of this book may be checked.
+\item K.~Asanovi\'c et al., ``The landscape of parallel computing research: a
+view from Berkeley'', Technical Report UCB/EECS-2006-183, University of
+California, Berkeley, 2006. The ``dwarfs'', a classification into which the
+thirteen kernels of the suite fall naturally.
+\item NVIDIA, \emph{CUDA C++ Best Practices Guide}. The vendor's own account of
+most of the lessons of this chapter, from launch overhead to memory
+coalescing.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, open book (the tables of the book may be consulted); the
+answers are in Appendix~\ref{app:answers}.
+\begin{extest}
+\item On the \GB, the triad on the GPU gains over the 20 CPU threads a factor
+of about
+\begin{extest}
+\item 2;
+\item 5;
+\item 16;
+\item 50.
+\end{extest}
+\item Why is \code{triad} the kernel with the smallest GPU ratio between the
+\TX{} and the \GB{} in Table~\ref{tab:ch24gen}? Give the two numbers whose
+ratio it measures.
+\item The bitonic sort issues 253 queued launches at 1.93\,$\mu$s each. What is
+their total cost, and what fraction of the 16.1\,ms run is it?
+\item Which of the following ran slower on the \GB's GPU than on its 20 CPU
+threads at the largest size measured?
+\begin{extest}
+\item The tiled matrix product.
+\item The bitonic sort at $2^{26}$ keys.
+\item The SAR time-domain compression.
+\item The pair distribution function.
+\end{extest}
+\item Why do the check values of \code{matmul} and \code{sar} differ slightly
+between devices, while those of the other eleven kernels agree in every digit?
+\item A program spends 70\,\% of its time in a kernel which the GPU runs 3.1
+times faster than the CPU cores; the rest stays on the host. What is the
+overall speed-up?
+\item Name two properties of the floorplanner which keep its GPU advantage
+near three, and the kernel of the book which, lacking both, gains 49.
+\item The \GB{} has 24 times as many CUDA cores as the \TX. Which kernels gain
+more than 100 between the two GPUs?
+\begin{extest}
+\item \code{triad}, \code{lower}, \code{sort};
+\item \code{fplan}, \code{power}, \code{sort};
+\item \code{matmul}, \code{pdf}, \code{sar};
+\item \code{collatz}, \code{merit}, \code{apsp}.
+\end{extest}
+\end{extest}
+\end{chapterexercises}

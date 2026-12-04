@@ -732,7 +732,7 @@ decided by comparisons of distances, agreed exactly.
 
 
 \subsection{cuPotential}
-\label{cudax:sec:cupotential}
+\label{cudax:sec:opt-cupotential}
 
 cuPotential (``cupo'', version 0.3.5, early access) is the newest library of
 the family: a CUDA-X library for the interactions of classical molecular
@@ -749,8 +749,9 @@ and device-side header functions), in the plan-and-execute style of cuFFT,
 together with a scalar math library shipped as LTO-IR objects to be linked
 into the user's own kernels by \code{nvJitLink}.
 
-We could not run it. The repository contains only headers, the plugin and
-samples; the runtime \code{libcupo.so} and the LTO-IR objects come from the
+The runtime of the library could not be run here, although its device math
+can (Section~\ref{cudax:sec:cupotential}). The repository contains only headers,
+the plugin and samples; the runtime \code{libcupo.so} and the LTO-IR objects come from the
 GitHub release, and the release fetched for the \GB{}
 (\code{cupo-0.3.5+cuda\_13.4.sm\_75\_80\_86\_89\_90\_100\_103\_120}) is an
 \emph{x86-64} shared object (\code{file} reports ``ELF 64-bit LSB shared
@@ -759,7 +760,8 @@ object, x86-64''), whose \code{runtime\_build.json} asks for CUDA 13.4 to
 there are three independent obstacles on this machine (the instruction set
 of the host, the CUDA version of the driver, which is 13.0, and the absence
 of the \GB{}'s architecture), and since no source of the runtime is
-published, none of them can be removed by rebuilding. I mention the library
+published, none of them can be removed by rebuilding; only the LTO-IR math
+objects, which are independent of the host, can be relinked for sm\_121. I mention the library
 here because force-field evaluation is one of the oldest HPC workloads on
 GPUs, and because an Arm build would make the \GB{} an attractive desktop
 machine for it.

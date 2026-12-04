@@ -1,0 +1,34 @@
+% Practice-test answers for bw05_tile.
+\answersfor{ch:tile}
+\begin{exanswers}
+\item (b). On \code{sm\_121} \code{tileiras} decomposes the tile product into the
+  warp-level \code{HMMA.16816.F32} (PTX \code{mma.sync.m16n8k16}); \code{UTCHMMA}
+  appears only in the code compiled for \code{sm\_100}, and the \GB{} has no
+  \code{wgmma}.
+\item (b). A token exists only at compile time; an operation which consumes the token
+  of another is ordered after it within the block, and the compiler inserts barriers
+  and fences only where a token chain demands them. Tokens cannot be waited on.
+\item \code{ct.load} and \code{ct.store} produce view-based operations (\code{load\_view\_tko},
+  \code{store\_view\_tko}); \code{ct.gather} and \code{ct.scatter} produce pointer-based ones.
+  Only the view-based kind carries the rectangular box, strides and alignment which a
+  TMA descriptor needs.
+\item (b). The $128\times256$ FP32 accumulator needs $32768/128=256$ registers per
+  thread on top of addresses and fragments, more than the 255 a thread may have, so
+  the kernel spills (380 \code{STL}, 390 \code{LDL}) and stays near 6~TFLOP/s.
+\item $A$ is $4096^2\times2$ bytes $=32$~MB; there are $4096/128=32$ columns of $C$
+  tiles, so about $32\times32$~MB $\approx1$~GB passes through L2, which at 240~GB/s
+  takes about 4.5~ms, the time of the whole kernel in the plain order.
+\item Without the conversion to TF32, \code{ct.mma} on FP32 inputs uses neither the tensor
+  cores nor fused multiply-add: \code{tileiras} emitted separate \code{FMUL} and
+  \code{FADD}, which gave 0.96--0.97~TFLOP/s against 12--17 for cuBLAS SGEMM.
+\item The product performs $4096^3$ multiply-adds, and one \code{HMMA.16816} performs
+  $16\cdot8\cdot16=2048$ of them, so $4096^3/2048=2^{36}/2^{11}=2^{25}=33\,554\,432$
+  instructions are needed; the kernel decides only how fast they are fed.
+\item (c). cuTile offers no way of asking for a number of warps; the tile shape, the
+  block-to-tile mapping (computed from \code{ct.bid} in the kernel) and the
+  \code{occupancy} hint are the programmer's.
+\item The field holds $x=2a+b$, and $(x\gg1)\wedge\mathtt{0x55\ldots}$ isolates $a$ in
+  the low bit of the field (the mask removes the bit shifted in from the next field).
+  Hence $x-a=2a+b-a=a+b$, which is at most 2 and fits in the two bits without borrowing
+  from the neighboring field.
+\end{exanswers}

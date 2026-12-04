@@ -1,0 +1,240 @@
+\begin{chapterexercises}
+In these exercises we work with the sequence pair by hand, take apart the
+annealing kernel of \code{src/\allowbreak bench/\allowbreak fplan.cpp}, and
+try to account for the modest factor which Table~\ref{tab:fplan} reports. The
+questions and the first problems are for the reader working alone with paper
+and pencil. The later problems and the projects need a compiler, and the
+projects a GPU (any recent NVIDIA GPU, or the book's machines if you have
+access to them); the OpenMP build of \code{fplan.cpp} runs the same chains on
+any multicore CPU and returns the same answers, so that it can always serve as
+the reference.
+
+\exsubsection{Questions}
+\begin{exquestions}
+\item \exAlgo{} Explain why every pair of permutations of the block names is a
+legal (non-overlapping) floorplan, and why the set of all $(n!)^2$ pairs
+contains an area-optimal packing for blocks of fixed shape.
+\item \exAlgo{} The function \code{sp\_area} visits the blocks in $\Gamma_-$
+order. Show that when block $b$ is visited the coordinates of every block that
+lies to the left of $b$ or below it are already final.
+\item \exAlgo{}\exProg{} What does the array \code{pp} hold, and what relation
+between blocks $a$ and $b$ does the test \code{pp[a] < pp[b]} decide inside the
+inner loop?
+\item \exArch{}\exProg{} Explain why \code{pp}, \code{X} and \code{Y} are
+placed in local memory rather than in registers, and why full unrolling of the
+loops would not change that.
+\item \exAlgo{} Why does the book use threshold accepting instead of the
+Metropolis rule $e^{-\Delta/T}$? Which property of the search would be lost if
+the CPU and the GPU evaluated $e^{-\Delta/T}$ with different rounding?
+\item \exAlgo{} A move that swaps the same positions $i$ and $j$ in both
+sequences is not, in general, an exchange of two blocks. Explain why, and say
+when it is one.
+\item \exProg{} Why can a rejected move be undone simply by repeating its
+swaps, and why does this matter for the amount of state a thread must keep?
+\item \exProg{}\exAlgo{} The chains never communicate. What would parallel
+tempering or a periodic restart from the best solution require in terms of
+kernel launches and device arrays?
+\item \exArch{} Nsight Compute reports an achieved occupancy of 4.2\,\% for the
+standard run. Derive this number from the launch configuration and explain why
+a third of the SMs of the \GB{} receive no work.
+\item \exArch{} The CPU side of Table~\ref{tab:fplan} scales almost ideally
+with threads. Explain why, and explain why the \GB's 20-thread speed-up (22)
+exceeds the number of threads.
+\item \exAlgo{} In the test scheduling of a system-on-chip, what plays the role
+of the block width, the block height and the height of the die? Which line of
+\code{sp\_area} must change, and how?
+\item \exArch{} With 131{,}072 chains the GPU's rate fell from 160 to 137
+million moves per second. State the hypothesis the chapter offers and the
+measurement that would confirm or refute it.
+\end{exquestions}
+
+\exsubsection{Problems}
+\begin{exproblems}
+\item \exAlgo{} \exLevel{1} Use the four blocks of Figure~\ref{fig:ch21sp}
+($a$: $3\times2$, $b$: $2\times3$, $c$: $4\times2$, $d$: $2\times4$, width
+first) with $\Gamma_+ = \langle b\,d\,a\,c\rangle$ and $\Gamma_- = \langle
+a\,b\,c\,d\rangle$.
+\begin{exproblems}
+\item Write down the relation of every pair of blocks.
+\item Run \code{sp\_area} by hand and give the coordinates of each block, the
+bounding box and its area.
+\item What fraction of the bounding box is dead space?
+\end{exproblems}
+
+\item \exAlgo{}\exProg{} \exLevel{2} For the same four blocks, write a short
+program which evaluates all $(4!)^2 = 576$ sequence pairs with
+\code{sp\_area} and reports the smallest area together with a pair that
+attains it. (You should find 32.) How many of the 576 pairs attain the
+minimum? Explain why a search over pairs is redundant, that is, why many
+pairs encode the same packing.
+
+\item \exAlgo{} \exLevel{1} The threshold of the run is computed as
+\code{48ll * (moves - m) / moves} in integer arithmetic.
+\begin{exproblems}
+\item For \code{moves = 2000}, at which move $m$ does the threshold first
+become 0, and how many moves of the run are therefore purely greedy?
+\item For how many moves is the threshold at least 24?
+\item Each move draws $i$ and $j$ independently from the 20 positions. What
+fraction of the moves are no-ops because $i = j$?
+\end{exproblems}
+
+\item \exArch{} \exLevel{2} Check the measured rates.
+\begin{exproblems}
+\item From the run of 2{,}048 chains of 2{,}000 moves, derive the rates in
+millions of moves per second for the \GB{} GPU (25.6\,ms) and for its 20 CPU
+threads (80.7\,ms), and the ratio between them.
+\item Do the same for the run of 131{,}072 chains (1.92\,s and 5.62\,s).
+\item Each thread has a 224-byte local frame. Compute the total local memory
+for both runs and compare it with the 24\,MiB L2 cache of the \GB.
+\item How many chains, in blocks of 64 threads, would give each of the 48 SMs
+its full complement of 48 resident warps? (Assume that nothing else limits
+occupancy.)
+\end{exproblems}
+
+\item \exAlgo{} \exLevel{2} The 2{,}048 chains of the standard run have a best
+area of 1{,}980 and a mean of 2{,}182.5.
+\begin{exproblems}
+\item By what percentage is the mean worse than the best, and what is the dead
+space of the best floorplan?
+\item Suppose that each chain independently finds the best area with
+probability $q$. How many chains are needed to find it with probability 0.99?
+Evaluate your formula for $q = 1/500$.
+\item Discuss whether the independence assumption of part (b) holds for the
+chains of \code{fplan.cpp}.
+\end{exproblems}
+
+\item \exArch{} \exLevel{2} Nsight Compute counts on average 24.1 of 32 threads
+active per warp instruction. Show that this costs about a quarter of the issue
+slots. Then rewrite the inner loop of \code{sp\_area} without a branch (using
+selects or \code{max}) and argue whether the rewritten loop would execute fewer
+instructions per warp, more, or the same. Check your argument by compiling both
+versions to PTX (Chapter~\ref{ch:ptx}) and counting the instructions in the
+loop body.
+
+\item \exProg{}\exAlgo{} \exLevel{2} Turn the floorplanner into a scheduler.
+Modify \code{sp\_area} so that it returns the makespan $W$ when the height
+$H$ does not exceed a limit $H_{\max}$, and $W$ plus a penalty proportional to
+$H - H_{\max}$ otherwise. Then add rotation: give each block an orientation bit,
+add a third kind of move which flips one bit, and state how many bytes of
+private state a chain now needs.
+
+\item \exAlgo{} \exLevel{3} Show that the $x$ coordinate computed by
+\code{sp\_area} for block $b$ is the weight of a maximum-weight common
+subsequence of the prefixes of $\Gamma_+$ and $\Gamma_-$ which end before $b$,
+with block widths as weights. Using this observation, sketch an
+$O(n \log n)$ evaluation of a sequence pair, and discuss why it is unattractive
+inside a GPU thread for $n = 20$ (the chapter cites an $O(n\log\log n)$
+version).
+\end{exproblems}
+
+\exsubsection{Projects}
+\begin{exprojects}
+\item \exArch{}\exProg{} \exLevel{2} \emph{Filling the device.} Build
+\code{fplan.cpp} for any recent NVIDIA GPU and run it with block sizes of 32,
+64, 128 and 256 threads and with 2{,}048, 8{,}192, 32{,}768 and 131{,}072
+chains. Record the time, the achieved occupancy, the L2 hit rate and the
+local-memory traffic with Nsight Compute (Chapter~\ref{ch:profiling}). The
+deliverable is a table and a paragraph which accepts or rejects the chapter's
+hypothesis about the 131{,}072-chain run on your device. Check that the best
+area and the mean are identical in every configuration; if they are not, you
+have changed the algorithm, not the launch.
+
+\item \exAlgo{}\exProg{} \exLevel{3} \emph{Exchanging chains.} Implement
+parallel tempering on top of \code{anneal}: keep the sequences of all chains in
+device arrays, run an epoch of moves per launch, and exchange neighboring
+chains between epochs with a deterministic, counter-based acceptance rule.
+Plot the best area found against wall-clock time, for the independent chains
+and for your version, on the GPU and on the CPU. The two builds must still
+agree bit for bit.
+
+\item \exArch{}\exAlgo{} \exLevel{3} \emph{A warp per chain.} Rewrite the
+kernel so that the 32 threads of a warp cooperate on one chain: the lanes
+evaluate 32 candidate moves against the same current state, and the warp
+accepts one of them by a rule that depends only on the costs and the counter
+(use warp shuffles or \code{\_\_reduce\_min\_sync} for the selection). Compare the
+quality reached per second with the one-thread-per-chain kernel, and explain
+the result in terms of divergence and local memory.
+
+\item \exAlgo{} \exLevel{2} \emph{Test scheduling.} Take the modified cost of
+Problem~P\thechapter.7 and schedule the core tests of a system-on-chip, either
+from the ITC'02 benchmarks (see Further Reading) or from a synthetic set of 20
+to 50 tests with given channel widths and test times. Report the makespan
+against the lower bound $\sum_i w_i h_i / H_{\max}$, on the CPU build if no GPU
+is available.
+\end{exprojects}
+
+\exsubsection{Further Reading}
+\begin{exreading}
+\item H.~Murata, K.~Fujiyoshi, S.~Nakatake and Y.~Kajitani, ``VLSI module
+placement based on rectangle-packing by the sequence-pair'', \emph{IEEE
+Transactions on Computer-Aided Design of Integrated Circuits and Systems},
+15(12), 1996. The paper which introduced the representation of this chapter.
+\item X.~Tang and D.~F.~Wong, ``FAST-SP: a fast algorithm for block placement
+based on sequence pair'', \emph{Proceedings of the Asia and South Pacific
+Design Automation Conference}, 2001. The $O(n \log\log n)$ evaluation
+mentioned in the section on coordinates.
+\item D.~F.~Wong and C.~L.~Liu, ``A new algorithm for floorplan design'',
+\emph{Proceedings of the Design Automation Conference}, 1986. Slicing
+floorplans and normalized Polish expressions, the representation the sequence
+pair displaced.
+\item S.~Kirkpatrick, C.~D.~Gelatt and M.~P.~Vecchi, ``Optimization by simulated
+annealing'', \emph{Science}, 220(4598), 1983. The origin of the method whose
+integer variant we use.
+\item G.~Dueck and T.~Scheuer, ``Threshold accepting: a general purpose
+optimization algorithm appearing superior to simulated annealing'',
+\emph{Journal of Computational Physics}, 90(1), 1990. The acceptance rule of
+our kernel.
+\item J.~K.~Salmon, M.~A.~Moraes, R.~O.~Dror and D.~E.~Shaw, ``Parallel random
+numbers: as easy as 1, 2, 3'', \emph{Proceedings of the International
+Conference for High Performance Computing, Networking, Storage and Analysis
+(SC)}, 2011. Counter-based generators, of which \code{mix64} is a minimal
+example.
+\item E.~J.~Marinissen, V.~Iyengar and K.~Chakrabarty, ``A set of benchmarks
+for modular testing of SOCs'', \emph{Proceedings of the International Test
+Conference}, 2002. The ITC'02 benchmarks, suitable for the test-scheduling
+project.
+\end{exreading}
+
+\exsubsection{Practice Test}
+Allow 45 minutes, closed book; the answers are in Appendix~\ref{app:answers}.
+\begin{extest}
+\item In a sequence pair, block $a$ comes before $b$ in $\Gamma_+$ and after $b$
+in $\Gamma_-$. Then
+\begin{extest}
+\item $a$ is to the left of $b$;
+\item $a$ is to the right of $b$;
+\item $a$ is below $b$;
+\item $a$ is above $b$.
+\end{extest}
+\item How many comparisons does \code{sp\_area} make for $n = 20$ blocks, and
+how many bytes of thread-private arrays (\code{pp}, \code{X}, \code{Y}) does
+it use?
+\item Three blocks $p$ ($2\times2$), $q$ ($3\times1$) and $r$ ($1\times3$),
+width first, are encoded by $\Gamma_+ = \langle r\,p\,q\rangle$ and $\Gamma_- =
+\langle p\,q\,r\rangle$. Give the coordinates of the blocks and the area of the
+bounding box.
+\item The book uses threshold accepting because
+\begin{extest}
+\item it always finds better floorplans than simulated annealing;
+\item it needs integers only, so every device makes the same decisions;
+\item the GPU has no exponential function;
+\item it needs no random numbers.
+\end{extest}
+\item With \code{moves = 2000}, what is the threshold at move $m = 1000$, and
+at which move does it first reach zero?
+\item The achieved occupancy of 4.2\,\% in the standard run is mainly due to
+\begin{extest}
+\item excessive register use per thread;
+\item 2{,}048 chains in blocks of 64 threads making only 32 blocks for 48 SMs;
+\item bank conflicts in shared memory;
+\item the size of the local frame.
+\end{extest}
+\item Name two properties of the annealing kernel, other than the launch
+configuration, which keep its GPU advantage over the 20 CPU cores near three.
+\item If each chain independently reaches the optimum with probability 0.01,
+how many chains are needed to reach it with probability at least 0.99?
+\item The GPU of the \GB{} runs the standard 2{,}048 chains in 25.6\,ms and the
+20 CPU threads in 80.7\,ms. Compute the GPU's rate in moves per second and the
+ratio of the two times.
+\end{extest}
+\end{chapterexercises}
