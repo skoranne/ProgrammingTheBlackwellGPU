@@ -1,0 +1,30 @@
+#!/bin/sh
+# vx-julia -- launcher for the Julia VCODE runtime (R/rt-julia).  CLI identical to vx-cpp.
+#   CPU runs use the project R/rt-julia (KernelAbstractions CPU backend, Julia threads) and, if
+#   present and up to date, the PackageCompiler sysimage <this dir>/vx-julia.so.
+#   --backend=gpu|cuda (or VX_BACKEND=cuda) uses R/rt-julia/gpuenv (VCode + CUDA.jl).
+# Env: VX_JULIA (julia binary), VX_JULIA_THREADS (default auto), VX_SYSIMAGE (image path).
+HERE=$(cd "$(dirname "$0")" && pwd)
+R=$(cd "$HERE/../.." && pwd)
+JL=${VX_JULIA:-julia}
+command -v "$JL" >/dev/null 2>&1 || JL="$HOME/.juliaup/bin/julia"
+PROJ="$R/rt-julia"
+THREADS=${VX_JULIA_THREADS:-auto}
+for a in "$@"; do
+  case "$a" in
+    --threads=*) THREADS=${a#--threads=} ;;
+    --backend=gpu|--backend=cuda) PROJ="$R/rt-julia/gpuenv" ;;
+    --backend=*) PROJ="$R/rt-julia" ;;
+  esac
+done
+[ "$VX_BACKEND" = cuda ] && PROJ="$R/rt-julia/gpuenv"
+SYSIMG=${VX_SYSIMAGE:-$HERE/vx-julia.so}
+SYS=""
+if [ "$PROJ" = "$R/rt-julia" ] && [ -f "$SYSIMG" ] && [ -f "$SYSIMG.stamp" ]; then
+  # use the image only if it was built from the current sources (rt-julia/sysimage/build.sh)
+  RT="$R/rt-julia"
+  [ "$(cat "$RT"/src/*.jl "$RT"/Project.toml "$RT"/Manifest.toml | cksum)" = "$(cat "$SYSIMG.stamp")" ] &&
+    SYS="--sysimage=$SYSIMG"
+fi
+exec "$JL" --startup-file=no --history-file=no -t "$THREADS" $SYS --project="$PROJ" \
+  -e 'using VCode; VCode.main(ARGS)' -- "$@"

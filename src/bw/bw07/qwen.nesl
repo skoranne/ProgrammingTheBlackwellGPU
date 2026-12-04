@@ -1,0 +1,234 @@
+% qwen.nesl -- greedy decoding of a Qwen2 / Llama-family model in NESL (kbench/llm, doc/NESL_LLM_GB10.md).
+  Weights, config and prompt come from the VX_TENSORS manifest through the VCODE-X TENSOR
+  primitive (llmprims.lnesl); kbench/llm/prep.py writes it.  One token per step: RMSNorm,
+  Q/K/V projections with bias, rotate-half RoPE, grouped-query attention over a preallocated
+  KV cache (written in place at each position; attention reads the first lb positions, pos rounded
+  up to a multiple of 32, masked beyond pos),
+  output projection, RMSNorm, SwiGLU MLP; final RMSNorm, LM head, argmax.
+  The prompt runs through the same step one token at a time, or (config word 12 = 1,
+  prep.py --block-prefill) as one block through qw_prefill. %
+
+function qw_mv(w, x, no) = {sum({a * b : a in r; b in x}) : r in partition(w, dist(#x, no))} $
+
+function qw_rms(x, g, eps) =
+let s = 1.0 / sqrt(sum({a * a : a in x}) / float(#x) + eps);
+in {a * s * gi : a in x; gi in g} $
+
+function qw_rope(q, pos, hd, theta) =
+let half = hd / 2;
+    ang = {float(pos) * exp(0.0 - float(2 * rem(rem(i, hd), half)) / float(hd) * ln(theta)) : i in index(#q)};
+    pm = {select(rem(i, hd) < half, i + half, i - half) : i in index(#q)};
+    sg = {select(rem(i, hd) < half, 0.0 - 1.0, 1.0) : i in index(#q)};
+in {a * cos(g) + b * s * sin(g) : a in q; b in q -> pm; s in sg; g in ang} $
+
+function qw_softmax(r) =
+let m = max_val(r);
+    e = {exp(a - m) : a in r};
+    z = sum(e);
+in {a / z : a in e} $
+
+function qw_attn(q, kc, vc, base, pos, lmax, nh, nkv, hd) =
+let kvd = nkv * hd;
+    grp = nh / nkv;
+    sc = 1.0 / sqrt(float(hd));
+    ns = nh * lmax * hd;
+    qg = q -> {(i / (lmax * hd)) * hd + rem(i, hd) : i in index(ns)};
+    kg = kc -> {base + rem(i / hd, lmax) * kvd + ((i / (lmax * hd)) / grp) * hd + rem(i, hd) : i in index(ns)};
+    s = {sum(r) * sc : r in partition({a * b : a in qg; b in kg}, dist(hd, nh * lmax))};
+    sm = {select(rem(j, lmax) <= pos, a, 0.0 - 1.0e300) : a in s; j in index(#s)};
+    p = flatten({qw_softmax(r) : r in partition(sm, dist(lmax, nh))});
+    pg = p -> {(i / (hd * lmax)) * lmax + rem(i, lmax) : i in index(ns)};
+    vg = vc -> {base + rem(i, lmax) * kvd + ((i / (hd * lmax)) / grp) * hd + rem(i / lmax, hd) : i in index(ns)};
+in {sum(r) : r in partition({a * b : a in pg; b in vg}, dist(lmax, nh * hd))} $
+
+% one layer; kc / vc are the whole preallocated caches [layer][position][kvd], written in place at
+  (l, pos) (the runtime reuses a DPERMUTE destination nobody else holds) %
+function qw_layer(x, pos, (kc, kq), vc, l, lmax, (g1, wq, bq, wk, bk, wv, bv, wo, g2, wg, wu, wd), (nh, nkv, hd, eps, theta)) =
+let d = #x;
+    kvd = nkv * hd;
+    nf = #wg / d;
+    base = l * lmax * kvd;
+    at = base + pos * kvd;
+    h = qw_rms(x, g1, eps);
+    q = qw_rope({a + b : a in qw_mv(wq, h, d); b in bq}, pos, hd, theta);
+    k = qw_rope({a + b : a in qw_mv(wk, h, kvd); b in bk}, pos, hd, theta);
+    v = {a + b : a in qw_mv(wv, h, kvd); b in bv};
+    % with PolarQuant the FP64 key cache is empty (unless block prefill needs it) and this writes nothing %
+    nk = min(#kc, kvd);
+    kc2 = kc <- {(at + i, a) : i in index(nk); a in take(k, nk)};
+    vc2 = vc <- {(at + i, a) : i in index(kvd); a in v};
+    % PolarQuant (kq non-empty): the key is also stored as polar codes, one int per rotate-half pair,
+      and attention runs on the codes (attn_pq, llmprims.lnesl) %
+    hq = kvd / 2;
+    % unconditional scatter (an if around it kept a second reference and copied the whole code cache
+      every layer); without PolarQuant it writes nothing %
+    nq = min(#kq, hq);
+    kq2 = kq <- {(l * lmax * hq + pos * hq + i, c) : i in index(nq); c in pq_enc(take(k, 2 * nq), hd)};
+    % attention reads positions 0 .. lb - 1 only: pos rounded up to a multiple of 32 (the cache
+      keeps its lmax stride), so a step reads what it needs and the shapes change once per 32 %
+    lb = let u = (pos / 32 + 1) * 32; in if u > lmax then lmax else u;
+    o = if #kq2 == 0 then qw_attn(q, kc2, vc2, base, pos, lb, nh, nkv, hd)
+        else attn_pq(q, kq2, vc2, [l * lmax * hq, base, pos, nh, nkv, hd]);
+    x1 = {a + b : a in x; b in qw_mv(wo, o, d)};
+    h2 = qw_rms(x1, g2, eps);
+    m = {a / (1.0 + exp(0.0 - a)) * b : a in qw_mv(wg, h2, nf); b in qw_mv(wu, h2, nf)};
+in ({a + b : a in x1; b in qw_mv(wd, m, d)}, (kc2, kq2), vc2) $
+
+function qw_layers(x, pos, kc, vc, ws, hp, l, lmax) =
+if l == #ws then (x, kc, vc)
+else
+  let (x2, kc2, vc2) = qw_layer(x, pos, kc, vc, l, lmax, ws[l], hp);
+  in qw_layers(x2, pos, kc2, vc2, ws, hp, l + 1, lmax) $
+
+function qw_step(tok, pos, kc, vc, (emb, gn, lm), ws, hp, lmax) =
+let (nh, nkv, hd, eps, theta) = hp;
+    d = #gn;
+    x = emb -> {tok * d + i : i in index(d)};
+    (xl, kc2, vc2) = qw_layers(x, pos, kc, vc, ws, hp, 0, lmax);
+    nt = max_index(qw_mv(lm, qw_rms(xl, gn, eps), #lm / d));
+in (nt, kc2, vc2) $
+
+function qw_gen(tok, pos, kc, vc, mw, ws, hp, lmax, prompt, nend, out) =
+if pos == nend then (tok, kc, vc, out)
+else
+  let (nt, kc2, vc2) = qw_step(tok, pos, kc, vc, mw, ws, hp, lmax);
+      np = #prompt;
+      nxt = if pos + 1 < np then prompt[pos + 1] else nt;
+  in qw_gen(nxt, pos + 1, kc2, vc2, mw, ws, hp, lmax, prompt, nend,
+            if pos + 1 < np then out else out ++ [nt]) $
+
+% ---- block prefill: the prompt tokens before the last go through each layer in blocks of up to 128,
+  so each weight matrix is read once per layer and block instead of once per token.  A block is
+  tn rows of d (row-major) at positions p0 .. p0 + tn - 1.  Only the KV cache is needed afterwards:
+  the last prompt token starts the decode loop.
+  qw_bmv gathers instead of nesting qw_mv per row: a nested qw_mv would replicate the weight
+  matrix (a free variable) once per row; the gathers stay lazy and fuse into the reduce. %
+function qw_bmvs(w, xs, tn, r0, nr) =
+let d = #xs / tn;
+    n = tn * nr * d;
+    wg = w -> {rem(i / d, nr) * d + rem(i, d) + r0 * d : i in index(n)};
+    xg = xs -> {(i / (nr * d)) * d + rem(i, d) : i in index(n)};
+in {sum(r) : r in partition({a * b : a in wg; b in xg}, dist(d, tn * nr))} $
+
+% rows r0 .. r0 + nr - 1 of w for the tn rows of xs, as [tn][nr].  VCODE INT is 32-bit, so the
+  flat index space tn * nr * d stays below 2^31: a larger product (gate / up / down of a 7B model
+  past 31 tokens) is split in halves by rows; each weight row is still read once %
+function qw_bmvh(w, xs, tn, r0, nr) =
+let d = #xs / tn;
+in if nr * d <= 2000000000 / tn then qw_bmvs(w, xs, tn, r0, nr)
+   else
+     let h = nr / 2;
+         a = qw_bmvh(w, xs, tn, r0, h);
+         b = qw_bmvh(w, xs, tn, r0 + h, nr - h);
+         m = tn * nr;
+         ag = a -> {(i / nr) * h + min(rem(i, nr), h - 1) : i in index(m)};
+         bg = b -> {(i / nr) * (nr - h) + max(rem(i, nr) - h, 0) : i in index(m)};
+     in {select(rem(i, nr) < h, x, y) : x in ag; y in bg; i in index(m)} $
+
+function qw_bmv(w, xs, tn, no) = qw_bmvh(w, xs, tn, 0, no) $
+
+% causal attention of a whole block at once: tn query rows (row-major [t][nh][hd]) against the
+  keys 0 .. p0 + tn - 1, query t seeing keys <= p0 + t.  Flat gathers over (t, head, key, c):
+  an apply-to-each of qw_attn over the rows would replicate the caches (free variables) per row. %
+function qw_battn(q, kc, vc, base, p0, tn, nh, nkv, hd) =
+let kvd = nkv * hd;
+    grp = nh / nkv;
+    sc = 1.0 / sqrt(float(hd));
+    nl = p0 + tn;
+    ns = tn * nh * nl * hd;
+    qg = q -> {(i / (nl * hd)) * hd + rem(i, hd) : i in index(ns)};
+    kg = kc -> {base + rem(i / hd, nl) * kvd + (rem(i / (nl * hd), nh) / grp) * hd + rem(i, hd) : i in index(ns)};
+    s = {sum(r) * sc : r in partition({a * b : a in qg; b in kg}, dist(hd, tn * nh * nl))};
+    sm = {select(rem(j, nl) <= p0 + j / (nh * nl), a, 0.0 - 1.0e300) : a in s; j in index(#s)};
+    p = flatten({qw_softmax(r) : r in partition(sm, dist(nl, tn * nh))});
+    pg = p -> {(i / (hd * nl)) * nl + rem(i, nl) : i in index(ns)};
+    vg = vc -> {base + rem(i, nl) * kvd + (rem(i / (hd * nl), nh) / grp) * hd + rem(i / nl, hd) : i in index(ns)};
+in {sum(r) : r in partition({a * b : a in pg; b in vg}, dist(nl, tn * nh * hd))} $
+
+% RoPE tables of a block: n elements in rows of w (w a multiple of hd) at positions p0, p0 + 1, ...
+  cos, sign * sin and the rotate-half partner index; the same for every layer, so qw_prefill builds
+  them once per block (per layer they were host work: tn * kvd elements are below the GPU threshold).
+  qw_ropeb has qw_rope's bits: b * (s * sin g) = (b * s) * sin g for s = +-1 %
+function qw_ropet(n, w, p0, hd, theta) =
+let half = hd / 2;
+    ang = {float(p0 + i / w) * exp(0.0 - float(2 * rem(rem(i, hd), half)) / float(hd) * ln(theta)) : i in index(n)};
+    pm = {select(rem(i, hd) < half, i + half, i - half) : i in index(n)};
+in ({cos(g) : g in ang}, {select(rem(i, hd) < half, 0.0 - 1.0, 1.0) * sin(g) : g in ang; i in index(n)}, pm) $
+
+function qw_ropeb(x, (c, s, pm)) = {a * cc + b * ss : a in x; b in x -> pm; cc in c; ss in s} $
+
+function qw_blayer(xs, tn, p0, (kc, kq), vc, l, lmax, (g1, wq, bq, wk, bk, wv, bv, wo, g2, wg, wu, wd), (nh, nkv, hd, eps, theta), (rq, rk)) =
+let d = #g1;
+    kvd = nkv * hd;
+    nf = #wg / d;
+    base = l * lmax * kvd;
+    h = flatten({qw_rms(r, g1, eps) : r in partition(xs, dist(d, tn))});
+    q = qw_ropeb({a + b : a in qw_bmv(wq, h, tn, d); b in bq -> {rem(i, d) : i in index(tn * d)}}, rq);
+    k = qw_ropeb({a + b : a in qw_bmv(wk, h, tn, kvd); b in bk -> {rem(i, kvd) : i in index(tn * kvd)}}, rk);
+    v = {a + b : a in qw_bmv(wv, h, tn, kvd); b in bv -> {rem(i, kvd) : i in index(tn * kvd)}};
+    at = base + p0 * kvd;
+    kc2 = kc <- {(at + i, a) : i in index(tn * kvd); a in k};
+    vc2 = vc <- {(at + i, a) : i in index(tn * kvd); a in v};
+    hq = kvd / 2;
+    nq = min(#kq, tn * hq);
+    kq2 = kq <- {(l * lmax * hq + p0 * hq + i, c) : i in index(nq); c in pq_enc(take(k, 2 * nq), hd)};
+    o = qw_battn(q, kc2, vc2, base, p0, tn, nh, nkv, hd);
+    x1 = {a + b : a in xs; b in qw_bmv(wo, o, tn, d)};
+    h2 = flatten({qw_rms(r, g2, eps) : r in partition(x1, dist(d, tn))});
+    m = {a / (1.0 + exp(0.0 - a)) * b : a in qw_bmv(wg, h2, tn, nf); b in qw_bmv(wu, h2, tn, nf)};
+in ({a + b : a in x1; b in qw_bmv(wd, m, tn, d)}, (kc2, kq2), vc2) $
+
+function qw_blayers(xs, tn, p0, kc, vc, ws, hp, l, lmax, rt) =
+if l == #ws then (kc, vc)
+else
+  let (x2, kc2, vc2) = qw_blayer(xs, tn, p0, kc, vc, l, lmax, ws[l], hp, rt);
+  in qw_blayers(x2, tn, p0, kc2, vc2, ws, hp, l + 1, lmax, rt) $
+
+function qw_prefill(toks, p0, kc, vc, (emb, gn, lm), ws, hp, lmax) =
+if p0 >= #toks then (kc, vc)
+else
+  let d = #gn;
+      tn = let r = #toks - p0; in if r > 128 then 128 else r;
+      % the token of each element by a gather: toks[..] inside the apply-to-each would replicate
+        toks once per element (a 2.2M-element INT vector read back to the host, 70 ms) %
+      rows = toks -> {p0 + i / d : i in index(tn * d)};
+      xs = emb -> {r * d + rem(i, d) : r in rows; i in index(tn * d)};
+      (nh, nkv, hd, eps, theta) = hp;
+      rt = (qw_ropet(tn * d, d, p0, hd, theta), qw_ropet(tn * nkv * hd, nkv * hd, p0, hd, theta));
+      (kc2, vc2) = qw_blayers(xs, tn, p0, kc, vc, ws, hp, 0, lmax, rt);
+  in qw_prefill(toks, p0 + tn, kc2, vc2, (emb, gn, lm), ws, hp, lmax) $
+
+function qw_lw(l, d, kvd, nf) =
+let b = 16 + 16 * l;
+in (tensor_f(b, d), tensor_f(b + 1, d * d), tensor_f(b + 2, d), tensor_f(b + 3, kvd * d), tensor_f(b + 4, kvd),
+    tensor_f(b + 5, kvd * d), tensor_f(b + 6, kvd), tensor_f(b + 7, d * d), tensor_f(b + 8, d),
+    tensor_f(b + 9, nf * d), tensor_f(b + 10, nf * d), tensor_f(b + 11, d * nf)) $
+
+function qwen_main(z) =
+let c = tensor_i(0, 14);
+    d = c[0]; nh = c[1]; nkv = c[2]; hd = c[3]; nf = c[4]; nl = c[5]; nv = c[6];
+    np = c[7]; ngen = c[8];
+    theta = float(c[9]);
+    eps = exp(float(0 - c[10]) * ln(10.0));
+    kvd = nkv * hd;
+    prompt = tensor_i(4, np);
+    mw = (tensor_f(1, nv * d), tensor_f(2, d), tensor_f(3, nv * d));
+    ws = {qw_lw(l, d, kvd, nf) : l in index(nl)};
+    hp = (nh, nkv, hd, eps, theta);
+    lmax = np + ngen;
+    % key cache: FP64, plus PolarQuant codes when config word 13 = 1 (prep.py --polar) %
+    kc0 = (dist(0.0, if c[13] == 1 and c[12] == 0 then 0 else nl * lmax * kvd),
+           dist(0, if c[13] == 1 then nl * lmax * kvd / 2 else 0));
+    vc0 = dist(0.0, nl * lmax * kvd);
+    % prefill: c[12] = 1 runs the prompt as one block (qw_prefill), 0 one token at a time %
+    (r1, tp) = time(if c[12] == 1 then let (kb, vb) = qw_prefill(prompt -> index(np - 1), 0, kc0, vc0, mw, ws, hp, lmax);
+                                       in (prompt[np - 1], kb, vb, dist(0, 0))
+                    else qw_gen(prompt[0], 0, kc0, vc0, mw, ws, hp, lmax, prompt, np - 1, dist(0, 0)));
+    (tok1, kc1, vc1, o1) = r1;
+    (r2, td) = time(qw_gen(tok1, np - 1, kc1, vc1, mw, ws, hp, lmax, prompt, np - 1 + ngen, dist(0, 0)));
+    (tok2, kc2, vc2, out) = r2;
+    % the weights stay loaded past the timed decode (a server keeps its model): their last use is
+      here, so the last decode step does not free 15 GB inside the timer %
+    (emb, gn, lm) = mw;
+    keep = #ws + #emb + #gn + #lm;
+in (out, tp, td + float(0 * keep)) $

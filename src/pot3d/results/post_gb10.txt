@@ -1,0 +1,40 @@
+== 2026-11-30T13:11:58 GPU util: 96 %
+== upstream testsuite potential_field_source_surface (HDF5 input), gfortran 8 ranks
+./pot3d.out: iters=2995 Br**2=1.2534886641842762E+01 Bt**2=4.5919595021518109E+00 Bp**2=5.8791126081741600E+00 ==2.3005958752168734E+01 
+reference/pot3d.out: iters=2995 Br**2=1.2534886641842869E+01 Bt**2=4.5919595021517781E+00 Bp**2=5.8791126081740526E+00 ==2.3005958752168702E+01 
+POTFLD_s=71.738882 wall_s=73.244347225 np=8
+== @nesl PCG core (pot3d_nesljl.jl), small, 8 threads, best of 2
+nesljl cpu small threads=8 iters=832 resid=9.645260465236229e-10 Wr=2.6190479843284638e+00 Wt=8.1660102716846494e-01 Wp=4.8980744401900006e-01 W=3.9254564555159286e+00 solve_s=22.2034 per_iter_ms=26.6868 reps=2
+compare_fortran nesljl small history_points=85 max_rel_resid_hist=3.349e-04
+== pot3d.jl per-kernel times (small), CPU 8 threads and CUDA
+ax (total)    0.7767 ms
+unpack        0.0673 ms
+set_boundary  0.0921 ms
+seam          0.0164 ms
+delsq         0.4628 ms
+cgdot         0.0547 ms
+x/r update    0.2003 ms
+prec          0.0617 ms
+ax (total)    0.3585 ms
+unpack        0.0504 ms
+set_boundary  0.0694 ms
+seam          0.0065 ms
+delsq         0.074 ms
+cgdot         0.7874 ms
+x/r update    0.0609 ms
+prec          0.0506 ms
+== vx-cpp variants on small (two rounds each): --fp=fast, default dag, --dag=0
+[--backend=cuda --dag=0] iters=832 resid=9.645203134244740e-10 W=3.925456455515930e+00 solve_s=7.1961 per_iter_ms=8.6492  d2h="bytes_d2h":3555164320 util=95
+[--backend=cuda --dag=0 --fp=fast] iters=832 resid=9.644809889235401e-10 W=3.925456455515910e+00 solve_s=5.6630 per_iter_ms=6.8065  d2h="bytes_d2h":55096520 util=95
+[--backend=cuda] iters=832 resid=9.645203134244740e-10 W=3.925456455515930e+00 solve_s=8.9503 per_iter_ms=10.7576  d2h="bytes_d2h":3555164320 util=94
+[--threads=8 --dag=0] iters=832 resid=9.645203134244740e-10 W=3.925456455515930e+00 solve_s=3.6284 per_iter_ms=4.3611  d2h="bytes_d2h":0 util=96
+[--threads=8 --dag=0 --fp=fast] iters=832 resid=9.644734241098239e-10 W=3.925456455515890e+00 solve_s=7.1413 per_iter_ms=8.5833  d2h="bytes_d2h":0 util=95
+[--backend=cuda --dag=0] iters=832 resid=9.645203134244740e-10 W=3.925456455515930e+00 solve_s=6.7804 per_iter_ms=8.1496  d2h="bytes_d2h":3555164320 util=95
+[--backend=cuda --dag=0 --fp=fast] iters=832 resid=9.644809889235401e-10 W=3.925456455515910e+00 solve_s=4.9075 per_iter_ms=5.8985  d2h="bytes_d2h":55096520 util=95
+[--backend=cuda] iters=832 resid=9.645203134244740e-10 W=3.925456455515930e+00 solve_s=8.5550 per_iter_ms=10.2824  d2h="bytes_d2h":3555164320 util=95
+[--threads=8 --dag=0] iters=832 resid=9.645203134244740e-10 W=3.925456455515930e+00 solve_s=3.8591 per_iter_ms=4.6383  d2h="bytes_d2h":0 util=95
+[--threads=8 --dag=0 --fp=fast] iters=832 resid=9.644734241098239e-10 W=3.925456455515890e+00 solve_s=5.2096 per_iter_ms=6.2615  d2h="bytes_d2h":0 util=96
+cpu iters 832 vs 459: kernels_host=37.71 kernels_device=45.10 fused_kernels=6.10 fused_insts=70.10
+cuda iters 832 vs 459: kernels_host=35.71 kernels_device=49.10 dev_cache_hits=11.10 bytes_h2d=536.00 bytes_d2h=4259840.00 fused_kernels=8.10 fused_insts=74.10 cutile_kernels=3.00
+cuda-dag iters 832 vs 459: kernels_host=35.71 kernels_device=48.00 dev_allocs=3.00 dev_cache_hits=10.00 bytes_h2d=536.00 bytes_d2h=4259840.00 fused_kernels=7.00 fused_insts=70.00 cutile_kernels=1.00
+profile written to /home/skoranne/nesl-pot3d/workloads/pot3d/results/profile_small

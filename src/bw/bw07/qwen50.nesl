@@ -1,0 +1,50 @@
+% qwen50.nesl -- greedy decoding of Qwen2.5 in 50 lines of NESL (doc/qwen50/qwen50.pdf) %
+function mv(w, x, n) = {sum({a * b : a in r; b in x}) : r in partition(w, dist(#x, n))} $
+function rms(x, g, eps) =
+let s = 1.0 / sqrt(sum({a * a : a in x}) / float(#x) + eps) in {a * s * gi : a in x; gi in g} $
+function rope(q, pos, hd, theta) =
+let h = hd / 2;
+    ang = {float(pos) * exp(0.0 - float(2 * rem(rem(i, hd), h)) / float(hd) * ln(theta)) : i in index(#q)};
+    pm = {select(rem(i, hd) < h, i + h, i - h) : i in index(#q)};
+    sg = {select(rem(i, hd) < h, 0.0 - 1.0, 1.0) : i in index(#q)};
+in {a * cos(g) + b * s * sin(g) : a in q; b in q -> pm; s in sg; g in ang} $
+function softmax(r) = let m = max_val(r); e = {exp(a - m) : a in r}; z = sum(e); in {a / z : a in e} $
+function attn(q, kc, vc, base, pos, lmax, nh, nkv, hd) =
+let kvd = nkv * hd; grp = nh / nkv; sc = 1.0 / sqrt(float(hd)); ns = nh * lmax * hd;
+    qg = q -> {(i / (lmax * hd)) * hd + rem(i, hd) : i in index(ns)};
+    kg = kc -> {base + rem(i / hd, lmax) * kvd + ((i / (lmax * hd)) / grp) * hd + rem(i, hd) : i in index(ns)};
+    s = {sum(r) * sc : r in partition({a * b : a in qg; b in kg}, dist(hd, nh * lmax))};
+    sm = {select(rem(j, lmax) <= pos, a, 0.0 - 1.0e300) : a in s; j in index(#s)};
+    p = flatten({softmax(r) : r in partition(sm, dist(lmax, nh))});
+    pg = p -> {(i / (hd * lmax)) * lmax + rem(i, lmax) : i in index(ns)};
+    vg = vc -> {base + rem(i, lmax) * kvd + ((i / (hd * lmax)) / grp) * hd + rem(i / lmax, hd) : i in index(ns)};
+in {sum(r) : r in partition({a * b : a in pg; b in vg}, dist(lmax, nh * hd))} $
+function layer(x, pos, kc, vc, l, lmax, (g1, wq, bq, wk, bk, wv, bv, wo, g2, wg, wu, wd), (nh, nkv, hd, eps, theta)) =
+let d = #x; kvd = nkv * hd; nf = #wg / d; base = l * lmax * kvd; at = base + pos * kvd; h = rms(x, g1, eps);
+    q = rope({a + b : a in mv(wq, h, d); b in bq}, pos, hd, theta);
+    k = rope({a + b : a in mv(wk, h, kvd); b in bk}, pos, hd, theta);
+    v = {a + b : a in mv(wv, h, kvd); b in bv};
+    kc2 = kc <- {(at + i, a) : i in index(kvd); a in k};
+    vc2 = vc <- {(at + i, a) : i in index(kvd); a in v};
+    x1 = {a + b : a in x; b in mv(wo, attn(q, kc2, vc2, base, pos, lmax, nh, nkv, hd), d)};
+    h2 = rms(x1, g2, eps);
+    m = {a / (1.0 + exp(0.0 - a)) * b : a in mv(wg, h2, nf); b in mv(wu, h2, nf)};
+in ({a + b : a in x1; b in mv(wd, m, d)}, kc2, vc2) $
+function layers(x, pos, kc, vc, ws, hp, l, lmax) = if l == #ws then (x, kc, vc) else
+let (x2, kc2, vc2) = layer(x, pos, kc, vc, l, lmax, ws[l], hp); in layers(x2, pos, kc2, vc2, ws, hp, l + 1, lmax) $
+function step(tok, pos, kc, vc, (emb, gn, lm), ws, hp, lmax) =
+let (xl, kc2, vc2) = layers(emb -> {tok * #gn + i : i in index(#gn)}, pos, kc, vc, ws, hp, 0, lmax); (nh, nkv, hd, eps, th) = hp;
+in (max_index(mv(lm, rms(xl, gn, eps), #lm / #gn)), kc2, vc2) $
+function gen(tok, pos, kc, vc, mw, ws, hp, lmax, prompt, nend, out) = if pos == nend then (tok, kc, vc, out) else
+let (nt, kc2, vc2) = step(tok, pos, kc, vc, mw, ws, hp, lmax); p1 = pos + 1 < #prompt;
+in gen((if p1 then prompt[pos + 1] else nt), pos + 1, kc2, vc2, mw, ws, hp, lmax, prompt, nend, if p1 then out else out ++ [nt]) $
+function weights(l, d, kvd, nf) = let b = 16 + 16 * l; in (tensor_f(b, d), tensor_f(b + 1, d * d), tensor_f(b + 2, d),
+    tensor_f(b + 3, kvd * d), tensor_f(b + 4, kvd), tensor_f(b + 5, kvd * d), tensor_f(b + 6, kvd), tensor_f(b + 7, d * d),
+    tensor_f(b + 8, d), tensor_f(b + 9, nf * d), tensor_f(b + 10, nf * d), tensor_f(b + 11, d * nf)) $
+function qwen50(z) =
+let c = tensor_i(0, 12); d = c[0]; kvd = c[2] * c[3]; np = c[7]; lmax = np + c[8]; prompt = tensor_i(4, np);
+    hp = (c[1], c[2], c[3], exp(float(0 - c[10]) * ln(10.0)), float(c[9])); cache = dist(0.0, c[5] * lmax * kvd);
+    emb = tensor_f(1, c[6] * d); gn = tensor_f(2, d); lm = tensor_f(3, c[6] * d); ws = {weights(l, d, kvd, c[4]) : l in index(c[5])};
+    ((tok1, kc1, vc1, o1), tp) = time(gen(prompt[0], 0, cache, cache, (emb, gn, lm), ws, hp, lmax, prompt, np - 1, dist(0, 0)));
+    ((tok2, kc2, vc2, out), td) = time(gen(tok1, np - 1, kc1, vc1, (emb, gn, lm), ws, hp, lmax, prompt, np - 1 + c[8], dist(0, 0)));
+in (out, tp, td + float(0 * (#ws + #emb + #gn + #lm))) $

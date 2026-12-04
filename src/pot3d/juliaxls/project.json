@@ -1,0 +1,62 @@
+{
+ "schema": "juliaxls-project/1",
+ "name": "pot3d_pcg",
+ "description": "POT3D (predsci v4.6) point-Jacobi PCG solver core: 7-point delsq, boundary/pole/seam updates, cgdot, alpha/beta updates in IEEE binary64 (integer soft-float), bit-identical to the Julia/Fortran port; sequential HLS -> XLS IR -> SKY130 with physical (placement + wire-delay) feedback",
+ "created": "2026-11-30 14:30",
+ "technology": "SKYWATER130",
+ "hierarchy": "single",
+ "top": "pot3d_pcg_hls",
+ "clock": {
+  "name": "clk",
+  "period_ns": 10.0
+ },
+ "blocks": [
+  {
+   "name": "pot3d_pcg_hls",
+   "kind": "julia",
+   "source": "src/pot3d_pcg_hls.jl",
+   "template": "sequential",
+   "function": "pot3d_pcg",
+   "lec": false,
+   "lean": false
+  }
+ ],
+ "flow": {
+  "placer": "eplace",
+  "util": 0.3,
+  "hls_physical": true,
+  "hls_route_est": "rsmt",
+  "route": true,
+  "fill": true,
+  "antenna_repair": true,
+  "antenna_margin": 1.0,
+  "antenna_passes": 3,
+  "dont_use": "sky130_fd_sc_hd__a222oi_1",
+  "lec": false,
+  "lean": false,
+  "verify_mode": "sim",
+  "lean_mode": "critical",
+  "lean_hash": "auto",
+  "lean_critical_max_cone": 1500,
+  "dft": false,
+  "dft_nchains": 0,
+  "dft_max_chain_len": 64,
+  "dft_tam_width": 0,
+  "dft_wrap": true,
+  "power_sae": true,
+  "power_sae_engine": "auto",
+  "power_lanes": 64,
+  "power_cycles": 256,
+  "lec_timeout_s": 600,
+  "lean_timeout_s": 300,
+  "threads": "auto"
+ },
+ "_reference": {
+  "design": "src/pot3d_pcg.jl (top pot3d_pcg) + src/softf64.jl (binary64 + - * / on UInt64 bit patterns); src/pot3d_pcg_hls.jl holds juliaxls_design(out_dir; period_ns, physical, machine_iters, iverilog)",
+  "reference": "src/pot3d_ref.jl = workloads/pot3d/pot3d.jl of the NESL tree (Julia port of POT3D's validation solve); checked bit for bit, one partial sum in cgdot",
+  "memories": "every array is a one-port memory outside the machine; sizes from pot3d_types() for a 6 x 8 x 10 grid (P3_NR, P3_NT, P3_NP)",
+  "flow.hls_physical": "true: sequential_build places (eplace) and runs RSMT/Elmore STA inside scheduling, up to 3 reschedule rounds (JuliaXLS+Physical); false for mapped-only iteration",
+  "flow.verify_mode": "sim (GateSim + structural LEC; the soft-float datapath is large for cutpoint FRAIG)",
+  "flow.threads": "auto | <integer>"
+ }
+}

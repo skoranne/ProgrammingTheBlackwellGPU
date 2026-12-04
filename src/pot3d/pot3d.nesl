@@ -1,0 +1,197 @@
+%
+  pot3d.nesl -- POT3D's validation solve (tilted dipole, point-Jacobi PCG) in NESL.
+  Port of predsci/POT3D v4.6.x src/pot3d.F90: genmesh/set_global_mesh, set_validation_flux,
+  load_matrix_pot3d_solve, load_preconditioner (ifprec=1), potfld/cgsolve/ernorm, getb,
+  magnetic_energy.  Everything, including the mesh, is computed from (nr, nt, np) inside NESL.
+
+  Formulation (flat, data parallel):
+  * The PCG vectors hold the N = (nr-2)(nt-2)(np-2) interior unknowns, i fastest (as x_cg).
+  * POT3D's  ax = unpack + set_boundary_points(vmask=0) + seam + delsq  is rewritten with no
+    full-grid array: each of the 6 off-diagonal taps reads the interior vector through a
+    precomputed neighbour index (gather `p -> nb`), where
+      - radial boundary  x(1)=x(2), x(nr)=x(nr-1)   -> the neighbour is the point itself,
+      - periodic seam    x(.,.,1)=x(.,.,np-1), ...   -> the neighbour wraps around in phi,
+      - pole             x(i,1,k)=2*sum0(i)-x(i,2,k) -> value  S[sidx] + (-1)*x(self),
+    and sum0/sum1 (the m=0 phi averages at the first/last theta row) are segmented sums over
+    the two pole planes.  Every arithmetic operation, and its order, is POT3D's, so the
+    stencil value is the same IEEE result as delsq on the boundary-filled array.
+  * The preconditioner a_i = real(1/a4, REAL32) is rounded to 24 bits with a Veltkamp split
+    (c = v*(2^29+1); hi = c - (c - v)), since NESL has no 32-bit float.
+  * The CG iteration is a tail recursion; every 10th residual is appended to a history.
+%
+
+% ---------------- mesh (genmesh with one segment, nfilt = 0, no shift) ---------------- %
+function genmesh1(nc, c0, c1, ratio) =
+let a = ln(ratio) / (1.0 - 0.0);
+    dxi = 1.0 / (float(nc) - 1.0);
+    da1 = a * (1.0 - 0.0);
+    ds = {float(j) * dxi - 0.0 : j in [1:nc - 1]};
+    mid = if abs(da1) < 0.00001
+          then {c0 + (c1 - c0) * ((d * (1.0 + 0.5 * (a * d))) / ((1.0 - 0.0) * (1.0 + 0.5 * da1))) : d in ds}
+          else {c0 + (c1 - c0) * ((exp(a * d) - 1.0) / (ratio - 1.0)) : d in ds};
+in [c0] ++ mid ++ [c1] $
+
+% half mesh: c(1..n-1) -> (ch(1..n), dch(1..n)) as set_global_mesh does for r and theta %
+function halfmesh(c) =
+let l = #c - 1;
+    m  = {0.5 * (a + b) : a in drop(c, 1); b in take(c, l)};
+    dm = {a - b : a in drop(c, 1); b in take(c, l)};
+    e = l - 1;
+in ([m[0] - dm[0]] ++ m ++ [m[e] + dm[e]], [dm[0]] ++ dm ++ [dm[e]]) $
+
+function diffs(h, n) = {a - b : a in drop(h, 1); b in take(h, n)} $
+function recip(v) = {1.0 / x : x in v} $
+% v(idx) for a Fortran (1-based) index vector idx %
+function fget(v, idx) = v -> {x - 1 : x in idx} $
+function fgetm(v, idx) = v -> {x - 2 : x in idx} $
+
+% ---------------- the stencil (ax) ---------------- %
+% m=0 averages at the two pole rows, as 2*sum0 / 2*sum1 behind a leading 0 %
+function pole_s(p, (idx0, idx1, dphv, plens, pl_i)) =
+let s0 = {sum(row) : row in partition({(x * d) * pl_i : x in p -> idx0; d in dphv}, plens)};
+    s1 = {sum(row) : row in partition({(x * d) * pl_i : x in p -> idx1; d in dphv}, plens)};
+in [0.0] ++ {2.0 * s : s in s0} ++ {2.0 * s : s in s1} $
+
+% y = A p (POT3D ax with vmask = 0) %
+function ax(p, (c1, c2, c3, c4, c5, c6, c7), (nb1, nb2, nb3, nb5, nb6, nb7), (sg2, sg6, sidx2, sidx6), pl) =
+let s = pole_s(p, pl);
+in {a1 * v1 + a2 * v2 + a3 * v3 + a4 * v4 + a5 * v5 + a6 * v6 + a7 * v7
+    : a1 in c1; v1 in p -> nb1;
+      a2 in c2; v2 in {u + g * x : u in s -> sidx2; g in sg2; x in p -> nb2};
+      a3 in c3; v3 in p -> nb3;
+      a4 in c4; v4 in p;
+      a5 in c5; v5 in p -> nb5;
+      a6 in c6; v6 in {u + g * x : u in s -> sidx6; g in sg6; x in p -> nb6};
+      a7 in c7; v7 in p -> nb7} $
+
+% ---------------- PCG (cgsolve + ernorm) ---------------- %
+function pcg_loop(x, r, p, rdotr, bdotb, ncg, hist, epscg, ncghist, ai, cf, nb, pg, pl) =
+let ap = ax(p, cf, nb, pg, pl);
+    pdotap = sum({u * v : u in p; v in ap});
+    alphai = rdotr / pdotap;
+    x2 = {u + alphai * v : u in x; v in p};
+    r2 = {u - alphai * v : u in r; v in ap};
+    z = {w * u : w in ai; u in r2};
+    rdotr2 = sum({u * v : u in r2; v in z});
+    epssq = rdotr2 / bdotb;
+    epsn = if epssq < 0.0 then 0.0 - sqrt(0.0 - epssq) else sqrt(epssq);
+    ncg2 = ncg + 1;
+    hist2 = if rem(ncg2, ncghist) == 0 then hist ++ [epsn] else hist;
+in if epsn < epscg then (x2, ncg2, epsn, hist2 ++ [epsn])
+   else pcg_loop(x2, r2, {(rdotr2 / rdotr) * u + v : u in p; v in z}, rdotr2, bdotb, ncg2, hist2,
+                 epscg, ncghist, ai, cf, nb, pg, pl) $
+
+% x0 = 0, so POT3D's initial r = b - A x0 equals b exactly and rdotr = bdotb %
+function cgsolve(b, epscg, ncghist, ai, cf, nb, pg, pl) =
+let z = {w * u : w in ai; u in b};
+    bdotb = sum({u * v : u in b; v in z});
+in pcg_loop(dist(0.0, #b), b, z, bdotb, bdotb, 0, [1.0], epscg, ncghist, ai, cf, nb, pg, pl) $
+
+% ---------------- the whole run ---------------- %
+function pot3d(nr, nt, np, epscg, ncghist) =
+let pic = 4.0 * atan(1.0);
+    dang = 0.7853981633974483;
+    r0 = 1.0; r1 = 2.5;
+    pl = 2.0 * pic - 0.0;
+    pl_i = 1.0 / pl;
+    % --- mesh --- %
+    r = genmesh1(nr - 1, r0, r1, 2.5);
+    (rh, drh) = halfmesh(r);
+    dr = diffs(rh, nr - 1);
+    r2 = {x * x : x in r};
+    dr_i = recip(dr);
+    dr1 = dr[0];
+    drn = dr[nr - 2];
+    tm = genmesh1(nt - 1, 0.0, pic, 1.0);
+    (th, dth) = halfmesh(tm);
+    dt = diffs(th, nt - 1);
+    st = {sin(x) : x in tm};
+    sth = {sin(x) : x in th};
+    cth = {cos(x) : x in th};
+    sth_i = recip(sth);
+    dt_i = recip(dt);
+    p0 = genmesh1(np - 1, 0.0, pl, 1.0);
+    pp = p0 ++ [p0[1] + pl];
+    phm  = {0.5 * (a + b) : a in drop(pp, 1); b in take(pp, np - 1)};
+    dphm = {a - b : a in drop(pp, 1); b in take(pp, np - 1)};
+    ph = [phm[np - 3] - pl] ++ phm;
+    dph = [dphm[np - 3]] ++ take(dphm, np - 2) ++ [dphm[0]];
+    dpv = {a - b : a in drop(ph, 1); b in take(ph, np - 1)};
+    dp = [dpv[np - 2]] ++ drop(dpv, 1) ++ [dpv[1]];
+    cph = [cos(ph[np - 2])] ++ {cos(x) : x in take(drop(ph, 1), np - 2)} ++ [cos(ph[1])];
+    dp_i = recip(dp);
+    % --- interior points, Fortran indices --- %
+    n1 = nr - 2; n2 = nt - 2; n3 = np - 2;
+    nn = n1 * n2 * n3;
+    n12 = n1 * n2;
+    qs = index(nn);
+    ii = {rem(q, n1) + 2 : q in qs};
+    jj = {rem(q / n1, n2) + 2 : q in qs};
+    kk = {q / n12 + 2 : q in qs};
+    % --- matrix (load_matrix_pot3d_solve) --- %
+    gdrh = fget(drh, ii); gdth = fget(dth, jj); gsthi = fget(sth_i, jj); gdph = fget(dph, kk);
+    gsth = fget(sth, jj);
+    c1 = {0.0 - (((a * b) * c) * d) : a in gdrh; b in gdth; c in gsthi; d in fgetm(dp_i, kk)};
+    c2 = {0.0 - (((a * b) * c) * d) : a in gdrh; b in gdph; c in fgetm(st, jj); d in fgetm(dt_i, jj)};
+    c3 = {0.0 - ((((a * b) * c) * d) * e) : a in gsth; b in gdth; c in gdph; d in fgetm(r2, ii); e in fgetm(dr_i, ii)};
+    c5 = {0.0 - ((((a * b) * c) * d) * e) : a in gsth; b in gdth; c in gdph; d in fget(r2, ii); e in fget(dr_i, ii)};
+    c6 = {0.0 - (((a * b) * c) * d) : a in gdrh; b in gdph; c in fget(st, jj); d in fget(dt_i, jj)};
+    c7 = {0.0 - (((a * b) * c) * d) : a in gdrh; b in gdth; c in gsthi; d in fget(dp_i, kk)};
+    c4 = {0.0 - (((((a + b) + c) + d) + e) + g) : a in c1; b in c2; c in c3; d in c5; e in c6; g in c7};
+    % point-Jacobi preconditioner, 1/a4 rounded to REAL32 precision (Veltkamp split) %
+    ai = {let v = 1.0 / a; c = v * 536870913.0 in c - (c - v) : a in c4};
+    % --- neighbour indices (radial: self, seam: wrap, pole: self with sign -1) --- %
+    nb1 = {if k == 2 then q + n12 * (n3 - 1) else q - n12 : q in qs; k in kk};
+    nb7 = {if k == np - 1 then q - n12 * (n3 - 1) else q + n12 : q in qs; k in kk};
+    nb3 = {if i == 2 then q else q - 1 : q in qs; i in ii};
+    nb5 = {if i == nr - 1 then q else q + 1 : q in qs; i in ii};
+    nb2 = {if j == 2 then q else q - n1 : q in qs; j in jj};
+    nb6 = {if j == nt - 1 then q else q + n1 : q in qs; j in jj};
+    sg2 = {if j == 2 then 0.0 - 1.0 else 1.0 : j in jj};
+    sg6 = {if j == nt - 1 then 0.0 - 1.0 else 1.0 : j in jj};
+    sidx2 = {if j == 2 then i - 1 else 0 : i in ii; j in jj};
+    sidx6 = {if j == nt - 1 then n1 + i - 1 else 0 : i in ii; j in jj};
+    pts = index(n1 * n3);
+    idx0 = {(w / n3) + n12 * rem(w, n3) : w in pts};
+    idx1 = {(w / n3) + n1 * (n2 - 1) + n12 * rem(w, n3) : w in pts};
+    dphv = dph -> {rem(w, n3) + 1 : w in pts};
+    plens = dist(n3, n1);
+    cf = (c1, c2, c3, c4, c5, c6, c7);
+    nb = (nb1, nb2, nb3, nb5, nb6, nb7);
+    pg = (sg2, sg6, sidx2, sidx6);
+    pq = (idx0, idx1, dphv, plens, pl_i);
+    % --- validation flux at the radial boundaries (only i=2 / i=nr-1 rows matter) --- %
+    cda = cos(dang); sda = sin(dang);
+    gcth = fget(cth, jj); gcph = fget(cph, kk);
+    bf = {a * cda + (b * c) * sda : a in gcth; b in gsth; c in gcph};
+    xb3 = {if i == 2 then 0.0 - ((2.0 / ((r0 * r0) * r0)) * fb) * dr1 else 0.0 : i in ii; fb in bf};
+    xb5 = {if i == nr - 1 then ((2.0 / ((r1 * r1) * r1)) * fb) * drn else 0.0 : i in ii; fb in bf};
+    % rhs = -(A applied to the boundary values), POT3D's "boundary trick" %
+    rhs = {0.0 - (a * u + b * v) : a in c3; u in xb3; b in c5; v in xb5};
+    % --- solve (timed) --- %
+    ((x, ncg, epsn, hist, chk), tsolve) =
+        time(let (x, ncg, epsn, hist) = cgsolve(rhs, epscg, ncghist, ai, cf, nb, pg, pq)
+             in (x, ncg, epsn, hist, sum(x)));
+    % --- getb + magnetic_energy on the interior, phi neighbours with vmask = 1 --- %
+    s = pole_s(x, pq);
+    pim = {u + w : u in x -> nb3; w in xb3};
+    pip = {u + w : u in x -> nb5; w in xb5};
+    pjm = {a + g * u : a in s -> sidx2; g in sg2; u in x -> nb2};
+    pjp = {a + g * u : a in s -> sidx6; g in sg6; u in x -> nb6};
+    pkm = x -> nb1;
+    pkp = x -> nb7;
+    grh = fget(rh, ii);
+    br  = {(a - b) / d : a in pip; b in x; d in fget(dr, ii)};
+    brm = {(b - a) / d : a in pim; b in x; d in fgetm(dr, ii)};
+    bt  = {(a - b) / (h * d) : a in pjp; b in x; h in grh; d in fget(dt, jj)};
+    btm = {(b - a) / (h * d) : a in pjm; b in x; h in grh; d in fgetm(dt, jj)};
+    bp  = {(a - b) / ((h * w) * d) : a in pkp; b in x; h in grh; w in gsth; d in fget(dp, kk)};
+    bpm = {(b - a) / ((h * w) * d) : a in pkm; b in x; h in grh; w in gsth; d in fgetm(dp, kk)};
+    dv = {((((h * h) * e) * a) * b) * c : h in grh; e in gdrh; a in gdth; b in gsth; c in gdph};
+    wr = sum({(0.5 * ((0.5 * (a + b)) * (0.5 * (a + b)))) * v : a in br; b in brm; v in dv});
+    wt = sum({(0.5 * ((0.5 * (a + b)) * (0.5 * (a + b)))) * v : a in bt; b in btm; v in dv});
+    wp = sum({(0.5 * ((0.5 * (a + b)) * (0.5 * (a + b)))) * v : a in bp; b in bpm; v in dv});
+    % --- error against the analytic potential --- %
+    ex = {((0.0 - 1.0) / (h * h)) * (a * cda + (b * c) * sda) : h in grh; a in gcth; b in gsth; c in gcph};
+    err = max_val({abs(u - v) : u in x; v in ex}) / max_val({abs(v) : v in ex});
+in (ncg, epsn, wr, wt, wp, (wr + wt) + wp, err, tsolve, chk, hist) $
