@@ -12,36 +12,37 @@
   lastline=#3, firstnumber=#2]{#4}}
 \providecommand{\il}{\lstinline[style=px06inl]}
 
-Every compiler in this book that reaches the GPU passes through the same
-intermediate representation on its way to PTX: the IR of the LLVM compiler
-infrastructure. \code{nvcc} hands it to NVIDIA's NVVM compiler, the NVIDIA HPC
-compilers write it into a file that we can read, \code{clang} has its own
-NVPTX back end, and CUDA.jl builds it in memory and prints it on request.
-This chapter teaches that representation from the IR of our own kernels:
-what a module, a function, a basic block and a value are, how to read the
-optimized triad kernel line by line, what the optimizer removed from the
-unoptimized form, how loops and branches look, what is particular to the GPU
-target (address spaces, the kernel calling convention, the intrinsics for
-\code{threadIdx} and barriers, the math library), how NVIDIA's NVVM IR
-differs from upstream LLVM IR, how single IR instructions become PTX
-instructions, and what the floating-point flags of the IR mean for the
-reproducibility of results. The stages of the Julia compiler that come before
-LLVM are the subject of Chapter~\ref{ch:juliajit}; the syntax of PTX is that of
+Every compiler in this book which reaches the GPU passes, on its way to PTX,
+through the same intermediate representation, namely the IR of the LLVM
+compiler infrastructure. \code{nvcc} hands it to NVIDIA's NVVM compiler, the
+NVIDIA HPC compilers write it into a file which we can read, \code{clang} has
+its own NVPTX back end, and CUDA.jl builds it in memory and prints it on
+request. In this chapter we learn that representation from the IR of our own
+kernels. We begin with what a module, a function, a basic block and a value
+are, read the optimized triad kernel line by line, and see what the optimizer
+removed from the unoptimized form and how loops and branches look. We then
+turn to what is particular to the GPU target (address spaces, the kernel
+calling convention, the intrinsics for \code{threadIdx} and barriers, the math
+library), to the ways in which NVIDIA's NVVM IR differs from upstream LLVM IR,
+to how single IR instructions become PTX instructions, and finally to what the
+floating-point flags of the IR mean for the reproducibility of results. The
+stages of the Julia compiler which come before LLVM are the subject of
+Chapter~\ref{ch:juliajit}, and the syntax of PTX is that of
 Chapter~\ref{ch:ptx}.
 
 \begin{cellnote}
 The SPU had two compilers, a port of GCC with an SPU machine description and
-IBM's XL C/C++, and each kept its intermediate forms to itself: GIMPLE and RTL
-inside GCC, the XL compiler's own forms inside XLC. Nothing between the C
-source and the SPU object file was a documented interface. Libraries for the
-SPU (\code{simdmath}, the MASS library) were shipped as SPU object code and
-resolved by the SPU linker; the finished SPU ELF image was then embedded in
-the PPE executable. There was no JIT, so no compiler stage had to exist as a
-library at run time. On the GPU the middle of the compiler is public. The
-math library of CUDA, \code{libdevice}, is shipped as LLVM bitcode, not as
-machine code; a language implementer who can produce LLVM IR for the
-\code{nvptx64} target gets a GPU back end without writing one, which is how
-Julia reaches the \GB{}; and because the representation can be built,
+IBM's XL C/C++, and each of them kept its intermediate forms to itself: GIMPLE
+and RTL inside GCC, and the XL compiler's own forms inside XLC. Nothing between
+the C source and the SPU object file was a documented interface. Libraries for
+the SPU (\code{simdmath}, the MASS library) were shipped as SPU object code and
+resolved by the SPU linker, and the finished SPU ELF image was then embedded in
+the PPE executable. Since there was no JIT, no compiler stage had to exist as a
+library at run time. On the GPU, in contrast, the middle of the compiler is
+public. The math library of CUDA, \code{libdevice}, is shipped as LLVM bitcode
+rather than as machine code; a language implementer who can produce LLVM IR
+for the \code{nvptx64} target gets a GPU back end without writing one (this is
+how Julia reaches the \GB{}); and since the representation can be built,
 optimized and lowered inside a running process, compilation at run time
 (Chapter~\ref{ch:juliajit}) needs no separate tool chain.
 \end{cellnote}
@@ -49,33 +50,35 @@ optimized and lowered inside a running process, compilation at run time
 \section{Why an intermediate representation}
 \label{sec:px06-why}
 
-A compiler for $m$ languages and $n$ processors can be written as $m\cdot n$
-translators or as $m$ front ends, which translate a language into a common
-intermediate representation (IR), and $n$ back ends, which translate the IR
-into machine code. Optimizations written once for the IR then serve every
-language and every processor. LLVM is the best-known implementation of this
-plan, and its IR has three properties that matter to us.
+A compiler for $m$ languages and $n$ processors can be written either as
+$m\cdot n$ translators, or as $m$ front ends, which translate a language into
+a common intermediate representation (IR), together with $n$ back ends, which
+translate the IR into machine code. In the second plan an optimization written
+once for the IR serves every language and every processor. LLVM is the
+best-known implementation of this plan, and its IR has three properties which
+matter to us.
 
 \begin{itemize}\setlength{\itemsep}{1pt}
-\item It is \emph{typed}: every value has a type such as \code{i32} or
-  \code{double}, and an instruction states the types it works on.
-\item It is in \emph{static single assignment} (SSA) form: every value is
-  defined by exactly one instruction and never changed afterwards. A variable
-  of the source program that is assigned twice becomes two values.
-\item It is \emph{target-aware but not target-specific}: a module names the
-  processor family it is meant for and the sizes and alignments of its types,
-  but the instructions themselves (\code{add}, \code{load}, \code{br}) are
-  the same for an x86, an Arm and a GPU target.
+\item It is \emph{typed}. Every value has a type such as \code{i32} or
+  \code{double}, and an instruction states the types on which it works.
+\item It is in \emph{static single assignment} (SSA) form. Every value is
+  defined by exactly one instruction and never changed afterwards, so a
+  variable of the source program which is assigned twice becomes two values.
+\item It is \emph{target-aware but not target-specific}. A module names the
+  processor family for which it is meant, and the sizes and alignments of its
+  types, but the instructions themselves (\code{add}, \code{load}, \code{br})
+  are the same for an x86, an Arm and a GPU target.
 \end{itemize}
 
 Figure~\ref{fig:px06-hourglass} places the compilers of this book around the
-IR. Two back ends produce PTX from it. NVIDIA's is the NVVM compiler, a
-library (\code{libnvvm.so}) and a program (\code{cicc}) inside the CUDA
-toolkit; it accepts a dialect called NVVM IR (Section~\ref{sec:px06-nvvm}).
-The other is the NVPTX back end of the open-source LLVM project, used by
-\code{clang} and by Julia. Both write PTX text, and from there on the path is
-common: \code{ptxas} or the driver's own compiler turn PTX into machine code
-for one GPU architecture (Chapters~\ref{ch:nvcc} and~\ref{ch:sass}).
+IR. Two back ends produce PTX from it. NVIDIA's back end is the NVVM compiler,
+which exists as a library (\code{libnvvm.so}) and as a program (\code{cicc})
+inside the CUDA toolkit, and which accepts a dialect called NVVM IR
+(Section~\ref{sec:px06-nvvm}). The other is the NVPTX back end of the
+open-source LLVM project, which is used by \code{clang} and by Julia. Both
+write PTX text, and from there on the path is common: \code{ptxas}, or the
+driver's own compiler, turns PTX into machine code for one GPU architecture
+(Chapters~\ref{ch:nvcc} and~\ref{ch:sass}).
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}[node distance=6mm and 4mm]
@@ -117,31 +120,31 @@ share. The quoted strings are the first comment lines of the PTX files in
 LLVM IR exists in three equivalent forms (Figure~\ref{fig:px06-forms}).
 
 The \emph{in-memory} form is a graph of C++ objects (modules, functions,
-basic blocks, instructions) that the optimization passes work on. Julia
-builds this form directly through the LLVM library that is part of the Julia
-run time, and never needs another one for its own purposes.
+basic blocks, instructions) on which the optimization passes work. Julia
+builds this form directly, through the LLVM library which is part of the
+Julia run time, and for its own purposes never needs another one.
 
 \emph{Bitcode} is the binary serialization, a file with the extension
-\code{.bc}. It is what is stored and passed between tools. The math library
-of CUDA on the \GB{} is such a file,
+\code{.bc}, and it is the form which is stored and passed between tools. The
+math library of CUDA on the \GB{} is such a file,
 \code{/usr/local/cuda/nvvm/libdevice/libdevice.10.bc}, 464{,}132 bytes long;
-its first four bytes are \code{42 43 c0 de}, the letters \code{BC} followed
-by \code{0xC0DE}, which is the signature of every bitcode file. CUDA.jl also
-uses bitcode at the last step: the source of GPUCompiler~2.22.2 serializes the
-optimized module and passes the buffer to the NVPTX back end, which in this
-installation is a separate library (\code{libnvptx.so} of the package
-\code{NVPTX\_LLVM\_Backend\_jll}) and not the LLVM inside Julia.
+its first four bytes are \code{42 43 c0 de}, that is the letters \code{BC}
+followed by \code{0xC0DE}, which is the signature of every bitcode file.
+CUDA.jl also uses bitcode at the last step. The source of GPUCompiler~2.22.2
+serializes the optimized module and passes the buffer to the NVPTX back end,
+which in this installation is a separate library (\code{libnvptx.so} of the
+package \code{NVPTX\_LLVM\_Backend\_jll}) rather than the LLVM inside Julia.
 (Here and below, statements about the source of GPUCompiler and about
 \code{nvvm.h} were read from the versions installed on the \GB; the quoted
 lines are not reproduced in the artifacts.)
 
 The \emph{text} form, with the extension \code{.ll}, is the assembly language
-of the IR and the form in which we read it in this chapter. The LLVM tools
-\code{llvm-as} and \code{llvm-dis} convert between text and bitcode, and
-\code{opt} and \code{llc} run the optimizer and a back end on either. The
-text is meant for people, and its details change between LLVM releases; the
-bitcode reader, in contrast, accepts files written by older releases. This
-matters in Section~\ref{sec:px06-nvvm}.
+of the IR, and it is the form in which we shall read it in this chapter. The
+LLVM tools \code{llvm-as} and \code{llvm-dis} convert between text and
+bitcode, while \code{opt} and \code{llc} run the optimizer and a back end on
+either. The text is meant for people, and its details change between LLVM
+releases; the bitcode reader, in contrast, accepts files written by older
+releases. We shall see why this matters in Section~\ref{sec:px06-nvvm}.
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}[node distance=14mm]
@@ -164,10 +167,10 @@ of this book.}
 
 \subsection{Which tools we have}
 
-The LLVM command-line tools are not needed to follow this chapter, and most
-of them are absent from our machines. Table~\ref{tab:px06-tools} lists what
-we found. The IR in this chapter therefore comes from four sources: the
-\code{@device\_code\_llvm} macro of CUDA.jl on the \GB{}; the file that
+You do not need the LLVM command-line tools to follow this chapter, and most
+of them are in fact absent from our machines; Table~\ref{tab:px06-tools} lists
+what we found. The IR in this chapter therefore comes from four sources: the
+\code{@device\_code\_llvm} macro of CUDA.jl on the \GB{}; the file which
 \code{nvfortran -gpu=keep} leaves behind; the host \code{clang} of the
 MacBook Pro, which can emit IR for the \code{nvptx64} target although it
 cannot generate PTX from it; and the library interface of the NVVM compiler,
@@ -194,7 +197,7 @@ NVPTX back end for Julia & \code{NVPTX\_LLVM\_Backend\_jll} 23.1.2 & -- \\
 \end{table}
 
 The Julia kernels of this chapter are in \code{\compsrc/px06\_llvm\_kernels.jl}.
-The script compiles each kernel without launching it and writes the
+The script compiles each kernel without launching it, and writes the
 unoptimized IR, the optimized IR and the PTX to files:
 \begin{lstlisting}[style=julia]
 CUDA.@device_code_llvm io=io debuginfo=:none                 f()  # optimized
@@ -202,135 +205,137 @@ CUDA.@device_code_llvm io=io debuginfo=:none optimize=false  f()  # as generated
 CUDA.@device_code_llvm io=io debuginfo=:none dump_module=true f() # whole module
 CUDA.@device_code_ptx  io=io                                 f()
 \end{lstlisting}
-where \code{f()} is \code{@cuda launch=false kernel(args...)}. It was run on the
-\GB{} as \code{julia px06\_llvm\_kernels.jl out}; the outputs are the files
+where \code{f()} is \code{@cuda launch=false kernel(args...)}. We ran it on the
+\GB{} as \code{julia px06\_llvm\_kernels.jl out}, and its outputs are the files
 \code{px06\_*} in \code{artifacts/gb10}. The three dumps of the triad kernel
-that existed before (\code{jl\_triad\_llvm.txt} and its companions) come from
+which existed before (\code{jl\_triad\_llvm.txt} and its companions) come from
 \code{\compsrc/julia\_pipeline.jl}.
 
-Julia writes long names into its IR. The kernel \code{triad\_kernel!} is
-called
+Julia writes long names into its IR; the kernel \code{triad\_kernel!}, for
+instance, is called
 \begin{lstlisting}[style=text]
 _Z13triad_kernel_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S0_
 \end{lstlisting}
-and the type of a device vector is written out as a literal structure wherever it
-occurs. For the listings we use copies in which a script,
+and the type of a device vector is written out as a literal structure wherever
+it occurs. For the listings we therefore use copies in which a script,
 \code{\compsrc/px06\_shorten.py}, has made four textual substitutions: the
 mangled kernel name becomes the function name (\code{triad\_kernel}), the
 structure type \il|{ ptr addrspace(1), i64, [1 x i64], i64 }| becomes
 \il|%CuVec|, the suffix \code{::CuDeviceArray} is dropped from value names,
-and the run of blanks before a trailing comment is shortened. Line numbers
-are unchanged, so the numbers printed beside our listings are also the line
-numbers of the original files. The derived files end in \code{\_short.txt}.
+and the run of blanks before a trailing comment is shortened. Since the line
+numbers are unchanged, the numbers printed beside our listings are also the
+line numbers of the original files. The derived files end in
+\code{\_short.txt}.
 
 \section{Modules, functions, blocks and values}
 \label{sec:px06-module}
 
 \subsection{The module}
 
-The unit of LLVM IR is the \emph{module}: one translation unit, with its
-global variables, its functions, the declarations of functions defined
-elsewhere, and metadata. \code{dump\_module=true} prints the whole module
-that contains the triad kernel; it is 68 lines long. It begins with two
-statements about the target:
+The unit of LLVM IR is the \emph{module}, which is one translation unit
+together with its global variables, its functions, the declarations of
+functions defined elsewhere, and its metadata. \code{dump\_module=true} prints
+the whole module which contains the triad kernel, 68 lines long, and it begins
+with two statements about the target:
 
 \pxl{2}{5}{\artgb/px06_triad_module_short.txt}
 
-\noindent A line that begins with a semicolon is a comment. The \emph{target
+\noindent A line which begins with a semicolon is a comment. The \emph{target
 triple} \code{nvptx64-nvidia-cuda} names the architecture (NVPTX with 64-bit
-pointers), the vendor and the operating environment; it selects the back
+pointers), the vendor and the operating environment, and it selects the back
 end. The \emph{data layout} string tells the optimizer the sizes and
-alignments that the back end will use, so that both agree on the offset of a
-structure member. It is a list of items separated by hyphens: \code{e} says
-little-endian; \code{i64:64} says that a 64-bit integer is aligned to 64
+alignments which the back end will use, so that both agree on the offset of a
+structure member. It is a list of items separated by hyphens: \code{e} means
+little-endian; \code{i64:64} means that a 64-bit integer is aligned to 64
 bits, and likewise for 128 and 256 bits; \code{v16:16} and \code{v32:32} give
-the alignment of 16- and 32-bit vectors; \code{n16:32:64} lists the integer
-widths that are native to the target, which tells the optimizer that
+the alignment of 16- and 32-bit vectors; and \code{n16:32:64} lists the integer
+widths which are native to the target, which tells the optimizer that
 arithmetic in 16, 32 and 64 bits is cheap and that it should not, for
 example, narrow a loop counter to 8 bits. The one pointer item,
-\code{p6:32:32}, says that pointers into address space~6 are 32 bits wide;
-all other pointers have the default size of 64 bits. A comment in the source
-of GPUCompiler calls address space~6 tensor memory. None of our kernels uses
-it. Address spaces are the subject of Section~\ref{sec:px06-as}.
+\code{p6:32:32}, states that pointers into address space~6 are 32 bits wide,
+while all other pointers have the default size of 64 bits. A comment in the
+source of GPUCompiler calls address space~6 tensor memory; none of our
+kernels uses it. We discuss address spaces in Section~\ref{sec:px06-as}.
 
-For comparison, the module that the same Julia compiles for the host
+For comparison, the module which the same Julia compiles for the host
 processor of the \GB{} begins with the triple \code{aarch64-unknown-linux-gnu},
-and the one that \code{clang} writes on the MacBook Pro with
+and the one which \code{clang} writes on the MacBook Pro with
 \code{x86\_64-apple-macosx26.0.0}
 (\code{px06\_chunk\_host\_llvm.txt} and \code{px06\_chunk\_host\_O1.ll},
 lines 3--4). Everything between the header and the metadata uses the same
 instruction set in all three.
 
-After the header come \emph{declarations}, functions that the module calls
-but does not define:
+After the header come the \emph{declarations}, that is the functions which
+the module calls but does not define:
 
 \pxl{7}{8}{\artgb/px06_triad_module_short.txt}
 
-\noindent The name begins with \code{@}, the mark of a global symbol. A name
-beginning with \code{llvm.} is an \emph{intrinsic}, a function that the
-compiler itself knows; \code{llvm.nvvm.read.ptx.sreg.tid.x} reads the PTX
-special register \code{\%tid.x}, which is \code{threadIdx.x}. \code{\#0}
-refers to an attribute group at the end of the module:
+\noindent The name begins with \code{@}, which is the mark of a global
+symbol. A name beginning with \code{llvm.} is an \emph{intrinsic}, a function
+which the compiler itself knows about; \code{llvm.nvvm.read.ptx.sreg.tid.x}
+reads the PTX special register \code{\%tid.x}, which is \code{threadIdx.x}.
+The \code{\#0} refers to an attribute group at the end of the module:
 
 \pxl{51}{52}{\artgb/px06_triad_module_short.txt}
 
-\noindent The attributes are promises to the optimizer. \code{memory(none)}
-says that the function reads and writes no memory, \code{nounwind} that it
-throws no exception, \code{willreturn} that it returns, \code{speculatable}
-that it may be executed even where the program would not have called it.
-Together they allow a call whose result is unused to be deleted and two calls
-to be merged into one. We will see both happen.
+\noindent The attributes are promises made to the optimizer. \code{memory(none)}
+says that the function neither reads nor writes memory, \code{nounwind} that it
+throws no exception, \code{willreturn} that it does return, and
+\code{speculatable} that it may be executed even where the program would not
+have called it. Together they allow a call whose result is unused to be
+deleted, and two calls to be merged into one; we shall see both happen.
 
-The module ends with \emph{metadata}, information that is attached to the
+The module ends with \emph{metadata}, which is information attached to the
 module without being part of its code:
 
 \pxl{54}{68}{\artgb/px06_triad_module_short.txt}
 
 \noindent Metadata names begin with an exclamation mark. Lines 54--58 are
-\emph{named} metadata, lists of the numbered nodes that follow.
+\emph{named} metadata, which are lists of the numbered nodes that follow.
 \code{!julia.kernel} (line 58) points to node \code{!8}, which holds a
-reference to the kernel function: this is how GPUCompiler remembers which
+reference to the kernel function; this is how GPUCompiler remembers which
 function of the module is the entry point. \code{!nvvmir.version} holds the
-pair $(2, 0)$, the version of NVVM IR that the module claims to follow
-(Section~\ref{sec:px06-nvvm}). The module flag \code{nvvm-reflect-ftz} with
-the value 0 says that single-precision denormal numbers are not to be
-flushed to zero; it is consulted when the math library is specialized
-(Section~\ref{sec:px06-libdevice}). The named node of the same name
+pair $(2, 0)$, the version of NVVM IR which the module claims to follow
+(Section~\ref{sec:px06-nvvm}). The module flag \code{nvvm-reflect-ftz}, with
+the value 0, says that single-precision denormal numbers are not to be
+flushed to zero, and it is consulted when the math library is specialized
+(Section~\ref{sec:px06-libdevice}). Note that the named node of the same name
 (line 57, pointing to \code{!7 = !\{i32 1\}}) should not be read as
-``ftz = 1'': the value is in the module flag. We did not trace what reads the
-named node. The \code{llvm.ident} entry names clang
-3.8.0, a compiler that Julia does not contain; we take it to have arrived
-with bitcode that CUDA.jl links into every module, and did not trace it
-further.
+``ftz = 1'', since the value is in the module flag; we did not trace what
+reads the named node. The \code{llvm.ident} entry names clang 3.8.0, a
+compiler which Julia does not contain. We take it to have arrived with the
+bitcode which CUDA.jl links into every module, and did not trace it further.
 
 \subsection{Functions, basic blocks and values}
 
 A function \emph{definition} consists of a header and a list of \emph{basic
-blocks}. A basic block is a label followed by instructions that are executed
-one after the other; the last instruction of a block is a \emph{terminator},
-a branch or a return, and there are no jumps into or out of the middle of a
-block. The blocks and the branches between them form the \emph{control-flow
-graph} of the function.
+blocks}. A basic block is a label followed by instructions which are executed
+one after the other. The last instruction of a block is a \emph{terminator},
+either a branch or a return, and there are no jumps into or out of the middle
+of a block. The blocks, together with the branches between them, form the
+\emph{control-flow graph} of the function.
 
-An instruction that produces a result defines a \emph{value}, written with a
-percent sign: \code{\%8}, \code{\%.not}, \il|%"s::Float64"|. Values that the
-front end did not name are numbered in the order of their definition; names
-that contain characters other than letters, digits, dots and underscores are
-quoted. Because of the single-assignment rule, \code{\%8} means the same
-thing everywhere in the function: the result of the one instruction that
-defines it. One can therefore read IR as a set of equations.
+An instruction which produces a result defines a \emph{value}, written with a
+percent sign: \code{\%8}, \code{\%.not}, \il|%"s::Float64"|. Values which the
+front end did not name are numbered in the order of their definition, and
+names which contain characters other than letters, digits, dots and
+underscores are quoted. Because of the single-assignment rule, \code{\%8}
+means the same thing everywhere in the function, namely the result of the one
+instruction which defines it. One can therefore read IR as a set of
+equations.
 
 \subsection{Types}
 
-Table~\ref{tab:px06-types} lists the types that occur in our kernels.
-Integers have a width in bits and no sign: whether \code{i32} is treated as
+Table~\ref{tab:px06-types} lists the types which occur in our kernels.
+Integers have a width in bits but no sign; whether an \code{i32} is treated as
 signed is a property of the instruction (\code{sext} or \code{zext} to widen,
-\code{icmp slt} or \code{icmp ult} to compare), not of the value. \code{i1}
-is a truth value. Pointers are \emph{opaque} in current LLVM: \code{ptr} does
-not say what it points to, and each \code{load} and \code{store} states the
-type it reads or writes. Older LLVM, including the LLVM~7 on which NVVM IR
-was founded, wrote \code{double*} for a pointer to \code{double}; we meet
-that spelling in Section~\ref{sec:px06-nvvm}.
+\code{icmp slt} or \code{icmp ult} to compare) rather than of the value.
+\code{i1} is a truth value. Pointers are \emph{opaque} in current LLVM:
+\code{ptr} does not say what it points to, and each \code{load} and
+\code{store} states the type which it reads or writes. Older releases of
+LLVM, including the LLVM~7 on which NVVM IR was founded, wrote \code{double*}
+for a pointer to \code{double}, and we shall meet that spelling in
+Section~\ref{sec:px06-nvvm}.
 
 \begin{table}[tbp]\centering\small
 \caption{LLVM types in the kernels of this chapter.}
@@ -355,16 +360,17 @@ Type & Meaning and where it occurs \\
 \end{tabular}
 \end{table}
 
-The type that we abbreviate as \code{\%CuVec} is the device-side
+The type which we abbreviate as \code{\%CuVec} is the device-side
 representation of a \code{CuArray} with one dimension. Its four members are a
 pointer into global memory, a 64-bit integer, an array of one 64-bit integer
-and another 64-bit integer; they are the fields \code{ptr}, \code{maxsize},
-\code{dims} and \code{len} of the Julia structure \code{CuDeviceArray}. With
-8-byte members throughout, the structure occupies 32 bytes, and
-\code{len} lies at offset 24 (Figure~\ref{fig:px06-layout}). Both numbers can
-be checked against compiler output: the PTX of the kernel declares each
-array parameter as 32 bytes with alignment 8, and reads the length of
-\code{a} from offset 24 of its parameter (Section~\ref{sec:px06-isel}).
+and another 64-bit integer, and they correspond to the fields \code{ptr},
+\code{maxsize}, \code{dims} and \code{len} of the Julia structure
+\code{CuDeviceArray}. Since all of its members are 8 bytes wide, the structure
+occupies 32 bytes, and \code{len} lies at offset 24
+(Figure~\ref{fig:px06-layout}). Both numbers can be checked against the
+output of the compiler: the PTX of the kernel declares each array parameter as
+32 bytes with alignment 8, and reads the length of \code{a} from offset 24 of
+its parameter (Section~\ref{sec:px06-isel}).
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}[x=0.93mm, y=1mm]
@@ -412,8 +418,8 @@ triad of Chapter~\ref{ch:memory}:
 
 \lstinputlisting[style=julia, firstline=5, lastline=11]{\compsrc/julia_pipeline.jl}
 
-\noindent Its optimized IR is 35 lines long. Lines 1 and 2 are comments;
-Figure~\ref{lst:px06-triad} shows the rest.
+\noindent Its optimized IR is 35 lines long. Lines 1 and 2 are comments, and
+Figure~\ref{lst:px06-triad} shows the rest, which we now read line by line.
 
 \begin{figure}[tbp]
 \pxl{3}{35}{\artgb/px06_jl_triad_llvm_short.txt}
@@ -423,101 +429,102 @@ Section~\ref{sec:px06-why}).}
 \label{lst:px06-triad}
 \end{figure}
 
-\paragraph{Line 3: the header.} \code{define} begins a definition.
-\code{ptx\_kernel} is the \emph{calling convention}: it marks the function as
-a kernel, an entry point that the host can launch, and the back end will
-write it as a PTX \code{.entry} and not as a \code{.func}. The return type is
-\code{void}, as it must be for a kernel. There are five parameters. The
-first, \code{\%state}, a structure of a pointer and an \code{i32}, is not
-in the Julia source;
-GPUCompiler adds it to every kernel to carry the place where an exception is
-reported. Then come the three arrays, each passed \emph{by value} as a
-\code{\%CuVec} structure, and the scalar \code{s} as a \code{double}.
-\code{local\_unnamed\_addr} says that the address of the function is not
-significant within the module, and \code{\#1} refers to the attribute group
-\code{norecurse} that we saw above.
+\paragraph{Line 3: the header.} \code{define} begins a definition, and
+\code{ptx\_kernel} is the \emph{calling convention}; it marks the function as
+a kernel, that is an entry point which the host can launch, so the back end
+will write it as a PTX \code{.entry} rather than as a \code{.func}. The return
+type is \code{void}, as it must be for a kernel. There are five parameters.
+The first, \code{\%state}, a structure of a pointer and an \code{i32}, does
+not appear in the Julia source; GPUCompiler adds it to every kernel to carry
+the place where an exception is reported. Then come the three arrays, each
+passed \emph{by value} as a \code{\%CuVec} structure, and finally the scalar
+\code{s} as a \code{double}. \code{local\_unnamed\_addr} says that the address
+of the function is not significant within the module, and \code{\#1} refers
+to the attribute group \code{norecurse} which we saw above.
 
-\paragraph{Lines 4--5: the entry block.} The first block is labelled
-\code{conversion}; the name is Julia's. Line~5 takes member number 3 out of
-the structure \code{a} with \code{extractvalue}: this is \code{len}, the
+\paragraph{Lines 4--5: the entry block.} The first block is labeled
+\code{conversion}, a name chosen by Julia. Line~5 takes member number 3 out of
+the structure \code{a} with \code{extractvalue}; this is \code{len}, the
 value of \code{length(a)}. The name of the result,
 \il|%"a.fca.3.extract"|, records where it came from, and its suffix was
-chosen by the optimizer, not by Julia (Section~\ref{sec:px06-opt}).
+chosen by the optimizer rather than by Julia (Section~\ref{sec:px06-opt}).
 
 \paragraph{Lines 6--14: the thread number.} Three calls read the special
 registers: \code{ctaid.x} is \code{blockIdx.x}, \code{ntid.x} is
-\code{blockDim.x} and \code{tid.x} is \code{threadIdx.x}, each an \code{i32}
-counted from zero. (CTA stands for cooperative thread array, the PTX word for
-a block.) Julia's \code{blockIdx().x} is one-based, so the source expression
-\code{(blockIdx().x - 1) * blockDim().x + threadIdx().x} is, in the
-zero-based registers,
+\code{blockDim.x} and \code{tid.x} is \code{threadIdx.x}, each of them an
+\code{i32} counted from zero. (CTA stands for cooperative thread array, which
+is the PTX word for a block.) Since Julia's \code{blockIdx().x} is one-based,
+the source expression \code{(blockIdx().x - 1) * blockDim().x + threadIdx().x}
+becomes, in the zero-based registers,
 \[ i = \code{ctaid.x}\cdot\code{ntid.x} + (\code{tid.x} + 1) . \]
 The IR computes exactly this. Lines 7 and 9 widen the block number and the
 block size to 64 bits with \code{zext} (zero extension), line~10 multiplies
 them, line~12 adds one to the thread number in 32 bits, line~13 widens the
-sum and line~14 adds it to the product. The result \code{\%8} is the
+sum, and line~14 adds it to the product. The result \code{\%8} is the
 one-based index $i$.
 
 The words between an operation and its type are \emph{flags}. \code{nuw} and
 \code{nsw} (``no unsigned wrap'', ``no signed wrap'') assert that the
-operation does not overflow; \code{nneg} on a \code{zext} asserts that the
+operation does not overflow, and \code{nneg} on a \code{zext} asserts that the
 operand is not negative, so that sign extension would give the same result.
-A flag is a licence for the optimizer: if the assertion is false, the result
-is a \emph{poison} value and the optimizer may do as it likes. The flags are
-true here because the compiler knows the ranges of the special registers (a
-thread number is below 1024, a block size at most 1024), so that none of
-these sums and products can overflow 64 bits. The flags were not in the IR
-that Julia generated; the optimizer derived them.
+A flag is a licence given to the optimizer; if the assertion turns out to be
+false, the result is a \emph{poison} value and the optimizer may do as it
+likes. Here the flags are true, since the compiler knows the ranges of the
+special registers (a thread number is below 1024, a block size at most 1024),
+and so none of these sums and products can overflow 64 bits. It is
+interesting to observe that the flags were not in the IR which Julia
+generated; the optimizer derived them.
 
 \paragraph{Lines 15--16: the guard.} \code{icmp sgt} compares two \code{i64}
-as signed integers and yields an \code{i1} that is true if $i >
+as signed integers and yields an \code{i1} which is true if $i >
 \code{length(a)}$. The conditional branch \code{br i1} goes to the block
-\code{L78} if it is true and to \code{L40} otherwise. The source says
-\code{if i <= length(a)}; the optimizer has inverted the condition, and named
-the result \code{\%.not} to say so.
+\code{L78} if it is true, and to \code{L40} otherwise. The source says
+\code{if i <= length(a)}; the optimizer has inverted the condition, and has
+named the result \code{\%.not} to say so.
 
 \paragraph{Lines 18--21: the data pointers.} The comment after the label
 lists the predecessors of the block. Three \code{extractvalue} instructions
 take member 0, the pointer, out of \code{c}, \code{b} and \code{a}. They
-stand in this block and not at the top because only this block uses them: a
-thread beyond the end of the array never needs the pointers.
+stand in this block rather than at the top because only this block uses them;
+a thread beyond the end of the array never needs the pointers.
 
 \paragraph{Lines 22--26: the two loads.} Line~22 computes $i-1$, the
-zero-based index, written as the addition of $-1$. \code{getelementptr}
-(GEP) on line~23 is address arithmetic and nothing else: given the element
+zero-based index, written as the addition of $-1$. The \code{getelementptr}
+(GEP) on line~23 is address arithmetic and nothing more: given the element
 type \code{double}, the base pointer and the index \code{\%9}, it computes
-$\code{base} + 8\cdot(i-1)$. It does not access memory. \code{inbounds}
+$\code{base} + 8\cdot(i-1)$, without accessing memory. \code{inbounds}
 promises that the result stays within the allocated object. The pointer has
-the type \code{ptr addrspace(1)}, a pointer into global memory. Line~24
-loads a \code{double} from that address; \code{align 8} states the alignment
-that the compiler may rely on. Lines 25--26 do the same for \code{c}.
+the type \code{ptr addrspace(1)}, that is a pointer into global memory.
+Line~24 loads a \code{double} from that address, and \code{align 8} states the
+alignment on which the compiler may rely. Lines 25--26 do the same for
+\code{c}.
 
 \paragraph{Lines 27--28: the arithmetic.} \code{fmul} multiplies $s$ by
 $c_i$, and \code{fadd} adds $b_i$. These are two IEEE operations with two
-roundings, and neither carries a fast-math flag. What the back end makes of
+roundings, and neither carries a fast-math flag; what the back end makes of
 them is the subject of Section~\ref{sec:px06-fp}.
 
 \paragraph{Lines 29--31: the store.} A third GEP computes the address of
-$a_i$; \code{store} writes the value \code{\%15} to it. A \code{store}
-defines no value, so the line has no left-hand side. The block ends with an
-unconditional branch.
+$a_i$, and \code{store} writes the value \code{\%15} to it. Since a
+\code{store} defines no value, the line has no left-hand side. The block ends
+with an unconditional branch.
 
-\paragraph{Lines 33--35.} The block \code{L78} has two predecessors and
-returns. \code{return nothing} of the source is \code{ret void}.
+\paragraph{Lines 33--35.} The block \code{L78} has two predecessors, and
+returns; the \code{return nothing} of the source has become \code{ret void}.
 
-The function has 26 instructions in 3 basic blocks. Nothing in it is
+The function has 26 instructions in 3 basic blocks, and nothing in it is
 specific to Julia any more: there is no garbage collector, no boxed value, no
-dynamic dispatch and no bounds check. A reader who knows the C kernel
-\code{triad\_k} of \code{\benchsrc/triad.cpp} will recognize it, with a
-structure where C has a pointer and with the index off by one.
+dynamic dispatch and no bounds check. If you know the C kernel
+\code{triad\_k} of \code{\benchsrc/triad.cpp} you will recognize it, with a
+structure where C has a pointer, and with the index off by one.
 
 \section{What optimization did}
 \label{sec:px06-opt}
 
-The same kernel printed with \code{optimize=false} is 99 lines long. That
-form is what Julia's code generator hands to LLVM, before any LLVM pass has
-run. Table~\ref{tab:px06-counts} counts its instructions by kind, beside the
-optimized form.
+The same kernel printed with \code{optimize=false} is 99 lines long. This is
+the form which Julia's code generator hands to LLVM, before any LLVM pass has
+run, and Table~\ref{tab:px06-counts} counts its instructions by kind, side by
+side with the optimized form.
 
 \begin{table}[tbp]\centering\small
 \caption{Instructions of \code{triad\_kernel!} before and after the LLVM
@@ -556,121 +563,124 @@ calls that read a special register & 9 & 3 \\
 \pxl{3}{26}{\artgb/px06_jl_triad_llvm_unopt_short.txt}
 
 \noindent The function begins by reserving stack memory for each array
-argument with \code{alloca} and storing the argument into it (lines 5--10).
-From then on the arrays are accessed through the pointers \code{\%0},
-\code{\%1} and \code{\%2}. This is how a front end that does not want to
-build SSA form itself treats every variable: as a memory cell, read with
-\code{load} and written with \code{store}.
+argument with \code{alloca}, and storing the argument into it (lines 5--10);
+from then on the arrays are accessed through the pointers \code{\%0},
+\code{\%1} and \code{\%2}. This is how a front end which does not wish to
+build SSA form itself treats every variable, namely as a memory cell, read
+with \code{load} and written with \code{store}.
 
-Line~14 asks the Julia run time for the task's garbage-collector stack.
-Lines 15--16 and many of those that follow load Julia global objects, 24
-loads in all, none of whose results is used. Lines 17, 21 and 24 read
-\code{blockIdx} in all three dimensions, because \code{blockIdx()} returns a
+Line~14 asks the Julia run time for the garbage-collector stack of the task.
+Lines 15--16, and many of those which follow, load Julia global objects, 24
+loads in all, and none of their results is used. Lines 17, 21 and 24 read
+\code{blockIdx} in all three dimensions, since \code{blockIdx()} returns a
 named tuple \code{(x, y, z)} of which the source then takes only \code{.x};
 the same happens for \code{blockDim()} and \code{threadIdx()}, nine calls in
-total. Lines 18 and 25--26 show the index arithmetic as written: add one to
-make the block number one-based, widen it with \code{sext} (sign extension,
-because Julia's \code{Int32} is signed), and subtract one again.
+total. Lines 18 and 25--26 show the index arithmetic as it was written: add
+one to make the block number one-based, widen it with \code{sext} (sign
+extension, because Julia's \code{Int32} is signed), and subtract one again.
 
-The first parameter of the optimized form, \code{\%state}, is missing here
-(compare line~3 with line~3 of Figure~\ref{lst:px06-triad}): it is added by
-a GPUCompiler pass that runs as part of the optimization pipeline.
+Note that the first parameter of the optimized form, \code{\%state}, is
+missing here (compare line~3 with line~3 of Figure~\ref{lst:px06-triad}); it
+is added by a GPUCompiler pass which runs as part of the optimization
+pipeline.
 
-The rest of the function is the guard and the body:
+The rest of the function consists of the guard and the body:
 
 \pxl{50}{72}{\artgb/px06_jl_triad_llvm_unopt_short.txt}
 
 \noindent Lines 50--51 read the length of \code{a} from the stack copy, at
 byte offset 24, which confirms Figure~\ref{fig:px06-layout}. Lines 52--54
 compute \code{i <= len}, negate it with \code{xor \ldots, true} and branch.
-The body continues in this manner to line 99 of the file. It is spread over
-seven blocks, several of which contain only a branch to the next
+The body continues in this manner up to line 99 of the file, spread over
+seven blocks, several of which contain nothing but a branch to the next
 (\code{L30}, \code{L45}, \code{L77}). The index $i-1$ is computed three
 times (lines 60, 72 and 86), once for each array access.
 
 \subsection{What Julia had already done}
 
-Two things that one might expect to find in this listing are not there.
-There is no call to \code{getindex} or \code{setindex!}, and there is no
-bounds check. Both were dealt with before LLVM saw the function. Julia has
-its own typed IR and its own optimizer in front of LLVM
+Two things which one might expect to find in this listing are absent: there
+is no call to \code{getindex} or \code{setindex!}, and there is no bounds
+check. Both were dealt with before LLVM ever saw the function. Julia has its
+own typed IR and its own optimizer in front of LLVM
 (Chapter~\ref{ch:juliajit}), and that optimizer inlines the small methods of
-\code{CuDeviceArray}; what remains of \code{b[i]} is a pointer load from the
-structure, an address computation and a load (lines 63--65). The block
-labels \code{L40}, \code{L55} and \code{L72} and the empty blocks between them
-are the remains of the three inlined calls and of the three places where a
-bounds check would stand: under \code{@inbounds} the checks are not
-generated, but the control flow around them is.
+\code{CuDeviceArray}, so that what remains of \code{b[i]} is a pointer load
+from the structure, an address computation and a load (lines 63--65). The
+block labels \code{L40}, \code{L55} and \code{L72}, and the empty blocks
+between them, are the remains of the three inlined calls and of the three
+places where a bounds check would stand; under \code{@inbounds} the checks
+are not generated, but the control flow around them is.
 
-To see the checks we compiled the kernel once more without \code{@inbounds}
+To see the checks we compiled the kernel once more, without \code{@inbounds}
 (\code{triad\_checked!} in \code{px06\_llvm\_kernels.jl}). Its optimized IR
-has 53 lines instead of 35, and contains these blocks:
+has 53 lines instead of 35, and contains the following blocks:
 
 \pxl{22}{37}{\artgb/px06_checked_llvm_short.txt}
 
 \noindent The index is compared with the lengths of \code{b} and of \code{c},
-and a failing comparison leads to a call of a function that reports the
+and a failing comparison leads to the call of a function which reports the
 error and does not return; \code{unreachable} tells the optimizer that
-control never arrives there. There is no third check for \code{a}: the guard
-\code{i <= length(a)} of the source already established it, and the
+control never arrives there. There is no third check for \code{a}, since the
+guard \code{i <= length(a)} of the source has already established it, and the
 optimizer removed the redundant comparison. The checks for \code{b} and
-\code{c} cannot be removed, because nothing in the kernel relates their
-lengths to that of \code{a}. This is the IR-level reason for writing
-\code{@inbounds} in a kernel once the launch code guarantees the sizes: the
-two comparisons and branches are executed by every thread. What the
-error-reporting function does is shown in Section~\ref{sec:px06-cannot}.
+\code{c}, however, cannot be removed, because nothing in the kernel relates
+their lengths to that of \code{a}. This is the reason, seen at the level of
+the IR, for writing \code{@inbounds} in a kernel once the launch code
+guarantees the sizes: the two comparisons and branches are otherwise executed
+by every thread. We show what the error-reporting function does in
+Section~\ref{sec:px06-cannot}.
 
 \subsection{The transformations}
 
-The step from 76 instructions to 26 is the work of a sequence of passes.
-Each of the following is visible in the difference between the two listings.
+The step from 76 instructions to 26 is the work of a sequence of passes, and
+each of the following can be seen in the difference between the two listings.
 
 \begin{enumerate}\setlength{\itemsep}{2pt}
 \item \emph{Promotion of memory to values.} The pass called SROA (scalar
   replacement of aggregates), like its older relative \code{mem2reg},
-  replaces a stack slot whose address does not escape by SSA values. The
+  replaces a stack slot whose address does not escape by SSA values, so the
   three \code{alloca}, the three stores into them and the four loads from
   them disappear. Where the unoptimized code loaded the pointer of \code{b}
   from the stack copy (line~63), the optimized code extracts it from the
   argument itself: \il|extractvalue %CuVec %"b", 0|. SROA names such values
   after the argument with the suffix \code{.fca.}$k$\code{.extract}, for
-  member $k$ of a first-class aggregate; that is the origin of the names in
-  Figure~\ref{lst:px06-triad}.
+  member $k$ of a first-class aggregate, and this is the origin of the names
+  in Figure~\ref{lst:px06-triad}.
 \item \emph{Dead-code elimination.} An instruction without side effects
   whose result is not used is deleted. This removes the 24 loads of Julia
-  globals and the call to \code{julia.get\_pgcstack}, and it removes six of
-  the nine reads of special registers: the \code{y} and \code{z} components
-  were never used, and the declaration of the intrinsic says
-  \code{memory(none)}, so that the calls may go.
+  globals and the call to \code{julia.get\_pgcstack}, and also six of the
+  nine reads of special registers; the \code{y} and \code{z} components were
+  never used, and since the declaration of the intrinsic says
+  \code{memory(none)}, the calls may go.
 \item \emph{Common-subexpression elimination.} The three computations of
   $i-1$ become one (line~22 of Figure~\ref{lst:px06-triad}).
-\item \emph{Instruction combining.} \code{add i32 \%3, 1}, \code{sext},
-  \code{sub i64 \ldots, 1} on the block number cancel to a plain widening.
-  \code{icmp sle} followed by \code{xor \ldots, true} becomes \code{icmp
-  sgt}. \code{sub \ldots, 1} is rewritten in the canonical form \code{add
-  \ldots, -1}.
-\item \emph{Range propagation.} Because the special registers are known to
-  be non-negative and small, \code{sext} becomes \code{zext nneg}, and the
+\item \emph{Instruction combining.} The sequence \code{add i32 \%3, 1},
+  \code{sext}, \code{sub i64 \ldots, 1} on the block number cancels to a
+  plain widening, \code{icmp sle} followed by \code{xor \ldots, true} becomes
+  \code{icmp sgt}, and \code{sub \ldots, 1} is rewritten in the canonical
+  form \code{add \ldots, -1}.
+\item \emph{Range propagation.} Since the special registers are known to be
+  non-negative and small, \code{sext} becomes \code{zext nneg}, and the
   additions and the multiplication receive \code{nuw nsw}. This pays off in
-  the back end: an unsigned 32-bit by 32-bit multiplication with a 64-bit
-  result is one PTX instruction (Section~\ref{sec:px06-isel}).
-\item \emph{Simplification of the control-flow graph.} Blocks that contain
-  only a branch are merged with their successors; ten blocks become three.
+  the back end, where an unsigned 32-bit by 32-bit multiplication with a
+  64-bit result is a single PTX instruction (Section~\ref{sec:px06-isel}).
+\item \emph{Simplification of the control-flow graph.} Blocks which contain
+  only a branch are merged with their successors, and ten blocks become
+  three.
 \item \emph{Sinking.} The three \code{extractvalue} of the pointers are
-  placed in the block that uses them.
+  moved into the block which uses them.
 \end{enumerate}
 
-\noindent What did \emph{not} happen is as instructive. The loads and the
-store of the array elements, the multiplication and the addition are the
+\noindent What did \emph{not} happen is just as instructive. The loads and
+the store of the array elements, the multiplication and the addition are the
 same six instructions in both forms. The optimizer removes what the language
-added around the computation; the computation itself was there from the
-start.
+has added around the computation, whereas the computation itself was there
+from the start.
 
 Figure~\ref{fig:px06-lines} shows the sizes of both forms for all seven
-kernels that the script compiles. The kernel with four floating-point
-variants (\code{fp}) shrinks most, because its six array arguments multiply
-the scaffolding; the kernel that calls \code{sin} shrinks least, because the
-body of the library function is real work that stays.
+kernels which the script compiles. The kernel with four floating-point
+variants (\code{fp}) shrinks the most, because its six array arguments
+multiply the scaffolding, and the kernel which calls \code{sin} shrinks the
+least, because the body of the library function is real work which stays.
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}
@@ -700,25 +710,26 @@ GPUCompiler 2.22.2, LLVM 20.1.8). Line counts of the files in
 
 \subsection{Other front ends write the same scaffolding}
 
-The memory-cell style is not peculiar to Julia. \code{clang} without
-optimization writes it too; this is the beginning of the C++ triad kernel of
-\code{\compsrc/px06\_triad\_clang.cu}, compiled on the MacBook Pro with
+The memory-cell style is by no means peculiar to Julia; \code{clang} writes
+it too when it does not optimize. The following is the beginning of the C++
+triad kernel of \code{\compsrc/px06\_triad\_clang.cu}, compiled on the
+MacBook Pro with
 \code{clang -cc1 -x cuda -triple nvptx64-nvidia-cuda -fcuda-is-device -O0
 -emit-llvm}:
 
 \pxl{8}{19}{\artgb/px06_triad_clang_nvptx_O0.ll}
 
-\noindent and this is the beginning of the kernel that \code{nvfortran}
-generates for the \code{do concurrent} triad of
+\noindent and here, for comparison, is the beginning of the kernel which
+\code{nvfortran} generates for the \code{do concurrent} triad of
 \code{\isosrc/iso\_kernels.f90} (the file \code{iso\_kernels.n001.gpu} that
 \code{-gpu=keep} leaves behind, see Chapter~\ref{ch:fortran}):
 
 \pxl{803}{812}{\artgb/iso_kernels.n001.gpu}
 
 \noindent Every parameter is copied to a stack slot before anything else
-happens. The front ends rely on the same passes to clean this up, which is
-the practical meaning of a shared IR: the optimizer that turns line~15 of
-the \code{clang} listing into nothing is the one that removed Julia's
+happens. All the front ends rely on the same passes to clean this up, and this
+is the practical meaning of a shared IR: the optimizer which turns line~15 of
+the \code{clang} listing into nothing is the same one which removed Julia's
 \code{alloca}. The \code{nvfortran} file also shows the older pointer
 spelling, \code{double*} and \code{double**}, to which we return in
 Section~\ref{sec:px06-nvvm}.
@@ -726,36 +737,37 @@ Section~\ref{sec:px06-nvvm}.
 \section{Control flow: branches, phi nodes and loops}
 \label{sec:px06-cfg}
 
-The triad has one branch and no loop. Two kernels of the benchmark suite
-have loops, and we rewrote both in Julia to read their IR.
+The triad has one branch and no loop. Two kernels of the benchmark suite do
+have loops, and we rewrote both of them in Julia in order to read their IR.
 
 \subsection{A counted loop: the chunk sum of pi}
 
 The kernel of \code{\benchsrc/pi.cpp} sums $4/(1+x^2)$ over a chunk of
-$2^{14}$ points. In Julia:
+$2^{14}$ points; in Julia it reads as follows.
 
 \lstinputlisting[style=julia, firstline=9, lastline=21]{\compsrc/px06_llvm_kernels.jl}
 
 \noindent The variable \code{s} is assigned in every iteration, and so is the
-loop counter. In SSA form a value cannot be assigned twice. The device that
-reconciles a loop with single assignment is the \emph{phi node}: an
-instruction at the head of a block that selects one of several values
-according to the block from which control arrived. The loop of the optimized
-IR is the block \code{L31}:
+loop counter, yet in SSA form a value cannot be assigned twice. The device
+which reconciles a loop with single assignment is the \emph{phi node}, an
+instruction at the head of a block which selects one of several values
+according to the block from which control arrived. In the optimized IR the
+loop is the block \code{L31}:
 
 \pxl{18}{50}{\artgb/px06_pi_llvm_short.txt}
 
-\paragraph{Lines 18--21} are the \emph{preheader}, executed once before the
-loop. Line~19 computes $c-1$ and line~20 multiplies it by the chunk size;
-the multiplication by $2^{14}$ has become a shift left by 14 (\code{shl}).
+\paragraph{Lines 18--21} are the \emph{preheader}, which is executed once
+before the loop. Line~19 computes $c-1$ and line~20 multiplies it by the
+chunk size; note that the multiplication by $2^{14}$ has become a shift left
+by 14 (\code{shl}).
 
 \paragraph{Lines 23--25.} The block \code{L31} has two predecessors, the
-preheader \code{L29} and itself. \code{\%value\_phi} is the loop counter: it
-is 0 if control came from \code{L29} and \code{\%28} if it came around the
-loop. \code{\%value\_phi10} is the running sum \code{s}: 0.0 on entry and
-\code{\%27} afterwards. A phi node is not an operation that a processor
-executes; it states which earlier value is meant. All phi nodes of a block
-come first and are understood to act at the same time.
+preheader \code{L29} and itself. \code{\%value\_phi} is the loop counter,
+which is 0 if control came from \code{L29} and \code{\%28} if it came around
+the loop, and \code{\%value\_phi10} is the running sum \code{s}, 0.0 on entry
+and \code{\%27} afterwards. A phi node is not an operation which a processor
+executes; it merely states which earlier value is meant. All the phi nodes
+of a block come first, and they are understood to act at the same time.
 
 \paragraph{Lines 26--33} are one iteration. \code{uitofp} converts the
 integer $i_0+i$ to \code{double}; then follow the addition of 0.5, the
@@ -763,41 +775,41 @@ multiplication by $h$, the square, the addition of 1, the division
 \code{fdiv} of 4 by the result, and the addition to the running sum. Each
 instruction is one IEEE operation of the source, in the order of the source.
 
-\paragraph{Lines 34--42} are the same computation again for $i+1$. The
-optimizer has \emph{unrolled} the loop by a factor of two: one trip through
-the block performs two iterations of the source. The index $i+1$ is formed
-on line~34 by \code{or disjoint \ldots, 1}, which equals an addition because
-the counter is even and its lowest bit therefore zero; \code{disjoint}
-states exactly that. The two additions to the sum are chained
-(\code{\%18} feeds line~42): the order of the floating-point additions is
-that of the source, since without a fast-math flag the optimizer may not
+\paragraph{Lines 34--42} are the same computation once more, for $i+1$; the
+optimizer has \emph{unrolled} the loop by a factor of two, so that one trip
+through the block performs two iterations of the source. The index $i+1$ is
+formed on line~34 by \code{or disjoint \ldots, 1}, which equals an addition
+because the counter is even and its lowest bit therefore zero, and
+\code{disjoint} states exactly that. The two additions to the sum are chained
+(\code{\%18} feeds line~42), so the order of the floating-point additions is
+that of the source; without a fast-math flag the optimizer may not
 reassociate them.
 
 \paragraph{Lines 43--45.} The counter is compared with 16382, its last even
-value, and incremented by 2. The conditional branch returns to \code{L31} or
-leaves for \code{L63}. An edge from a block to an earlier block, here from
-\code{L31} to itself, is a \emph{back edge}; it is what makes a loop in the
-control-flow graph.
+value, and incremented by 2, and the conditional branch either returns to
+\code{L31} or leaves for \code{L63}. An edge from a block to an earlier block,
+here from \code{L31} to itself, is called a \emph{back edge}, and it is the
+back edge which makes a loop in the control-flow graph.
 
 \paragraph{Lines 47--50.} After the loop the sum \code{\%27} is stored into
 \code{out[c]}.
 
-The factor of unrolling is a decision of the particular optimizer, not a
-property of the kernel. \code{nvcc}'s PTX for the C version of the same loop
-(\code{pi\_sm121.ptx}) contains eight divisions in its loop body where the
-Julia PTX (\code{px06\_pi\_ptx.txt}) contains two: NVIDIA's compiler unrolled
-by eight, Julia's LLVM pipeline by two.
+The factor of unrolling is a decision of the particular optimizer rather than
+a property of the kernel. The PTX which \code{nvcc} writes for the C version
+of the same loop (\code{pi\_sm121.ptx}) contains eight divisions in its loop
+body where the Julia PTX (\code{px06\_pi\_ptx.txt}) contains two; NVIDIA's
+compiler unrolled by eight, and Julia's LLVM pipeline by two.
 
 \subsection{The same loop for three targets}
 
-The function \code{chunk\_sum}, the loop of the pi kernel without the kernel
-around it, can be compiled for a CPU as well. Table~\ref{tab:px06-targets}
-compares the loop that three compilers produce from it. The middle of each
-is the same sequence \code{uitofp} or \code{sitofp}, \code{fadd},
-\code{fmul}, \code{fmul}, \code{fadd}, \code{fdiv}, \code{fadd} (clang
-\code{-O1} has \code{llvm.fmuladd} in place of the \code{fmul} and
-\code{fadd} of $x^2+1$). What
-differs is what the target makes worthwhile.
+The function \code{chunk\_sum}, which is the loop of the pi kernel without
+the kernel around it, can be compiled for a CPU as well, and
+Table~\ref{tab:px06-targets} compares the loops which three compilers produce
+from it. The middle of each is the same sequence \code{uitofp} or
+\code{sitofp}, \code{fadd}, \code{fmul}, \code{fmul}, \code{fadd},
+\code{fdiv}, \code{fadd} (clang \code{-O1} has \code{llvm.fmuladd} in place
+of the \code{fmul} and \code{fadd} of $x^2+1$). Where they differ is in what
+each target makes worthwhile.
 
 \begin{table}[tbp]\centering\small
 \caption{The loop of \code{chunk\_sum} in optimized LLVM IR for three
@@ -822,63 +834,64 @@ Apple clang 21 \code{-O1},\newline \code{x86\_64-apple-macosx} &
 \end{table}
 
 For the Cortex-X925 and Cortex-A725 cores of the \GB{}, which implement the
-scalable vector extension, the loop vectorizer rewrites the loop to process
-whole vectors:
+scalable vector extension, the loop vectorizer rewrites the loop so that it
+processes whole vectors:
 
 \pxl{50}{57}{\artgb/px06_chunk_host_llvm.txt}
 
-\noindent The type \code{<vscale x 2 x double>} is a vector of two doubles
-times a factor that the processor fixes at run time; \code{fmul} and
-\code{fdiv} on such a type operate on all elements. The sum is formed by the
-intrinsic \code{llvm.vector.reduce.fadd}, which adds the elements of the
-vector to the accumulator one after the other, in order, so that the result
-is the one the scalar loop would give. For the \code{nvptx64} target no
-vector type appears in any of our kernels. A GPU thread is a scalar
-processor; the data parallelism of the GPU lies in running many threads, not
-in wide registers within one, and the back end offers no vector arithmetic,
-only loads and stores of two or four elements (\code{ld.global.nc.v2.b64} in
-the PTX of the sin kernel, \code{px06\_sin\_ptx\_short.txt}). The same source and the same optimizer thus give a vectorized loop on
-one side and a scalar loop on the other, and the only input that differs is
-the target.
+\noindent The type \code{<vscale x 2 x double>} is a vector of two doubles,
+times a factor which the processor fixes at run time, and \code{fmul} and
+\code{fdiv} on such a type operate on all of its elements. The sum is formed
+by the intrinsic \code{llvm.vector.reduce.fadd}, which adds the elements of
+the vector to the accumulator one after the other, in order, so that the
+result is the one which the scalar loop would give. For the \code{nvptx64}
+target, on the other hand, no vector type appears in any of our kernels. A
+GPU thread is a scalar processor; the data parallelism of the GPU lies in
+running many threads rather than in wide registers within one, and the back
+end offers no vector arithmetic, only loads and stores of two or four
+elements (\code{ld.global.nc.v2.b64} in the PTX of the sin kernel,
+\code{px06\_sin\_ptx\_short.txt}). Thus the same source and the same
+optimizer give a vectorized loop on one side and a scalar loop on the other,
+and the only input which differs is the target.
 
 \subsection{A data-dependent loop: Collatz}
 
 The Collatz kernel of Chapter~\ref{ch:basic} iterates $n \to 3n+1$ or $n \to
-n/2$ until $n = 1$, a loop whose trip count depends on the data.
+n/2$ until $n = 1$, which gives a loop whose trip count depends on the data.
 
 \lstinputlisting[style=julia, firstline=24, lastline=36]{\compsrc/px06_llvm_kernels.jl}
 
 \pxl{15}{54}{\artgb/px06_collatz_llvm_short.txt}
 
-\noindent Figure~\ref{fig:px06-cfg} draws the control-flow graph of this
-listing. Lines 15--19 compute the value $i$ of the source as \code{\%9} and
-combine the two conditions of \code{1 <= i < n} into one \code{i1}:
-\code{\%10} is true if $i+1 < 2$, \code{\%11} if $i+1 > n$, and the
+\noindent The control-flow graph of this listing is drawn in
+Figure~\ref{fig:px06-cfg}. Lines 15--19 compute the value $i$ of the source as
+\code{\%9}, and combine the two conditions of \code{1 <= i < n} into one
+\code{i1}; \code{\%10} is true if $i+1 < 2$, \code{\%11} if $i+1 > n$, and the
 \code{select} on line~18 is their logical \emph{or}. (\code{select} is the
-IR's conditional expression: it yields its second operand if the first is
-true and the third otherwise, without any branch.)
+conditional expression of the IR: it yields its second operand if the first
+is true and the third otherwise, without any branch.)
 
-Block \code{L35} tests whether the loop runs at all: for $i = 1$ the
-\code{while} condition is false at once and control goes directly to
+Block \code{L35} tests whether the loop runs at all; for $i = 1$ the
+\code{while} condition is false at once, and control goes directly to
 \code{L64}.
 
 The loop consists of four blocks. \code{L52} is its header, with two phi
 nodes: \code{\%value\_phi103} is the current value $v$, which is \code{\%9}
 on entry and \code{\%value\_phi11} on every later iteration, and
-\code{\%value\_phi92} is the step count. The optimizer has narrowed the
-count from the \code{UInt32} of the source to \code{i16}, because only its
-low 16 bits are stored. Lines 28--30 test the lowest bit of $v$ and branch:
+\code{\%value\_phi92} is the step count. The optimizer has narrowed the count
+from the \code{UInt32} of the source to \code{i16}, since only its low 16
+bits are stored. Lines 28--30 test the lowest bit of $v$ and branch, either
 to \code{L57}, which computes $3v+1$, or to \code{L60}, which shifts right.
 The flag \code{exact} on \code{lshr} says that no one-bit is shifted out,
 which is true because this branch is taken only for even $v$. Both branches
 meet in \code{L61}, whose phi node \code{\%value\_phi11} picks $3v+1$ or
-$v/2$ according to the block that control came from. This is the source's
-conditional expression \code{? :} in SSA form: a diamond of blocks and a phi
-node at the join. \code{L61} increments the count, tests $v = 1$, and either
-leaves the loop or follows the back edge to \code{L52}.
+$v/2$ according to the block from which control came. This is the
+conditional expression \code{? :} of the source in SSA form, namely a diamond
+of blocks with a phi node at the join. \code{L61} increments the count, tests
+$v = 1$, and either leaves the loop or follows the back edge to \code{L52}.
 
 Block \code{L64} begins with one more phi node, named with the suffix
-\code{.lcssa}. It selects the final count: 0 if the loop was skipped,
+\code{.lcssa}, which selects the final count: 0 if the loop was skipped, and
 \code{\%18} if it ran. LLVM keeps loops in \emph{loop-closed} SSA form, in
 which every value that is computed in a loop and used after it passes
 through such a phi node at the exit.
@@ -923,21 +936,21 @@ the file; $\phi(x, y)$ is a phi node. $v_0$ is \code{\%9}, $v$ is
 
 \subsection{Branch or select}
 
-\code{clang} for x86 compiles the C function \code{collatz\_len} of
+For x86, \code{clang} compiles the C function \code{collatz\_len} of
 \code{\compsrc/px06\_chunk.c} into a loop of a single block:
 
 \pxl{37}{48}{\artgb/px06_chunk_host_O1.ll}
 
-\noindent Both successors of $v$ are computed in every iteration (lines
-42--44) and \code{select} chooses between them. For the GPU target Julia's
-pipeline kept the diamond of Figure~\ref{fig:px06-cfg}. Either form is a
-legal translation, and which one the machine code uses is decided again
-further down: the PTX of the Julia kernel (\code{px06\_collatz\_ptx.txt})
+\noindent Here both successors of $v$ are computed in every iteration (lines
+42--44), and \code{select} chooses between them, whereas for the GPU target
+Julia's pipeline kept the diamond of Figure~\ref{fig:px06-cfg}. Either form is
+a legal translation, and which one the machine code uses is decided again
+further down; the PTX of the Julia kernel (\code{px06\_collatz\_ptx.txt})
 still has the two branches, and whether the machine code has them is a
-question for Chapter~\ref{ch:sass}. For a GPU the difference has a meaning
-that it lacks on a CPU, since threads of one warp that take different
-branches cannot execute them together (Chapter~\ref{ch:exec}); a
-\code{select} never diverges. The IR is the level at which one can see which
+question for Chapter~\ref{ch:sass}. On a GPU the difference has a meaning
+which it lacks on a CPU, since threads of one warp which take different
+branches cannot execute them together (Chapter~\ref{ch:exec}), while a
+\code{select} never diverges. The IR is the level at which we can see which
 of the two the compiler chose.
 
 \section{What is particular to the GPU target}
@@ -946,8 +959,8 @@ of the two the compiler chose.
 \subsection{Address spaces}
 \label{sec:px06-as}
 
-A pointer type in LLVM carries an \emph{address space}, a small integer that
-the target may give a meaning. On a CPU target there is normally only
+A pointer type in LLVM carries an \emph{address space}, a small integer to
+which the target may give a meaning; on a CPU target there is normally only
 address space 0. The NVPTX target uses the number to say which kind of GPU
 memory a pointer refers to, and the kinds are those of PTX
 (Table~\ref{tab:px06-as}, Figure~\ref{fig:px06-as}).
@@ -971,14 +984,14 @@ Number & Name & PTX access & Seen in \\
 \end{table}
 
 A pointer in the \emph{generic} address space may point into any kind of
-memory; the hardware finds out which when the address is used. A pointer in
-a specific address space tells the compiler the kind in advance, so that it
+memory, and the hardware finds out which when the address is used. A pointer
+in a specific address space tells the compiler the kind in advance, so that it
 can emit the specific instruction. This is the first visible difference
-between the PTX of the two compilers for the triad. Julia's
-\code{CuDeviceArray} holds a \code{ptr addrspace(1)}: the type itself says
-that the data is in global memory, and the back end writes
-\code{ld.global} directly. A C pointer \code{double *} carries no such
-information; \code{nvcc} receives a generic pointer and converts it, with one
+between the PTX which the two compilers write for the triad. Julia's
+\code{CuDeviceArray} holds a \code{ptr addrspace(1)}, so the type itself says
+that the data is in global memory, and the back end writes \code{ld.global}
+directly. A C pointer \code{double *}, however, carries no such information;
+\code{nvcc} receives a generic pointer and must convert it, with one
 \code{cvta.to.global.u64} instruction per pointer (lines 41--43 of
 \code{triad\_sm121.ptx}), before it can write \code{ld.global}.
 
@@ -1011,39 +1024,40 @@ PTX memory instructions.}
 
 \subsection{Shared memory, a barrier and an atomic update}
 
-To see address space 3 and the synchronization primitives in IR we wrote a
-kernel that sums the elements of an array per block: every thread copies its
-element into shared memory, the threads wait for one another, and thread 1
-of each block adds the block's elements and adds the sum to a global total
-with an atomic operation.
+In order to see address space 3 and the synchronization primitives in IR, we
+wrote a kernel which sums the elements of an array per block. Every thread
+copies its element into shared memory, the threads wait for one another, and
+thread 1 of each block adds up the elements of its block and adds the sum to
+a global total with an atomic operation.
 
 \lstinputlisting[style=julia, firstline=39, lastline=53]{\compsrc/px06_llvm_kernels.jl}
 
 \noindent The shared array is a global variable of the module, in address
-space 3; this is line 10 of the module dump
+space 3, and it appears on line 10 of the module dump
 (\code{px06\_blocksum\_module.txt}):
 
 \pxl{10}{10}{\artgb/px06_blocksum_module_short.txt}
 
-\noindent 256 elements of \code{Float32} are 1024 bytes; the variable is
-\code{internal} to the module and has a zero initializer in the IR. The
-first half of the kernel uses it:
+\noindent 256 elements of \code{Float32} occupy 1024 bytes; the variable is
+\code{internal} to the module, and has a zero initializer in the IR. The
+first half of the kernel uses it as follows.
 
 \pxl{27}{34}{\artgb/px06_blocksum_llvm_short.txt}
 
-\noindent Line~28 is a phi node that implements the conditional expression
-\code{i <= length(x) ? x[i] : 0f0}: the loaded element if control came from
-the block that loaded it, zero otherwise. Line~30 computes the address of
-\code{sh[t]} relative to \code{@shmem}, and line~31 stores into it; both
-carry \code{addrspace(3)}. Line~32 is \code{sync\_threads()}: a call of the
-intrinsic \code{llvm.nvvm.barrier0}. In PTX these lines read
+\noindent Line~28 is a phi node which implements the conditional expression
+\code{i <= length(x) ? x[i] : 0f0}, yielding the loaded element if control
+came from the block which loaded it, and zero otherwise. Line~30 computes the
+address of \code{sh[t]} relative to \code{@shmem}, and line~31 stores into it;
+both carry \code{addrspace(3)}. Line~32 is \code{sync\_threads()}, which has
+become a call of the intrinsic \code{llvm.nvvm.barrier0}. In PTX these lines
+read
 
 \lstinputlisting[style=asm, linerange={29-29,49-53}]{\artgb/px06_blocksum_ptx_short.txt}
 
 \noindent The global variable has become a \code{.shared} declaration inside
-the kernel (the back end's comment on the preceding line of the file calls
-it a ``demoted variable''), the store is \code{st.shared}, and the barrier
-is \code{bar.sync 0}, the PTX form of \code{\_\_syncthreads()}
+the kernel (the comment of the back end on the preceding line of the file
+calls it a ``demoted variable''), the store is \code{st.shared}, and the
+barrier is \code{bar.sync 0}, the PTX form of \code{\_\_syncthreads()}
 (Chapter~\ref{ch:hello}).
 
 The end of the kernel holds the atomic update:
@@ -1051,62 +1065,64 @@ The end of the kernel holds the atomic update:
 \pxl{85}{96}{\artgb/px06_blocksum_llvm_short.txt}
 
 \noindent \code{atomicrmw} (atomic read-modify-write) is a general LLVM
-instruction, not a GPU intrinsic. Its operation here is \code{fadd}, its
-operands the pointer to \code{total[1]} in global memory and the block sum.
-\code{monotonic} is the weakest of LLVM's atomic orderings, and
+instruction rather than a GPU intrinsic. Its operation here is \code{fadd},
+and its operands are the pointer to \code{total[1]} in global memory and the
+block sum. \code{monotonic} is the weakest of LLVM's atomic orderings, and
 \il|syncscope("device")| says with respect to which other threads the
-operation is atomic: all threads of the device. The back end translates the
-one instruction into one PTX instruction,
+operation is atomic, in this case all the threads of the device. The back end
+translates the one instruction into one PTX instruction,
 \il|atom.relaxed.gpu.global.add.f32| (line 107 of
-\code{px06\_blocksum\_ptx.txt}). Lines 87--88 and 94--96 are a bounds check:
-\code{CUDA.@atomic total[1] += s} was not written under \code{@inbounds}, so
-the kernel verifies that \code{total} has at least one element.
+\code{px06\_blocksum\_ptx.txt}). Lines 87--88 and 94--96 are a bounds check;
+since \code{CUDA.@atomic total[1] += s} was not written under
+\code{@inbounds}, the kernel verifies that \code{total} has at least one
+element.
 
-The run of the script confirms the kernel: the 256 blocks of 256 threads
-returned 32930.082 for $2^{16}$ random \code{Float32} numbers whose sum,
-accumulated in double precision on the host, was 32930.068.
+The run of the script confirms that the kernel is correct: the 256 blocks of
+256 threads returned 32930.082 for $2^{16}$ random \code{Float32} numbers
+whose sum, accumulated in double precision on the host, was 32930.068.
 
 \subsection{Kernels and their metadata}
 \label{sec:px06-kernelmd}
 
 The back end must know which functions of a module are kernels, because a
-kernel is emitted differently from an ordinary device function: as a PTX
-\code{.entry}, with its parameters in the parameter space. There are two
-ways to say it, and our three producers of IR between them use both.
+kernel is emitted differently from an ordinary device function, namely as a
+PTX \code{.entry} with its parameters in the parameter space. There are two
+ways of saying so, and between them our three producers of IR use both.
 
 The older way, defined by NVVM IR, is module metadata. The named node
 \code{!nvvm.annotations} lists tuples of a function, a property name and a
 value, and the property \code{"kernel"} with the value 1 makes a kernel. The
-\code{nvfortran} file ends like this:
+\code{nvfortran} file ends as follows:
 
 \pxl{1000}{1003}{\artgb/iso_kernels.n001.gpu}
 
-\noindent Node \code{!53} marks the triad function as a kernel. Node
+\noindent Node \code{!53} marks the triad function as a kernel, while node
 \code{!54} uses the same mechanism for something else: \code{maxntidx} is a
 promise that the kernel is never launched with more than 128 threads per
 block in the first dimension, from which the compiler can bound
 \code{\%tid.x}.
 
-The newer way is the calling convention \code{ptx\_kernel} on the
-definition. Julia uses it alone (line~3 of Figure~\ref{lst:px06-triad}; its
-module has no \code{nvvm.annotations} node), and a comment in the source of
-GPUCompiler explains why: the back end converts the \code{"kernel"}
-annotation into the calling convention anyway, and with LLVM~20 or newer the
-annotation ``even causes miscompilations''. The Fortran file uses both: its
-definitions say \code{ptx\_kernel} (line 803) and its metadata says
-\code{"kernel"}. Apple clang~21 writes \code{ptx\_kernel} and a reduced
-annotation that names the function without a property (lines 7, 48 and 52
-of \code{px06\_triad\_clang\_nvptx\_O1.ll}).
+The newer way is the calling convention \code{ptx\_kernel} on the definition.
+Julia uses it alone (line~3 of Figure~\ref{lst:px06-triad}; its module has no
+\code{nvvm.annotations} node), and a comment in the source of GPUCompiler
+explains why: the back end converts the \code{"kernel"} annotation into the
+calling convention anyway, and with LLVM~20 or newer the annotation ``even
+causes miscompilations''. The Fortran file uses both, since its definitions
+say \code{ptx\_kernel} (line 803) and its metadata says \code{"kernel"}.
+Apple clang~21 writes \code{ptx\_kernel} together with a reduced annotation
+which names the function without a property (lines 7, 48 and 52 of
+\code{px06\_triad\_clang\_nvptx\_O1.ll}).
 
-Julia's own marker \code{!julia.kernel} serves GPUCompiler's passes, for
-instance the one that adds the \code{\%state} parameter, and means nothing to
-LLVM.
+Julia's own marker \code{!julia.kernel} serves the passes of GPUCompiler (for
+instance the one which adds the \code{\%state} parameter), and means nothing
+to LLVM.
 
 \subsection{Intrinsics}
 
-Everything that a GPU thread can do beyond computing and accessing memory
-reaches the IR as a call of an intrinsic with a name in \code{llvm.nvvm.}.
-Table~\ref{tab:px06-intr} lists those that occur in our files.
+Everything which a GPU thread can do beyond computing and accessing memory
+reaches the IR as a call of an intrinsic whose name begins with
+\code{llvm.nvvm.}; Table~\ref{tab:px06-intr} lists those which occur in our
+files.
 
 \begin{table}[tbp]\centering\small
 \caption{NVVM intrinsics and target-relevant instructions in the IR of this
@@ -1131,158 +1147,158 @@ In LLVM IR & In PTX & In CUDA C++ \\
 \end{tabular}
 \end{table}
 
-\noindent The declarations of the \code{sreg} intrinsics that Apple clang~21
-writes carry the ranges that the optimizer relies on
+\noindent The declarations of the \code{sreg} intrinsics which Apple clang~21
+writes carry the ranges on which the optimizer relies
 (\code{px06\_triad\_clang\_nvptx\_O1.ll}, lines 36--42):
 
 \pxl{39}{42}{\artgb/px06_triad_clang_nvptx_O1.ll}
 
 \noindent A block has between 1 and 1024 threads in the first dimension, and
-a thread number is below 1024. Ranges of this kind are what justified the
+a thread number is below 1024. It was ranges of this kind which justified the
 \code{nneg}, \code{nuw} and \code{nsw} flags of
 Section~\ref{sec:px06-walk}.
 
 \subsection{libdevice: the math library is bitcode}
 \label{sec:px06-libdevice}
 
-PTX has instructions for the square root and for the fused multiply-add but
+PTX has instructions for the square root and for the fused multiply-add, but
 none for a sine or an exponential. Those are functions of \code{libdevice},
 which CUDA ships as LLVM bitcode. A front end links the library into its
-module \emph{before} optimization, so that the functions the kernel calls
-become ordinary IR functions of the same module and are inlined and
-optimized together with it. The kernel
+module \emph{before} optimization, so that the functions which the kernel
+calls become ordinary IR functions of the same module, and are inlined and
+optimized together with it. Consider the kernel
 
 \lstinputlisting[style=julia, firstline=69, lastline=75]{\compsrc/px06_llvm_kernels.jl}
 
-\noindent compiles to 105 lines of optimized IR, most of which is the body
-of the library's double-precision sine:
+\noindent which compiles to 105 lines of optimized IR, most of which is the
+body of the double-precision sine of the library:
 
 \pxl{19}{41}{\artgb/px06_sin_llvm_short.txt}
 
-\noindent Line~23 loads \code{x[i]}. From line~24 on we are inside the
-sine: a test for infinity (\code{fabs} and \code{fcmp oeq} against the bit
-pattern \code{0x7FF0000000000000}), a multiplication by $2/\pi$ (the
-constant \code{0x3FE45F306DC9C883}), a conversion to the nearest integer
-with the NVVM intrinsic \code{d2i.rn}, and the reduction of the argument by
-three fused multiply-adds with the three parts of $\pi/2$ (lines 37--39).
-Large arguments take a slow path in a separate function (line~44 of the
-file). Line~41 branches to \code{\_\_nv\_sin.exit} (line~54 of the file),
-the join block that
-the inliner left where the call of the library function \code{\_\_nv\_sin}
-used to return. The polynomial that follows reads its coefficients from a
-table, \code{@\_\_cudart\_sin\_cos\_coeffs}, a constant array of 16 doubles
-in address space 1 that came into the module with the library (line 16 of
-\code{px06\_sin\_module.txt}) and that reappears in the PTX as a
-\code{.global} array of 128 bytes.
+\noindent Line~23 loads \code{x[i]}, and from line~24 on we are inside the
+sine. There is a test for infinity (\code{fabs} and \code{fcmp oeq} against
+the bit pattern \code{0x7FF0000000000000}), a multiplication by $2/\pi$ (the
+constant \code{0x3FE45F306DC9C883}), a conversion to the nearest integer with
+the NVVM intrinsic \code{d2i.rn}, and the reduction of the argument by three
+fused multiply-adds with the three parts of $\pi/2$ (lines 37--39). Large
+arguments take a slow path in a separate function (line~44 of the file).
+Line~41 branches to \code{\_\_nv\_sin.exit} (line~54 of the file), which is
+the join block that the inliner left where the call of the library function
+\code{\_\_nv\_sin} used to return. The polynomial which follows reads its
+coefficients from a table, \code{@\_\_cudart\_sin\_cos\_coeffs}, a constant
+array of 16 doubles in address space 1 which came into the module with the
+library (line 16 of \code{px06\_sin\_module.txt}), and which reappears in the
+PTX as a \code{.global} array of 128 bytes.
 
-The square root, in contrast, is line~97 of the same file, one call of
-\code{llvm.sqrt.f64}, and one PTX instruction, \code{sqrt.rn.f64} (line 108
-of \code{px06\_sin\_ptx.txt}).
+The square root, in contrast, is line~97 of the same file, a single call of
+\code{llvm.sqrt.f64}, and a single PTX instruction, \code{sqrt.rn.f64}
+(line 108 of \code{px06\_sin\_ptx.txt}).
 
-Three consequences follow from the library being IR and not machine code.
-The cost of a math function is visible to the optimizer, which can
-specialize it: a call with a constant argument can be folded away. The
-library is the same for every GPU architecture, since only the back end
-knows the architecture. And a language that produces LLVM IR gets the same
-sine as CUDA C++, provided it applies the same floating-point options; the
-module flag \code{nvvm-reflect-ftz} of Section~\ref{sec:px06-module} is one
-of those options, queried by library code that exists in two variants.
+Since the library is IR rather than machine code, three consequences follow.
+First, the cost of a math function is visible to the optimizer, which can
+specialize it; a call with a constant argument, for example, can be folded
+away. Second, the library is the same for every GPU architecture, since only
+the back end knows the architecture. Third, a language which produces LLVM IR
+gets the same sine as CUDA C++, provided it applies the same floating-point
+options; the module flag \code{nvvm-reflect-ftz} of
+Section~\ref{sec:px06-module} is one of those options, and it is queried by
+library code which exists in two variants.
 
-The domain check of Julia's \code{sqrt} is in the same file: \code{sqrt} of
-a negative \code{Float64} is an error in Julia, so line~58 compares the
-argument with zero and line~62 calls a function that reports a
-\code{DomainError}.
+The domain check of Julia's \code{sqrt} is in the same file. Since the
+\code{sqrt} of a negative \code{Float64} is an error in Julia, line~58
+compares the argument with zero, and line~62 calls a function which reports
+a \code{DomainError}.
 
 \subsection{What the target cannot express, and what Julia does about it}
 \label{sec:px06-cannot}
 
-LLVM IR can describe programs that no GPU kernel can be. Three restrictions
-matter in practice.
+LLVM IR can describe programs which no GPU kernel can be, and in practice
+three restrictions matter.
 
-\paragraph{No exceptions.} A kernel cannot unwind its stack to a handler:
-PTX has no mechanism for it, and the host that could catch the exception is
-a different processor. Julia code can throw, however, even in the middle of
-arithmetic, as the bounds and domain checks have shown. GPUCompiler
-therefore replaces every \code{throw} by a call of a function that records
-the error and stops the thread. This is the function that the bounds check
-of \code{triad\_checked!} calls, from the module dump:
+\paragraph{No exceptions.} A kernel cannot unwind its stack to a handler,
+since PTX has no mechanism for doing so, and the host which could catch the
+exception is a different processor. Julia code can throw, however, even in
+the middle of arithmetic, as the bounds and domain checks have shown.
+GPUCompiler therefore replaces every \code{throw} by a call of a function
+which records the error and stops the thread. The following is the function
+which the bounds check of \code{triad\_checked!} calls, taken from the module
+dump:
 
 \pxl{50}{62}{\artgb/px06_checked_module_short.txt}
 
-\noindent The function takes the kernel state. Member 0 of the state is a
-pointer to a record of the error; lines 54--57 store two pointers into that
-record, to the constant strings \code{"BoundsError"} and
-\code{"Out-of-bounds array access"} that are the global variables \code{@0}
+\noindent The function takes the kernel state, whose member 0 is a pointer to
+a record of the error. Lines 54--57 store two pointers into that record,
+pointing to the constant strings \code{"BoundsError"} and
+\code{"Out-of-bounds array access"}, which are the global variables \code{@0}
 and \code{@1} of the module. \code{gpu\_report\_exception} prints a message
-through \code{vprintf}, the device-side \code{printf} of CUDA.
+through \code{vprintf}, the device-side \code{printf} of CUDA, and
 \code{gpu\_signal\_exception} sets a flag in the record, with an atomic
-compare-and-exchange so that the first of many failing threads wins, and
-ends like this:
+compare-and-exchange so that the first of many failing threads wins; it ends
+as follows.
 
 \pxl{426}{430}{\artgb/px06_checked_module_short.txt}
 
-\noindent \il|call void asm "exit;"| is \emph{inline assembly}: the string is
-copied into the PTX, where \code{exit} terminates the thread.
+\noindent \il|call void asm "exit;"| is \emph{inline assembly}; the string is
+copied into the PTX, where \code{exit} terminates the thread, and the
 \code{llvm.trap} after the call (line 60 above) is a second line of defence.
 After the kernel has finished, the host side of CUDA.jl inspects the record
-and throws a Julia exception on the CPU. An exception on the device thus
-becomes a flag, a message and the end of one thread; this is why the first
-parameter of every Julia kernel is the 16-byte state of
+and throws a Julia exception on the CPU. Thus an exception on the device
+becomes a flag, a message and the end of one thread, and this is why the
+first parameter of every Julia kernel is the 16-byte state of
 Figure~\ref{fig:px06-layout}.
 
-\paragraph{No run-time system.} Julia code on the CPU allocates memory from
-a garbage collector and resolves calls at run time when types are not known.
-Neither service exists on the device. GPUCompiler checks the module for
-calls into the Julia run time and refuses to continue if any remain. The
-script \code{\compsrc/px06\_unsupported.jl} provokes three such refusals;
+\paragraph{No run-time system.} On the CPU, Julia code allocates memory from
+a garbage collector, and resolves calls at run time when types are not
+known. Neither service exists on the device, so GPUCompiler checks the module
+for calls into the Julia run time, and refuses to continue if any remain. The
+script \code{\compsrc/px06\_unsupported.jl} provokes three such refusals, and
 the first lines of each message are
 
 \lstinputlisting[style=text, basicstyle=\ttfamily\scriptsize,
   linerange={1-5,16-19,31-35}]{\artgb/px06_unsupported.txt}
 
-\noindent The first kernel calls \code{zeros(Float64, n)}, an allocation of
-a size known only at run time; the second calls a function taken from an
-array of type \code{Vector\{Any\}}, so that the callee is unknown when the
-kernel is compiled; the third uses \code{try} and \code{catch}, which on the
-CPU are implemented with \code{setjmp} and the run time's handler stack. In
-each case the error is reported when the kernel is compiled, on the host,
-with the Julia source line, and no PTX is produced. This is a check on the
-IR: the validity of a GPU program is decided by looking for instructions
-that have no translation.
+\noindent The first kernel calls \code{zeros(Float64, n)}, an allocation of a
+size which is known only at run time; the second calls a function taken from
+an array of type \code{Vector\{Any\}}, so that the callee is unknown when the
+kernel is compiled; and the third uses \code{try} and \code{catch}, which on
+the CPU are implemented with \code{setjmp} and the handler stack of the run
+time. In each case the error is reported on the host when the kernel is
+compiled, together with the Julia source line, and no PTX is produced. Note
+that this is a check on the IR: the validity of a GPU program is decided by
+looking for instructions which have no translation.
 
-\paragraph{No calls to unknown code.} All of a kernel must be in one module
-by the time the back end runs, since there is no dynamic linker on the
-device. Calls to functions whose bodies are in the module are permitted; a
-call through a pointer to a function that the compiler cannot identify has
-nothing to be linked against. The attribute \code{norecurse} that Julia's
+\paragraph{No calls to unknown code.} The whole of a kernel must be in one
+module by the time the back end runs, since there is no dynamic linker on the
+device. Calls to functions whose bodies are in the module are permitted, but
+a call through a pointer to a function which the compiler cannot identify has
+nothing to be linked against. The attribute \code{norecurse} which Julia's
 kernels carry (line~2 of \code{jl\_triad\_llvm.txt}) records that the
 function does not call itself.
 
 \section{NVVM IR and upstream LLVM}
 \label{sec:px06-nvvm}
 
-\emph{NVVM IR} is NVIDIA's name for the IR that its own compiler accepts. It
+\emph{NVVM IR} is NVIDIA's name for the IR which its own compiler accepts. It
 is LLVM IR with restrictions (a fixed target triple and data layout, no
-exception handling, a list of supported intrinsics) and conventions (the
+exception handling, a list of supported intrinsics) and with conventions (the
 \code{nvvm.annotations} and \code{nvvmir.version} metadata, the address
 spaces of Table~\ref{tab:px06-as}), and it is tied to one release of LLVM.
 The header file of the library on the \GB{}, \code{nvvm.h} of CUDA~13.0,
 states that a module must be ``in the LLVM 7.0.1 bitcode representation or in
-the LLVM 7.0.1 text representation''. Upstream LLVM, meanwhile, is at
-release 20 inside Julia~1.13. The largest difference between the two for a
-reader is the pointer syntax: LLVM~7 has typed pointers (\code{double*}),
-LLVM~17 and later only opaque ones (\code{ptr}).
+the LLVM 7.0.1 text representation''. Upstream LLVM, meanwhile, has reached
+release 20 inside Julia~1.13. For a reader the largest difference between the
+two is the pointer syntax, since LLVM~7 has typed pointers (\code{double*})
+whereas LLVM~17 and later have only opaque ones (\code{ptr}).
 
-The compilers on the \GB{} say in the headers of their PTX files which
+The compilers on the \GB{} state in the headers of their PTX files which
 compiler core produced them (Table~\ref{tab:px06-headers}). \code{nvcc} for
-its default target \code{sm\_75} reports NVVM~7.0.1; the same \code{nvcc}
-with \code{-arch=sm\_121} reports NVVM~20.0.0; \code{nvfortran}~26.1, which
-contains a newer copy of the NVVM compiler, reports NVVM~21.0.0. NVIDIA's
-compiler thus has two cores, and the choice follows the target: the older
-one for \code{sm\_75} and the newer one for \code{sm\_121}, the two targets
-we tried.
-Julia does not use NVVM at all: its PTX is ``Generated by LLVM NVPTX
-Back-End''.
+its default target \code{sm\_75} reports NVVM~7.0.1, the same \code{nvcc}
+with \code{-arch=sm\_121} reports NVVM~20.0.0, and \code{nvfortran}~26.1,
+which contains a newer copy of the NVVM compiler, reports NVVM~21.0.0. Thus
+NVIDIA's compiler has two cores, and the choice between them follows the
+target: the older one for \code{sm\_75} and the newer one for
+\code{sm\_121}, these being the two targets we tried. Julia does not use NVVM
+at all; its PTX is ``Generated by LLVM NVPTX Back-End''.
 
 \begin{table}[tbp]\centering\small
 \caption{Compiler identification in the headers of PTX files generated on
@@ -1301,34 +1317,35 @@ Julia 1.13.4,\newline CUDACore 6.5.1 & \code{jl\_triad\_ptx.txt} & Generated by 
 \end{table}
 
 CUDA.jl's own report of its tool chain on the \GB{} reads ``compiles to
-sm\_121a / PTX 9.4 (LLVM: sm\_121a / PTX 9.2)'' and lists LLVM 20.1.8 next to
+sm\_121a / PTX 9.4 (LLVM: sm\_121a / PTX 9.2)'', and lists LLVM 20.1.8 next to
 \code{NVPTX\_LLVM\_Backend\_jll} 23.1.2 (\code{px06\_results.txt}). The
 optimization of Section~\ref{sec:px06-opt} is done by the LLVM~20 inside
-Julia; the last step from bitcode to PTX is done by the separate back-end
-library. The suffix \code{a} in \code{sm\_121a} selects code for exactly
-this architecture, and PTX~9.4 is a newer language version than the 9.0 that
-\code{nvcc}~13.0 writes. Chapter~\ref{ch:ptx} discusses the \code{.version}
-and \code{.target} directives.
+Julia, while the last step from bitcode to PTX is done by the separate
+back-end library. The suffix \code{a} in \code{sm\_121a} selects code for
+exactly this architecture, and PTX~9.4 is a newer language version than the
+9.0 which \code{nvcc}~13.0 writes; we discuss the \code{.version} and
+\code{.target} directives in Chapter~\ref{ch:ptx}.
 
 \subsection{An experiment with libNVVM}
 
-The NVVM compiler is available as a library with a small C interface: create
-a program, add modules of NVVM IR, compile, fetch the PTX. We wrote a
-44-line driver for it, \code{\compsrc/px06\_nvvm\_driver.c}, and the triad
-kernel by hand in NVVM IR, to find out which syntax each core accepts. This
-is the kernel in the LLVM~7 dialect:
+The NVVM compiler is available as a library with a small C interface: one
+creates a program, adds modules of NVVM IR, compiles, and fetches the PTX.
+In order to find out which syntax each core accepts, we wrote a 44-line
+driver for it, \code{\compsrc/px06\_nvvm\_driver.c}, and wrote the triad
+kernel by hand in NVVM IR. The following is the kernel in the LLVM~7
+dialect:
 
 \pxl{10}{41}{\compsrc/px06_triad_nvvm7.ll}
 
-\noindent Having read Figure~\ref{lst:px06-triad}, one can read this
-without help. The differences from Julia's IR are those just named: the
-data layout string (line 3 of the file, not shown) is the long form that
-NVVM IR prescribes; pointers are
-typed, so that a \code{load} names both the value type and the pointer type;
-the function has no \code{ptx\_kernel} convention and is made a kernel by
-the annotation on line~41; the pointers are generic, in address space 0,
-like those of C. The second file, \code{px06\_triad\_nvvm20.ll}, is the same
-text with every \code{double*} replaced by \code{ptr}.
+\noindent Having read Figure~\ref{lst:px06-triad}, you can read this without
+help. The differences from Julia's IR are those which we have just named. The
+data layout string (line 3 of the file, not shown) is the long form which
+NVVM IR prescribes; the pointers are typed, so that a \code{load} names both
+the value type and the pointer type; the function has no \code{ptx\_kernel}
+convention, and is made a kernel by the annotation on line~41; and the
+pointers are generic, in address space 0, like those of C. The second file,
+\code{px06\_triad\_nvvm20.ll}, is the same text with every \code{double*}
+replaced by \code{ptr}.
 
 \begin{measured}[Measured: which IR syntax libNVVM accepts (CUDA 13.0 on the \GB{})]
 \centering
@@ -1351,34 +1368,35 @@ with debug metadata 3.2. Outputs: \code{px06\_nvvm7\_sm75.ptx},
 \code{px06\_nvvm20\_sm75.log}.
 \end{measured}
 
-The older core rejects \code{ptr} at line 10, column 19 of the file, the
-first parameter of the function: to an LLVM~7 parser the word is not a type.
-The newer core accepts both spellings. We conclude that for targets before
-Blackwell a tool that drives libNVVM has to produce IR in the LLVM~7
-dialect, and that for Blackwell it may produce either; the header file
-documents only the first. This is the situation of \code{nvfortran}, whose
-\code{.gpu} file is in the LLVM~7 dialect with typed pointers and is
-compiled for \code{sm\_121} by an NVVM of version 21.
+The older core rejects \code{ptr} at line 10, column 19 of the file, which
+is the first parameter of the function; to an LLVM~7 parser the word is not a
+type. The newer core accepts both spellings. We conclude that for targets
+before Blackwell a tool which drives libNVVM has to produce IR in the LLVM~7
+dialect, and that for Blackwell it may produce either, although the header
+file documents only the first. This is precisely the situation of
+\code{nvfortran}, whose \code{.gpu} file is in the LLVM~7 dialect with typed
+pointers, and is compiled for \code{sm\_121} by an NVVM of version 21.
 
-The PTX that libNVVM generates from the hand-written IR for \code{sm\_75} has
-the same instructions as \code{nvcc}'s PTX for \code{triad\_k}, in a slightly
-different order: the same three \code{cvta.to.global}, the same
-\code{mul.wide.u32}, the same \code{fma.rn.f64}. That is to be expected,
+The PTX which libNVVM generates from the hand-written IR for \code{sm\_75}
+has the same instructions as the PTX of \code{nvcc} for \code{triad\_k}, in a
+slightly different order: the same three \code{cvta.to.global}, the same
+\code{mul.wide.u32}, and the same \code{fma.rn.f64}. This is to be expected,
 since \code{cicc} is the same compiler with the CUDA C++ front end attached,
 but it is a useful check that the IR we wrote says what the C++ says.
 
 \section{From IR to PTX}
 \label{sec:px06-isel}
 
-The back end translates the optimized IR into PTX in steps that all LLVM
+The back end translates the optimized IR into PTX in steps which all LLVM
 back ends share. \emph{Instruction selection} replaces IR instructions by
-target instructions, one for one or several for one or one for several.
-\emph{Register allocation} would assign the values to machine registers; the
-NVPTX back end does not need it, because PTX offers an unlimited number of
-virtual registers and leaves the real allocation to \code{ptxas}. The
-\emph{printer} writes the text. Figure~\ref{lst:px06-jlptx} is the result
-for the triad of Figure~\ref{lst:px06-triad}, and
-Figure~\ref{fig:px06-isel} connects the lines of the two.
+target instructions, whether one for one, several for one, or one for
+several. \emph{Register allocation} would then assign the values to machine
+registers, but the NVPTX back end does not need it, since PTX offers an
+unlimited number of virtual registers and leaves the real allocation to
+\code{ptxas}. Finally, the \emph{printer} writes the text.
+Figure~\ref{lst:px06-jlptx} shows the result for the triad of
+Figure~\ref{lst:px06-triad}, and Figure~\ref{fig:px06-isel} connects the
+lines of the two.
 
 \begin{figure}[tbp]
 \pxl[px06asm]{13}{53}{\artgb/px06_jl_triad_ptx_short.txt}
@@ -1424,47 +1442,48 @@ end (\code{jl\_triad\_ptx.txt}, kernel name shortened).}
   \node[note, text=accent] at (69.5,-5.6*11+1.8) {4 $\rightarrow$ 5};
   \node[note, text=accent] at (69.5,-5.6*13+1.8) {2 $\rightarrow$ 1};
 \end{tikzpicture}
-\caption{Instruction selection for the triad: each row pairs lines of the
-optimized IR with the PTX lines that implement them. Line numbers refer to
-the two listings.}
+\caption{Instruction selection for the triad. Each row pairs lines of the
+optimized IR with the PTX lines which implement them; the line numbers refer
+to the two listings.}
 \label{fig:px06-isel}
 \end{figure}
 
 Most rows are one to one, and the PTX mnemonic can be guessed from the IR
 instruction: a call of an \code{sreg} intrinsic is a \code{mov} from the
 special register, \code{icmp sgt} is \code{setp.gt.s64}, a conditional
-\code{br} is a predicated \code{bra}, a \code{load} through a pointer of
-address space 1 is \code{ld.global}. Four rows are worth a remark.
+\code{br} is a predicated \code{bra}, and a \code{load} through a pointer of
+address space 1 is \code{ld.global}. Four of the rows, however, deserve a
+remark.
 
 \begin{itemize}\setlength{\itemsep}{2pt}
 \item \emph{Three to one.} The two \code{zext} and the 64-bit multiplication
   (IR lines 7, 9, 10) become the single instruction \code{mul.wide.u32},
-  which multiplies two 32-bit numbers into a 64-bit product. The selector
-  can do this only because the operands are known to be zero-extended
-  32-bit values.
-\item \emph{Parameters.} \code{extractvalue} from an argument costs no
-  computation; it becomes the \code{ld.param} that reads the member's bytes
-  from the parameter space, at the member's offset. Line 26 of the PTX reads
-  8 bytes at offset 24 of parameter 1, the length of \code{a}; lines 37--39
-  read the three pointers at offset 0. The PTX reads each parameter in the
-  block that needs it, as the IR does.
+  which multiplies two 32-bit numbers into a 64-bit product. The selector can
+  do this only because the operands are known to be zero-extended 32-bit
+  values.
+\item \emph{Parameters.} An \code{extractvalue} from an argument costs no
+  computation; it becomes the \code{ld.param} which reads the bytes of the
+  member from the parameter space, at the offset of the member. Line 26 of
+  the PTX reads 8 bytes at offset 24 of parameter 1, the length of \code{a},
+  and lines 37--39 read the three pointers at offset 0. Like the IR, the PTX
+  reads each parameter in the block which needs it.
 \item \emph{Address arithmetic.} A \code{getelementptr} of \code{double} by
-  an index is a shift by 3 and an addition. The back end has chosen to
-  compute $8i-16$ once (lines 41--42), add it to each base pointer and
-  access memory at displacement $+8$; together this is $8(i-1)$, the
-  zero-based offset. The IR's \code{add \ldots, -1} on line~22 has no PTX
-  line of its own.
+  an index amounts to a shift by 3 and an addition. The back end has chosen
+  to compute $8i-16$ once (lines 41--42), add it to each base pointer, and
+  access memory at displacement $+8$; together this gives $8(i-1)$, the
+  zero-based offset, so the \code{add \ldots, -1} of the IR on line~22 has no
+  PTX line of its own.
 \item \emph{Two to one.} \code{fmul} and \code{fadd} (IR lines 27--28)
-  become one \code{fma.rn.f64}. This is not a one-to-one translation of what
-  the IR says, and Section~\ref{sec:px06-fp} is about it.
+  become one \code{fma.rn.f64}. This is not a faithful translation of what
+  the IR says, and Section~\ref{sec:px06-fp} is devoted to it.
 \end{itemize}
 
 \subsection{Julia's PTX and nvcc's PTX for the same kernel}
 
-Figure~\ref{lst:px06-nvccptx} is what \code{nvcc -arch=sm\_121} produces for
-the C++ triad kernel. The two kernels do the same work, and the two PTX
-bodies are nearly the same length: 24 instructions from Julia, 25 from
-\code{nvcc}. Table~\ref{tab:px06-diff} accounts for the differences.
+Figure~\ref{lst:px06-nvccptx} shows what \code{nvcc -arch=sm\_121} produces
+for the C++ triad kernel. The two kernels do the same work, and the two PTX
+bodies are nearly the same length, 24 instructions from Julia and 25 from
+\code{nvcc}; Table~\ref{tab:px06-diff} accounts for the differences.
 
 \begin{figure}[tbp]
 \pxl[px06asm]{15}{55}{\artgb/triad_sm121.ptx}
@@ -1501,46 +1520,46 @@ header & \code{.version 9.4}, \code{sm\_121a} & \code{.version 9.0}, \code{sm\_1
 \end{tabular}
 \end{table}
 
-The count works out as follows. Both have the three \code{mov} from special
-registers, \code{mul.wide.u32}, \code{cvt.u64.u32}, the 64-bit addition that
-forms the index, \code{setp}, \code{bra}, \code{shl}, three additions of base
-and offset, two \code{ld.global}, \code{fma}, \code{st.global}, \code{ret}
-and five \code{ld.param}: 22 instructions in common. Julia adds two for the
-one-based index, \code{nvcc} three for the generic pointers.
+The count works out as follows. Both bodies have the three \code{mov} from
+special registers, \code{mul.wide.u32}, \code{cvt.u64.u32}, the 64-bit
+addition which forms the index, \code{setp}, \code{bra}, \code{shl}, three
+additions of base and offset, two \code{ld.global}, \code{fma},
+\code{st.global}, \code{ret} and five \code{ld.param}, which makes 22
+instructions in common. Julia adds two more for the one-based index, and
+\code{nvcc} three for the generic pointers.
 
-Each difference has its cause in the source language and is visible in the
+Each difference has its cause in the source language, and is visible in the
 IR before it is visible in the PTX. Julia's arrays are one-based and its
 \code{Int} is signed, hence the increment, the $-16$ and the signed
-comparison. A \code{CuDeviceArray} knows that it lives in global memory and
-knows its length, hence no \code{cvta} and no separate parameter $n$; in
-return it is 32 bytes where a C pointer is 8, and the kernel has
-$16 + 3\cdot 32 + 8 = 120$ bytes of parameters where the C++ kernel has
-$5\cdot 8 = 40$. The register names are a matter of each back end's habits:
-the LLVM back end keeps doubles in the same untyped 64-bit registers as
-integers and lets each instruction say how it interprets the bits, whereas
-NVVM declares a separate set named \code{\%fd}.
+comparison. A \code{CuDeviceArray} knows that it lives in global memory, and
+knows its own length, hence there is no \code{cvta} and no separate
+parameter $n$; in return it occupies 32 bytes where a C pointer needs 8, and
+the kernel has $16 + 3\cdot 32 + 8 = 120$ bytes of parameters where the C++
+kernel has $5\cdot 8 = 40$. The register names are merely a matter of the
+habits of each back end. The LLVM back end keeps doubles in the same untyped
+64-bit registers as integers, and lets each instruction say how it
+interprets the bits, whereas NVVM declares a separate set named \code{\%fd}.
 
-None of these differences is in the part that costs time. A thread of
-either kernel executes two loads from global memory, one fused
-multiply-add and one store to global memory, and for a kernel that is
-bound by memory bandwidth (Chapter~\ref{ch:memory}) two or three extra
-integer instructions per thread are not what limits it. The timings of
-the Julia kernels against the C++ kernels are in Chapters~\ref{ch:iso}
-and~\ref{ch:juliajit}.
+None of these differences lies in the part which costs time. A thread of
+either kernel executes two loads from global memory, one fused multiply-add
+and one store to global memory, and for a kernel which is bound by memory
+bandwidth (Chapter~\ref{ch:memory}) two or three extra integer instructions
+per thread are not what limits it. The timings of the Julia kernels against
+the C++ kernels are given in Chapters~\ref{ch:iso} and~\ref{ch:juliajit}.
 
 \section{Fast-math flags, contraction and reproducibility}
 \label{sec:px06-fp}
 
 \subsection{What the IR says about floating point}
 
-By default, the floating-point instructions of LLVM IR mean the IEEE 754
-operations with rounding to nearest: \code{fmul} followed by \code{fadd} is a
-product rounded to a \code{double}, then a sum rounded to a \code{double}.
-An optimizer that respects this may not replace $a\cdot b + c$ by a fused
-multiply-add, which rounds once, nor reorder a sum, nor replace $x/y$ by
-$x\cdot(1/y)$, because each of these can change the last bit of the result.
-Permission to do so is given per instruction by \emph{fast-math flags}
-(Table~\ref{tab:px06-fmf}).
+By default the floating-point instructions of LLVM IR mean the IEEE 754
+operations with rounding to nearest, so that \code{fmul} followed by
+\code{fadd} is a product rounded to a \code{double}, then a sum rounded to a
+\code{double}. An optimizer which respects this may not replace
+$a\cdot b + c$ by a fused multiply-add, which rounds once, nor reorder a sum,
+nor replace $x/y$ by $x\cdot(1/y)$, since each of these can change the last
+bit of the result. Permission to do so is given per instruction by
+\emph{fast-math flags} (Table~\ref{tab:px06-fmf}).
 
 \begin{table}[tbp]\centering\small
 \caption{Fast-math flags of LLVM floating-point instructions.}
@@ -1560,49 +1579,50 @@ Flag & Permission \\
 \end{tabular}
 \end{table}
 
-Fusion can also be requested explicitly, by two intrinsics.
-\code{llvm.fma} \emph{is} the fused operation: its result is $a\cdot b + c$
-rounded once, on every target. \code{llvm.fmuladd} leaves the choice to the
-back end: fused where that is efficient, separate otherwise.
+Fusion can also be requested explicitly, by means of two intrinsics.
+\code{llvm.fma} \emph{is} the fused operation, whose result is $a\cdot b + c$
+rounded once, on every target, whereas \code{llvm.fmuladd} leaves the choice
+to the back end, which fuses where that is efficient and keeps the operations
+separate otherwise.
 
 To see all of these in one place, the kernel \code{fp\_kernel!} computes
 $b_i + s\,c_i$ in four spellings:
 
 \lstinputlisting[style=julia, firstline=56, lastline=67]{\compsrc/px06_llvm_kernels.jl}
 
-\noindent Its optimized IR keeps them apart:
+\noindent and its optimized IR keeps them apart:
 
 \pxl{30}{47}{\artgb/px06_fp_llvm_short.txt}
 
 \noindent The plain expression is \code{fmul} and \code{fadd} without flags
 (lines 30--31). Julia's \code{muladd} is \code{llvm.fmuladd} (line 36), its
 \code{fma} is \code{llvm.fma} (line 41), and \code{@fastmath} puts the flag
-\code{fast} on both instructions (lines 46--47) and has swapped the operands
-of the product. The loads are repeated before each computation because a
-store to \code{r1} might, as far as the compiler knows, have changed
-\code{b} or \code{c}: the arrays could overlap.
+\code{fast} on both instructions (lines 46--47), having also swapped the
+operands of the product. The loads are repeated before each computation
+because a store to \code{r1} might, as far as the compiler knows, have
+changed \code{b} or \code{c}, since the arrays could overlap.
 
-The four are four different statements about rounding. The PTX of the
-kernel has one answer for all of them:
+The four spellings are four different statements about rounding, yet the PTX
+of the kernel has one answer for all of them:
 
 \pxl[px06asm]{49}{68}{\artgb/px06_fp_ptx_short.txt}
 
-\noindent Lines 53, 57, 61 and 68 are four \code{fma.rn.f64}; only the
+\noindent Lines 53, 57, 61 and 68 are four \code{fma.rn.f64}, and only the
 operand order of the last recalls that it came from the \code{fast} variant.
 The plain \code{fmul} and \code{fadd} were fused although the IR does not
-carry the \code{contract} flag. The reason is in the options with which
-GPUCompiler calls the back end: its source passes \code{fma\_contraction =
+carry the \code{contract} flag. The reason lies in the options with which
+GPUCompiler calls the back end; its source passes \code{fma\_contraction =
 true}, with the comment that this is done to ``match nvcc''. And \code{nvcc}
-does fuse: its PTX for the C++ triad has \code{fma.rn.f64} (line 49 of
-Figure~\ref{lst:px06-nvccptx}), and the driver's log
+does indeed fuse: its PTX for the C++ triad has \code{fma.rn.f64} (line 49 of
+Figure~\ref{lst:px06-nvccptx}), and the log of the driver
 (\code{nvcc\_dryrun.txt}) records \code{-fmad=1} among the options of
 \code{cicc}.
 
-The GPU compilers thus agree on the result and differ in where the decision
+The GPU compilers thus agree on the result, but differ in where the decision
 is recorded:
 
 \begin{itemize}\setlength{\itemsep}{2pt}
-\item Julia leaves the IR strict and lets the back end contract.
+\item Julia leaves the IR strict, and lets the back end contract.
 \item \code{clang} for the \code{nvptx64} target writes the permission into
   the IR, on the two instructions concerned
   (\code{px06\_triad\_clang\_nvptx\_O1.ll}):
@@ -1617,17 +1637,17 @@ is recorded:
 \pxl[px06asm]{49}{50}{\artgb/px06_nvvm20_sm121_fma0.ptx}
 
   The \code{.rn} on \code{mul} and \code{add} states the rounding mode
-  explicitly, where the plain \code{mul.f64} of other listings does not, and
-  it forbids \code{ptxas} to fuse the two (Section~\ref{sec:px04-fp}).
+  explicitly, which the plain \code{mul.f64} of other listings does not, and
+  it forbids \code{ptxas} to fuse the two (Section~\ref{sec:px04-fp});
   \code{nvcc -fmad=false} is the command-line form of this option.
 \end{itemize}
 
 \subsection{What contraction does to the bits}
 
-A fused multiply-add rounds once instead of twice. It is not \emph{the same}
-as the two separate operations, and a program that is run on a CPU without
-contraction and on a GPU with it will produce results that differ in the
-last place. The script measures how often.
+A fused multiply-add rounds once instead of twice, so it is not \emph{the
+same} as the two separate operations, and a program which is run on a CPU
+without contraction and on a GPU with it will produce results which differ in
+the last place. The script measures how often this happens.
 
 \begin{measured}[Measured: fused against separate arithmetic (\GB{}, Julia 1.13.4)]
 \code{fp\_kernel!} on $2^{16} = 65{,}536$ elements, $b_i$ and $c_i$ uniform
@@ -1647,116 +1667,118 @@ GPU variant & equal to host separate & equal to host fused \\
 \end{tabular}
 \end{center}
 On the host the separate and the fused result agree for 56{,}059 elements.
-The GPU agrees with the fused host computation everywhere and with the
+The GPU agrees with the fused host computation everywhere, and with the
 separate one in $56{,}059/65{,}536 = 85.5\%$ of the elements; the other
-9{,}477 differ. For the pi kernel, 60{,}316 of the 65{,}536
-chunk sums computed by the GPU are bitwise equal to those of the host
-function \code{chunk\_sum}; 5{,}220 are not.
+9{,}477 differ. For the pi kernel, 60{,}316 of the 65{,}536 chunk sums
+computed by the GPU are bitwise equal to those of the host function
+\code{chunk\_sum}, and 5{,}220 are not.
 (\code{px06\_results.txt}.)
 \end{measured}
 
-All four GPU variants give identical bits, as the PTX said they would. The
-pi kernel shows the same effect in a longer computation. The IR of the GPU
-kernel and of the host function contain the same operations in the same
-order (Table~\ref{tab:px06-targets}), and the host's vectorized loop adds in
-the order of the scalar loop. The difference visible in the generated code
-is in $1 + x^2$: the PTX computes it as \code{fma.rn.f64} (lines 50 and 58
-of \code{px06\_pi\_ptx.txt}), the host IR as \code{fmul} and \code{fadd}.
-After $2^{14}$ additions per chunk, eight per cent of the sums differ in
-their bits. The two totals differ by $2 \times 10^{-14}$, in the fourteenth
-significant digit: 3.1415926535897931 on the GPU against 3.141592653589814
-on the host (\code{\artgb/px06\_results.txt}). That difference is not the
-FMA alone, because the totals are also summed in different orders: the GPU
-total by \code{sum} over the array of chunk sums (pairwise), the host total
+All four GPU variants give identical bits, just as the PTX said they would.
+The pi kernel shows the same effect in a longer computation. The IR of the
+GPU kernel and that of the host function contain the same operations in the
+same order (Table~\ref{tab:px06-targets}), and the vectorized loop of the
+host adds in the order of the scalar loop; the difference which is visible in
+the generated code lies in $1 + x^2$, which the PTX computes as
+\code{fma.rn.f64} (lines 50 and 58 of \code{px06\_pi\_ptx.txt}) and the host
+IR as \code{fmul} and \code{fadd}. After $2^{14}$ additions per chunk, eight
+per cent of the sums differ in their bits. The two totals differ by
+$2 \times 10^{-14}$, in the fourteenth significant digit: 3.1415926535897931
+on the GPU against 3.141592653589814 on the host
+(\code{\artgb/px06\_results.txt}). This difference is not due to the FMA
+alone, since the totals are also summed in different orders, the GPU total by
+\code{sum} over the array of chunk sums (pairwise), and the host total
 sequentially over a generator.
 
 \subsection{Consequences for reproducibility}
 
-The IR is the place to answer the question whether two runs of a program
-can be expected to agree bit for bit.
+It is in the IR that we can answer the question whether two runs of a
+program can be expected to agree bit for bit.
 
 \begin{itemize}\setlength{\itemsep}{2pt}
 \item \emph{Between GPUs}, with the same PTX, the arithmetic instructions
   give no reason for a difference as long as every floating-point operation
-  is an \code{fma} or carries \code{.rn}: \code{fma.rn}, \code{mul.rn},
+  is an \code{fma} or carries \code{.rn}, since \code{fma.rn}, \code{mul.rn},
   \code{add.rn}, \code{div.rn} and \code{sqrt.rn} are IEEE operations with a
   defined result. A plain \code{mul.f64} or \code{add.f64}, as in
-  \code{px06\_pi\_ptx.txt} line~49, may be fused by \code{ptxas} or not
+  \code{px06\_pi\_ptx.txt} line~49, may or may not be fused by \code{ptxas}
   (Section~\ref{sec:px04-fp}), so two drivers compiling the same PTX can
-  differ. Further, \code{libdevice} is the same bitcode for every
-  architecture. Order-dependent constructs, such as the atomic
-  floating-point sum of \code{blocksum\_kernel!}, are a different matter:
-  there the order of the additions is decided at run time.
-\item \emph{Between a GPU and a CPU}, not by default, because the GPU
-  compilers contract and the CPU compilers of this book, in the
-  configurations we used, either do not (Julia) or leave it to the back end
-  (\code{clang}, through \code{llvm.fmuladd}). Agreement can be forced in
-  either direction: write \code{fma} explicitly on both sides, which the
-  measured box shows to work, or disable contraction on the GPU
-  (\code{-fmad=false} for \code{nvcc}, \code{-fma=0} for libNVVM).
-\item \emph{Between compilers for the same GPU}, only if they make the same
-  choices where those are free. With strict IR, as here, the pi sum is the
-  same sequence of operations whether the loop is unrolled by two or by
-  eight. Under \code{@fastmath} or \code{--use\_fast\_math} the flag
-  \code{reassoc} would allow each compiler to split the sum differently,
-  and the results could depend on the compiler version.
+  differ. Moreover, \code{libdevice} is the same bitcode for every
+  architecture. Order-dependent constructs, such as the atomic floating-point
+  sum of \code{blocksum\_kernel!}, are a different matter, since there the
+  order of the additions is decided at run time.
+\item \emph{Between a GPU and a CPU}, agreement is not to be expected by
+  default, because the GPU compilers contract, while the CPU compilers of
+  this book, in the configurations we used, either do not (Julia) or leave it
+  to the back end (\code{clang}, through \code{llvm.fmuladd}). Agreement can
+  be forced in either direction: one can write \code{fma} explicitly on both
+  sides, which the measured box shows to work, or disable contraction on the
+  GPU (\code{-fmad=false} for \code{nvcc}, \code{-fma=0} for libNVVM).
+\item \emph{Between compilers for the same GPU}, agreement holds only if they
+  make the same choices where those choices are free. With strict IR, as
+  here, the pi sum is the same sequence of operations whether the loop is
+  unrolled by two or by eight. Under \code{@fastmath} or
+  \code{--use\_fast\_math}, however, the flag \code{reassoc} would allow each
+  compiler to split the sum differently, and the results could then depend
+  on the compiler version.
 \end{itemize}
 
-\noindent When two versions of a kernel disagree in the last digits, the
-first thing to compare is therefore not the machine code but the
-floating-point instructions of the IR and their flags, and then whether the
-PTX has \code{fma} where the IR has \code{fmul} and \code{fadd}.
+\noindent Thus, when two versions of a kernel disagree in the last digits, the
+first thing to compare is not the machine code but the floating-point
+instructions of the IR and their flags, and after that whether the PTX has
+\code{fma} where the IR has \code{fmul} and \code{fadd}.
 
 \section{Summary}
 \label{sec:px06-summary}
 
 \begin{enumerate}\setlength{\itemsep}{2pt}
-\item All GPU compilers of this book meet in LLVM IR. \code{nvcc} and the
-  NVIDIA HPC compilers lower it with NVIDIA's NVVM compiler, \code{clang}
-  and Julia with the upstream NVPTX back end; the first lines of a PTX file
-  say which.
+\item All the GPU compilers of this book meet in LLVM IR. \code{nvcc} and the
+  NVIDIA HPC compilers lower it with NVIDIA's NVVM compiler, while
+  \code{clang} and Julia use the upstream NVPTX back end, and the first lines
+  of a PTX file tell us which.
 \item The IR exists in memory, as bitcode and as text. CUDA's math library
-  \code{libdevice.10.bc} is bitcode; Julia hands bitcode to its back end;
-  we read text.
+  \code{libdevice.10.bc} is bitcode, Julia hands bitcode to its back end, and
+  we read the text.
 \item A module has a target triple (\code{nvptx64-nvidia-cuda}), a data
   layout, declarations, definitions and metadata. A function is a graph of
-  basic blocks; every value is defined once.
-\item The optimized triad kernel is 26 instructions in 3 blocks: three
-  reads of special registers, index arithmetic, a guard, two loads, a
-  multiplication, an addition, a store.
+  basic blocks, in which every value is defined once.
+\item The optimized triad kernel consists of 26 instructions in 3 blocks:
+  three reads of special registers, the index arithmetic, a guard, two
+  loads, a multiplication, an addition and a store.
 \item The unoptimized kernel has 76 instructions in 10 blocks. SROA,
   dead-code elimination, common-subexpression elimination and control-flow
-  simplification remove the 50 that the language added; the six
-  instructions of the computation are untouched. Inlining of the array
-  accessors and the removal of bounds checks under \code{@inbounds} happen
-  in Julia before LLVM.
-\item Loops appear as back edges with phi nodes at the header. The same
-  loop is unrolled by 2 for the GPU by Julia's pipeline, by 8 by
-  \code{nvcc}, and vectorized with scalable vectors for the Arm host; our
-  GPU code has no vector types.
-\item Address spaces carry the kind of GPU memory in the pointer type: 1
-  becomes \code{ld.global}, 3 becomes \code{ld.shared}. Julia's arrays are
-  typed as global, which saves the \code{cvta.to.global} that C pointers
-  need.
+  simplification remove the 50 which the language added, leaving the six
+  instructions of the computation untouched. The inlining of the array
+  accessors, and the removal of bounds checks under \code{@inbounds}, happen
+  in Julia before LLVM is reached.
+\item Loops appear as back edges, with phi nodes at the header. The same
+  loop is unrolled by 2 for the GPU by Julia's pipeline and by 8 by
+  \code{nvcc}, and is vectorized with scalable vectors for the Arm host,
+  whereas our GPU code has no vector types.
+\item Address spaces carry the kind of GPU memory in the pointer type, so
+  that 1 becomes \code{ld.global} and 3 becomes \code{ld.shared}. Julia's
+  arrays are typed as global, which saves the \code{cvta.to.global} which C
+  pointers need.
 \item A kernel is marked by the calling convention \code{ptx\_kernel}, by
-  the metadata \code{!nvvm.annotations}, or both. Thread and block numbers,
-  barriers and other GPU operations are \code{llvm.nvvm.*} intrinsics;
+  the metadata \code{!nvvm.annotations}, or by both. Thread and block numbers,
+  barriers and other GPU operations are \code{llvm.nvvm.*} intrinsics, while
   atomics are the ordinary \code{atomicrmw}.
 \item A GPU kernel cannot throw, allocate from a garbage collector or call
   unknown code. Julia turns a possible exception into a flag in the kernel
-  state and \code{exit}, and rejects the other two when it validates the
-  IR.
-\item NVVM IR is LLVM IR in the dialect of LLVM~7.0.1. On the \GB{},
-  libNVVM of CUDA~13.0 accepts typed pointers for both targets we tried and
+  state followed by \code{exit}, and rejects the other two when it validates
+  the IR.
+\item NVVM IR is LLVM IR in the dialect of LLVM~7.0.1. On the \GB{}, the
+  libNVVM of CUDA~13.0 accepts typed pointers for both targets we tried, but
   opaque pointers only for Blackwell; its PTX headers say NVVM~7.0.1 for
   \code{sm\_75} and NVVM~20.0.0 for \code{sm\_121}.
-\item Julia's and \code{nvcc}'s PTX for the triad have 24 and 25
-  instructions, 22 of them in common; the rest follows from one-based
-  indexing and from generic pointers.
+\item The PTX of Julia and of \code{nvcc} for the triad has 24 and 25
+  instructions respectively, 22 of them in common, and the rest follows from
+  one-based indexing and from generic pointers.
 \item The GPU compilers fuse $a\cdot b + c$ into \code{fma} by default. On
   random data in $[0,1)$ this changes 14.5\% of the \code{fp\_kernel!}
-  results relative to separate rounding on the host. The IR and the PTX show where the decision was
-  taken.
+  results relative to separate rounding on the host, and the IR and the PTX
+  show where the decision was taken.
 \end{enumerate}
 
 \section{Exercises}
@@ -1766,7 +1788,7 @@ PTX has \code{fma} where the IR has \code{fmul} and \code{fadd}.
 \item Run \code{julia px06\_llvm\_kernels.jl out} and open
   \code{px06\_collatz\_llvm\_unopt.txt}. Find the phi nodes of the
   unoptimized loop. Which values does each of them merge, and from which
-  blocks?
+  blocks do they come?
 \item In \code{triad\_kernel!}, change the element type of the arrays to
   \code{Float32} and the scalar to \code{3f0}. Predict the changes in
   Figure~\ref{lst:px06-triad} (types, alignment, the shift in the PTX)
@@ -1775,10 +1797,10 @@ PTX has \code{fma} where the IR has \code{fmul} and \code{fadd}.
   \code{min(length(a), length(b), length(c))}. Does the optimizer now
   remove the bounds checks for \code{b} and \code{c}? Count the
   \code{icmp} instructions before and after.
-\item Add a kernel to \code{px06\_llvm\_kernels.jl} that calls \code{exp}
+\item Add a kernel to \code{px06\_llvm\_kernels.jl} which calls \code{exp}
   instead of \code{sin}. How many lines of optimized IR does the kernel
   have, which \code{llvm.nvvm.} intrinsics does the module declare, and
-  does a global constant table arrive with the library function?
+  does a global constant table arrive together with the library function?
 \item Write the pi chunk kernel by hand in NVVM IR, following
   \code{px06\_triad\_nvvm7.ll}: a preheader, a loop block with two phi
   nodes, an exit block. Compile it with \code{px06\_nvvm\_driver.c} for
@@ -1788,7 +1810,7 @@ PTX has \code{fma} where the IR has \code{fmul} and \code{fadd}.
   \code{-fma=1}, and with \code{-opt=0} and \code{-opt=3}. Which of the
   four PTX files contain \code{fma.rn.f64}? What does \code{-opt=0} do to
   the \code{cvta.to.global} instructions?
-\item In \code{fp\_kernel!}, add a fifth variant that sums three products,
+\item In \code{fp\_kernel!}, add a fifth variant which sums three products,
   \code{@fastmath x*y + z*w + u*v}. From the IR, state which flags are on
   which instructions; from the PTX, state which products were fused and in
   which order the sum is formed. Run it and compare with the host.

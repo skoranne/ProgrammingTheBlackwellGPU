@@ -1,0 +1,586 @@
+% s00b_cccl: the CUDA C++ Core Libraries (Thrust, CUB, libcu++) and their Python face (cuda.compute, cuda.coop).
+% Sources: ../src/cudax/cccl/ (build.sh, run_all.sh, run_rerun.sh); raw logs: artifacts/gb10/cudax/cccl/.
+\section{The CUDA C++ Core Libraries: Thrust, CUB and libcu++}\label{cudax:sec:cccl}
+
+In this section we look at the libraries on which almost everything else in this chapter quietly
+depends. Thrust, CUB and libcu++ began life as three separate projects, and NVIDIA now develops
+them together as the CUDA C++ Core Libraries (CCCL). They are header-only, they ship inside every
+CUDA toolkit, and \code{nvcc} finds them without a single \code{-I} flag; cuDF, CuPy and the
+\code{-stdpar} compilers of Chapter~\ref{ch:iso} are among the many packages built on them. We
+have met them before, but only in passing: Thrust has one paragraph in
+Chapter~\ref{ch:libraries}; Chapter~\ref{ch:cxx} shows a Thrust program which was compiled but
+never run, together with the observation that \code{nvc++ -stdpar} turns \code{std::sort} into
+the CUB radix sort; and at the end of the sorting section of Chapter~\ref{ch:basic} I admitted
+that we had not measured a production GPU sort. In the sequel we close these gaps. We first
+describe the three layers and how to build with them; we then measure the device-wide
+algorithms against the Arm cores of the same chip and against the book's own bitonic sort, look
+at the launch-overhead regime of many small calls, at a segmented reduction with badly skewed
+segments, and at a block-level primitive fused into a kernel of our own. After that come the
+parts of libcu++ which matter most on the \GB{} (scoped atomics, the CPU--GPU coherence which
+the shared memory makes possible, and asynchronous copies), and finally the Python face of CCCL.
+
+The toolkit in \code{/usr/local/cuda-13.0} carries CCCL~3.0.1. The \code{cudax} environment
+also holds the wheel \code{nvidia-cuda-cccl} 13.3.5, which, despite its name, contains only the
+headers of CCCL~3.5.0; I used them where 3.5 adds something which 3.0.1 lacks, and I say so each
+time. The Python package \code{cuda-cccl} was not installed; I installed version 1.3.0 into the
+\code{cudax} environment (\code{pip} reported no other change). All programs are in
+\code{src/cudax/cccl/}, with \code{build.sh} for the compile lines and \code{run\_all.sh} and
+\code{run\_rerun.sh} for the measurements, and every number below comes from a log in
+\code{artifacts/gb10/cudax/cccl/}. Each GPU run went through \code{gpurun.sh}
+(Section~\ref{cudax:sec:method}), and each result was checked against a reference computed on
+the host.
+
+\begin{measured}
+GPU: \GB{} (sm\_121, 48 SMs), driver 580.178.04, \code{nvcc}~13.0 with
+\code{-O3 -arch=sm\_121 --extended-lambda}; CCCL~3.0.1 unless marked 3.5. Each GPU number is
+the minimum over seven interleaved rounds after one warm-up round, measured by the wall clock
+with the stream synchronized before and after the call (so that a synchronous Thrust call and
+an asynchronous CUB call are timed alike). CPU: the 20 Arm cores, \code{g++}~13.3
+\code{-O3 -mcpu=native}, the C++17 parallel algorithms of libstdc++ with
+\code{std::execution::par} on oneTBB 2021.11 (default concurrency 20 threads), minimum of five
+rounds. The machine was shared: the load average was between 6.25 and 11.41 during the GPU runs
+and between 6.37 and 9.25 during the CPU runs, and during the first large-size run a co-tenant
+Python process held 7.6--9.4\,GB of GPU memory (its effect on one data point is discussed
+below).
+\end{measured}
+
+\subsection{Three layers, one repository}
+\label{cudax:sec:cccl:layers}
+
+It helps to see the three libraries as three levels of abstraction. \emph{Thrust} is called from
+the host and looks like the STL: containers (\code{thrust::device\_vector},
+\code{host\_vector}, \code{universal\_vector}), a large set of algorithms (\code{transform},
+\code{reduce}, \code{inclusive\_scan}, \code{sort}, \code{sort\_by\_key}, \code{unique},
+\code{reduce\_by\_key} and their relatives) and fancy iterators (\code{counting\_iterator},
+\code{transform\_iterator}, \code{zip\_iterator}, \code{permutation\_iterator},
+\code{discard\_iterator}), which let us describe an input or an output without storing it. The
+first argument of an algorithm is an \emph{execution policy}: \code{thrust::host},
+\code{thrust::device}, \code{thrust::cuda::par.on(stream)}, or
+\code{thrust::cuda::par\_nosync.on(stream)}, which allows the algorithm to return before its
+kernels have finished. Any of these may carry an allocator for the temporary storage, and, as we
+shall see, this is the most important tuning knob Thrust has on the \GB.
+
+\emph{CUB} has two parts. Its device-wide algorithms (\code{cub::DeviceReduce},
+\code{DeviceScan}, \code{DeviceRadixSort}, \code{DeviceSegmentedReduce},
+\code{DeviceSegmentedSort}, \code{DeviceHistogram}, \code{DeviceSelect} and others) are what
+Thrust calls underneath, but they leave every decision to us: the stream, and above all the
+temporary storage, which is requested in two phases. The first call, with a null pointer, only
+reports how many bytes are needed; the second does the work:
+\begin{lstlisting}[style=cuda]
+size_t tb = 0;  void *tmp = nullptr;
+cub::DeviceReduce::Sum(nullptr, tb, d_in, d_out, n, stream);   // 1: query the size
+cudaMalloc(&tmp, tb);                                          //    (or take it from a pool)
+cub::DeviceReduce::Sum(tmp, tb, d_in, d_out, n, stream);       // 2: run, asynchronously
+\end{lstlisting}
+The second part consists of the cooperative primitives which we use \emph{inside} our own kernels:
+\code{cub::BlockLoad}, \code{BlockStore}, \code{BlockReduce}, \code{BlockScan},
+\code{BlockRadixSort}, \code{BlockHistogram}, and the corresponding \code{Warp*} classes, each a
+template over the type and the block size, with a \code{TempStorage} type which we place in
+shared memory. \emph{libcu++} is the third layer: an implementation of much of the C++ standard
+library which works in device code (\code{cuda::std::atomic}, \code{span}, \code{mdspan},
+\code{complex}, \code{tuple}, the numeric algorithms), together with extensions in namespace
+\code{cuda::} which have no standard counterpart: atomics with a \emph{thread scope},
+\code{cuda::barrier}, \code{cuda::memcpy\_async}, \code{cuda::pipeline},
+\code{cuda::stream\_ref}, and the memory-resource concepts.
+
+Building is uneventful. The libraries come with the compiler; we only need \code{-arch=sm\_121},
+\code{--extended-lambda} if device lambdas are passed to Thrust, and \code{-std=c++17} or later
+(CCCL~3 no longer supports C++11 and C++14). The version is in \code{CCCL\_MAJOR\_VERSION} and
+its siblings, and our programs print it. To use the 3.5 headers instead, it suffices to put
+their directory first with \code{-I}; \code{build.sh} does this for \code{cccl35\_env.cu} and for
+a second build of the main benchmark, \code{bin/cccl\_bench\_c35}. The CPU baseline needs one
+detail which is easy to miss: libstdc++ implements \code{std::execution::par} on top of oneTBB,
+and when the TBB headers are absent it quietly selects its serial back end (a small test program
+reports \code{\_PSTL\_PAR\_BACKEND\_SERIAL}), so that the ``parallel'' algorithms run on one
+thread. The \GB{} had the TBB runtime but no headers, so I unpacked the Ubuntu package \code{libtbb-dev} into my own directory
+(\code{apt-get download}, then \code{dpkg-deb -x}; no root needed) and linked against the
+system's \code{libtbb.so.12}.
+
+\subsection{Reduce, scan and sort against the Arm cores}
+\label{cudax:sec:cccl:big}
+
+Our first experiment (\code{cccl\_bench big} and \code{cccl\_cpu big}) runs the three
+workhorse algorithms from $2^{20}$ to $2^{28}$ elements: a sum of 32-bit floats, an inclusive
+prefix sum of 32-bit unsigned integers, and radix sorts of 32-bit keys, 64-bit keys and pairs of
+32-bit keys and 32-bit values, all keys uniformly random. On the GPU we compare CUB (temporary
+storage allocated once, outside the timing), Thrust with its default allocator, Thrust with a
+pooled allocator, and our own kernels: a textbook reduction (grid-stride loop, warp shuffles, one
+atomic per block) and the bitonic network of Chapter~\ref{ch:basic}, whose pass kernel is copied
+unchanged from \code{src/bench/sort.cpp}. The checks are complete: the sum is compared with a
+double-precision sum, every element of the scan with a sequential scan, and a sorted array must
+be non-decreasing and have the same multiset fingerprint as the input (the sum, the
+exclusive-or and the sum of hashes of the keys); for the pairs, every value must point back at
+its key, with ties in index order, which shows that the result is the stable sorting
+permutation.
+
+\begin{table}[tbp]\centering\small
+\caption{Reduction (\code{float} sum) and inclusive scan (\code{uint32}) in GB/s, counting
+4~bytes per element for the reduction and 8 for the scan; best of seven (GPU) or five (CPU)
+rounds. Inputs of $2^{20}$ and $2^{22}$ elements fit in the 24~MiB L2 cache, so those rates
+exceed the DRAM bandwidth (\code{gpu\_big.log}, \code{cpu\_big.log}).}
+\label{cudax:tab:cccl:redscan}
+\begin{tabular}{@{}lrrrrrrrrr@{}}
+\toprule
+& \multicolumn{5}{c}{reduce, GB/s} & \multicolumn{4}{c}{inclusive scan, GB/s} \\
+\cmidrule(lr){2-6}\cmidrule(l){7-10}
+$n$ & CUB & Thrust & own & CPU par & CPU seq & CUB & Thrust & CPU par & CPU seq \\
+\midrule
+$2^{20}$ & 439.8 & 217.2 & 445.8 & 61.8 & 28.5 & 573.0 & 485.9 & 42.1 & 26.3 \\
+$2^{22}$ & 958.5 & 671.3 & 858.8 & 66.0 & 29.6 & 290.2 & 275.6 & 50.3 & 26.5 \\
+$2^{24}$ & 285.8 & 257.0 & 252.3 & 138.7 & 27.1 & 215.0 & 216.5 & 79.6 & 26.3 \\
+$2^{26}$ & 231.1 & 234.2 & 184.8 & 120.6 & --- & 224.8 & 221.9 & 88.9 & --- \\
+$2^{28}$ & 228.1 & 230.3 & 210.9 & 123.1 & --- & 191.3 & 187.7 & 82.8 & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[width=9.5cm, height=7cm, xmode=log, log basis x=2, ymode=log,
+  xtick={1048576,4194304,16777216,67108864,268435456},
+  xticklabels={$2^{20}$,$2^{22}$,$2^{24}$,$2^{26}$,$2^{28}$},
+  xlabel={number of keys}, ylabel={$10^6$ keys per second}, ymin=15, ymax=12000,
+  grid=major, grid style={black!10}, legend style={font=\scriptsize, at={(1.03,1)},
+  anchor=north west}, tick label style={font=\scriptsize}, label style={font=\small}]
+\addplot[mark=*, series1, thick] coordinates {(1048576,6174.959)(4194304,6694.221)(16777216,5312.939)(67108864,5204.245)(268435456,5545.126)};
+\addplot[mark=o, series1, thick, dashed] coordinates {(1048576,7639.898)(4194304,7154.255)(16777216,5445.294)(67108864,5234.277)(268435456,5467.295)};
+\addplot[mark=square, series2, thick, dashed] coordinates {(1048576,1819.045)(4194304,2565.791)(16777216,2571.227)(67108864,2577.821)(268435456,2739.573)};
+\addplot[mark=triangle*, series3, thick] coordinates {(1048576,3729.915)(4194304,3006.217)(16777216,2859.525)(67108864,2958.258)(268435456,2910.405)};
+\addplot[mark=diamond*, gpudark, thick] coordinates {(1048576,1973.820)(4194304,1480.151)(16777216,1430.063)(67108864,1477.926)(268435456,1543.480)};
+\addplot[mark=x, accent, thick] coordinates {(1048576,589.166)(4194304,244.302)(16777216,104.251)(67108864,89.027)};
+\addplot[mark=+, cpuall, thick, densely dotted] coordinates {(1048576,237.355)(4194304,227.172)(16777216,188.430)(67108864,187.032)(268435456,168.530)};
+\addplot[mark=star, cpuall, thick, dotted] coordinates {(1048576,213.466)(4194304,227.866)(16777216,195.506)(67108864,177.062)(268435456,160.812)};
+\addplot[mark=|, black!50, thick, dotted] coordinates {(1048576,25.988)(4194304,24.174)(16777216,22.193)};
+\legend{CUB u32, Thrust+pool u32, Thrust u32, CUB pairs u32, CUB u64, bitonic u32,
+  CPU par u32, CPU par u64, CPU seq u32}
+\end{axis}
+\end{tikzpicture}
+\caption{Sorting rate on the \GB. The $2^{28}$ points of the key sorts are the best of three
+repeat runs (\code{gpu\_sort28\_repeat.log}); the others come from \code{gpu\_big.log} and
+\code{cpu\_big.log}. ``Bitonic'' is the network of Chapter~\ref{ch:basic}; the CPU sorts are the
+parallel \code{std::sort} of libstdc++ on oneTBB with 20 threads.}
+\label{cudax:fig:cccl:sort}
+\end{figure}
+
+Table~\ref{cudax:tab:cccl:redscan} and Figure~\ref{cudax:fig:cccl:sort} contain the results, and
+a few things stand out. Once the data no longer fit in the L2 cache, the reduction and the scan
+run at the streaming rate of the chip: 228--234\,GB/s for the reduction at $2^{26}$ and
+$2^{28}$ elements, and 188--225\,GB/s for the scan, which reads and writes every element once.
+There is nothing left to gain here, and our own reduction, which is about as good as a simple
+hand-written reduction gets, is 7--20\% slower than CUB at the large sizes. (At $2^{20}$ it
+ties with CUB, since it is a single kernel, while CUB launches two.) The 20 Arm cores reach
+120.6--138.7\,GB/s on the reduction and 79.6--88.9\,GB/s on the scan, so the GPU is ahead by a
+factor of 1.85 on the reduction of $2^{28}$ elements (4.71 against 8.72\,ms) and of 2.31 on the
+scan (11.22 against 25.94\,ms). On a discrete card such ratios would be meaningless, since the
+data would first have to cross the bus; on the \GB{} both processors read the same memory, and
+these ratios are exactly what we gain by moving a memory-bound step from one to the other. It
+is interesting to observe, too, that the sequential CPU sum of $2^{24}$ floats has a relative
+error of $3.64\times10^{-5}$ (and fails my check, which allows $10^{-5}$), while every
+tree-shaped sum, on either processor, stays below $10^{-6}$; a parallel reduction is also the
+more accurate one.
+
+Sorting is a different story, because it is the one problem here with real work to do. CUB sorts
+$2^{28}$ 32-bit keys in 48.41\,ms ($5545\times10^{6}$ keys per second), while the parallel
+\code{std::sort} on 20 threads needs 1592.80\,ms, which is 32.9 times as long. For 64-bit keys
+(173.92 against 1669.25\,ms) the factor falls to 9.6, since a radix sort makes twice as many
+passes over twice as many bytes, whereas a comparison sort hardly notices the wider key; for the
+pairs (92.23 against 1832.80\,ms) it is 19.9. Moreover, the radix sort is not far from the
+bandwidth bound: four 8-bit passes over 32-bit keys read and write 32 bytes per key, and
+$2^{28}$ keys in 48.41\,ms thus move about 177\,GB/s. Against these numbers the bitonic network
+of Chapter~\ref{ch:basic} fares as badly as we feared there. Rebuilt for sm\_121, the original
+program still sorts $2^{22}$ keys in 15.95\,ms including the copy to the host
+(\code{own\_sort\_gpu.log}), as in that chapter; but CUB is 27.4 times faster at $2^{22}$ keys
+(0.63 against 17.17\,ms, both without the copy) and 58.5 times faster at $2^{26}$ (12.90
+against 753.80\,ms), because the network does $O(n\log^2 n)$ work and the radix sort $O(n)$.
+
+The one surprise is Thrust. Its reduction and scan cost the same as CUB's at the large sizes,
+yet its sorts take twice as long: 26.03\,ms against 12.90\,ms for $2^{26}$ 32-bit keys, and
+268 against 174\,ms for $2^{28}$ 64-bit keys. Since Thrust calls the very same CUB radix sort,
+the difference must lie outside the kernels, and the curve labeled Thrust+pool in
+Figure~\ref{cudax:fig:cccl:sort} shows where: with a pooled allocator
+(Listing~\ref{cudax:lst:cccl:pool}) Thrust is as fast as CUB at every size. With the default
+allocator, Thrust obtains its temporary storage (an extra buffer for the keys plus CUB's own
+scratch) from \code{cudaMalloc} on every call and returns it with \code{cudaFree}. On a discrete
+GPU this is cheap, but on the \GB{} the device memory is ordinary system memory, and the driver
+has to find and map physical pages for each allocation. The \code{alloc} mode of the benchmark
+measures this directly (\code{gpu\_alloc.log}): a \code{cudaMalloc} followed by \code{cudaFree}
+costs 0.19\,ms for 1\,MiB, 3.46\,ms for 64\,MiB, 13.24\,ms for 256\,MiB and 53.07\,ms for
+1\,GiB, that is, about 20\,GB/s, a tenth of the bandwidth of the memory itself. The 256\,MiB
+figure matches the gap between Thrust and CUB at $2^{26}$ keys (13.14\,ms) almost exactly. (A
+stream-ordered pool helps only if it keeps its memory: \code{cudaMallocAsync} of 1\,GiB, freed
+and allocated again after a synchronization, cost 56.80\,ms, no less than \code{cudaMalloc}; I
+believe this is because the default release threshold of the pool is zero, so that the memory
+goes back to the system at every synchronization.)
+
+\lstinputlisting[style=cuda, firstline=83, lastline=85, caption={A pooled allocator for Thrust,
+built from its own memory resources; it is passed as \code{thrust::cuda::par(alloc).on(S)}
+(\code{src/cudax/cccl/cccl\_bench.cu}).}, label={cudax:lst:cccl:pool}]{../src/cudax/cccl/cccl_bench.cu}
+
+\begin{measured}
+One data point needed a second look. In the first run CUB sorted $2^{28}$ 32-bit keys in
+72.98\,ms (median 112.26) and Thrust in 315.91\,ms, both far off the trend, while the CCCL~3.5
+build, run a minute later, gave 48.99 and 101.37\,ms. Six repeat runs of the two builds
+(\code{gpu\_sort28\_repeat.log}) gave 48.41--48.72\,ms for CUB and 97.98--101.41\,ms for
+Thrust with either version, so the first values were disturbed (the co-tenant mentioned above
+was active during that run), and the figure uses the repeats. Otherwise the 3.5 build
+(\code{gpu\_big\_c35.log}) is within 15\% of 3.0.1 at $2^{24}$ elements and above. At the
+smaller, cache-resident sizes the two builds differ by up to a third in either direction, which
+is about the run-to-run variation there (our bitonic kernel, identical in both builds, differed
+by 18\%), with one exception: the scan of 3.5 on $2^{20}$ and $2^{22}$ elements was two to four
+times slower (131.0 against 573.0\,GB/s at $2^{20}$). I have not investigated the reason.
+\end{measured}
+
+\subsection{Many small calls: synchronization and temporary storage}
+\label{cudax:sec:cccl:small}
+
+When the arrays are small, as in the inner loop of an iterative solver or in a per-request
+inference step, the cost of an algorithm lies no longer in the data but in everything around it.
+The \code{small} mode issues 2000 back-to-back calls on arrays of $2^{10}$, $2^{14}$ and
+$2^{18}$ elements and reports the time per call; Table~\ref{cudax:tab:cccl:small} shows the
+result.
+
+\begin{table}[tbp]\centering\small
+\caption{Time per call in microseconds for 2000 consecutive calls (best of seven rounds;
+\code{gpu\_small.log}, and \code{gpu\_small35.log} for the CCCL~3.5 rows).}
+\label{cudax:tab:cccl:small}
+\begin{tabular}{@{}llrrr@{}}
+\toprule
+& variant & $2^{10}$ & $2^{14}$ & $2^{18}$ \\
+\midrule
+reduce & \code{thrust::reduce} (synchronizes) & 12.54 & 15.46 & 16.60 \\
+ & CUB, temporary storage allocated once & 3.59 & 4.12 & 6.15 \\
+ & CUB, \code{cudaMalloc}/\code{cudaFree} per call & 6.91 & 9.24 & 10.73 \\
+ & CUB, \code{cudaMallocAsync}/\code{FreeAsync} per call & 4.95 & 6.26 & 7.02 \\
+ & CUB 3.5, two-phase, preallocated & 4.08 & 4.59 & 6.15 \\
+ & CUB 3.5, single call, env.\ = stream & 5.12 & 6.77 & 7.16 \\
+ & CUB 3.5, single call, env.\ = stream + pool & 5.12 & 6.76 & 7.18 \\
+\midrule
+scan & Thrust, \code{par.on(s)} & 10.03 & 11.15 & 12.56 \\
+ & Thrust, \code{par\_nosync.on(s)} & 6.93 & 9.05 & 9.06 \\
+ & Thrust, \code{par\_nosync(alloc).on(s)}, pool & 6.15 & 8.20 & 8.20 \\
+ & CUB, temporary storage allocated once & 6.14 & 8.20 & 8.20 \\
+ & CUB, the 2000 calls in one CUDA graph & 2.76 & 4.34 & 5.14 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Three costs can be read off the table. The first is synchronization: \code{thrust::reduce}
+returns its result to the host, so every call waits for the GPU, and at 12.54\,$\mu$s it costs
+3.5 times as much as the same CUB reduction left on the stream (3.59\,$\mu$s). The second is
+allocation: \code{cudaMalloc} and \code{cudaFree} add 3.3--5.1\,$\mu$s per call even for a few
+kilobytes, and the stream-ordered \code{cudaMallocAsync} 0.9--2.1\,$\mu$s. The third is the
+launch itself, which no library can avoid. The CUB scan launches two kernels (one initializes
+its tile states, the other scans) and costs 6.14\,$\mu$s; recorded once into a CUDA graph and
+replayed, the same 2000 scans cost 2.76\,$\mu$s each. Note that \code{par\_nosync} alone is not
+enough for Thrust: without a pooled allocator it still calls \code{cudaMalloc} and
+\code{cudaFree}, and only \code{par\_nosync} with the pool (6.15\,$\mu$s) matches CUB. The new
+single-call API of CCCL~3.5, in which the temporary storage is taken from a memory resource named
+in an execution environment, is pleasant to write (Listing~\ref{cudax:lst:cccl:env}), but it
+costs 1.0--2.2\,$\mu$s per call more than a preallocated buffer, whether we name a pool or not;
+thus for hot loops I would keep the two-phase form.
+
+\begin{lstlisting}[style=cuda, caption={CCCL~3.5: an owning stream and memory pool, a buffer, and
+the single-call CUB API (\code{src/cudax/cccl/cccl35\_env.cu}, abridged).},
+label={cudax:lst:cccl:env}]
+cuda::stream st{cuda::devices[0]};
+cuda::device_memory_pool pool{cuda::devices[0]};
+auto in  = cuda::make_buffer<float>(st, pool.as_ref(), h.begin(), h.end());
+auto out = cuda::make_buffer<float>(st, pool.as_ref(), 1, 0.0f);
+auto env = cuda::std::execution::env{cuda::stream_ref{st},
+             cuda::mr::resource_ref<cuda::mr::device_accessible>{pool.as_ref()}};
+cub::DeviceReduce::Sum(in.data(), out.data(), n, env);   // no temp-storage query
+\end{lstlisting}
+
+\subsection{A segmented reduction on skewed segments}
+\label{cudax:sec:cccl:seg}
+
+Segmented operations (one reduction or one sort per row, per group, per graph vertex) are where
+the shape of the data decides the outcome. The \code{seg} mode sums $2^{26}$ floats split into
+segments in three ways: 65536 segments of 1024 elements; 1002 segments whose lengths are
+log-uniform between 1 and $2^{20}$ (83 of them longer than $2^{18}$); and one segment holding
+half of the data, followed by 3.9 million segments of 1 to 16 elements. We compare
+\code{cub::DeviceSegmentedReduce::Sum}, \code{thrust::reduce\_by\_key} (which needs a key per
+element and therefore reads twice as many bytes), three kernels of our own with one thread, one
+warp (\code{cub::WarpReduce}) and one block (\code{cub::BlockReduce}) per segment, and two
+hybrids which send every segment longer than $2^{18}$ to a separate device-wide
+\code{DeviceReduce} and the rest either to \code{DeviceSegmentedReduce} or to the warp kernel.
+On the CPU, \code{std::for\_each(par)} runs over the segments, each segment being summed by one
+thread or, in the nested variant, long segments by a parallel \code{std::reduce}.
+
+\begin{table}[tbp]\centering\small
+\caption{Segmented sum of $2^{26}$ floats in milliseconds (best of seven or five rounds;
+\code{gpu\_seg.log}, \code{cpu\_seg.log}).}
+\label{cudax:tab:cccl:seg}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+& 65536 $\times$ 1024 & log-uniform & 1 big + 3.9\,M tiny \\
+\midrule
+\code{cub::DeviceSegmentedReduce} & 1.23 & 1.39 & 31.92 \\
+\quad hybrid, \code{DeviceReduce} for long ones & 1.26 & 1.79 & 32.53 \\
+\code{thrust::reduce\_by\_key} & 2.42 & 2.38 & 2.61 \\
+own, block per segment (\code{BlockReduce}) & 1.11 & 1.46 & 16.08 \\
+own, warp per segment (\code{WarpReduce}) & 1.17 & 1.61 & 32.51 \\
+\quad hybrid, \code{DeviceReduce} for long ones & 1.17 & 1.82 & 2.78 \\
+own, thread per segment & 2.37 & 29.30 & 907.84 \\
+CPU, \code{for\_each(par)} over segments & 5.65 & 6.85 & 25.75 \\
+CPU, nested \code{reduce(par)} for long ones & 5.61 & 5.78 & 6.96 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+With regular segments every reasonable method reaches the streaming rate, and with the
+log-uniform segments little changes (Table~\ref{cudax:tab:cccl:seg}), since there are enough
+long segments to keep all 48 SMs busy. The third distribution, however, separates the methods by
+a factor of twelve. I expected the giant segment to be the problem, since
+\code{DeviceSegmentedReduce} in CCCL~3.0.1 assigns one thread block to each segment; but the
+hybrid which hands that segment to a device-wide reduction is no faster (32.53\,ms). The cost
+lies instead in the 3.9 million tiny segments, each of which occupies a whole block of threads
+for a handful of additions. Our own block-per-segment kernel has the same disease (16.08\,ms),
+and the warp-per-segment kernel, which handles the tiny segments well, is then stuck with the
+giant one on a single warp (32.51\,ms). Only two methods are immune.
+\code{thrust::reduce\_by\_key} never treats a segment as a unit of work: it splits the
+\emph{elements} evenly over the GPU and finds the boundaries by comparing keys, so its time
+hardly changes across the three columns (2.38--2.61\,ms). The warp hybrid, with a warp per short
+segment and the whole device for each long one, gets there too (2.78\,ms), at the price of a
+host-side classification of the segments. The CPU shows the same effect on a smaller scale: one
+thread on the giant segment costs 25.75\,ms, and a nested parallel reduction for it brings this
+down to 6.96\,ms. Thus my advice is to choose the segmented algorithm by the distribution of the
+segment lengths, and when that is unknown, to prefer the element-balanced
+\code{reduce\_by\_key}, which is never the fastest here but never bad.
+
+\subsection{Block primitives inside our own kernel}
+\label{cudax:sec:cccl:fused}
+
+The device-wide algorithms are complete kernels; when a computation needs several of them in a
+row, each one reads and writes the whole array. CUB's block primitives let us keep the loop
+structure of our own kernel and borrow only the difficult part. A row-wise softmax,
+$y_{ij}=e^{x_{ij}-m_i}/\sum_k e^{x_{ik}-m_i}$ with $m_i=\max_k x_{ik}$, is a good example,
+since it needs a maximum and a sum per row before any output can be written.
+Listing~\ref{cudax:lst:cccl:fused} computes it with one block of 256 threads per row:
+\code{BlockLoad} brings the row into registers (through shared memory, so that the global loads
+are coalesced), two \code{BlockReduce} calls produce the maximum and the sum, and
+\code{BlockStore} writes the result, so that each element is read once and written once.
+
+\lstinputlisting[style=cuda, firstline=531, lastline=559, caption={Fused row softmax with CUB
+block primitives; \code{ITEMS} is the row length divided by 256
+(\code{src/cudax/cccl/cccl\_bench.cu}).}, label={cudax:lst:cccl:fused}]{../src/cudax/cccl/cccl_bench.cu}
+
+The device-wide version needs four passes: a \code{DeviceSegmentedReduce::Max} per row, a
+\code{thrust::transform} over a \code{counting\_iterator} which writes the exponentials, a
+segmented sum of these, and a second transform which divides. A third variant shows what fancy
+iterators can do: the segmented sum reads a \code{transform\_iterator} which computes the
+exponential on the fly, and the final transform computes it again, which saves writing and
+rereading the intermediate array. Table~\ref{cudax:tab:cccl:fused} has the results for $2^{26}$
+elements; the rate counts the 8 bytes per element which any implementation must move.
+
+\begin{table}[tbp]\centering\small
+\caption{Row softmax of $2^{26}$ floats: time in milliseconds and rate at 8 bytes per element
+(\code{gpu\_fused.log}, \code{coop\_softmax.log}, \code{cpu\_fused.log}). The largest relative
+error against a double-precision reference is $7.2\times10^{-7}$ on the GPU and
+$4.0\times10^{-6}$ on the CPU.}
+\label{cudax:tab:cccl:fused}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+& \multicolumn{2}{c}{65536 rows $\times$ 1024} & \multicolumn{2}{c}{16384 rows $\times$ 4096} \\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+variant & ms & GB/s & ms & GB/s \\
+\midrule
+fused kernel, CUB block primitives (C++) & 2.45 & 218.9 & 2.46 & 218.7 \\
+fused kernel, \code{cuda.coop} in numba-cuda (Python) & 2.50 & 215.0 & 2.50 & 214.7 \\
+device-wide, three passes with a \code{transform\_iterator} & 5.22 & 102.9 & 4.74 & 113.2 \\
+device-wide, four passes & 7.18 & 74.8 & 7.18 & 74.8 \\
+CuPy, four array expressions & 9.45 & 56.8 & 9.40 & 57.1 \\
+CPU, \code{for\_each(par)} over rows, 20 threads & 12.50 & 42.9 & 13.64 & 39.4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The fused kernel runs at 219\,GB/s, which is the streaming rate again; it is 2.93 times faster
+than the four device-wide passes and 2.13 times faster than the version with the transform
+iterator, and the pass count explains nearly all of it. It is also 5.1 times faster than the 20
+Arm cores. I find this the most useful single lesson of the section: the device-wide algorithms
+are excellent building blocks, but a chain of them pays for every intermediate array, and the
+block primitives allow us to write the fused kernel without writing the reductions ourselves.
+
+\subsection{libcu++: scopes, coherence and asynchronous copies}
+\label{cudax:sec:cccl:libcu}
+
+Most of libcu++ is simply the C++ standard library made usable on the device, and it needs no
+discussion beyond the remark that \code{cuda::std::span} and \code{cuda::std::mdspan} are the
+natural way to pass arrays and matrices to a kernel (the programs below use both). The
+extensions are another matter, and the most important of them is the \emph{thread scope} of an
+atomic. A \code{cuda::atomic<T, Scope>}, or a \code{cuda::atomic\_ref<T, Scope>} applied to an
+ordinary variable, promises atomicity and ordering only among the threads of its scope:
+\code{thread\_scope\_block}, \code{thread\_scope\_device} or \code{thread\_scope\_system}, the
+last including the CPU. Program \code{libcuxx.cu} uses scopes in two experiments and the
+asynchronous copies in a third.
+
+\paragraph{Histogram.} The first experiment counts the bytes of a 256\,MiB array into 256 bins,
+once with device-scope atomics on the bins in global memory, once with system scope, once with
+block-scope atomics on a private histogram in shared memory which is added to the global one at
+the end (Listing~\ref{cudax:lst:cccl:hist}), and once with
+\code{cub::DeviceHistogram::HistogramEven}. The bytes are uniform, or skewed so that 15 of 16
+have the same value.
+
+\lstinputlisting[style=cuda, firstline=41, lastline=53, caption={Block-scope atomics on a
+shared-memory histogram (\code{src/cudax/cccl/libcuxx.cu}).},
+label={cudax:lst:cccl:hist}]{../src/cudax/cccl/libcuxx.cu}
+
+\begin{table}[tbp]\centering\small
+\caption{Left: 256-bin histogram of 256\,MiB of bytes in milliseconds. Right: one CPU--GPU round
+trip through a system-scope atomic in microseconds, averaged over 20000 round trips (best of
+seven and five rounds; \code{libcuxx\_hist.log}, \code{libcuxx\_ping.log}).}
+\label{cudax:tab:cccl:libcu}
+\begin{tabular}{@{}lrr@{\hspace{2em}}lr@{}}
+\toprule
+histogram & uniform & skewed & flag allocated by & round trip \\
+\midrule
+global, \code{thread\_scope\_device} & 60.50 & 121.44 & \code{malloc} (pageable) & 1.334 \\
+global, \code{thread\_scope\_system} & 60.50 & 121.44 & \code{cudaMallocManaged} & 1.318 \\
+shared, \code{thread\_scope\_block} & 1.25 & 2.21 & \code{cudaMallocHost} & 0.862 \\
+\code{cub::DeviceHistogram} & 1.20 & 1.19 & & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The global-memory version manages only 4.4\,GB/s (Table~\ref{cudax:tab:cccl:libcu}), since
+every byte becomes an atomic on one of 256 addresses, and the skewed data, which pile most of the
+updates onto one address, halve that again. Shared-memory atomics are 48 times faster on the
+uniform data and 55 times on the skewed data. Note that the system scope costs nothing extra
+here: the counters live in device memory, and the scope only constrains what other agents may
+observe and when. CUB's histogram, which privatizes even more aggressively, is the fastest and
+the only one indifferent to the skew (1.19--1.20\,ms, the streaming rate).
+
+\paragraph{CPU--GPU ping-pong.} The second experiment is one which a discrete GPU cannot do
+well and which the \GB{} does naturally. A single GPU thread and a single CPU thread take turns
+incrementing one integer through \code{cuda::atomic\_ref<int, cuda::thread\_scope\_system>}
+(Listing~\ref{cudax:lst:cccl:ping}); the same libcu++ type is used on both sides, since it
+compiles for the host as well. The \GB{} reports \code{pageableMemoryAccess} = 1 and
+\code{concurrentManagedAccess} = 1, so the flag may live in memory from plain \code{malloc}, in
+managed memory or in pinned host memory. A complete round trip, CPU to GPU and back, costs
+1.33\,$\mu$s in \code{malloc}'d or managed memory and 0.86\,$\mu$s in pinned memory. This is
+less than the cost of one small library call (Section~\ref{cudax:sec:cccl:small}), and it makes
+fine-grained cooperation between a persistent kernel and a host thread a practical design on
+this chip.
+
+\lstinputlisting[style=cuda, firstline=106, lastline=118, caption={The GPU side of the ping-pong;
+the timeout keeps a mistake from leaving a kernel spinning on a shared GPU
+(\code{src/cudax/cccl/libcuxx.cu}).}, label={cudax:lst:cccl:ping}]{../src/cudax/cccl/libcuxx.cu}
+
+\paragraph{\code{memcpy\_async} and \code{barrier}.} The third experiment sums the rows of a
+matrix seen through \code{cuda::std::mdspan}, once with plain loads and once by staging chunks of
+4\,KiB in shared memory with \code{cuda::memcpy\_async}, double-buffered with two
+block-scope \code{cuda::barrier} objects so that the copy of chunk $k+1$ overlaps the
+summation of chunk $k$ (Listing~\ref{cudax:lst:cccl:async}). For $16384\times4096$ floats the
+plain kernel needs 1.147\,ms and the asynchronous one 1.132\,ms; for $1024\times65536$ floats,
+1.216 and 1.151\,ms (\code{libcuxx\_tile.log}). Both run at the streaming rate, so the
+asynchronous copy gains at most 6\% here; its value lies in kernels which compute on one tile
+while the next one arrives, such as the matrix products of Chapter~\ref{ch:math}, rather than in
+a pure streaming reduction.
+
+\lstinputlisting[style=cuda, firstline=172, lastline=189, caption={Double-buffered staging with
+\code{cuda::memcpy\_async} and two block-scope barriers (\code{src/cudax/cccl/libcuxx.cu}).},
+label={cudax:lst:cccl:async}]{../src/cudax/cccl/libcuxx.cu}
+
+\paragraph{Streams and memory resources.} CCCL~3.0.1 provides \code{cuda::stream\_ref}, a
+non-owning typed view of a \code{cudaStream\_t} with \code{wait()} and \code{ready()}, which our
+row-sum program uses, and the memory-resource \emph{concepts} (\code{cuda::mr::resource\_ref}
+and the properties \code{device\_accessible} and \code{host\_accessible}), but no concrete
+resource. In 3.5 the owning \code{cuda::stream}, the pools \code{cuda::device\_memory\_pool},
+\code{pinned\_memory\_pool} and \code{managed\_memory\_pool}, the container
+\code{cuda::buffer} and the execution environments of the CUB algorithms have arrived, as
+Listing~\ref{cudax:lst:cccl:env} shows. Until a toolkit ships them, Thrust's own
+\code{thrust::mr} resources (Listing~\ref{cudax:lst:cccl:pool}) are the portable way to pool
+memory.
+
+\subsection{CCCL from Python: \code{cuda.compute} and \code{cuda.coop}}
+\label{cudax:sec:cccl:python}
+
+The Python package \code{cuda-cccl} exposes the same algorithms in two modules. The module
+\code{cuda.compute} offers the device-wide algorithms (\code{reduce\_into},
+\code{inclusive\_scan}, \code{radix\_sort}, \code{segmented\_reduce}, \code{histogram\_even},
+\code{unique\_by\_key} and more), with operators given either as well-known operations
+(\code{OpKind.PLUS}) or as Python functions which numba-cuda compiles, and with the iterators of
+Thrust (\code{CountingIterator}, \code{TransformIterator}, \code{ZipIterator} and others). Each
+algorithm exists as a one-shot function and as a \code{make\_*} object which keeps the compiled
+kernels and follows the two-phase protocol of CUB (a call with \code{temp\_storage=None}
+returns the size); every CuPy array, or anything with \code{\_\_cuda\_array\_interface\_\_}, is
+accepted. The module \code{cuda.coop} provides the block and warp primitives for use inside
+numba-cuda kernels, and here there was a pitfall: \code{cuda.coop} is no longer part of the
+package. Version 0.3.4 has it as \code{cuda.coop}, but it fails with numba-cuda 0.30.4
+(``\code{\_Linker} has no attribute \code{new}''); version 1.0.0 has it as
+\code{cuda.coop.\_experimental}, with \code{make\_reduce}, \code{make\_sum} and so on, and this
+works; versions 1.2 and 1.3 contain only \code{cuda.compute}. I therefore installed 1.0.0 with
+\code{pip install --target} into a separate directory
+(\code{\textasciitilde/cudax\_bench/cccl/pycoop100}) and put it on \code{PYTHONPATH} for that one
+program only, leaving the 1.3.0 of the environment untouched. Listing~\ref{cudax:lst:cccl:coop}
+shows the fused softmax of Section~\ref{cudax:sec:cccl:fused} written this way.
+
+\lstinputlisting[style=base, language=Python, firstline=25, lastline=45,
+caption={The fused softmax with \code{cuda.coop} block primitives in a numba-cuda kernel
+(\code{src/cudax/cccl/coop\_softmax.py}, first part).},
+label={cudax:lst:cccl:coop}]{../src/cudax/cccl/coop_softmax.py}
+
+\begin{table}[tbp]\centering\small
+\caption{Python against C++ (best of seven rounds), and the cost of the first call in a fresh
+process with $2^{20}$ elements (best of three processes; for CuPy with an empty and with a warm
+kernel cache). From \code{py\_bench.log}, \code{py\_first\_cold.log}, \code{py\_first\_warm.log},
+\code{gpu\_big.log} and \code{gpu\_sort28\_repeat.log}.}
+\label{cudax:tab:cccl:py}
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+& & reduce & scan & sort u32 & sort u64 \\
+& & GB/s & GB/s & Mkeys/s & Mkeys/s \\
+\midrule
+$2^{20}$ & \code{cuda.compute}, object & 324.8 & 528.5 & 8950 & 2334 \\
+ & \code{cuda.compute}, one-shot & 198.4 & 351.1 & 8424 & 2418 \\
+ & CuPy & 254.3 & 323.2 & 6206 & 1862 \\
+$2^{28}$ & \code{cuda.compute}, object & 229.8 & 220.1 & 5680 & 1486 \\
+ & CuPy & 231.5 & 113.4 & 4068 & 1271 \\
+ & C++ CUB 3.0.1 & 228.1 & 191.3 & 5545 & 1543 \\
+\midrule
+first call, s & \code{cuda.compute} (\code{OpKind}) & 1.115 & 1.980 & 2.270 & \\
+ & same, Python operator & 1.354 & & & \\
+ & CuPy, empty cache & 0.014 & 0.075 & 0.079 & \\
+ & CuPy, warm cache & 0.015 & 0.023 & 0.028 & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{cudax:tab:cccl:py} compares the routes. At large sizes \code{cuda.compute} runs the
+same CUB kernels as C++, and its rates agree with those of Table~\ref{cudax:tab:cccl:redscan}
+and Figure~\ref{cudax:fig:cccl:sort} to within a few per cent; the exception is the scan, at
+220.1\,GB/s against 191.3\,GB/s for our 3.0.1 build and 215.0\,GB/s for the 3.5 build. CuPy,
+whose reductions also use CUB, matches it on the sum, but its \code{cumsum} reaches only
+113.4\,GB/s at $2^{28}$ elements, about half the rate of the CUB scan, and its sorts reach 14--31\%
+lower rates. At $2^{20}$ elements the one-shot functions pay for their Python bookkeeping
+(21\,$\mu$s against 13\,$\mu$s for the object form of the reduction), so in a loop the
+\code{make\_*} objects are the right choice. The real price of \code{cuda.compute} is the first
+call. The package compiles each algorithm with NVRTC when it is first used, and this version
+keeps no cache on disk (\code{pch\_cache\_dir()} returns \code{None}), so every new process pays
+1.1--2.3\,s per algorithm and type, and about 0.24\,s more when the operator is a Python
+function. CuPy, whose CUB-based routines are precompiled, starts in 14--79\,ms even with an
+empty cache. The \code{cuda.coop} kernel, for its part, costs 2.0\,s to build its two block
+primitives and 0.17\,s to compile the kernel itself, and it then runs at 215\,GB/s, within 2\%
+of the C++ kernel and 3.8 times faster than the same softmax written as four CuPy expressions
+(Table~\ref{cudax:tab:cccl:fused}). For a long-running Python program this is a very good
+bargain; for a short script which calls each algorithm once, it is not.
+
+\subsection{Summary}
+\label{cudax:sec:cccl:summary}
+
+The core libraries reach the streaming bandwidth of the \GB{} on every bandwidth-bound algorithm
+we tried, and their radix sort beats the 20 Arm cores of the same chip by 9.6 to 33 times,
+whereas a memory-bound reduction or scan gains only about a factor of two, which is the
+difference in bandwidth between the two processors. What costs time on this machine lies around
+the kernels: calls which synchronize, \code{cudaMalloc} (which maps memory at about 20\,GB/s and
+makes Thrust's default sort twice as slow as it needs to be), launches (3.6--8.2\,$\mu$s per
+small call, 2.8--5.1\,$\mu$s from a CUDA graph), and chains of device-wide passes, which a fused
+kernel with block primitives avoids. My recommendations follow directly. Use Thrust for clarity,
+but give it a pooled allocator and \code{par\_nosync}; use CUB with preallocated temporary
+storage, or a graph, wherever calls are small and frequent; choose the segmented algorithm by
+the distribution of the segment lengths; and when two device-wide calls touch the same data,
+consider writing one kernel with \code{cub::Block*} instead. Finally, the shared memory of the
+\GB{} turns the system-scope atomics of libcu++ into a microsecond-scale channel between CPU and
+GPU, which is perhaps the feature of this chip that a programmer coming from discrete GPUs is
+most likely to overlook.

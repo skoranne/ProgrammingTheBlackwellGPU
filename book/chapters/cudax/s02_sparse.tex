@@ -1,0 +1,654 @@
+\section{Sparse linear algebra and solvers}
+\label{cudax:sec:sparse}
+
+In this section we turn from dense matrices to sparse ones, which is where most of the
+matrices of science and engineering actually live. A finite-difference or finite-element
+discretisation, a circuit, a power grid, a social network or the normal equations of a
+camera calibration all give matrices in which almost every entry is zero, and the work of
+a sparse library is to store, multiply and factor such matrices without ever touching the
+zeros. CUDA-X has a whole family of libraries for this purpose, and I have arranged them
+here in the order in which a programmer usually meets them. We begin with cuSPARSE, the
+building block (sparse matrix times vector, times dense matrix, and times sparse matrix),
+and with NVPL Sparse, its counterpart on the Arm cores of the \GB{}. We then solve linear
+systems in two very different ways: directly, by a sparse Cholesky factorization with
+cuDSS, and iteratively, by conjugate gradients preconditioned with the algebraic multigrid
+of AmgX. Two more specialised libraries follow: cuSPARSELt, which uses the
+\emph{structured} sparsity of the tensor cores to speed up a dense-looking matrix product,
+and cuNLS, a nonlinear least-squares solver from NVIDIA Isaac whose inner loop is, once
+again, a sparse linear system.
+
+To keep the comparison fair, and to make the numbers mean something, I have used one model
+problem throughout, the Poisson equation on a cube, and solved it at growing sizes with
+every solver of this section, on the GPU and on the CPU of the same machine. The reader who
+has gone through Chapter~\ref{ch:pot3d} will recognise the matrix, since it is the same
+7-point stencil which POT3D applies, on a Cartesian rather than a spherical grid. All
+sources are in \code{src/cudax/sparse/} and every number below comes from a log in
+\code{artifacts/gb10/cudax/sparse/}. As with the rest of this chapter, the \GB{} was shared
+with other users' jobs while I measured: every GPU run went through the lock of the CUDA-X
+experiments, each GPU figure is the minimum of six timed rounds taken in two interleaved
+passes, and the CPU baselines, which could not be protected by a lock, carry the load
+average of the machine in their logs.
+
+\subsection{The model problem}
+\label{cudax:sec:sparse:model}
+
+Consider the Poisson equation $-\nabla^2 u = f$ on the unit cube with $u = 0$ on the
+boundary. On a uniform grid of $g$ interior points in each direction the standard
+second-order difference gives a linear system $Ax = b$ of order $N = g^3$, in which row
+$i$ of $A$ has $6$ on the diagonal and $-1$ for each of the (at most six) neighbours of
+point $i$. The matrix is symmetric positive definite, it has $\mathrm{nnz}(A) \approx 7N$
+nonzeros, and its condition number grows like $g^2$. This last fact is what makes the
+problem interesting, since plain conjugate gradients then needs $O(g)$ iterations, and
+the iterative solvers get slower per unknown as the grid is refined; a direct solver, on
+the other hand, suffers from fill-in, which for a three-dimensional grid is far worse
+than for a two-dimensional one. The file \code{poisson.h} builds $A$ in compressed sparse
+row (CSR) form with 32-bit indices, picks a known solution $x^\ast$ (a smooth part plus a
+little high-frequency noise) and sets $b = Ax^\ast$, so that every solver can be checked
+twice, by the relative residual $\lVert b - Ax\rVert/\lVert b\rVert$ and by the relative
+error $\lVert x - x^\ast\rVert/\lVert x^\ast\rVert$, both computed on the host in double
+precision. The grids run from $g = 32$ ($N = 32{,}768$) to $g = 128$
+($N = 2{,}097{,}152$); the largest of them has the size of the medium POT3D case of
+Chapter~\ref{ch:pot3d}. The iterative solvers stop when the residual has dropped by a
+factor of $10^{8}$.
+
+\subsection{cuSPARSE and the generic API}
+\label{cudax:sec:sparse:cusparse}
+
+cuSPARSE is the oldest of the sparse libraries, and over the years it has accumulated two
+interfaces. The legacy one had a function per format and per precision
+(\code{cusparseDcsrmv} and its relatives) and most of it has now been removed. The
+\emph{generic} API, which is the only one I recommend for new code, separates the
+description of the data from the operation. A sparse matrix is described once by an
+opaque \code{cusparseSpMatDescr\_t}, which records the format, the dimensions, the index
+and value types and the device pointers; dense vectors and matrices get
+\code{cusparseDnVecDescr\_t} and \code{cusparseDnMatDescr\_t}. An operation such as SpMV
+($y = \alpha\,\mathrm{op}(A)x + \beta y$) is then called in up to three steps: a
+\code{\_bufferSize} call which returns the size of the workspace the chosen algorithm needs,
+an optional \code{\_preprocess} (or \code{\_analysis}) call which may inspect the sparsity
+pattern once, and the operation itself, which may be called as many times as we like while
+the pattern stays the same. Everything is enqueued on the stream of the
+\code{cusparseHandle\_t}, so that a sequence of cuSPARSE and cuBLAS calls runs without host
+synchronisation unless we ask for a scalar back.
+
+Listing~\ref{cudax:lst:cg} shows the conjugate-gradient solver of \code{poisson\_gpu.cu},
+which is nothing more than the textbook algorithm written with one cuSPARSE call and five
+cuBLAS level-1 calls per iteration. I have deliberately left it unpreconditioned; a
+Jacobi preconditioner would do nothing here, since the diagonal of $A$ is constant, and a
+better preconditioner is the subject of the AmgX subsection below. Note that
+\code{cublasDdot} with the default host pointer mode returns its result to the host, so
+each iteration synchronises twice; at the sizes of this section the cost of this is
+visible, as we shall see, but it keeps the code short.
+
+\lstinputlisting[style=cuda, firstline=69, lastline=99, caption={Unpreconditioned CG on
+cuSPARSE SpMV and cuBLAS (\code{src/cudax/sparse/poisson\_gpu.cu}).},
+label={cudax:lst:cg}]{../src/cudax/sparse/poisson_gpu.cu}
+
+Besides CSR, the generic API accepts COO (coordinate: a row index, a column index and a
+value per nonzero), CSC, blocked CSR (BSR), blocked ELL and sliced ELL (SELL). The last
+of these deserves a word. SELL cuts the rows into slices of $S$ consecutive rows, pads
+each slice to the length of its longest row and stores the slice column by column, so
+that the threads of a warp, one per row, read consecutive addresses; the price is the
+padding, which is small for a stencil matrix and large for a matrix whose rows vary
+wildly in length. cuSPARSE has no routine which converts CSR to SELL, so
+\code{spmv\_gpu.cu} builds the slices (with $S = 32$ and the padding column index $-1$
+which cuSPARSE expects) on the host. The same program times SpMM with 16 right-hand
+sides and the three-call SpGEMM ($C = A\cdot A$: work estimation, compute, copy, with the
+size of $C$ known only after the second call).
+
+Table~\ref{cudax:tab:spmv} gives the measurements (file \code{gpu\_g96\_1+spmv+g128\_1.log}).
+SpMV is a pure bandwidth problem: each nonzero brings 12 bytes (an 8-byte value and a 4-byte
+column index) for 2 flops, so that the rate in GFLOP/s is about one sixth of the bandwidth in
+GB/s, and the interesting column is the second one. On the stencil matrices every format
+reaches 180--350\,GB/s; the smallest matrix ($g = 64$, 21\,MB of matrix data) runs above the
+DRAM bandwidth of the \GB{} (273\,GB/s) because part of it is served from the L2 cache, whereas from
+$g = 128$ on the rate settles at about 180\,GB/s for CSR and 205\,GB/s for SELL, whose
+padding on a stencil matrix is only 0.2\,\%. COO is always the slowest, since it moves a
+row index per nonzero as well. On the irregular matrix the order changes: with row lengths
+between 1 and 27, SELL pads its slices by 47\,\%, and it falls behind CSR by almost a factor
+of two. The larger irregular matrix ($n = 4 \times 10^6$) shows the other enemy of SpMV,
+the gather of $x[j]$ from random places: the 32\,MB vector no longer fits in the cache, and
+CSR drops to 58\,GB/s. SpMM with 16 right-hand sides reads the matrix once for 16 products,
+and thus reaches about twice the flop rate of SpMV on the stencils; on the random matrix,
+where every one of the 16 columns is gathered at random, it gains nothing. For SpGEMM the
+two figures to remember are the time ($C = A\cdot A$ for $g = 128$ takes 0.158\,s and
+produces 51.7 million nonzeros) and the workspace returned by the second
+\code{cusparseSpGEMM\_compute} call, 3.3\,GB for that product and 25\,GB for the random
+matrix with $n = 4 \times 10^6$, which exceeded the memory budget I had set myself on the
+shared GPU (it ran, since the \GB{} has 121\,GB, but I did not repeat it). The default
+SpGEMM algorithm is fast and memory hungry; cuSPARSE offers
+\code{CUSPARSE\_SPGEMM\_ALG2} and \code{ALG3}, which trade speed for a bounded workspace,
+when memory matters.
+
+\begin{table}[tbp]\centering\small
+\caption{cuSPARSE on the \GB{}, double precision: SpMV in three formats (time, rate, and
+effective bandwidth counting the matrix and two vectors once), SpMM with 16 columns and
+SpGEMM $A\cdot A$; minimum of 7 rounds of 50 (SpMV) or 10 (SpMM) calls. The last row of
+each block is NVPL Sparse SpMV (CSR) on one X925 core.}
+\label{cudax:tab:spmv}
+\begin{tabular}{lrrrrrr}
+\toprule
+ & \multicolumn{2}{c}{Poisson $g = 64$} & \multicolumn{2}{c}{Poisson $g = 128$} & \multicolumn{2}{c}{random $n = 10^6$}\\
+ & \multicolumn{2}{c}{nnz 1.8\,M} & \multicolumn{2}{c}{nnz 14.6\,M} & \multicolumn{2}{c}{nnz 14.0\,M}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+kernel & ms & GB/s & ms & GB/s & ms & GB/s \\
+\midrule
+SpMV CSR (ALG1)      & 0.081 & 332 & 1.200 & 181 & 0.944 & 199 \\
+SpMV CSR (ALG2)      & 0.093 & 291 & 1.213 & 179 & 0.929 & 202 \\
+SpMV COO             & 0.113 & 293 & 1.438 & 186 & 1.188 & 202 \\
+SpMV SELL-32         & 0.075 & 349 & 1.010 & 207 & 1.751 & 191 \\
+SpMM CSR, 16 columns & 1.125 &  79 & 9.774 &  73 & 69.84 & 6.1 \\
+SpGEMM $A\cdot A$    & 21.08 &  -- & 158.3 &  -- & 415.4 & -- \\
+\midrule
+NVPL SpMV, 1 core    & 0.921 & 29.3 & 8.005 & 27.1 & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The CPU line of Table~\ref{cudax:tab:spmv} needs a word of explanation. With one X925 core,
+NVPL Sparse runs the stencil SpMV at 27--29\,GB/s, which is what one core can pull from
+memory; the GPU is thus 7 to 11 times faster than \emph{one} core. I also ran it with ten
+threads on the ten X925 cores, and it was slower than with one (13.0 against 9.1\,ms in the
+first pass at $g = 128$). I do not believe that NVPL was the cause: the machine carried a load
+average of about 20 to 23 from other users' jobs during these runs (it is logged with each run in
+\code{poisson\_cpu.log}), so that the ten threads of a parallel region were regularly
+descheduled while the others waited for them at the barrier; a plain OpenMP loop, timed in
+the same runs, suffered in the same way. I therefore report single-core figures for the CPU wherever the parallel ones
+were spoiled in this way, and I state the thread count each time; on an idle \GB{} the ten
+X925 cores would do considerably better, but I could not measure that here.
+
+\paragraph{NVPL Sparse.} The CPU of the \GB{} has its own sparse library in the NVIDIA
+Performance Libraries, and it is worth knowing that NVPL Sparse is a deliberate copy of
+the cuSPARSE generic API: \code{nvpl\_sparse\_create\_csr},
+\code{nvpl\_sparse\_create\_dn\_vec}, \code{nvpl\_sparse\_spmv\_buffer\_size},
+\code{nvpl\_sparse\_spmv\_analysis} and \code{nvpl\_sparse\_spmv} take the same arguments
+in the same order, with host pointers and an extra descriptor for the SpMV state. Thus the
+CPU baseline \code{poisson\_cpu.cpp} is the CG of Listing~\ref{cudax:lst:cg} with the
+prefix changed and the level-1 operations written as OpenMP loops. It is linked with
+\code{-l:libnvpl\_sparse.so.0}, since the pip wheel ships only the versioned library, and
+the number of threads is set with \code{nvpl\_sparse\_set\_num\_threads}.
+
+\subsection{cuDSS: a direct sparse solver}
+\label{cudax:sec:sparse:cudss}
+
+cuDSS is NVIDIA's direct sparse solver, the GPU counterpart of CHOLMOD, PARDISO or
+MUMPS. It factors $A = LL^T$, $LDL^T$ or $LU$ according to the matrix type we declare
+(general, symmetric, Hermitian, symmetric or Hermitian positive definite) and then solves
+by forward and backward substitution. Its programming model has four objects: a library
+handle (\code{cudssHandle\_t}), a configuration (\code{cudssConfig\_t}, which holds the
+choices we make, such as the reordering algorithm, the pivoting, the number of iterative
+refinement steps or the hybrid host/device memory mode), a data object
+(\code{cudssData\_t}, which holds everything the solver computes: the permutation, the
+elimination tree, the factors, and the statistics we may query afterwards) and matrix
+wrappers (\code{cudssMatrix\_t}) for $A$, the right-hand side and the solution, which, as
+in cuSPARSE, only describe arrays that we own. All the work is then done by a single
+function, \code{cudssExecute}, called with a \emph{phase}:
+\begin{description}
+\item[analysis] (\code{CUDSS\_PHASE\_ANALYSIS}, itself the union of reordering and
+  symbolic factorization): a fill-reducing ordering (by default of the nested-dissection
+  kind), the elimination tree and the supernodes. This phase looks only at
+  the pattern, and much of it runs on the host.
+\item[factorization] (\code{CUDSS\_PHASE\_FACTORIZATION}): the numeric factorization on
+  the GPU. When only the values of $A$ change, as in a Newton iteration or a time step,
+  \code{CUDSS\_PHASE\_REFACTORIZATION} reuses the analysis.
+\item[solve] (\code{CUDSS\_PHASE\_SOLVE}): permutation, forward and backward substitution
+  and, if configured, iterative refinement. The phase can be split into its parts for
+  those who need, for example, only the forward half.
+\end{description}
+Listing~\ref{cudax:lst:cudss} shows the whole solver of \code{poisson\_gpu.cu}; after the
+three phases we query \code{CUDSS\_DATA\_LU\_NNZ} and \code{CUDSS\_DATA\_MEMORY\_ESTIMATES}
+with \code{cudssDataGet}, which is how the memory figures below were obtained.
+
+\lstinputlisting[style=cuda, firstline=39, lastline=51, caption={The cuDSS~0.8 solver of
+\code{poisson\_gpu.cu}: wrappers for $A$, $b$, $x$ and the three phases.},
+label={cudax:lst:cudss}]{../src/cudax/sparse/poisson_gpu.cu}
+
+\paragraph{The 0.7 to 0.8 break.} A word of warning for those who have older cuDSS code.
+Version~0.8 changed the C API in a way which is not source compatible with 0.7: the
+integer and value types are now given as \code{cudssDataType\_t} (\code{CUDSS\_R\_32I},
+\code{CUDSS\_R\_64F}, \ldots) instead of \code{cudaDataType\_t}, and
+\code{cudssMatrixCreateCsr} takes the type of the row offsets and the type of the column
+indices as two separate arguments, so that 64-bit offsets can be combined with 32-bit
+indices. A 0.7 program therefore fails to compile against the 0.8 headers, and it is the
+call to \code{cudssMatrixCreateCsr} in Listing~\ref{cudax:lst:cudss}, with its two
+\code{CUDSS\_R\_32I}, which has to change. On the \GB{} the C library is the 0.8.0
+tarball in \code{\~{}/opt/cudss-0.8} (built with \code{-I\$CUDSS\_ROOT/include
+-L\$CUDSS\_ROOT/lib -lcudss}); the 0.8 wheel is used by nvmath-python, and Julia's
+CUDSS.jl has already moved to 1.0.
+
+\subsection{AmgX: algebraic multigrid}
+\label{cudax:sec:sparse:amgx}
+
+A direct solver pays for its robustness with fill-in. The alternative for an elliptic
+problem such as ours is multigrid, whose cost per unknown, in the ideal case, does not
+grow with the size of the grid at all. Geometric multigrid needs the grid; \emph{algebraic}
+multigrid (AMG) constructs the hierarchy of coarse levels from the matrix alone, by
+selecting coarse points (classical, Ruge--St\"uben AMG) or by aggregating neighbouring
+unknowns (aggregation AMG), and building interpolation and restriction operators between
+the levels, together with the coarse operators $A_{\ell+1} = R_\ell A_\ell P_\ell$. AmgX is
+NVIDIA's GPU implementation; it contains both kinds of AMG, a collection of smoothers
+(Jacobi, Gauss--Seidel, DILU, \ldots) and Krylov solvers (CG, BiCGStab, GMRES and their
+flexible variants), which can be nested inside one another, so that a typical
+configuration is ``PCG, preconditioned by one V-cycle of AMG, smoothed by block Jacobi''.
+
+AmgX is driven by a JSON configuration rather than by code, which is both its great
+convenience and its main source of surprises (the configuration names are many and the
+documentation is thin). Our two configurations,
+\code{amgx\_pcg\_classical.json} and \code{amgx\_pcg\_aggregation.json}, are derived
+from the stock files \code{PCG\_CLASSICAL\_V\_JACOBI} and \code{PCG\_AGGREGATION\_JACOBI}
+of the AmgX distribution: one V-cycle as the preconditioner of PCG, block-Jacobi
+smoothing with a damping factor of 0.8, and the tolerance set to $10^{-8}$ relative to the
+initial residual (\code{"convergence": "RELATIVE\_INI\_CORE"}).
+The C API (Listing~\ref{cudax:lst:amgx}) needs a configuration handle, a resources handle
+(the GPU and, for distributed runs, the MPI communicator), and matrix, vector and solver
+handles, all created with a \emph{mode} such as \code{AMGX\_mode\_dDDI}, which says
+device memory, double-precision matrix, double-precision vectors and 32-bit indices. The
+matrix is uploaded in CSR form (here directly from device pointers), the solver is
+\emph{set up}, which builds the AMG hierarchy, and then it solves.
+
+\lstinputlisting[style=cuda, firstline=110, lastline=124, caption={AmgX in
+\code{poisson\_gpu.cu}: configuration, resources, upload, setup and solve.},
+label={cudax:lst:amgx}]{../src/cudax/sparse/poisson_gpu.cu}
+
+\paragraph{Rebuilding for sm\_121.} AmgX is distributed as source, and the copy which
+was already on the machine had been built for sm\_75 only. It runs on the \GB{}
+nevertheless, because the driver compiles the PTX embedded in the library for sm\_121 the
+first time a kernel is loaded; the INVENTORY of this chapter records that its first run
+took 3\,s and that an AmgX example solve took 33\,ms against 7.1\,ms after a rebuild with
+\code{-DCMAKE\_CUDA\_ARCHITECTURES=121} (about 25 minutes at \code{-j8}). The rebuilt library is in
+\code{\~{}/opt/amgx}, and the programs are linked with
+\code{-I\$AMGX\_ROOT/include -L\$AMGX\_ROOT/lib -lamgxsh}. Since the two libraries have
+the same interface, we can run the same binary against either of them by changing
+\code{LD\_LIBRARY\_PATH}, which is what the \code{sm75} bundle of \code{bundles.sh} does
+on the Poisson problem.
+
+\subsection{Three ways to solve the Poisson problem}
+\label{cudax:sec:sparse:poisson}
+
+We now have everything we need to put the solvers side by side. Table~\ref{cudax:tab:poisson}
+and Fig.~\ref{cudax:fig:poisson} give the time to solve $Ax = b$ from scratch, that is, from the
+CSR arrays already in memory to the solution: for cuDSS the three phases, for AmgX the upload,
+the setup of the hierarchy and the PCG iterations, and for CG the iterations alone. The GPU
+figures are the best of six rounds from two interleaved passes (\code{gpu\_small1.log},
+\code{gpu\_g96\_1+spmv+g128\_1.log}, \code{gpu\_small2+g96\_2+g128\_2.log},
+\code{gpu\_oldbuild.log}); the CPU baselines run on the X925 cores of the same chip:
+CHOLMOD~5.3 (SuiteSparse, through Julia's \code{SparseArrays}, with OpenBLAS on four threads,
+\code{poisson\_cholmod.jl}), PyAMG~5.4 classical AMG as a CG preconditioner (one thread,
+\code{poisson\_pyamg.py}), and the NVPL Sparse CG of \code{poisson\_cpu.cpp} on one core. PyAMG
+was not installed; I added it to the \code{cudax} environment with \code{pip install --no-deps
+pyamg}.
+
+\begin{table}[tbp]\centering\small
+\caption{The 3D Poisson problem, solved from scratch to a relative residual of $10^{-8}$
+(iterative) or to machine precision (direct). Time in seconds, best of six rounds (GPU) or of
+three to six rounds (CPU, shared machine); iterations in parentheses. AmgX classical ran with
+the older library build (see the text); ``--'' not run (memory budget or time).}
+\label{cudax:tab:poisson}
+\footnotesize\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrrr}
+\toprule
+$g$ & 32 & 48 & 64 & 96 & 128\\
+$N$ & 32{,}768 & 110{,}592 & 262{,}144 & 884{,}736 & 2{,}097{,}152\\
+\midrule
+\multicolumn{6}{l}{\emph{GPU (\GB{})}}\\
+cuDSS Cholesky                & 0.246 & 0.879 & 2.72 & 18.2 & --\\
+cuSPARSE CG                   & 0.0085 (111) & 0.0100 (128) & 0.0355 (179) & 0.160 (224) & 0.546 (252)\\
+AmgX PCG, classical AMG       & 0.0435 (17) & 0.0234 (23) & 0.0386 (24) & 0.103 (23) & 0.266 (24)\\
+AmgX PCG, aggregation AMG     & 0.0296 (20) & 0.0440 (24) & 0.214 (84) & 0.258 (37) & 0.785 (40)\\
+\midrule
+\multicolumn{6}{l}{\emph{CPU (Arm X925 cores of the \GB{})}}\\
+CHOLMOD, 4 threads            & 0.145 & 1.58 & 6.35 & 188 & --\\
+PyAMG PCG, classical, 1 thread & 0.093 (5) & 0.268 (5) & 0.624 (5) & 2.24 (5) & 5.74 (6)\\
+NVPL Sparse CG, 1 core        & 0.032 (111) & 0.075 (128) & 0.260 (179) & 1.21 (224) & 3.47 (252)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{loglogaxis}[width=0.86\textwidth, height=7.2cm, xlabel={unknowns $N$}, ylabel={time to solution (s)},
+  legend pos=north west, legend style={font=\scriptsize, cells={anchor=west}}, grid=major,
+  xtick={32768,110592,262144,884736,2097152}, xticklabels={$32^3$,$48^3$,$64^3$,$96^3$,$128^3$}]
+\addplot[thick, mark=square*, red!70!black] coordinates {(32768,0.2457) (110592,0.8788) (262144,2.7153) (884736,18.1579)};
+\addplot[thick, mark=*, blue!70!black] coordinates {(32768,0.0085) (110592,0.0100) (262144,0.0355) (884736,0.1603) (2097152,0.5457)};
+\addplot[thick, mark=triangle*, green!50!black] coordinates {(32768,0.0435) (110592,0.0234) (262144,0.0386) (884736,0.1027) (2097152,0.2657)};
+\addplot[thick, mark=diamond*, orange!80!black] coordinates {(32768,0.0296) (110592,0.0440) (262144,0.2138) (884736,0.2581) (2097152,0.7849)};
+\addplot[dashed, mark=square, red!70!black] coordinates {(32768,0.1454) (110592,1.5806) (262144,6.3460) (884736,187.8694)};
+\addplot[dashed, mark=triangle, green!50!black] coordinates {(32768,0.0929) (110592,0.2675) (262144,0.6241) (884736,2.2449) (2097152,5.7429)};
+\addplot[dashed, mark=o, blue!70!black] coordinates {(32768,0.0318) (110592,0.0748) (262144,0.2603) (884736,1.2073) (2097152,3.4729)};
+\legend{cuDSS, cuSPARSE CG, AmgX classical, AmgX aggregation, CHOLMOD (4 thr.), PyAMG (1 thr.), NVPL CG (1 core)}
+\end{loglogaxis}
+\end{tikzpicture}
+\caption{Time to solve the 3D Poisson problem on the \GB{}: GPU solvers (solid) and CPU
+baselines on the X925 cores (dashed). Data of Table~\ref{cudax:tab:poisson}.}
+\label{cudax:fig:poisson}
+\end{figure}
+
+\begin{measured}
+\GB{} (spark-bc08), CUDA driver 580.178 (13.0), cuDSS~0.8.0, AmgX~2.5.0, cuSPARSE of CUDA~13.0;
+double precision throughout. GPU runs under the CUDA-X lock, with other users' processes
+holding between 9 and 39\,GB of GPU memory (listed at the head of each log); CPU runs with a load average
+of 16 to 25 from other jobs. Every solution was checked against the known $x^\ast$: relative
+errors $\le 2.3 \times 10^{-14}$ for the direct solvers, and between $6.6 \times 10^{-9}$ and
+$9.4 \times 10^{-7}$ for the iterative ones.
+\end{measured}
+
+There is a good deal to read from these numbers, and I shall take the solvers in turn.
+
+\paragraph{The direct solvers are the wrong tool for this matrix.} The fill-in of a 3D grid
+grows like $N^{4/3}$ and the factorization work like $N^2$, and the table shows it: from
+$g = 64$ to $g = 96$, $3.4$ times more unknowns, cuDSS's factor grows from 131 to 758 million
+nonzeros, its device memory from 1.4 to 7.0\,GB, and its time by a factor of 6.7. At $g = 128$ the
+same growth predicts a factor of more than 20\,GB, which I would not allocate on a shared GPU;
+that entry was therefore not run. Note also how the time is split. At $g = 96$, cuDSS spends
+6.4\,s in the analysis, most of it in the fill-reducing ordering on the host, 11.6\,s in the
+numeric factorization and only 0.07\,s in the solve, so that once the factor exists each new
+right-hand side is nearly free; this, and robustness on matrices that no iterative method can
+handle (indefinite, badly scaled, from circuits or from interior-point methods), are what a
+direct solver is for. Against CHOLMOD on four X925 cores cuDSS is $2.3\times$ faster at $g = 64$
+and $10\times$ at $g = 96$, where the dense supernodes are large enough to keep the GPU busy.
+
+\paragraph{Plain CG on the GPU is hard to beat at these sizes.} Unpreconditioned CG needs 252
+iterations at $g = 128$, yet it finishes in 0.55\,s, 2.17\,ms per iteration, which, as it
+happens, is exactly the 2.16\,ms per iteration of the nvfortran build of POT3D on a grid of the
+same size (Chapter~\ref{ch:pot3d}). Both are limited by memory bandwidth, and both move about
+the same data per iteration. It needs only 267\,MB of device memory at that size.
+
+\paragraph{Multigrid wins as the grid grows.} Classical AMG holds the iteration count at 23 to 24
+from $g = 48$ to $g = 128$, which is what multigrid promises, and its total time grows only
+linearly with $N$; from $g = 96$ on it beats plain CG, by a factor of 2.1 at $g = 128$, and the gap
+will widen with every refinement, since the CG iteration count keeps growing like $g$. At that
+size the AmgX setup takes 0.083\,s, the 24 iterations 0.178\,s, and the hierarchy has 5 levels,
+an operator complexity of 1.19 and 0.28\,GB of memory. Aggregation AMG, whose setup is cheaper
+in principle, does worse here: it builds 20 levels (pairwise aggregation halves the grid at each
+level) with an operator complexity of 2.17 and 0.70\,GB, and needs 37 to 40 iterations, with an
+odd outlier of 84 at $g = 64$ which was the same in every round and with both builds. Against the
+CPU, AmgX classical is 22 times faster than PyAMG with the same algorithm on one core at
+$g = 128$, and CG on the GPU is 6.4 times faster than CG on one X925 core.
+
+\paragraph{The sm\_121 rebuild of AmgX cannot run classical AMG.} This is the pitfall of the
+section. With the AmgX library rebuilt for sm\_121 in \code{\~{}/opt/amgx}, every configuration
+with \code{"algorithm": "CLASSICAL"} (I tried three: aggressive coarsening on and off, D1 and D2
+interpolation) stops in \code{AMGX\_solver\_setup} with
+\begin{lstlisting}[style=text]
+Thrust failure: parallel_for failed: cudaErrorInvalidDeviceFunction: invalid device function
+\end{lstlisting}
+which means that some kernel used by the classical setup has no code for the device; the
+aggregation path works. The older build in \code{\~{}/OSS\_DOWNLOADS/AMGX/build}, which the
+INVENTORY lists as an sm\_75 build (\code{cuobjdump} shows that its 163 device objects are sm\_90
+SASS with sm\_90 PTX), runs classical AMG correctly, because the driver JIT-compiles the PTX
+for sm\_121; that is why the classical rows of Table~\ref{cudax:tab:poisson} come from it. I did
+not rebuild AmgX again, since the installation in \code{\~{}/opt} is not mine to change, so the
+cause (most likely a Thrust instantiation compiled without the sm\_121 target) is not confirmed.
+The comparison of the two builds on the aggregation path, where both work, shows no difference
+in steady state (0.818 against 0.785\,s at $g = 128$, 0.207 against 0.214\,s at $g = 64$): once the
+driver has compiled the PTX and cached the result in its JIT cache, the older build runs the
+same speed. The 33\,ms against 7.1\,ms of the INVENTORY was a first run, which pays for the JIT
+compilation.
+To see how much the JIT compilation costs, I ran one solve of the $g = 64$ problem in a fresh
+process three times with each library (\code{gpu\_jit.log}), the older one also with the
+driver's JIT cache switched off (\code{CUDA\_CACHE\_DISABLE=1}), which forces it to compile
+the PTX of every kernel it loads. Without the cache the process took 10.6 to 11.4\,s of wall
+time, and the solve itself 7.4 to 7.9\,s, against 0.72 to 0.82\,s and 0.25 to 0.29\,s with the
+cache, and 0.71 to 0.92\,s and 0.23 to 0.27\,s for the sm\_121 build. Thus a library without
+native code for the \GB{} still works and, once its PTX has been compiled and cached, runs at
+full speed, but its first run on a new machine (or in a container without a persistent cache)
+pays several seconds of compilation before its first solve.
+
+\subsection{cuSPARSELt: structured sparsity on the tensor cores}
+\label{cudax:sec:sparse:cusparselt}
+
+cuSPARSELt is a sparse library of a different kind. Since the Ampere generation the tensor
+cores can multiply a matrix $A$ in which every group of four consecutive elements of a
+row has at most two nonzeros (``2:4'' structured sparsity) by a dense matrix $B$, at up to
+twice the rate of the dense product: the hardware stores only the two values of each
+group and a 2-bit index for each, and uses the indices to pick the matching elements of
+$B$. This is of no use for a Poisson matrix, which is far sparser and has no such
+structure, but it is very useful for the weight matrices of neural networks, which can be
+\emph{pruned} to the 2:4 pattern (and fine-tuned afterwards) with little loss of
+accuracy. cuSPARSELt is the library which exposes these instructions; cuBLAS does not.
+
+Its API (Listing~\ref{cudax:lst:lt}) follows that of cuBLASLt. A handle
+(\code{cusparseLtHandle\_t}, initialised rather than created), matrix descriptors (a
+\emph{structured} one for $A$, dense ones for $B$, $C$ and $D$), a matmul descriptor
+which fixes the operations and the compute type, an algorithm selection and a plan.
+The sparse operand then has to be prepared in two steps: \code{cusparseLtSpMMAPrune}
+zeroes two elements in every group of four (keeping the larger ones, or, with
+\code{CUSPARSELT\_PRUNE\_SPMMA\_TILE}, choosing per tile), and
+\code{cusparseLtSpMMACompress} packs the surviving values and their metadata into the
+layout the tensor cores read. \code{cusparseLtMatmulSearch} finally times the candidate
+kernels on the actual operands and stores the fastest in the plan, which is then used by
+\code{cusparseLtMatmul}. On the \GB{} the library comes from the pip wheel
+\code{nvidia-cusparselt-cu13}, version 0.10.0, which uses the new CUDA~13 wheel layout:
+\code{-I\$SP/nvidia/cu13/include -L\$SP/nvidia/cu13/lib -l:libcusparseLt.so.0}.
+
+\lstinputlisting[style=cuda, firstline=39, lastline=61, caption={cuSPARSELt in
+\code{lt\_bench.cu}: descriptors, plan, prune, compress and kernel search.},
+label={cudax:lst:lt}]{../src/cudax/sparse/lt_bench.cu}
+
+The experiment, \code{lt\_bench.cu}, fills $A$ and $B$ with random FP16 values in
+$[-1, 1]$, prunes $A$ to 2:4, and then times the sparse product with cuSPARSELt and the
+dense product of the \emph{same} pruned $A$ with \code{cublasGemmEx} (FP16 inputs and
+output, FP32 accumulation, as in cuSPARSELt), so that both compute the same matrix and
+can be compared element by element. Table~\ref{cudax:tab:lt} and
+Fig.~\ref{cudax:fig:lt} show the results of two passes of five rounds of ten products each
+(\code{gpu\_lt+cunls1.log}); the rate is counted as $2mnk$ flops for both, so that it is
+the dense-equivalent rate which the user sees.
+
+\begin{table}[tbp]\centering\small
+\caption{cuSPARSELt 2:4 FP16 against dense cuBLAS FP16 on the same pruned matrix, FP32
+accumulation; best of 10 rounds, in ms, and dense-equivalent TFLOP/s ($2mnk$/time).
+``max diff'' is the largest difference between the two results.}
+\label{cudax:tab:lt}
+\begin{tabular}{rrrrrrrr}
+\toprule
+$m$ & $n$ & $k$ & 2:4 (ms) & dense (ms) & 2:4 TFLOP/s & dense TFLOP/s & speedup\\
+\midrule
+ 1024 &  1024 &  1024 & 0.0251 & 0.0243 & 85.6 & 88.4 & 0.97\\
+ 2048 &  2048 &  2048 & 0.1318 & 0.1807 & 130.3 & 95.1 & 1.37\\
+ 4096 &  4096 &  4096 & 1.0449 & 1.9355 & 131.5 & 71.0 & 1.85\\
+ 8192 &  8192 &  8192 & 29.86 & 14.12 & 36.8 & 77.8 & 0.47\\
+16384 & 16384 & 16384 & 227.9 & 112.8 & 38.6 & 78.0 & 0.49\\
+ 8192 &    16 &  8192 & 0.4443 & 0.6717 & 4.8 & 3.2 & 1.51\\
+ 8192 &   128 &  8192 & 0.4794 & 0.7040 & 35.8 & 24.4 & 1.47\\
+ 8192 &  2048 &  8192 & 7.335 & 3.428 & 37.5 & 80.2 & 0.47\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.8\textwidth, height=5.2cm, ybar, bar width=7pt,
+  symbolic x coords={1024,2048,4096,8192,16384}, xtick=data,
+  xlabel={$m = n = k$}, ylabel={dense-equivalent TFLOP/s}, ymin=0,
+  legend style={at={(0.98,0.97)}, anchor=north east, font=\footnotesize},
+  nodes near coords, every node near coord/.append style={font=\tiny}]
+\addplot coordinates {(1024,85.6) (2048,130.3) (4096,131.5) (8192,36.8) (16384,38.6)};
+\addplot coordinates {(1024,88.4) (2048,95.1) (4096,71.0) (8192,77.8) (16384,78.0)};
+\legend{cuSPARSELt 2:4, cuBLAS dense}
+\end{axis}
+\end{tikzpicture}
+\caption{2:4 structured-sparse against dense FP16 matrix products on the \GB{} (data of
+Table~\ref{cudax:tab:lt}).}
+\label{cudax:fig:lt}
+\end{figure}
+
+The results are mixed, and I think it is better to say so than to quote the best case
+alone. For the medium square sizes the sparse product is up to $1.85\times$ faster than
+the dense one, close to the factor of two which the hardware promises, and the same is
+true of the thin products with $n = 16$ and $n = 128$, which are the shapes of inference
+with a small batch, where the weight matrix is the operand that has to be streamed from
+memory and storing only half of it is what counts. For the large products, however
+($m = n = k = 8192$ and $16384$, and the $8192 \times 2048 \times 8192$ product), the
+sparse kernel chosen by \code{cusparseLtMatmulSearch} ran at about 37--39\,TFLOP/s,
+half the rate of cuBLAS, in both passes. I have not found the cause: the result was
+reproducible, the search reported the same algorithm (number~0) as for the sizes which
+were fast, and the two passes were several minutes apart, so I record it as measured, with the caution that cuSPARSELt~0.10 on sm\_121 may not yet have
+kernels tuned for large tiles on this chip. Thus the advice for the \GB{} is to measure the
+shapes you actually use before committing a model to 2:4 sparsity. The results agree
+with the dense product to within the FP16 rounding of the output (the largest difference
+is 0.125 on entries of magnitude up to 219, one unit in the last place at that size).
+Pruning and compression are cheap (between 0.7 and 24\,ms each, the latter for the
+largest matrix), and the
+compressed $A$ takes 56\,\% of the dense one (302\,MB against 537\,MB at $16384^2$), the
+half of the values plus the metadata.
+
+\subsection{cuNLS: nonlinear least squares on factor graphs}
+\label{cudax:sec:sparse:cunls}
+
+cuNLS comes from NVIDIA Isaac, the robotics platform, and it solves problems of the form
+\[
+  \min_{x_1,\ldots,x_m} \; \sum_{k} \rho_k\bigl(\lVert r_k(x_{i_k}, x_{j_k}, \ldots)\rVert^2\bigr),
+\]
+in which the unknowns $x_i$ are \emph{states} (vectors, or elements of a manifold such as
+the rigid motions $\mathrm{SE}(3)$) and each residual $r_k$, a \emph{factor}, depends on
+only a few of them, with an optional robust loss $\rho_k$. Problems of this shape are
+everywhere in robotics and vision: pose-graph optimisation (a robot's trajectory from
+odometry and loop closures), bundle adjustment (cameras and 3D points from image
+observations), calibration, and visual-inertial odometry. The graph of states and factors
+is sparse, and so is the normal matrix $J^TJ$ of a Gauss--Newton or Levenberg--Marquardt
+step, which is why cuNLS belongs in this section: underneath, each iteration solves a
+sparse symmetric positive-definite system, and cuNLS lets us choose how. Its own
+block-sparse supernodal Cholesky is the default; the alternatives are cuDSS (loaded at run
+time), a block-Jacobi preconditioned CG, dense factorizations for small systems, a
+block-tridiagonal solver for trajectories, and, for bundle adjustment, the Schur
+complement, which eliminates the points in closed form (each point couples only to
+cameras, so its $3\times3$ block is inverted directly) and leaves a small reduced camera
+system.
+
+The programming model is batched throughout. States of one kind live in a
+\emph{state batch} (\code{SE3StateBatch}, \code{VectorStateBatch<3>}) which wraps device
+memory we own; factors of one kind live in a \emph{factor batch}
+(\code{ReprojectionFactorBatch}, \code{BetweenFactorBatch}, \ldots, or a user-defined one,
+whose residual and Jacobian are written as a CUDA device function); for each factor we
+give the device pointers of the states it reads; and a \code{Problem} collects the
+batches. A batch is created with a capacity and used with an active count, so that a
+real-time program allocates once and changes the size of its problem every frame without
+allocating again. The minimizer (\code{GaussNewtonMinimizer},
+\code{LevenbergMarquardtMinimizer}, or a RANSAC variant) runs on a CUDA stream and writes
+the result back into the state arrays. Listing~\ref{cudax:lst:cunls} shows our bundle
+adjustment program \code{cunls\_ba.cpp}, which I derived from the example in the cuNLS
+sources and extended with the problem size and the choice of linear solver as
+arguments. The scene is synthetic (\code{MakeBundleAdjustmentScene} of the example
+utilities): $P$ cameras look at $N$ points, every camera sees every point, the first two
+cameras are held fixed (they fix the frame and the scale, which reprojections cannot
+observe), and the other cameras and all the points start from a perturbed position.
+
+\lstinputlisting[style=cuda, firstline=38, lastline=62, caption={Bundle adjustment with
+cuNLS (\code{src/cudax/sparse/cunls\_ba.cpp}): state batches, the reprojection factor
+batch, the problem and the choice of linear system.},
+label={cudax:lst:cunls}]{../src/cudax/sparse/cunls_ba.cpp}
+
+cuNLS~0.4.5 was built from source on the \GB{} for sm\_121 with cuDSS enabled and is
+installed in \code{\~{}/opt/cunls}; a C++ program is compiled against its headers and the
+example utilities and linked with \code{-lcunls} (\code{build\_cunls.sh}). There is also
+a Python binding, \code{pycunls} (nanobind, with NumPy, CuPy and Warp interoperability),
+in which the same objects appear as Python classes and custom factors can be written as
+Warp kernels; its PyPI wheel exists only for x86-64, so the aarch64 wheel was built from
+the sources for this chapter, and \code{python -m pycunls doctor} passes. I have measured
+only the C++ interface.
+
+Table~\ref{cudax:tab:cunls} gives the times of a complete Levenberg--Marquardt solve,
+from the initial guess to convergence, for four sizes of the scene and four ways of solving
+the linear systems (\code{gpu\_lt+cunls1.log}). The column ``first'' is the first solve in
+the process, which includes the allocation of the solver's workspaces and, for cuDSS, the
+loading of the library and the analysis; the second figure is the best of the six rounds of two
+passes (\code{gpu\_amgxstats+sm75+cunls2.log} has the second), each restarted from the same perturbed state. Every variant converges in 3 to 6
+iterations to a cost of about $2 \times 10^{-9}$ (from $5.8$ for the smallest scene and
+$693$ for the largest; cuNLS works in single precision), and the mean squared error of
+the points drops from $0.12$ to below $10^{-7}$, so that the solvers differ only in time.
+
+\begin{table}[tbp]\centering\small
+\caption{cuNLS bundle adjustment: $P$ cameras, $N$ points, $PN$ observations,
+$6(P-2)+3N$ unknowns; time of the whole Levenberg--Marquardt solve in ms (first solve /
+best of the later ones) for the Schur complement and for the assembled normal equations
+solved by cuNLS's block-sparse Cholesky, by cuDSS and by block-Jacobi PCG; best of 6
+rounds from two passes. Last column: SciPy \code{least\_squares} on one X925 core (best of
+2 rounds).}
+\label{cudax:tab:cunls}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{rrrrccccr}
+\toprule
+$P$ & $N$ & obs. & unknowns & Schur & Cholesky & cuDSS & PCG & SciPy\\
+\midrule
+ 6 &   800 &   4800 &  2424 & 32.6 / 4.0 & 55.4 / 8.1 & 94.2 / 2.8 & 31.7 / 12.1 & 66.7\\
+16 &  2000 &  32000 &  6084 & 24.0 / 6.4 & 43.0 / 15.4 & 102.0 / 23.2 & 24.3 / 13.8 & 408\\
+32 &  5000 & 160000 & 15180 & 46.1 / 25.3 & 78.4 / 56.3 & 218.3 / 149.6 & 59.9 / 41.5 & 2243\\
+64 & 10000 & 640000 & 30372 & 178.1 / 153.8 & 324.0 / 232.5 & 1243.1 / 933.3 & 209.9 / 171.9 & 11318\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Two observations are worth making. First, the Schur complement is the right choice for
+bundle adjustment, as the cuNLS documentation says: with every point eliminated in closed
+form, the reduced system has only $6(P-2)$ unknowns, and the solve is the fastest from the
+second size on. Note that in this scene every camera sees every point, so the reduced
+camera system is in fact dense, which favours the Schur complement further; in a real
+reconstruction, where each camera sees a small part of the scene, it is sparse. Second,
+the general-purpose cuDSS is the \emph{slowest} back end at the larger sizes, 2.7 and 4.0
+times slower than cuNLS's own block-sparse Cholesky on the same assembled system for
+$P = 32$ and $P = 64$. The normal equations of a bundle adjustment consist of small dense
+blocks ($6\times6$, $3\times3$, $6\times3$), which a block-aware supernodal solver can
+exploit directly, whereas cuDSS is handed a scalar CSR matrix; I have not profiled where
+cuDSS spends its time inside cuNLS, so I offer this only as the likely explanation. For
+the smallest scene, where everything is overhead, cuDSS is the fastest. The
+lesson, which applies well beyond cuNLS, is that a specialised solver which knows the
+structure of the problem beats a general one, and that the choice should be measured
+rather than assumed.
+
+\paragraph{A CPU baseline.} There is no Ceres or g2o on the machine, so for the CPU I
+followed the SciPy cookbook example ``large-scale bundle adjustment'': \code{ba\_scipy.py}
+reads the scene that \code{cunls\_ba} writes (the same cameras, points, observations and
+initial guess), parametrises each free camera by a rotation vector and a translation, and calls
+\code{scipy.optimize.least\_squares} with the trust-region reflective method, a finite-difference
+Jacobian with the known sparsity pattern and the LSMR inner solver, in double precision on one
+X925 core (\code{ba\_scipy.log}). It converges in 5 or 6 function evaluations to costs between
+$10^{-12}$ and $2 \times 10^{-10}$ (lower than cuNLS's $2 \times 10^{-9}$, as one expects of double
+against single precision), starting from the same initial cost as cuNLS (5.779 and 35.24 for the
+two smallest scenes, which confirms that both use $\frac12\sum r^2$). Its times are in the last
+column of Table~\ref{cudax:tab:cunls}: cuNLS with the Schur complement is 17 times faster for the
+smallest scene and 74 times faster for the largest (11.3\,s against 0.154\,s). The comparison is
+not entirely fair to the CPU, since a finite-difference Jacobian in Python is slow and a C++
+solver with analytic derivatives would do much better; but it is the baseline that a Python
+programmer would actually write.
+
+\subsection{Pitfalls and recommendations}
+\label{cudax:sec:sparse:summary}
+
+Let me collect what I learned in this section, beginning with the pitfalls, since they cost
+me the most time.
+\begin{itemize}
+\item \emph{Check that a source-built library has code for sm\_121 in every path you use.} The
+  AmgX rebuild ran aggregation AMG and failed in classical AMG with ``invalid device
+  function''; the old PTX build ran both. A quick run of each configuration you intend to use,
+  on the actual GPU, is the only reliable test, and \code{cuobjdump --list-elf} tells you which
+  architectures a library carries.
+\item \emph{cuDSS~0.8 is not source compatible with 0.7} (\code{cudssDataType\_t}, separate
+  offset and index types in \code{cudssMatrixCreateCsr}). Not every \code{cudssDataGet} query is
+  what it seems either: \code{CUDSS\_DATA\_FLOPS} returned meaningless values into the
+  \code{double} I gave it, so I do not report it.
+\item \emph{Watch the workspaces.} The SpGEMM buffer for a product with 784 million nonzeros was
+  25\,GB, and a direct factorization of a $128^3$ grid would have needed more than 20\,GB; on a
+  machine whose 121\,GB are shared by the CPU, the GPU and other users, ask for the size first
+  (both libraries tell you) and decide.
+\item \emph{CPU baselines on a shared machine need care.} Multi-threaded OpenMP and OpenBLAS
+  code was slower than one thread when the cores were oversubscribed (CHOLMOD with ten OpenBLAS
+  threads took 5.5\,s for the $32^3$ grid, against 0.15\,s with four; those runs are kept in
+  \code{discarded/}); \code{OPENBLAS\_NUM\_THREADS=1} was needed even for PyAMG, whose NumPy
+  calls otherwise spawned spinning threads.
+\item \emph{Use the generic cuSPARSE API, and keep the descriptors.} The buffer-size,
+  preprocess and compute calls separate the analysis of a pattern from its use; a solver which
+  multiplies by the same matrix hundreds of times should do the first two once.
+\end{itemize}
+
+As for recommendations, for a symmetric positive-definite system from an elliptic PDE on the
+\GB{} I would start with AmgX (classical AMG, as long as it runs on your build) as the
+preconditioner of CG; it was the fastest solver at the larger sizes and the only one whose
+iteration count did not grow with the grid. For moderate sizes plain CG on cuSPARSE is
+competitive and needs no setup at all. cuDSS is the tool for matrices which iterative methods
+cannot handle, for many right-hand sides with one matrix, and for factor-once, solve-often
+workloads; on a 3D problem its memory grows quickly, and on the \GB{} it was 2.3 to 10 times
+faster than CHOLMOD on four Arm cores. cuSPARSELt pays only for 2:4-pruned weights, and on this
+chip only for some shapes, so measure first. Finally, when the sparse system comes from a
+structured problem, such as the normal equations of a bundle adjustment, a library which knows
+the structure (cuNLS with its Schur complement) can beat the general-purpose solvers by a wide
+margin.

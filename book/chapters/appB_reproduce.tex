@@ -1,9 +1,10 @@
 \chapter{Reproducing the Measurements}
 \label{app:reproduce}
 
-Everything needed to repeat the measurements is in the repository
-\code{Programming\allowbreak The\allowbreak Blackwell\allowbreak GPU}. Figure~\ref{fig:appB-flow} shows the path
-from a source file to a figure in the book.
+In this appendix I describe how the measurements of this book can be repeated.
+Everything that is needed is in the repository
+\code{Programming\allowbreak The\allowbreak Blackwell\allowbreak GPU}, and Figure~\ref{fig:appB-flow} shows the path
+we follow from a source file to a figure in the book.
 
 \begin{figure}[tbp]
 \centering
@@ -49,63 +50,63 @@ book/             LaTeX book, chapters, data, figures/tables, sysinfo copies
 
 \section{Source code in \code{src/}}
 
-The \code{src/} tree contains the programs described by the book. The benchmark
-suite in \code{src/bench} is the measured core: each \code{.cpp} file holds a
-shared kernel core, an OpenMP CPU driver, and a CUDA GPU driver selected at
-compile time. The other directories hold chapter examples and compiler
-investigations.
+The \code{src/} tree contains the programs described in the book. The benchmark
+suite in \code{src/bench} is the measured core; each of its \code{.cpp} files holds a
+shared kernel core together with an OpenMP CPU driver and a CUDA GPU driver, one of
+which is selected at compile time. The other directories hold the chapter examples
+and our compiler investigations.
 
 {\sloppy
 \begin{description}
-\item[\code{src/bench}] \code{bench.h} defines timing, checksums, and argument
-  parsing. The kernels are \code{triad}, \code{lower}, \code{collatz},
+\item[\code{src/bench}] \code{bench.h} defines the timing, the checksums and the
+  argument parsing. The kernels are \code{triad}, \code{lower}, \code{collatz},
   \code{merit}, \code{sort}, \code{apsp}, \code{pi}, \code{matmul},
-  \code{los}, \code{pdf}, \code{sar}, \code{fplan}, and \code{power}; their
-  default sizes and work units are listed in Table~\ref{tab:appB-kernels}.
+  \code{los}, \code{pdf}, \code{sar}, \code{fplan} and \code{power}, and their
+  default sizes and units of work are listed in Table~\ref{tab:appB-kernels}.
 \item[\code{src/Chapter1}] Introductory Fortran: \code{HelloWorld.f90},
   \code{average.f90}, \code{diagonal.f90}, \code{interval.f90},
   \code{pi\_agm.f90} (arithmetic--geometric mean $\pi$), and \code{eig.f90}
   (Rayleigh iteration with \code{matmul}/\code{dot\_product}).
-  \code{CUDA\_WITH\_JULIA.md} notes the Julia/CUDA path.
+  The file \code{CUDA\_WITH\_JULIA.md} has notes on the Julia/CUDA path.
 \item[\code{src/Chapter2}] Fortran numerics: \code{calculatepi.f90},
   \code{gen\_pytriple.f90} (Pythagorean triple search with \code{DO
   CONCURRENT}, \code{pack}/\code{count}, and OpenMP target variants), and
   \code{test\_intrinsics.f90} (intrinsic behavior probes).
-\item[\code{src/Chapter3--10}] Chapter example directories. Two hold small
-  sources, \code{Chapter3/disk.f90} and \code{Chapter5/hh2d.f90}
+\item[\code{src/Chapter3--10}] Directories for chapter examples. Only two of them hold
+  sources, and small ones at that: \code{Chapter3/disk.f90} and \code{Chapter5/hh2d.f90}
   (Householder transforms); the others are empty.
 \item[\code{src/Chapter12}] ISO-language examples: \code{iso\_kernels.f90}
   (Fortran \code{DO CONCURRENT}/\code{matmul}), \code{stdpar\_pi.cpp} (C++
   parallel algorithms), and \code{julia\_kernels.jl} (CUDA.jl array/kernel
   forms).
-\item[\code{src/compilers}] Compiler and runtime experiments used by Part~II.
-  Fortran/GPU examples include \code{px08\_portable.f90},
+\item[\code{src/compilers}] The compiler and runtime experiments of Part~II.
+  The Fortran/GPU examples include \code{px08\_portable.f90},
   \code{px08\_acc.f90}, \code{cuda\_fortran.f90}, \code{px08\_matmul.F90},
   \code{px08\_pytriple.F90}, \code{px08\_rayleigh.F90},
-  \code{px08\_rayleigh\_cublas.f90}, and \code{px08\_sgemm\_host.f90}.
-  Device-memory probes include \code{px02\_devmem\_access.cu} and
-  \code{px02\_devmem\_managed.cu}; SASS tools include
-  \code{px05\_sass\_clean.py}, \code{px05\_sass\_plr.py}, and
-  \code{px05\_sass\_collatz\_work.cpp}. LLVM/NVVM/JIT probes include
+  \code{px08\_rayleigh\_cublas.f90} and \code{px08\_sgemm\_host.f90};
+  the device-memory probes are \code{px02\_devmem\_access.cu} and
+  \code{px02\_devmem\_managed.cu}; the SASS tools include
+  \code{px05\_sass\_clean.py}, \code{px05\_sass\_plr.py} and
+  \code{px05\_sass\_collatz\_work.cpp}; and the LLVM/NVVM/JIT probes include
   \code{px03\_libdevice\_dump.jl}, \code{px06\_nvvm\_driver.c},
-  \code{px06\_shorten.py}, \code{px07\_convert.jl}, and
-  \code{px07\_fresh\_kernels.jl}. C++/directive examples include
-  \code{px09\_cxx\_*}, \code{px10\_omp\_*}, \code{px10\_acc\_matmul.cpp}, and
-  \code{px10\_sched.cpp}. Interop/profiling helpers include
-  \code{px11\_names.f90}, \code{px11\_run.sh}, \code{px12\_ncu\_best.py}, and
+  \code{px06\_shorten.py}, \code{px07\_convert.jl} and
+  \code{px07\_fresh\_kernels.jl}. Among the C++ and directive examples are
+  \code{px09\_cxx\_*}, \code{px10\_omp\_*}, \code{px10\_acc\_matmul.cpp} and
+  \code{px10\_sched.cpp}, and among the interop and profiling helpers
+  \code{px11\_names.f90}, \code{px11\_run.sh}, \code{px12\_ncu\_best.py} and
   \code{px12\_nsys\_timeline.py}. The corresponding \code{px*} chapters describe
   how these programs compile and run on GPU machines.
 \end{description}\par}
 
 \section{Building and running}
 
-The \code{Makefile} has two targets. \code{make cpu} needs a C++11 compiler
-with OpenMP; \code{make gpu} needs \code{nvcc}. The \code{ARCH} variable
-named in the Makefile's header comment is not used; the target is set through
-\code{NVFLAGS}. On the GB10 the default flags build for \code{nvcc}'s default
-target, sm\_75, and the driver compiles the embedded PTX for sm\_121 at the
-first launch (\code{data/raw/compilers.txt}); all GB10 GPU numbers of the
-tables come from such binaries.
+The \code{Makefile} has two targets; \code{make cpu} needs a C++11 compiler
+with OpenMP, and \code{make gpu} needs \code{nvcc}. Note that the \code{ARCH}
+variable named in the header comment of the Makefile is not used, and that the
+target is set through \code{NVFLAGS} instead. On the GB10 the default flags build
+for the default target of \code{nvcc}, sm\_75, and the driver compiles the embedded
+PTX for sm\_121 at the first launch (\code{data/raw/compilers.txt}); all the GB10
+GPU numbers of the tables come from binaries built in this way.
 
 \begin{lstlisting}[style=shell]
 # DGX Spark (GB10)
@@ -147,13 +148,13 @@ RESULT kernel=merit variant=gpu threads=0 n=27 seconds=0.002810
        work=1.744830e+09 unit=lags check=4.068194602628e+13
 \end{lstlisting}
 
-(one line in the real output) and a remark about the result on the standard
-error stream, for example the best sequence found. Copy the outputs to
-\code{book/data/raw} under the names that \code{aggregate.py} reads (the
-\code{CPUS} and \code{GPUS} lists near its top; \code{spark\_cpu\_x925.txt},
+(which is one line in the real output), together with a remark about the result on
+the standard error stream, for example the best sequence found. You then copy the
+outputs to \code{book/data/raw} under the names which \code{aggregate.py} reads (the
+\code{CPUS} and \code{GPUS} lists near its top, and \code{spark\_cpu\_x925.txt},
 \code{spark\_big10.txt} and \code{spark\_scale\_\{cpu,gpu\}.txt} further
-down) and run \code{book/build.sh}, which regenerates all
-figures and tables and builds the book.
+down), and run \code{book/build.sh}, which regenerates all the figures and tables
+and builds the book.
 
 \section{The kernels and their default sizes}
 
@@ -182,19 +183,19 @@ Kernel & Default problem & Work counted & Chapter \\
 \end{tabular}
 \end{table}
 
-Table~\ref{tab:appB-kernels} lists the defaults. The first program argument
-changes the size (the second, for \code{los}, \code{fplan} and \code{power},
-the number of observers, moves or gates). The runs of Table~\ref{tab:scale}
-were made with a script, \code{run\_scale.sh}, that exists only on the GB10
-and is not in the repository. Its output
-(\code{data/raw/spark\_scale\_\{cpu,gpu\}.txt}) shows what it ran: each
+Table~\ref{tab:appB-kernels} lists the defaults. The first argument of a program
+changes the size (and the second, for \code{los}, \code{fplan} and \code{power},
+changes the number of observers, moves or gates). I made the runs of
+Table~\ref{tab:scale} with a script, \code{run\_scale.sh}, which exists only on the
+GB10 and is not in the repository. Its output
+(\code{data/raw/spark\_scale\_\{cpu,gpu\}.txt}) shows what it ran, namely each
 kernel once on 20 CPU threads and once on the GPU (with the transfer and
-launch measurements), with first arguments triad $2^{28}$, lower $2^{30}$,
+launch measurements), with the first arguments triad $2^{28}$, lower $2^{30}$,
 Collatz $2^{27}$, merit 35, sort $2^{26}$, apsp 4096, pi $2^{34}$, matmul
 8192, los 2048 (with 64 observers), pdf 262{,}144, sar 8192, fplan 131{,}072
-and power $2^{20}$, the other arguments at their defaults. All input data come from
-one 64-bit mixing function in \code{bench.h}, so every machine works on the
-same numbers and the check values can be compared across machines.
+and power $2^{20}$, and the other arguments at their defaults. All the input data
+come from one 64-bit mixing function in \code{bench.h}; thus every machine works on
+the same numbers, and the check values can be compared across machines.
 
 \section{The ISO-language programs}
 
@@ -208,23 +209,23 @@ julia julia_kernels.jl                       # GB10: Julia 1.13.4, CUDA.jl
 ./julia18 --project=. julia_kernels.jl       # TX2: Julia 1.8.5, CUDA.jl 3.13.1
 \end{lstlisting}
 
-Neither Julia setup is in the repository. On the GB10, \code{julia} is
-\code{\textasciitilde/.juliaup/bin/julia} and CUDA.jl is installed in the
-global \code{v1.13} environment, not in a project. On the TX2,
+Neither of the two Julia setups is in the repository. On the GB10, \code{julia} is
+\code{\textasciitilde/.juliaup/bin/julia}, and CUDA.jl is installed in the
+global \code{v1.13} environment rather than in a project. On the TX2,
 \code{julia18} is a launcher script in the directory of the CUDA.jl~3.13.1
 project; it sets the CUDA~10.2 paths and preloads a small shared library
-that works around a crash of Julia's JIT compiler on the board's
-Linux~4.9 kernel (Chapter~\ref{ch:environment}).
+which works around a crash of the Julia JIT compiler on the Linux~4.9 kernel of
+the board (Chapter~\ref{ch:environment}).
 
-Their timings are in \code{book/data/raw/languages.txt} and are discussed in
-Chapter~\ref{ch:iso}.
+The timings of these programs are in \code{book/data/raw/languages.txt}, and we
+discuss them in Chapter~\ref{ch:iso}.
 
 \section{The Gold-sequence programs and the profiling session}
 
 The programs of Chapters~\ref{ch:gold} and~\ref{ch:profiling} are in
-\code{src/gold}. The \code{Makefile} builds every variant that the machine's
-compilers allow; \code{run\_gold.sh} runs them at $n = 9$, 10 and 11 and tags
-each \code{RESULT} line with the program that produced it.
+\code{src/gold}. Its \code{Makefile} builds every variant which the compilers of the
+machine allow, and \code{run\_gold.sh} runs them at $n = 9$, 10 and 11, tagging
+each \code{RESULT} line with the program which produced it.
 
 \begin{lstlisting}[style=shell]
 cd src/gold
@@ -237,13 +238,13 @@ THREADS=20 JULIA=julia JULIA_GPU=1 ./run_gold.sh gb10 > gb10.txt 2> gb10.err
 ./gold_profile.sh                      # Nsight Systems + Nsight Compute, into prof/
 \end{lstlisting}
 
-On the Jetson TX2 use \code{ARCH=sm\_62} and the CUDA~10.2 \code{nvcc}; on the
-Quadro K600 \code{ARCH=sm\_30} and, for $n = 10$, the third argument of
-\code{gold\_gpu} (number of launches) to stay under the display watchdog. The
-results are in \code{book/data/raw/gold/}; runs made before the tagging was
+On the Jetson TX2 you should use \code{ARCH=sm\_62} and the CUDA~10.2 \code{nvcc};
+on the Quadro K600, \code{ARCH=sm\_30} and, for $n = 10$, the third argument of
+\code{gold\_gpu} (the number of launches), so as to stay under the display watchdog.
+The results are in \code{book/data/raw/gold/}; the runs made before the tagging was
 added were tagged afterwards from their error streams by
-\code{book/data/gold\_tag.py}. \code{book/data/gold\_aggregate.py} checks that
-all configurations produced the same counts and writes the tables and charts
-of Chapter~\ref{ch:gold}; \code{book/data/gold\_prof.py} draws the profiling
-figures from \code{book/artifacts/gb10/gold\_prof/}. \code{build.sh} runs
-both.
+\code{book/data/gold\_tag.py}. The script \code{book/data/gold\_aggregate.py} checks
+that all configurations produced the same counts and writes the tables and charts
+of Chapter~\ref{ch:gold}, while \code{book/data/gold\_prof.py} draws the profiling
+figures from \code{book/artifacts/gb10/gold\_prof/}; \code{build.sh} runs
+both of them.

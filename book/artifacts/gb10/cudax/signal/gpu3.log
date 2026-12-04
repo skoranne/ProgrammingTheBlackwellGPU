@@ -1,0 +1,28 @@
+### 2026-12-03T17:41:36-08:00 host=spark-bc08 cmd: timeout 600 ./nvjpeg_c data/jpeg_1080p/class0 5
+### co-tenants before:
+### load: 18.63 19.51 24.11 10/1045 2054320
+# nvJPEG 13.0, 64 images 1920x1080, rounds 5
+backend,api,status,min_ms,med_ms,images_s,Mpix_s,maxdiff
+default,single,ok,444.38,447.46,144.0,299,0
+default,batched,ok,449.18,449.80,142.5,295,0
+hybrid,single,ok,442.82,445.08,144.5,300,0
+hybrid,batched,ok,449.14,450.27,142.5,295,0
+gpu_hybrid,single,ok,435.79,436.86,146.9,305,0
+gpu_hybrid,batched,ok,173.34,173.78,369.2,766,2
+hardware,create,error 7
+### co-tenants after:
+### exit 0
+### 2026-12-03T17:52:41-08:00 host=spark-bc08 cmd: timeout 600 ./nvjpeg_c data/jpeg_4k/class0 5
+### co-tenants before:
+### load: 23.07 21.26 21.80 7/1046 2084029
+# nvJPEG 13.0, 16 images 3840x2160, rounds 5
+backend,api,status,min_ms,med_ms,images_s,Mpix_s,maxdiff
+default,single,ok,437.51,440.70,36.6,303,0
+default,batched,ok,444.65,446.45,36.0,298,0
+hybrid,single,ok,438.18,439.46,36.5,303,0
+hybrid,batched,ok,437.03,438.42,36.6,304,0
+gpu_hybrid,single,ok,431.44,432.10,37.1,308,0
+gpu_hybrid,batched,ok,436.16,440.80,36.7,304,0
+hardware,create,error 7
+### co-tenants after:
+### exit 0

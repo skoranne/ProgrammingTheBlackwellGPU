@@ -1,60 +1,62 @@
 \chapter{Alternative Methods: Parallelism in ISO Languages}
 \label{ch:iso}
 
-Every kernel so far was written in CUDA C++, with explicit kernels, explicit
-launches and explicit copies. This chapter looks at the alternatives in which
-the parallelism is expressed in the language itself: Fortran's
-\code{DO CONCURRENT} and array intrinsics, the parallel algorithms of the C++
-standard library, and array programming in Julia. We write three of the
-book's kernels in each, build them for the GPU and for the CPU cores of the
-\GB{}, and compare them with the hand-written versions.
+Every kernel we have seen so far was written in CUDA C++, with explicit
+kernels, explicit launches and explicit copies. In this chapter we look at the
+alternatives, in which the parallelism is expressed in the language itself:
+Fortran's \code{DO CONCURRENT} and its array intrinsics, the parallel
+algorithms of the C++ standard library, and array programming in Julia. We
+shall write three of the book's kernels in each of these, build them for the
+GPU and for the CPU cores of the \GB{}, and compare them with the hand-written
+versions.
 
 \begin{cellnote}
-The original chapter surveyed ways to program the SPEs without writing SPE
-code: NESL and its vector back end (CVL and VCODE), for which it built a
+In the original chapter I surveyed ways to program the SPEs without writing
+SPE code: NESL and its vector back end (CVL and VCODE), for which I built a
 small compiler to SPU intrinsics; PowerLists; the Accelerated Library
-Framework; and the then new Cilk++, Intel Ct and RapidMind. Of the products,
-none is in use today. The ideas all survived. NESL's apply-to-each and its
-flattening of nested parallelism into operations on flat vectors became the
-map, reduce, scan and gather primitives of every GPU array library. ALF's
-``describe the work block, let the framework schedule it on the
-accelerator'' became the \code{-stdpar} option of a compiler. Ct's promise
-of one deterministic source for CPU and GPU is what \code{DO CONCURRENT} and
-\code{std::transform\_reduce} deliver in ISO standards. The VCODE
-interpreter corresponds to the run-time compiler of CUDA.jl, which turns a
-Julia broadcast expression into a GPU kernel when it is first executed.
+Framework; and the then new Cilk++, Intel Ct and RapidMind. None of those
+products is in use today, yet every one of the ideas has survived. NESL's
+apply-to-each, and its flattening of nested parallelism into operations on
+flat vectors, became the map, reduce, scan and gather primitives of every GPU
+array library. ALF's motto of ``describe the work block, let the framework
+schedule it on the accelerator'' has become the \code{-stdpar} option of a
+compiler. The promise of Ct, one deterministic source for CPU and GPU, is
+delivered in ISO standards by \code{DO CONCURRENT} and
+\code{std::transform\_reduce}. Finally, the VCODE interpreter corresponds to
+the run-time compiler of CUDA.jl, which turns a Julia broadcast expression
+into a GPU kernel the first time it is executed.
 \end{cellnote}
 
 \section{From nested data parallelism to standard languages}
 
 NESL is a functional language whose central construct applies a function to
-every element of a sequence, written \code{\{f(x) : x in a\}}. The
+every element of a sequence, written \code{\{f(x) : x in a\}}. Since the
 construct may be nested (a function applied in parallel may itself apply
-functions in parallel), and the compiler flattens the nesting: a sequence
-of sequences is stored as one flat data vector and a segment descriptor,
-and every nested operation becomes an operation on flat vectors with
-segment boundaries. The flat operations form the small instruction set
-VCODE: element-wise arithmetic, permute (gather and scatter), reductions
-and scans, pack. The original chapter implemented that set with SPU
-intrinsics.
+functions in parallel), the compiler flattens the nesting; a sequence of
+sequences is stored as one flat data vector together with a segment
+descriptor, and every nested operation becomes an operation on flat vectors
+with segment boundaries. These flat operations form the small instruction set
+called VCODE, which consists of element-wise arithmetic, permute (gather and
+scatter), reductions and scans, and pack. In the original chapter we
+implemented that set with SPU intrinsics.
 
-This is the instruction set of a GPU array library. A CSR matrix
-(Chapter~\ref{ch:graphs}) \emph{is} a flattened nested sequence, with
-\code{rowptr} as the segment descriptor, and a sparse matrix--vector
-product is the NESL expression ``for each row, sum the products'' after
-flattening. The PowerList, a list of length $2^k$ built by concatenation
-(\emph{tie}) or interleaving (\emph{zip}), describes exactly the index
-structure of the bitonic network of Chapter~\ref{ch:basic} and of the FFT:
-a function defined by zip recursion processes even and odd positions
-independently.
+It is interesting to observe that this is precisely the instruction set of a
+GPU array library. A CSR matrix (Chapter~\ref{ch:graphs}) \emph{is} a
+flattened nested sequence, with \code{rowptr} playing the part of the segment
+descriptor, and a sparse matrix--vector product is the NESL expression ``for
+each row, sum the products'' after flattening. Similarly, the PowerList, a
+list of length $2^k$ built by concatenation (\emph{tie}) or interleaving
+(\emph{zip}), describes exactly the index structure of the bitonic network of
+Chapter~\ref{ch:basic} and of the FFT, since a function defined by zip
+recursion processes the even and the odd positions independently.
 
-What changed is where these ideas live. In 2009 they came as separate
-languages and frameworks beside C. Now the ISO languages contain them:
-Fortran 2008 introduced \code{DO CONCURRENT}, by which the programmer
-asserts that the iterations of a loop are independent, and Fortran 2023
-added the \code{REDUCE} locality clause; C++17 introduced execution
-policies for the standard algorithms. A compiler is free to run such code
-on any parallel hardware, and the NVIDIA HPC compilers map it to the GPU
+What has changed is where these ideas live. In 2009 they came as separate
+languages and frameworks beside C, whereas today the ISO languages contain
+them. Fortran 2008 introduced \code{DO CONCURRENT}, by which the programmer
+asserts that the iterations of a loop are independent, and Fortran 2023 added
+the \code{REDUCE} locality clause; C++17, for its part, introduced execution
+policies for the standard algorithms. A compiler is free to run such code on
+any parallel hardware, and the NVIDIA HPC compilers map it to the GPU
 (Figure~\ref{fig:ch12-paths}).
 
 \begin{figure}[tbp]\centering
@@ -85,9 +87,9 @@ argument types when it is first called.}
 
 \section{The toolchain on the \GB{}}
 
-The NVIDIA HPC SDK is installed under \code{/opt/nvidia/hpc\_sdk} on the
-DGX Spark and is selected with environment modules, as recorded in the
-repository's \code{README.md}:
+On the DGX Spark the NVIDIA HPC SDK is installed under
+\code{/opt/nvidia/hpc\_sdk}, and it is selected with environment modules, as
+recorded in the repository's \code{README.md}:
 
 \begin{lstlisting}[style=shell]
 export MODULEPATH=/opt/nvidia/hpc_sdk/modulefiles/:$MODULEPATH
@@ -95,98 +97,100 @@ module load nvhpc-hpcx-cuda13/25.9
 nvfortran --version
 \end{lstlisting}
 
-The README was written with release 25.9. The measurements of this chapter
+The README was written for release 25.9, but the measurements of this chapter
 were made with release 26.1 (\code{nvfortran 26.1-0 linuxarm64 target on
-aarch64 Linux -tp gb10}; the processor target is now named after the
-chip). The examples of the repository's first chapters are built with one
-line of a \code{Makefile}:
+aarch64 Linux -tp gb10}; note that the processor target is now named after the
+chip). The examples of the repository's first chapters are built with a
+single line of a \code{Makefile}:
 
 \begin{lstlisting}[style=shell]
 FC=nvfortran
 FOPTS=-O3 -stdpar -gpu=nvlamath -cudalib=nvlamath
 \end{lstlisting}
 
-With \code{-stdpar=gpu} (the meaning of plain \code{-stdpar}) the compiler
-generates device code for \code{DO CONCURRENT} loops and places
-allocatable arrays in memory that host and device both address. On the
-\GB{} this is the unified memory of the machine, so no data is copied
-between host and device at any point (Chapter~\ref{ch:memory}). With
-\code{-stdpar=multicore} the same loops become threaded host loops.
+With \code{-stdpar=gpu} (which is what plain \code{-stdpar} means) the
+compiler generates device code for \code{DO CONCURRENT} loops and places
+allocatable arrays in memory which both host and device can address. On the
+\GB{} this is simply the unified memory of the machine, and so no data is
+copied between host and device at any point (Chapter~\ref{ch:memory}). With
+\code{-stdpar=multicore}, on the other hand, the same loops become threaded
+host loops.
 
 \section{Fortran: \code{DO CONCURRENT} and array intrinsics}
 
-The file \code{src/Chapter12/iso\_kernels.f90} contains three kernels and
-no directive of any kind. The midpoint rule for $\pi$ of
-Chapter~\ref{ch:math} is a loop with a reduction:
+The file \code{src/Chapter12/iso\_kernels.f90} contains three kernels and no
+directive of any kind. Consider first the midpoint rule for $\pi$ of
+Chapter~\ref{ch:math}, which is a loop with a reduction:
 
 \lstinputlisting[style=fortran, linerange={16-24}]{\isosrc/iso_kernels.f90}
 
-The triad of Chapter~\ref{ch:memory} is a loop over arrays; an array
-assignment \code{a = b + 3.0\_real64 * c} would say the same:
+The triad of Chapter~\ref{ch:memory} is a loop over arrays, and the array
+assignment \code{a = b + 3.0\_real64 * c} would say the same thing:
 
 \lstinputlisting[style=fortran, linerange={40-42}]{\isosrc/iso_kernels.f90}
 
-The third kernel is the matrix product of two $1536\times1536$
-single-precision matrices, written as the intrinsic call
-\code{r = matmul(p, q)}.
+The third kernel is the product of two $1536\times1536$ single-precision
+matrices, written as the intrinsic call \code{r = matmul(p, q)}.
 
-Compare the $\pi$ loop with \code{pi.cpp} of the benchmark suite. There the
-interval is cut into chunks, a kernel computes one partial sum per thread,
-the partial sums are copied to the host and added there. Here the
-statement of the problem is the program: the header says that the
-iterations are independent and that \code{s} is a sum over them, and how
-the sum is organized on the device is the compiler's business.
+It is instructive to compare the $\pi$ loop with \code{pi.cpp} of the
+benchmark suite. There the interval is cut into chunks, a kernel computes one
+partial sum per thread, and the partial sums are copied to the host and added
+there. Here the statement of the problem is itself the program; the header
+says that the iterations are independent and that \code{s} is a sum over
+them, and how that sum is organized on the device is left to the compiler.
 
 The repository's earlier examples use the same constructs on less regular
-problems. \code{src/Chapter2/gen\_pytriple.f90} searches for integer
-triples and uses \code{pack} and \code{count} to compress a logical mask
-into a list, then fills the result in a \code{DO CONCURRENT} loop with
-\code{associate} names:
+problems. For example, \code{src/Chapter2/gen\_pytriple.f90} searches for
+integer triples; it uses \code{pack} and \code{count} to compress a logical
+mask into a list, and then fills in the result in a \code{DO CONCURRENT} loop
+with \code{associate} names:
 
 \lstinputlisting[style=fortran, linerange={17-28}]{../src/Chapter2/gen_pytriple.f90}
 
-The pair \code{pack}/\code{count} is NESL's pack operation, and the
-triple loop of that program is a nested apply-to-each which the source
-keeps in three versions (nested \code{DO CONCURRENT} with \code{REDUCE},
-OpenMP \code{parallel do}, and OpenMP \code{target teams distribute}).
-\code{src/Chapter1/eig.f90} finds a dominant eigenvalue by Rayleigh
-iteration, in which each step is \code{matmul} and \code{dot\_product}:
+The pair \code{pack}/\code{count} is none other than NESL's pack operation,
+and the triple loop of that program is a nested apply-to-each, which the
+source keeps in three versions (nested \code{DO CONCURRENT} with
+\code{REDUCE}, OpenMP \code{parallel do}, and OpenMP \code{target teams
+distribute}). Similarly, \code{src/Chapter1/eig.f90} finds a dominant
+eigenvalue by Rayleigh iteration, in which each step is a \code{matmul} and a
+\code{dot\_product}:
 
 \lstinputlisting[style=fortran, linerange={135-138}]{../src/Chapter1/eig.f90}
 
 and \code{src/Chapter5/hh2d.f90} builds Householder reflectors from
-\code{norm2}, \code{dot\_product} and an outer product. In all of these the
-parallel operations are intrinsics of the language; whether they run on
-the GPU is decided by how the compiler maps the intrinsic, and, as the
-measurements below show, that mapping should be checked rather than
-assumed.
+\code{norm2}, \code{dot\_product} and an outer product. In all of these
+programs the parallel operations are intrinsics of the language. Whether they
+run on the GPU depends on how the compiler maps each intrinsic, and, as we
+shall see in the measurements below, that mapping is something to check and
+not to assume.
 
 \section{C++: parallel algorithms}
 
-The C++ form of the reduction is \code{std::transform\_reduce} over an
-index range with a parallel execution policy
+In C++ the reduction takes the form of \code{std::transform\_reduce} over an
+index range, with a parallel execution policy
 (\code{src/Chapter12/stdpar\_pi.cpp}):
 
 \lstinputlisting[style=cuda, linerange={14-24}]{\isosrc/stdpar_pi.cpp}
 
-The index range is a C++20 \code{std::views::iota}; no array of indices is
-stored. The policy \code{par\_unseq} permits the implementation to run the
-lambda for different indices at the same time and in any order, which is
-the same assertion as \code{DO CONCURRENT}. The triad is
+The index range is a C++20 \code{std::views::iota}, so no array of indices is
+ever stored. The policy \code{par\_unseq} permits the implementation to run
+the lambda for different indices at the same time and in any order, which is
+the same assertion that \code{DO CONCURRENT} makes. The triad becomes a
 \code{std::transform} over two vectors:
 
 \lstinputlisting[style=cuda, linerange={36-37}]{\isosrc/stdpar_pi.cpp}
 
-\code{nvc++ -std=c++20 -stdpar=gpu} compiles both to device code, and
-\code{-stdpar=multicore} to host threads. The vectors are ordinary
-\code{std::vector}s; their heap storage is reachable from the device
-because of the unified memory.
+The command \code{nvc++ -std=c++20 -stdpar=gpu} compiles both of them to
+device code, and \code{-stdpar=multicore} compiles them to host threads. The
+vectors are ordinary \code{std::vector}s, whose heap storage is reachable from
+the device because of the unified memory.
 
 \section{Julia: array programming and kernels}
 
-Julia with the CUDA.jl package offers two levels in one language. At the
-array level a \code{CuArray} lives in device memory, and broadcast
-expressions and higher-order functions on it are compiled to kernels:
+Julia, together with the CUDA.jl package, offers two levels of programming in
+one language. At the array level a \code{CuArray} lives in device memory, and
+the broadcast expressions and higher-order functions applied to it are
+compiled to kernels:
 
 \lstinputlisting[style=julia, linerange={8-13}]{\isosrc/julia_kernels.jl}
 
@@ -194,35 +198,35 @@ expressions and higher-order functions on it are compiled to kernels:
 
 The \code{mapreduce} with an anonymous function is NESL's apply-to-each
 followed by a sum, and the dotted assignment \code{a .= b .+ 3.0 .* c} is
-fused into a single kernel without temporaries. At the kernel level the
-programmer writes the body of one thread in Julia, with the same index
-arithmetic as in CUDA C++, and launches it with \code{@cuda}:
+fused into a single kernel with no temporaries. At the kernel level, by
+contrast, the programmer writes the body of one thread in Julia, using the
+same index arithmetic as in CUDA C++, and launches it with \code{@cuda}:
 
 \lstinputlisting[style=julia, linerange={25-32}]{\isosrc/julia_kernels.jl}
 
-Library calls complete the picture: \code{mul!(r, p, q)} on
+Library calls complete the picture; for instance, \code{mul!(r, p, q)} on
 \code{CuArray} matrices calls cuBLAS (Chapter~\ref{ch:libraries}).
 
-The script runs unchanged on both GPU machines, across a wide gap of
-versions. On the \GB{} it is Julia 1.13.4 with a current CUDA.jl on the
-CUDA 13 runtime. The Jetson TX2 cannot go beyond CUDA 10.2, which limits
-it to CUDA.jl 3.13.1 and Julia 1.8.5; its system toolkit has no cuBLAS
-library, so the matrix product was not run there. Unlike the two
-\code{-stdpar} routes, a \code{CuArray} is a separate device allocation
-and data moves with explicit \code{CuArray(x)} and \code{Array(x)}
-conversions, as in CUDA C++.
+The script runs unchanged on both GPU machines, across a wide gap in
+versions. On the \GB{} it runs under Julia 1.13.4 with a current CUDA.jl on
+the CUDA 13 runtime. The Jetson TX2 cannot go beyond CUDA 10.2, which limits
+it to CUDA.jl 3.13.1 and Julia 1.8.5; moreover, its system toolkit has no
+cuBLAS library, and so the matrix product was not run there. Note that,
+unlike the two \code{-stdpar} routes, a \code{CuArray} is a separate device
+allocation, and data moves through explicit \code{CuArray(x)} and
+\code{Array(x)} conversions, as it does in CUDA C++.
 
 \section{Measurements}
 
-Table~\ref{tab:iso-languages} collects the timings, all taken on
-23~November 2026 as the best of three to five repetitions. The Fortran and
-C++ programs time every repetition, the first included, so the best-of
-leaves the first-call cost out; the Julia script calls every function once
-before timing it. The problem sizes of the Fortran and C++ programs equal those of the
-benchmark suite, so the CUDA C++ and OpenMP rows can be compared directly.
-The Julia script uses $2^{26}$ points for $\pi$ and $2^{24}$ elements for
-the triad so that it also fits the 8\,GB of the TX2; its rows compare the
-two GPUs with each other.
+In Table~\ref{tab:iso-languages} I have collected the timings, all taken on
+23~November 2026 as the best of three to five repetitions. The Fortran and C++
+programs time every repetition, including the first, so that taking the best
+leaves out the cost of the first call; the Julia script calls every function
+once before timing it. Since the problem sizes of the Fortran and C++
+programs equal those of the benchmark suite, they can be compared directly
+with the CUDA C++ and OpenMP rows. The Julia script uses $2^{26}$ points for
+$\pi$ and $2^{24}$ elements for the triad, so that it also fits into the
+8\,GB of the TX2, and its rows compare the two GPUs with each other.
 
 \begin{table}[tbp]\centering\small
 \caption{Kernels in ISO Fortran, ISO C++ and Julia on the \GB{} (and Julia
@@ -255,137 +259,140 @@ Julia, \code{@cuda} kernel & CUDA.jl 3.13.1, TX2 & -- & 9.31\,ms & -- \\
 \end{tabular}
 \end{table}
 
-\paragraph{The reduction.} The standard-language GPU builds compute $\pi$
-in 33.0\,ms (Fortran) and 33.2\,ms (C++); our hand-written CUDA kernel
-needs 37.1\,ms. The compiler's reduction is 11\% faster than ours, which
-includes copying 32\,768 partial sums to the host. The likely reason is the
-launch of our kernel: 32\,768 threads fill 0.44 of a wave on the \GB{}, with
-an achieved occupancy of 42\% in Nsight Compute (we did not profile the
-standard-language builds). Nothing was given up by writing four lines
-instead of forty. This kernel is, however, the one on
-which the GPU has little advantage in the first place: it is bound by
-double-precision division, and the twenty CPU cores do it in 34.3\,ms
+\paragraph{The reduction.} The standard-language GPU builds compute $\pi$ in
+33.0\,ms (Fortran) and 33.2\,ms (C++), whereas our hand-written CUDA kernel
+needs 37.1\,ms. Thus the compiler's reduction is 11\% faster than ours, whose
+time includes copying 32\,768 partial sums to the host. The likely reason lies
+in the launch of our kernel, since 32\,768 threads fill only 0.44 of a wave on
+the \GB{}, with an achieved occupancy of 42\% in Nsight Compute (we did not
+profile the standard-language builds). Nothing at all was given up by writing
+four lines instead of forty. This kernel, however, is the one on which the GPU
+has little advantage in the first place, because it is bound by
+double-precision division; the twenty CPU cores do it in 34.3\,ms
 (\code{nvfortran}), 42.0\,ms (\code{nvc++}) and 44.2\,ms (\code{g++} with
-OpenMP). Chapter~\ref{ch:math} discusses why.
+OpenMP). We discuss the reason in Chapter~\ref{ch:math}.
 
-\paragraph{The triad.} The \code{-stdpar=gpu} builds take 4.96 and
-4.97\,ms for 805\,MB of traffic, 162\,GB/s, against 3.37\,ms (239\,GB/s)
-for the CUDA kernel working on \code{cudaMalloc} memory. The standard
-versions operate on ordinary allocatable arrays and vectors in unified
-memory, and reach two thirds of the bandwidth of the explicit version. The
-remaining third is the memory kind, not the language: the CUDA C++ triad on
-\code{cudaMallocManaged} memory takes 4.98\,ms, and the Fortran build takes
-4.89 and 4.90\,ms with \code{-gpu=mem:managed} and \code{-gpu=mem:unified}
-(and 16.9\,ms with \code{-gpu=mem:separate}; \code{data/raw/compilers.txt}). The multicore builds
-(8.09 and 6.47\,ms) are in line with the OpenMP program (7.12\,ms).
+\paragraph{The triad.} The \code{-stdpar=gpu} builds take 4.96 and 4.97\,ms
+for 805\,MB of traffic, or 162\,GB/s, against 3.37\,ms (239\,GB/s) for the
+CUDA kernel working on \code{cudaMalloc} memory. The standard versions operate
+on ordinary allocatable arrays and vectors in unified memory, and they reach
+two thirds of the bandwidth of the explicit version. The remaining third is
+due to the kind of memory and has nothing to do with the language: the CUDA
+C++ triad on \code{cudaMallocManaged} memory takes 4.98\,ms, and the Fortran
+build takes 4.89 and 4.90\,ms with \code{-gpu=mem:managed} and
+\code{-gpu=mem:unified} (and 16.9\,ms with \code{-gpu=mem:separate};
+\code{data/raw/compilers.txt}). The multicore builds (8.09 and 6.47\,ms) are
+in line with the OpenMP program (7.12\,ms).
 
 \paragraph{The matrix product, offloaded only with the right flags.}
-\code{r = matmul(p, q)} took 116\,ms in the GPU build and 119\,ms in the
-multicore build: the intrinsic ran on the host. Adding \code{use cutensorex}
-and \code{-cudalib=cutensor}, the documented route for mapping array
-intrinsics to the device, gave 117\,ms. cuBLAS multiplies the same matrices
-in 0.433\,ms. A later session with a separate program
-(\code{src/compilers/px08\_matmul.F90}, $1536\times1536$ in single
-precision, \code{artifacts/gb10/px08\_gpu\_session.txt}) found the
-combination. The intrinsic runs on the GPU when the source has
-\code{use cutensorex} \emph{and} the build adds \code{-cuda} together with
-\code{-cudalib=cutensor,curand}, on arrays the device can address:
-\code{nvfortran -O3 -stdpar=gpu -cuda -cudalib=cutensor,curand} took
-0.513--0.515\,ms (14\,TFLOP/s); the same flags on CUDA Fortran
-\code{device} arrays 0.419--0.427\,ms (17\,TFLOP/s, cuBLAS speed), on
-\code{managed} arrays 0.55--2.7\,ms, and \code{-acc=gpu -gpu=mem:managed}
-with the same \code{-cuda -cudalib} flags 3.0--7.3\,ms. Every build
-without \code{-cuda}, whatever its \code{-stdpar}, \code{-acc} or
-\code{-gpu=mem} options, and \code{-acc=gpu -cuda} without
-\code{mem:managed}, took 0.114--0.117\,s, the time of the multicore build.
-The symbols tell the two apart (\code{px08\_matmul\_symbols.txt}): the slow
-builds call the host routine \code{pgf90\_mmul\_real4}, the fast ones
-\code{\_\_nvf\_defer\_mmul\_44\_2d\_}. Device arrays alone do not move
-the intrinsic: \code{-cuda} with \code{device} arrays and no
-\code{cutensorex} still calls the host routine and ends in a segmentation
-fault. Two cautions apply to the fast rows. The offloaded \code{matmul}
-returns before the device has finished, so the program must call
-\code{cudaDeviceSynchronize} before reading the clock or the result
-(without it the build printed 0.52\,ms and a check value of 0.0); and the
-session kept the times but not the check values of the GPU builds, so their
-results were not compared with the host build. The machine was shared during
-the session. The lesson is the one we drew before: a 270-fold difference is
-invisible in the source, so the placement of an intrinsic has to be verified
-by timing or by its symbols. An explicit call of a library routine
+The intrinsic call \code{r = matmul(p, q)} took 116\,ms in the GPU build and
+119\,ms in the multicore build; in other words, it ran on the host. Adding
+\code{use cutensorex} and \code{-cudalib=cutensor}, which is the documented
+route for mapping array intrinsics to the device, gave 117\,ms, while cuBLAS
+multiplies the same matrices in 0.433\,ms. I found the right combination only
+in a later session, with a separate program
+(\code{src/compilers/px08\_matmul.F90}, $1536\times1536$ in single precision,
+\code{artifacts/gb10/px08\_gpu\_session.txt}). The intrinsic runs on the GPU
+when the source has \code{use cutensorex} \emph{and} the build adds
+\code{-cuda} together with \code{-cudalib=cutensor,curand}, on arrays which
+the device can address. With these, \code{nvfortran -O3 -stdpar=gpu -cuda
+-cudalib=cutensor,curand} took 0.513--0.515\,ms (14\,TFLOP/s); the same flags
+took 0.419--0.427\,ms on CUDA Fortran \code{device} arrays (17\,TFLOP/s,
+which is cuBLAS speed) and 0.55--2.7\,ms on \code{managed} arrays, and
+\code{-acc=gpu -gpu=mem:managed} with the same \code{-cuda -cudalib} flags
+took 3.0--7.3\,ms. Every build without \code{-cuda}, whatever its
+\code{-stdpar}, \code{-acc} or \code{-gpu=mem} options, and also
+\code{-acc=gpu -cuda} without \code{mem:managed}, took 0.114--0.117\,s, the
+time of the multicore build. One can tell the two kinds apart from their
+symbols (\code{px08\_matmul\_symbols.txt}), since the slow builds call the
+host routine \code{pgf90\_mmul\_real4} and the fast ones call
+\code{\_\_nvf\_defer\_mmul\_44\_2d\_}. Device arrays alone do not move the
+intrinsic; \code{-cuda} with \code{device} arrays and no \code{cutensorex}
+still calls the host routine, and ends in a segmentation fault. Two cautions
+apply to the fast rows. First, the offloaded \code{matmul} returns before the
+device has finished, so the program must call \code{cudaDeviceSynchronize}
+before reading the clock or the result (without it the build printed
+0.52\,ms and a check value of 0.0). Second, the session kept the times but
+not the check values of the GPU builds, so their results were not compared
+with the host build; moreover, the machine was shared during the session. The
+lesson is the same one we drew before. A 270-fold difference is invisible in
+the source, and so the placement of an intrinsic has to be verified by timing
+or by its symbols, whereas an explicit call of a library routine
 (Chapter~\ref{ch:libraries}) leaves no doubt.
 
-\paragraph{Portability.} \code{gfortran} 13.3 on the same machine rejects
-the file at the \code{REDUCE} clause, a Fortran 2023 feature. The \code{DO
-CONCURRENT} loops without \code{REDUCE} are accepted by every Fortran
-compiler we have, but a compiler without a parallel mapping simply runs
-them serially: the construct permits parallel execution and does not
-demand it.
+\paragraph{Portability.} On the same machine \code{gfortran} 13.3 rejects the
+file at the \code{REDUCE} clause, which is a Fortran 2023 feature. The
+\code{DO CONCURRENT} loops without \code{REDUCE} are accepted by every Fortran
+compiler we have, but a compiler without a parallel mapping simply runs them
+serially, since the construct permits parallel execution without demanding
+it.
 
 \paragraph{Julia.} On the \GB{} the broadcast triad (1.78\,ms) and the
 explicit \code{@cuda} kernel (1.76\,ms) are equal, at 226--229\,GB/s for
-$2^{24}$ elements, the bandwidth of the CUDA C++ kernel. The
-\code{mapreduce} for $\pi$ takes 3.92\,ms for $2^{26}$ points,
-$17\times10^{9}$ points per second, compared with $14.5\times10^{9}$ for
-the CUDA C++ kernel at $2^{29}$ points. The matrix product through
-\code{mul!} takes 0.597\,ms, close to the direct cuBLAS call. On the TX2,
-with CUDA.jl 3.13.1 on the CUDA 10.2 toolkit, the same script takes
-54.3\,ms and 9.97\,ms: the \GB{} is 13.9 times faster on the reduction and
-5.6 times faster on the triad. The first call of each function includes
-compilation, which takes seconds; the script calls every function once
-before timing it.
+$2^{24}$ elements, which is the bandwidth of the CUDA C++ kernel. The
+\code{mapreduce} for $\pi$ takes 3.92\,ms for $2^{26}$ points, or
+$17\times10^{9}$ points per second, compared with $14.5\times10^{9}$ for the
+CUDA C++ kernel at $2^{29}$ points. The matrix product through \code{mul!}
+takes 0.597\,ms, close to the direct cuBLAS call. On the TX2, with CUDA.jl
+3.13.1 on the CUDA 10.2 toolkit, the same script takes 54.3\,ms and
+9.97\,ms, so that the \GB{} is 13.9 times faster on the reduction and 5.6
+times faster on the triad. The first call of each function includes
+compilation, which takes seconds; this is why the script calls every function
+once before timing it.
 
 \section{Directives: OpenACC and OpenMP target}
 
 Between the explicit kernel and the standard language lie the directive
-models. In OpenACC a loop is annotated with \code{!\$acc parallel loop},
-in OpenMP with \code{!\$omp target teams distribute parallel do}, and data
-clauses say what is copied to and from the device. The repository's
-\code{gen\_pytriple.f90} contains the OpenMP form with a
-\code{map(tofrom:)} clause and a reduction. Directives give control that
-\code{DO CONCURRENT} lacks (the data movement, the loop schedule, the
-choice between gang and vector parallelism), and on a machine with
-separate device memory that control matters. On the \GB{}, where host and
-device share the memory, the data clauses have less to do. On the \GB{} the
-C++ forms compiled with \code{nvc++}~26.1 (\code{data/raw/compilers.txt})
-compute $\pi$ in 52.2\,ms with \code{-mp=gpu} and 33.0\,ms with
-\code{-acc=gpu}, the triad in 3.33 and 3.35\,ms, and the naive matrix
-product in 6.6 and 106\,ms. The last number is a second silent slow path:
-OpenACC parallelized the $(i,j)$ loops across gangs and made the inner
-product a \code{vector(128)} reduction, which \code{-Minfo} reports but
-the source does not show. The Fortran OpenACC versions give 39.4\,ms for
-$\pi$ and 3.38\,ms for the triad. Chapter~\ref{ch:openmp} looks at the
-directive models in detail.
+models. In OpenACC a loop is annotated with \code{!\$acc parallel loop}, in
+OpenMP with \code{!\$omp target teams distribute parallel do}, and data
+clauses state what is copied to and from the device. The repository's
+\code{gen\_pytriple.f90} contains the OpenMP form, with a
+\code{map(tofrom:)} clause and a reduction. Directives give the programmer
+control which \code{DO CONCURRENT} lacks (over the data movement, the loop
+schedule, and the choice between gang and vector parallelism), and on a
+machine with separate device memory that control matters. On the \GB{},
+where host and device share the memory, the data clauses have less to do.
+There the C++ forms compiled with \code{nvc++}~26.1
+(\code{data/raw/compilers.txt}) compute $\pi$ in 52.2\,ms with
+\code{-mp=gpu} and 33.0\,ms with \code{-acc=gpu}, the triad in 3.33 and
+3.35\,ms, and the naive matrix product in 6.6 and 106\,ms. The last of these
+numbers is a second silent slow path: OpenACC parallelized the $(i,j)$ loops
+across gangs and turned the inner product into a \code{vector(128)}
+reduction, which \code{-Minfo} reports but the source does not show. The
+Fortran OpenACC versions give 39.4\,ms for $\pi$ and 3.38\,ms for the triad.
+We look at the directive models in detail in Chapter~\ref{ch:openmp}.
 
 \section{The dwarfs, revisited}
 
-The original chapter summarized the Berkeley view that parallel computing
-is covered by about a dozen patterns of computation and communication, the
-``dwarfs''. The benchmark suite of this book touches several: dense linear
-algebra (matrix multiply), N-body methods (the pair distribution
-function), structured-grid sweeps (line of sight), graph traversal in its
-dense form (Floyd--Warshall), combinational logic (power estimation,
-bit-parallel simulation) and embarrassingly parallel search (Collatz,
-merit factor, annealing chains). A standard-language formulation exists
-for those that are a map or a map-reduce over an index space, which is
-most of them. It does not exist for kernels that need the structure of the
-device: the shared-memory histogram of Chapter~\ref{ch:pdf} or the tiled
-matrix product of Chapter~\ref{ch:math} cannot be said in
-\code{DO CONCURRENT}.
+In the original chapter I summarized the Berkeley view that parallel
+computing is covered by about a dozen patterns of computation and
+communication, the so-called ``dwarfs''. The benchmark suite of this book
+touches several of them: dense linear algebra (matrix multiply), N-body
+methods (the pair distribution function), structured-grid sweeps (line of
+sight), graph traversal in its dense form (Floyd--Warshall), combinational
+logic (power estimation, bit-parallel simulation) and embarrassingly parallel
+search (Collatz, merit factor, annealing chains). A standard-language
+formulation exists for those which are a map or a map-reduce over an index
+space, and that is most of them. However, no such formulation exists for
+kernels which need the structure of the device; the shared-memory histogram
+of Chapter~\ref{ch:pdf} and the tiled matrix product of
+Chapter~\ref{ch:math} cannot be expressed in \code{DO CONCURRENT}.
 
 \section{Conclusion}
 
-Chapter~\ref{ch:gold} takes the argument of this chapter further: it
-writes one larger problem, the verification of a family of Gold sequences, in
-CUDA C++, ISO C++, Fortran and Julia, runs every version on the CPUs and GPUs
-of the four machines, and compares what each compiler generated.
+In Chapter~\ref{ch:gold} we take the argument of this chapter further. There
+we write one larger problem, the verification of a family of Gold sequences,
+in CUDA C++, ISO C++, Fortran and Julia, run every version on the CPUs and
+GPUs of the four machines, and compare what each compiler generated.
 
 
-For loops that are a map or a reduction, the ISO-language versions on the
-\GB{} matched the hand-written CUDA kernel on the reduction and reached
-two thirds of its speed on the memory-bound triad, from a source that also
-compiles for the CPU cores and contains no vendor construct. Julia gave
-the performance of CUDA C++ at both of its levels and ran the same script
-on a GPU eight years older. The caution of the chapter is the intrinsic
-that silently stayed on the host unless the source used \code{cutensorex}
-and the build added \code{-cuda -cudalib=cutensor,curand}: with implicit
-parallelism, measuring where the code ran is part of writing it.
+For loops which are a map or a reduction, the ISO-language versions on the
+\GB{} matched the hand-written CUDA kernel on the reduction and reached two
+thirds of its speed on the memory-bound triad, and they did so from a source
+which also compiles for the CPU cores and contains no vendor construct. Julia
+gave the performance of CUDA C++ at both of its levels, and ran the same
+script on a GPU eight years older. The caution of this chapter is the
+intrinsic which silently stayed on the host unless the source used
+\code{cutensorex} and the build added \code{-cuda -cudalib=cutensor,curand}.
+With implicit parallelism, I would argue, measuring where the code ran is
+part of writing it.

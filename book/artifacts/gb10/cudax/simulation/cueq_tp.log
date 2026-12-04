@@ -1,0 +1,53 @@
+### 2026-12-03T18:17:26-08:00 host=spark-bc08 cmd: python cueq_tp.py 32,64,128 4096,16384,65536,262144
+### co-tenants before:
+### load: 10.98 12.83 15.66 11/987 2135327
+# jax 0.12.1 cuequivariance 0.14.0 gpu NVIDIA GB10 cpu threads 20
+# tp C E in_dim out_dim paths variant pass min_s median_s Medges_per_s max_abs_err rel_err
+compile 32 4096 gpu_naive_fp32 fwd first_call_s 1.403
+compile 32 4096 gpu_uniform_1d_fp32 fwd first_call_s 0.541
+tp 32 4096 288 2272 215 gpu_naive_fp32 fwd 0.00052935 0.0007396 7.738 3.21e-06 9.79e-08
+tp 32 4096 288 2272 215 gpu_uniform_1d_fp32 fwd 0.00046549 0.00057474 8.799 3.21e-06 9.79e-08
+tp 32 4096 288 2272 215 cpu_naive_fp32 fwd 0.025417 0.027318 0.1611 3.21e-06 9.79e-08
+compile 32 4096 gpu_naive_fp32 fwd+bwd first_call_s 13.9
+compile 32 4096 gpu_uniform_1d_fp32 fwd+bwd first_call_s 0.7442
+tp 32 4096 288 2272 215 gpu_naive_fp32 fwd+bwd 0.0043499 0.0046298 0.9416 nan nan
+tp 32 4096 288 2272 215 gpu_uniform_1d_fp32 fwd+bwd 0.0014105 0.0015411 2.904 nan nan
+tp 32 4096 288 2272 215 cpu_naive_fp32 fwd+bwd 0.090499 0.098459 0.04526 nan nan
+compile 32 16384 gpu_naive_fp32 fwd first_call_s 0.958
+compile 32 16384 gpu_uniform_1d_fp32 fwd first_call_s 0.1045
+tp 32 16384 288 2272 215 gpu_naive_fp32 fwd 0.0031407 0.0032353 5.217 2.84e-06 1.1e-07
+tp 32 16384 288 2272 215 gpu_uniform_1d_fp32 fwd 0.0016365 0.0017357 10.01 2.88e-06 1.12e-07
+tp 32 16384 288 2272 215 cpu_naive_fp32 fwd 0.080739 0.087 0.2029 2.81e-06 1.09e-07
+compile 32 16384 gpu_naive_fp32 fwd+bwd first_call_s 31.6
+compile 32 16384 gpu_uniform_1d_fp32 fwd+bwd first_call_s 0.2196
+tp 32 16384 288 2272 215 gpu_naive_fp32 fwd+bwd 0.060375 0.061661 0.2714 nan nan
+tp 32 16384 288 2272 215 gpu_uniform_1d_fp32 fwd+bwd 0.0037534 0.003975 4.365 nan nan
+tp 32 16384 288 2272 215 cpu_naive_fp32 fwd+bwd 0.37775 0.38443 0.04337 nan nan
+compile 32 65536 gpu_naive_fp32 fwd first_call_s 1.1
+compile 32 65536 gpu_uniform_1d_fp32 fwd first_call_s 0.1718
+tp 32 65536 288 2272 215 gpu_naive_fp32 fwd 0.0058073 0.0059982 11.29 4.81e-06 1.26e-07
+tp 32 65536 288 2272 215 gpu_uniform_1d_fp32 fwd 0.004295 0.0044976 15.26 4.81e-06 1.26e-07
+compile 32 65536 gpu_naive_fp32 fwd+bwd first_call_s 15.5
+compile 32 65536 gpu_uniform_1d_fp32 fwd+bwd first_call_s 0.3915
+tp 32 65536 288 2272 215 gpu_naive_fp32 fwd+bwd 0.16726 0.17029 0.3918 nan nan
+tp 32 65536 288 2272 215 gpu_uniform_1d_fp32 fwd+bwd 0.013462 0.014012 4.868 nan nan
+compile 64 4096 gpu_naive_fp32 fwd first_call_s 1.093
+compile 64 4096 gpu_uniform_1d_fp32 fwd first_call_s 0.6704
+tp 64 4096 576 4544 215 gpu_naive_fp32 fwd 0.0016283 0.0017561 2.516 3.32e-06 1.07e-07
+tp 64 4096 576 4544 215 gpu_uniform_1d_fp32 fwd 0.00097612 0.0011077 4.196 3.13e-06 1.01e-07
+tp 64 4096 576 4544 215 cpu_naive_fp32 fwd 0.048031 0.052231 0.08528 3.13e-06 1.01e-07
+compile 64 4096 gpu_naive_fp32 fwd+bwd first_call_s 16.94
+compile 64 4096 gpu_uniform_1d_fp32 fwd+bwd first_call_s 1.053
+tp 64 4096 576 4544 215 gpu_naive_fp32 fwd+bwd 0.0089908 0.0091734 0.4556 nan nan
+tp 64 4096 576 4544 215 gpu_uniform_1d_fp32 fwd+bwd 0.0024456 0.0024931 1.675 nan nan
+compile 64 16384 gpu_naive_fp32 fwd first_call_s 1.215
+compile 64 16384 gpu_uniform_1d_fp32 fwd first_call_s 0.146
+tp 64 16384 576 4544 215 gpu_naive_fp32 fwd 0.0049363 0.0052032 3.319 5.7e-06 1.34e-07
+tp 64 16384 576 4544 215 gpu_uniform_1d_fp32 fwd 0.0024841 0.0025962 6.596 5.7e-06 1.34e-07
+tp 64 16384 576 4544 215 cpu_naive_fp32 fwd 0.20168 0.21636 0.08124 5.7e-06 1.34e-07
+E1203 18:21:25.194309 2135481 slow_operation_alarm.cc:74] 
+********************************
+[Compiling module jit__lambda for GPU] Very slow compile? If you want to file a bug, run with envvar XLA_FLAGS=--xla_dump_to=/tmp/foo and attach the results.
+********************************
+### co-tenants after:
+### exit 143

@@ -1,0 +1,968 @@
+### 2026-12-03T16:08:15-08:00 host=spark-bc08 cmd: timeout 600 python fft_accuracy.py
+### co-tenants before:
+### load: 22.63 22.74 22.47 11/1115 1437816
+# cupy 14.2.0 cuFFT 12500 numpy 2.4.6
+n,cufft_c64,numpy_c64,cufft_roundtrip,cufft_c128
+1024,2.07e-07,3.37e-08,3.09e-07,3.31e-16
+65536,2.47e-07,3.40e-08,3.52e-07,4.78e-16
+1048576,3.54e-07,3.39e-08,5.25e-07,6.47e-16
+16777216,3.33e-07,3.39e-08,4.69e-07,6.17e-16
+1000,1.48e-07,3.34e-08,2.40e-07,3.39e-16
+4099,3.16e-07,3.40e-08,4.79e-07,8.26e-16
+6561,2.31e-07,3.38e-08,3.33e-07,4.06e-16
+1000003,3.75e-07,3.39e-08,5.70e-07,1.18e-15
+### co-tenants after:
+### exit 0
+### 2026-12-03T16:15:35-08:00 host=spark-bc08 cmd: timeout 600 ./npp_bench 9
+### co-tenants before:
+1457276, /scratch1/skoranne/gpuwork/lowmem/n6/src/MAGPARSER.exe, 28198 MiB
+### load: 13.11 17.33 20.19 20/1127 1477238
+# NPP 13.0.1, image 3840x2160 RGB8, rounds 9
+op,width,height,min_ms,med_ms,Mpix_s,checksum
+rgb2gray,3840,2160,0.1485,0.1503,55859,118.945
+gauss5x5_rgb,3840,2160,0.3611,0.3685,22972,0.000
+resize_half_linear,3840,2160,0.1362,0.1389,60909,0.000
+sobel_h_gray,3840,2160,0.0362,0.0381,229239,0.000
+histogram256_gray,3840,2160,0.0267,0.0273,310523,8294400.000
+### co-tenants after:
+1457276, /scratch1/skoranne/gpuwork/lowmem/n6/src/MAGPARSER.exe, 28198 MiB
+### exit 0
+### 2026-12-03T16:24:24-08:00 host=spark-bc08 cmd: timeout 600 python image_ops.py cvcuda 1
+### co-tenants before:
+1503521, ~/.julia/juliaup/julia-1.13.4+0.aarch64.linux.gnu/bin/julia, 8320 MiB
+### load: 23.04 20.42 20.04 14/1171 1522818
+lib,op,batch,min_ms_per_image,med_ms_per_image,Mpix_s
+# CV-CUDA 0.18.0
+cvcuda,rgb2gray,1,0.1975,0.2119,41989
+cvcuda,gauss5x5_rgb,1,0.4121,0.4323,20125
+cvcuda,resize_half_linear,1,0.1700,0.1885,48798
+cvcuda,laplacian3_gray,1,0.1084,0.1142,76493
+cvcuda,histogram256_gray,1,0.0236,0.0271,351443
+### co-tenants after:
+1503521, ~/.julia/juliaup/julia-1.13.4+0.aarch64.linux.gnu/bin/julia, 8320 MiB
+### exit 0
+### 2026-12-03T16:34:12-08:00 host=spark-bc08 cmd: timeout 600 python image_ops.py cvcuda 8
+### co-tenants before:
+### load: 28.29 26.08 22.66 29/1147 1582547
+lib,op,batch,min_ms_per_image,med_ms_per_image,Mpix_s
+# CV-CUDA 0.18.0
+cvcuda,rgb2gray,8,0.1735,0.1780,47799
+cvcuda,gauss5x5_rgb,8,0.4188,0.4312,19807
+cvcuda,resize_half_linear,8,0.1438,0.1444,57685
+cvcuda,laplacian3_gray,8,0.1206,0.1261,68797
+cvcuda,histogram256_gray,8,0.0356,0.0361,233119
+### co-tenants after:
+### exit 0
+### 2026-12-03T16:34:15-08:00 host=spark-bc08 cmd: timeout 600 python image_ops.py cucim
+### co-tenants before:
+### load: 28.34 26.13 22.69 30/1153 1583373
+lib,op,batch,min_ms_per_image,med_ms_per_image,Mpix_s
+# cuCIM 26.10.00
+cucim,rgb2gray,1,1.1638,1.1795,7127
+cucim,gauss5x5_rgb,1,2.5091,2.5338,3306
+cucim,resize_half_linear,1,1.1465,1.1666,7235
+cucim,sobel_h_gray,1,0.6335,0.6490,13092
+cucim,histogram256_gray,1,0.2688,0.2714,30855
+### co-tenants after:
+### exit 0
+### 2026-12-03T17:12:53-08:00 host=spark-bc08 cmd: timeout 600 python nvcomp_bench.py gpu 5
+### co-tenants before:
+### load: 22.93 25.49 29.36 16/1097 1890369
+mode,data,codec,ratio,comp_GBs,decomp_GBs,check
+# nvCOMP 5.3.0 cupy 14.2.0
+gpu,text,LZ4,2.367,3.52,11.63,ok
+gpu,text,Snappy,2.666,2.97,13.45,ok
+gpu,text,Deflate,3.026,2.61,6.63,ok
+gpu,text,GDeflate,3.000,2.71,11.11,ok
+gpu,text,GDeflate-hi,4.911,0.17,11.96,ok
+gpu,text,Zstd,3.982,2.01,9.80,ok
+gpu,text,ANS,1.600,8.43,11.59,ok
+gpu,text,Bitcomp,1.211,10.46,10.33,ok
+gpu,text,Cascaded,1.000,5.78,12.37,ok
+gpu,int32_sorted,LZ4,1.050,2.27,8.02,ok
+gpu,int32_sorted,Snappy,1.056,5.36,8.73,ok
+gpu,int32_sorted,Deflate,1.490,1.35,3.64,ok
+gpu,int32_sorted,GDeflate,1.484,1.47,9.06,ok
+gpu,int32_sorted,GDeflate-hi,2.804,0.20,7.75,ok
+gpu,int32_sorted,Zstd,1.499,1.69,5.82,ok
+gpu,int32_sorted,ANS,1.358,8.84,11.73,ok
+gpu,int32_sorted,Bitcomp,3.378,12.44,16.23,ok
+gpu,int32_sorted,Cascaded,4.262,11.87,14.32,ok
+gpu,float32_sensor,LZ4,1.387,3.02,7.85,ok
+gpu,float32_sensor,Snappy,1.388,2.24,10.12,ok
+gpu,float32_sensor,Deflate,1.904,2.01,4.47,ok
+gpu,float32_sensor,GDeflate,1.894,2.04,9.31,ok
+gpu,float32_sensor,GDeflate-hi,2.344,0.16,10.86,ok
+gpu,float32_sensor,Zstd,2.209,2.03,9.31,ok
+gpu,float32_sensor,ANS,1.619,8.75,11.59,ok
+gpu,float32_sensor,Bitcomp,3.717,13.28,16.76,ok
+gpu,float32_sensor,Cascaded,1.236,9.04,8.98,ok
+gpu,float32_sparse,LZ4,22.795,8.28,17.78,ok
+gpu,float32_sparse,Snappy,15.792,8.26,17.78,ok
+gpu,float32_sparse,Deflate,25.126,4.58,13.26,ok
+gpu,float32_sparse,GDeflate,21.133,5.96,19.91,ok
+gpu,float32_sparse,GDeflate-hi,28.919,0.06,18.41,ok
+gpu,float32_sparse,Zstd,56.684,9.40,22.20,ok
+gpu,float32_sparse,ANS,14.167,11.21,18.91,ok
+gpu,float32_sparse,Bitcomp,7.435,14.84,19.23,ok
+gpu,float32_sparse,Cascaded,27.090,16.31,18.54,ok
+gpu,random,LZ4,0.996,1.12,8.77,ok
+gpu,random,Snappy,0.992,6.86,10.18,ok
+gpu,random,Deflate,0.998,0.83,3.21,ok
+gpu,random,GDeflate,0.996,0.88,7.74,ok
+gpu,random,GDeflate-hi,0.996,0.21,7.73,ok
+gpu,random,Zstd,1.000,0.88,6.90,ok
+gpu,random,ANS,0.986,6.98,7.21,ok
+gpu,random,Bitcomp,0.998,9.51,12.25,ok
+gpu,random,Cascaded,1.000,5.25,10.73,ok
+### co-tenants after:
+### exit 0
+### 2026-12-03T17:21:40-08:00 host=spark-bc08 cmd: timeout 600 python media_bench.py decode
+### co-tenants before:
+### load: 20.72 24.55 27.49 26/1097 1935002
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #0 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #1 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #2 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #3 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #4 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #5 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #6 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #7 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #8 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #9 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #10 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #11 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #12 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #13 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #14 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #15 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #16 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #17 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #18 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #19 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #20 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #21 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #22 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #23 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #24 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #25 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #26 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #27 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #28 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #29 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #30 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #31 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #32 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #33 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #34 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #35 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #36 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #37 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #38 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #39 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #40 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #41 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #42 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #43 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #44 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #45 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #46 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #47 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #48 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #49 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #50 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #51 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #52 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #53 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #54 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #55 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #56 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #57 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #58 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #59 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #60 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #61 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #62 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #63 there will be None on corresponding output position
+# nvImageCodec 0.9.0 OpenCV 5.1.0
+tag,set,images,min_ms,med_ms,images_s,Mpix_s
+nvimgcodec_gpu,1080p,error,backend returned None
+nvimgcodec_hw,1080p,error,Internal error - Could not create decoder. Code: 7
+nvimgcodec_hybrid,1080p,64,81.49,97.49,785.3,1628
+nvimgcodec_cpu,1080p,64,318.32,405.08,201.1,417
+opencv_1,1080p,64,448.63,457.12,142.7,296
+opencv_20,1080p,64,164.75,189.33,388.5,806
+pillow_1,1080p,64,634.95,636.74,100.8,209
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #0 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #1 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #2 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #3 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #4 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #5 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #6 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #7 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #8 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #9 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #10 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #11 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #12 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #13 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #14 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during decoding image #15 there will be None on corresponding output position
+nvimgcodec_gpu,4k,error,backend returned None
+nvimgcodec_hw,4k,error,Internal error - Could not create decoder. Code: 7
+nvimgcodec_hybrid,4k,16,79.23,112.32,201.9,1675
+nvimgcodec_cpu,4k,16,305.47,372.73,52.4,434
+opencv_1,4k,16,450.03,452.45,35.6,295
+opencv_20,4k,16,167.98,190.01,95.2,790
+pillow_1,4k,16,644.41,648.08,24.8,206
+### co-tenants after:
+### exit 0
+### 2026-12-03T17:30:34-08:00 host=spark-bc08 cmd: timeout 600 python media_bench.py encode
+### co-tenants before:
+### load: 29.59 30.57 29.47 14/1078 1972177
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #0 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #1 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #2 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #3 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #4 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #5 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #6 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #7 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #8 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #9 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #10 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #11 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #12 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #13 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #14 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #15 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #16 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #17 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #18 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #19 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #20 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #21 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #22 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #23 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #24 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #25 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #26 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #27 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #28 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #29 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #30 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #31 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #32 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #33 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #34 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #35 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #36 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #37 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #38 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #39 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #40 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #41 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #42 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #43 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #44 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #45 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #46 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #47 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #48 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #49 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #50 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #51 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #52 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #53 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #54 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #55 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #56 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #57 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #58 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #59 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #60 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #61 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #62 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #63 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #0 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #1 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #2 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #3 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #4 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #5 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #6 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #7 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #8 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #9 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #10 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #11 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #12 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #13 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #14 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #15 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #16 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #17 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #18 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #19 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #20 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #21 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #22 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #23 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #24 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #25 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #26 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #27 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #28 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #29 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #30 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #31 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #32 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #33 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #34 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #35 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #36 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #37 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #38 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #39 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #40 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #41 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #42 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #43 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #44 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #45 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #46 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #47 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #48 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #49 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #50 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #51 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #52 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #53 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #54 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #55 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #56 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #57 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #58 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #59 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #60 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #61 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #62 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #63 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #0 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #1 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #2 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #3 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #4 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #5 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #6 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #7 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #8 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #9 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #10 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #11 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #12 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #13 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #14 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #15 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #16 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #17 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #18 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #19 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #20 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #21 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #22 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #23 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #24 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #25 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #26 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #27 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #28 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #29 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #30 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #31 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #32 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #33 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #34 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #35 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #36 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #37 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #38 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #39 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #40 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #41 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #42 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #43 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #44 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #45 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #46 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #47 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #48 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #49 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #50 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #51 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #52 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #53 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #54 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #55 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #56 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #57 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #58 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #59 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #60 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #61 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #62 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #63 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #0 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #1 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #2 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #3 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #4 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #5 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #6 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #7 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #8 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #9 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #10 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #11 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #12 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #13 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #14 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #15 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #16 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #17 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #18 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #19 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #20 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #21 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #22 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #23 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #24 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #25 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #26 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #27 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #28 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #29 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #30 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #31 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #32 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #33 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #34 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #35 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #36 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #37 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #38 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #39 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #40 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #41 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #42 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #43 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #44 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #45 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #46 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #47 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #48 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #49 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #50 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #51 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #52 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #53 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #54 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #55 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #56 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #57 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #58 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #59 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #60 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #61 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #62 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #63 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #0 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #1 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #2 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #3 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #4 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #5 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #6 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #7 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #8 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #9 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #10 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #11 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #12 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #13 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #14 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #15 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #16 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #17 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #18 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #19 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #20 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #21 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #22 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #23 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #24 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #25 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #26 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #27 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #28 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #29 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #30 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #31 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #32 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #33 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #34 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #35 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #36 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #37 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #38 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #39 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #40 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #41 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #42 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #43 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #44 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #45 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #46 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #47 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #48 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #49 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #50 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #51 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #52 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #53 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #54 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #55 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #56 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #57 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #58 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #59 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #60 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #61 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #62 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #63 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #0 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #1 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #2 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #3 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #4 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #5 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #6 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #7 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #8 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #9 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #10 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #11 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #12 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #13 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #14 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #15 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #16 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #17 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #18 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #19 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #20 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #21 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #22 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #23 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #24 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #25 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #26 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #27 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #28 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #29 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #30 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #31 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #32 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #33 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #34 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #35 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #36 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #37 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #38 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #39 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #40 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #41 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #42 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #43 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #44 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #45 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #46 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #47 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #48 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #49 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #50 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #51 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #52 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #53 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #54 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #55 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #56 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #57 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #58 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #59 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #60 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #61 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #62 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #63 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #0 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #1 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #2 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #3 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #4 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #5 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #6 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #7 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #8 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #9 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #10 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #11 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #12 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #13 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #14 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #15 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #16 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #17 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #18 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #19 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #20 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #21 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #22 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #23 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #24 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #25 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #26 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #27 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #28 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #29 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #30 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #31 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #32 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #33 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #34 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #35 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #36 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #37 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #38 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #39 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #40 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #41 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #42 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #43 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #44 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #45 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #46 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #47 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #48 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #49 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #50 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #51 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #52 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #53 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #54 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #55 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #56 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #57 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #58 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #59 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #60 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #61 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #62 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #63 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #0 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #1 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #2 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #3 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #4 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #5 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #6 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #7 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #8 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #9 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #10 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #11 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #12 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #13 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #14 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #15 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #16 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #17 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #18 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #19 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #20 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #21 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #22 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #23 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #24 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #25 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #26 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #27 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #28 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #29 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #30 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #31 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #32 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #33 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #34 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #35 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #36 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #37 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #38 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #39 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #40 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #41 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #42 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #43 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #44 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #45 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #46 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #47 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #48 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #49 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #50 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #51 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #52 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #53 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #54 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #55 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #56 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #57 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #58 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #59 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #60 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #61 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #62 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #63 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #0 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #1 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #2 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #3 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #4 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #5 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #6 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #7 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #8 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #9 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #10 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #11 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #12 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #13 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #14 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #15 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #16 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #17 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #18 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #19 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #20 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #21 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #22 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #23 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #24 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #25 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #26 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #27 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #28 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #29 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #30 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #31 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #32 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #33 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #34 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #35 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #36 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #37 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #38 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #39 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #40 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #41 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #42 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #43 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #44 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #45 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #46 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #47 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #48 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #49 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #50 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #51 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #52 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #53 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #54 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #55 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #56 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #57 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #58 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #59 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #60 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #61 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #62 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #63 there will be None on corresponding output position
+# nvImageCodec 0.9.0 OpenCV 5.1.0
+tag,set,images,min_ms,med_ms,images_s,Mpix_s
+nvimgcodec_enc_gpu,1080p,64,0.52,0.80,122769.8,254575
+nvimgcodec_enc_gpu,1080p,error,cannot convert 'NoneType' object to bytes
+nvimgcodec_enc_cpu,1080p,64,46.09,51.42,1388.4,2879
+# 1080p cpu: mean JPEG 820 KB
+opencv_enc_1,1080p,64,334.87,347.06,191.1,396
+opencv_enc_20,1080p,64,50.28,52.31,1272.9,2639
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #0 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #1 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #2 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #3 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #4 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #5 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #6 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #7 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #8 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #9 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #10 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #11 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #12 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #13 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #14 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #15 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #0 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #1 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #2 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #3 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #4 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #5 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #6 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #7 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #8 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #9 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #10 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #11 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #12 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #13 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #14 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #15 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #0 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #1 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #2 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #3 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #4 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #5 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #6 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #7 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #8 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #9 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #10 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #11 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #12 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #13 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #14 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #15 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #0 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #1 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #2 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #3 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #4 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #5 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #6 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #7 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #8 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #9 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #10 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #11 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #12 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #13 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #14 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #15 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #0 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #1 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #2 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #3 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #4 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #5 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #6 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #7 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #8 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #9 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #10 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #11 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #12 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #13 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #14 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #15 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #0 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #1 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #2 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #3 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #4 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #5 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #6 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #7 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #8 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #9 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #10 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #11 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #12 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #13 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #14 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #15 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #0 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #1 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #2 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #3 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #4 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #5 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #6 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #7 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #8 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #9 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #10 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #11 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #12 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #13 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #14 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #15 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #0 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #1 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #2 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #3 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #4 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #5 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #6 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #7 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #8 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #9 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #10 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #11 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #12 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #13 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #14 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #15 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #0 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #1 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #2 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #3 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #4 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #5 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #6 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #7 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #8 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #9 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #10 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #11 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #12 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #13 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #14 there will be None on corresponding output position
+[0;33m[WARNING] [0m[pynvimgcodec] Something went wrong during encoding image #15 there will be None on corresponding output position
+nvimgcodec_enc_gpu,4k,16,0.11,0.16,143060.2,1186599
+nvimgcodec_enc_gpu,4k,error,cannot convert 'NoneType' object to bytes
+nvimgcodec_enc_cpu,4k,16,80.92,87.38,197.7,1640
+# 4k cpu: mean JPEG 3124 KB
+opencv_enc_1,4k,16,338.61,344.96,47.3,392
+opencv_enc_20,4k,16,72.91,92.28,219.5,1820
+### co-tenants after:
+### exit 0
+### 2026-12-03T17:41:28-08:00 host=spark-bc08 cmd: timeout 600 python media_bench.py dali gpu
+### co-tenants before:
+### load: 19.29 19.66 24.18 6/1026 2053920
+# DALI 2.4.0 device gpu
+tag,set,batch,threads,iters,images_s,first_iter_s
+dali_gpu,1080p,32,20,20,2583.2,0.29
+dali_gpu,4k,16,20,20,686.0,0.09
+### co-tenants after:
+### exit 0

@@ -1,0 +1,21 @@
+### 2026-12-03T18:12:20-08:00 host=spark-bc08 cmd: python graph_bench.py --scales 20,22 --nx_max 0
+### co-tenants before:
+### load: 14.05 15.29 17.23 13/994 2126658
+R {"kind": "header", "bench": "graph_bench", "host": "spark-bc08", "argv": ["graph_bench.py", "--scales", "20,22", "--nx_max", "0"], "omp": "20", "time": "2026-12-03T18:12:20"}
+R {"kind": "probe", "tiny_us_min": 8.671951945871115, "tiny_us_med": 8.912000339478254, "bw_gbs_max": 225.39560395996932, "bw_gbs_med": 217.31468232831966, "loadavg": ["14.05", "15.29", "17.23"]}
+R {"kind": "graph", "scale": 20, "n": 646359, "m_undirected": 15701255, "gen_s": 0.32001273200148717, "build_s": 0.8438084179651923, "source": 423662}
+/home/skoranne/miniconda3/envs/cudax/lib/python3.12/site-packages/cugraph/link_analysis/pagerank.py:206: UserWarning: Pagerank expects the 'store_transposed' flag to be set to 'True' for optimal performance during the graph creation
+  warnings.warn(warning_msg, UserWarning)
+R {"kind": "algo", "algo": "pagerank", "lib": "cugraph", "scale": 20, "nv": 646359, "m": 15701255, "times": [0.20441226399270818, 0.038601217966061085, 0.039443206042051315, 0.036635419994127005, 0.03884824400302023], "check": 0.002103860955685377, "min": 0.036635419994127005, "median": 0.03884824400302023, "n": 5}
+R {"kind": "algo", "algo": "bfs", "lib": "cugraph", "scale": 20, "nv": 646359, "m": 15701255, "times": [0.22184705297695473, 0.03280300501501188, 0.03580591198988259, 0.03518251801142469, 0.036201256967615336], "check": [645957, 4], "min": 0.03280300501501188, "median": 0.03580591198988259, "n": 5}
+R {"kind": "algo", "algo": "sssp", "lib": "cugraph", "scale": 20, "nv": 646359, "m": 15701255, "times": [0.2271015039877966, 0.2024188190116547, 0.19490629498613998, 0.19466530298814178, 0.20276718999957666], "check": 1.9646520614624023, "min": 0.19466530298814178, "median": 0.2024188190116547, "n": 5}
+R {"kind": "algo", "algo": "louvain", "lib": "cugraph", "scale": 20, "nv": 646359, "m": 15701255, "times": [25.07298522797646, 24.421748741995543, 24.7430189709994, 23.520608538994566, 24.70113887998741], "check": [0.08143721520900726, 298], "min": 23.520608538994566, "median": 24.70113887998741, "n": 5}
+R {"kind": "graph", "scale": 22, "n": 2396260, "m_undirected": 64157392, "gen_s": 0.865472897014115, "build_s": 3.163237533008214, "source": 3718548}
+/home/skoranne/miniconda3/envs/cudax/lib/python3.12/site-packages/cugraph/link_analysis/pagerank.py:206: UserWarning: Pagerank expects the 'store_transposed' flag to be set to 'True' for optimal performance during the graph creation
+  warnings.warn(warning_msg, UserWarning)
+R {"kind": "algo", "algo": "pagerank", "lib": "cugraph", "scale": 22, "nv": 2396260, "m": 64157392, "times": [0.7839192899991758, 0.16168484499212354, 0.1575688260491006, 0.15549500798806548, 0.15290317102335393], "check": 0.0012680459767580032, "min": 0.15290317102335393, "median": 0.1575688260491006, "n": 5}
+R {"kind": "algo", "algo": "bfs", "lib": "cugraph", "scale": 22, "nv": 2396260, "m": 64157392, "times": [0.7357313000247814, 0.09540922398446128, 0.0994589080219157, 0.10006644699024037, 0.09457302803639323], "check": [2394820, 5], "min": 0.09457302803639323, "median": 0.0994589080219157, "n": 5}
+R {"kind": "algo", "algo": "sssp", "lib": "cugraph", "scale": 22, "nv": 2396260, "m": 64157392, "times": [0.6056757179903798, 0.6362109599867836, 0.5881077499943785, 0.5630369379650801, 0.563200559001416], "check": 2.347883939743042, "min": 0.5630369379650801, "median": 0.5881077499943785, "n": 5}
+R {"kind": "algo", "algo": "louvain", "lib": "cugraph", "scale": 22, "nv": 2396260, "m": 64157392, "times": [26.00080436904682, 26.08352508104872, 49.63818198401714, 33.96325596497627, 32.252020484011155], "check": [0.07294486463069916, 977], "min": 26.00080436904682, "median": 32.252020484011155, "n": 5}
+### co-tenants after:
+### exit 0

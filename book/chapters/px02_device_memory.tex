@@ -1,26 +1,26 @@
 \chapter{Memory as the GPU Sees It}\label{ch:devmem}
 
-A GPU kernel's performance is often determined less by arithmetic than by how it
-accesses memory. This chapter describes the device-memory experiments in
+The performance of a GPU kernel is often determined less by its arithmetic than by
+the way it accesses memory. In this chapter we discuss the device-memory experiments in
 \code{src/\allowbreak compilers/\allowbreak px02\_devmem\_access.cu} and
-\code{src/\allowbreak compilers/\allowbreak px02\_devmem\_managed.cu}, and
-explains how placement, stride, layout, atomics, and managed-memory migration
-affect GPU execution. Only the first program was run on the \GB; the second
-was not (Section~\ref{sec:px02-managed}).
+\code{src/\allowbreak compilers/\allowbreak px02\_devmem\_managed.cu}, and we shall
+see how placement, stride, layout, atomics and the migration of managed memory
+affect GPU execution. I should say at the outset that only the first program was
+run on the \GB; the second was not (Section~\ref{sec:px02-managed}).
 
-The kernel sees several memories. \emph{Global} memory is the DRAM, reached
-through the L2 cache and the per-SM L1 cache; the L1 and \emph{shared} memory
-are one array of the SM that the driver divides between them (102400 bytes on
+A kernel sees several memories. \emph{Global} memory is the DRAM, which is reached
+through the L2 cache and the per-SM L1 cache; the L1 and the \emph{shared} memory
+are in fact one array of the SM, which the driver divides between them (102400 bytes on
 the \GB, Chapter~\ref{ch:exec}). \emph{Local} memory is per-thread
-memory in DRAM, used for arrays that cannot live in registers;
-\emph{constant} memory is a small read-only bank with its own cache. Loads
+memory in DRAM, used for those arrays which cannot live in registers, and
+\emph{constant} memory is a small read-only bank with a cache of its own. Loads
 from global memory are served in 32-byte sectors of 128-byte lines. The PTX
-names of these spaces are in Section~\ref{sec:px04-shared} and
-Fig.~\ref{fig:px04-spaces}. A pointer returned by \code{cudaMalloc} is a
-device address; the programming model does not let the host dereference it,
-although on the \GB{} host and device share the same DRAM.
+names of these spaces are given in Section~\ref{sec:px04-shared} and
+Fig.~\ref{fig:px04-spaces}. Note that a pointer returned by \code{cudaMalloc} is a
+device address, and the programming model does not let the host dereference it,
+even though on the \GB{} host and device share the same DRAM;
 Section~\ref{sec:px11-memory} shows how the runtime classifies the pointers
-that each language produces.
+which each language produces.
 
 \begin{table}[tbp]\centering\small
 \caption{Minimum times on the \GB{} of the experiments in
@@ -48,110 +48,111 @@ table & constant & 16.502 & table & global / shared & 0.635 / 0.632 \\
 \end{tabular}
 \end{table}
 
-The numbers in this chapter are minima under contention: within the same file
-stride 1 ranges from 3.268\,ms (batch A) to 0.561\,ms (batch B), and
-contention can only lengthen a run.
+The numbers in this chapter are minima taken under contention. Within the same
+file stride 1 ranges from 3.268\,ms (batch A) to 0.561\,ms (batch B); since
+contention can only lengthen a run, the minimum is the best estimate we have.
 
 \section{Global memory access patterns}
 
-\code{px02\_devmem\_access.cu} measures several access patterns on the same
-device. The \emph{stride} experiment reads \code{y[i] = x[i*stride]} for
-$2^{24}$ elements and strides 1 to 64; an \emph{offset} run passes
+The program \code{px02\_devmem\_access.cu} measures several access patterns on the
+same device. The \emph{stride} experiment reads \code{y[i] = x[i*stride]} for
+$2^{24}$ elements with strides 1 to 64, and an \emph{offset} run passes
 \code{x + o} with stride 1, so that no warp starts on a 128-byte boundary.
-The same file measures pseudo-random gathers:
+The same file also measures pseudo-random gathers:
 
 \lstinputlisting[style=cuda, linerange={44-57}]{../src/compilers/px02_devmem_access.cu}
 
-Stride 1 gives coalesced accesses: adjacent threads read adjacent elements, and
-the memory system can serve a warp with few transactions. At 0.561\,ms the
-kernel moves 128\,MB (64\,MB read, 64\,MB written), about 239\,GB/s, the rate
-of the suite's triad. The offsets cost nothing measurable (0.549 to
-0.595\,ms). Larger strides spread a warp's addresses over more sectors, but
-the loss is not monotonic (Table~\ref{tab:px02-min}): the time grows up to
-stride 16 (4.637\,ms) and falls again at 32 and 64. Past stride 8 each lane
-already touches a sector of its own; why the larger strides are faster again
-we did not establish, since the Nsight Compute sector counts that would
-settle it could not be collected. A gather over a 4\,GB range costs ten times
-stride 1 (5.609\,ms), over 64\,MB 4.505\,ms; the index-only kernel (0.345\,ms)
-shows that the index computation is not the cost.
+With stride 1 the accesses are coalesced; adjacent threads read adjacent elements,
+and the memory system can serve a warp with few transactions. At 0.561\,ms the
+kernel moves 128\,MB (64\,MB read, 64\,MB written), or about 239\,GB/s, which is
+the rate of the triad of our suite. The offsets cost nothing we could measure
+(0.549 to 0.595\,ms). Larger strides spread the addresses of a warp over more
+sectors, but the loss is not monotonic (Table~\ref{tab:px02-min}); the time grows
+up to stride 16 (4.637\,ms) and then falls again at 32 and 64. Past stride 8 each
+lane already touches a sector of its own, and why the larger strides are faster
+again we did not establish, since the Nsight Compute sector counts which would
+settle the matter could not be collected. A gather over a 4\,GB range costs ten
+times stride 1 (5.609\,ms), and over 64\,MB 4.505\,ms; the index-only kernel
+(0.345\,ms) shows that the index computation is not where the time goes.
 
 \section{Array of structures and structure of arrays}
 
-The layout experiment compares AoS and SoA updates. In AoS, each particle
-contains all fields; updating only \code{x} still moves cache lines containing
-unused fields. In SoA, each field is a separate array, so a kernel that touches
-\code{x} and \code{vx} reads only those arrays:
+The layout experiment compares updates in AoS and in SoA form. In AoS each
+particle contains all its fields, so that updating only \code{x} still moves cache
+lines full of unused fields. In SoA each field is a separate array, and a kernel
+which touches \code{x} and \code{vx} reads only those two arrays:
 
 \lstinputlisting[style=cuda, linerange={60-77}]{../src/compilers/px02_devmem_access.cu}
 
 Updating \code{x} from \code{vx} takes 5.818\,ms in AoS and 0.823\,ms in SoA,
-a factor of 7.1, close to the ratio of 32 bytes moved per element to 8.
-Updating three fields from three others, 6 of 8, narrows it to 2.2
-(5.864 against 2.639\,ms). AoS can be convenient when a kernel consumes most
-fields of the same element.
+a factor of 7.1, which is close to the ratio of 32 bytes moved per element to 8.
+When we update three fields from three others (6 of 8) the factor narrows to 2.2
+(5.864 against 2.639\,ms). Thus AoS can still be convenient when a kernel consumes
+most of the fields of the same element.
 
 \section{Atomics, shared memory, and histograms}
 
 The histogram and pair-distribution experiments compare global atomics with
-block-local shared-memory accumulation followed by a global merge:
+accumulation in block-local shared memory, followed by a global merge:
 
 \lstinputlisting[style=cuda, linerange={85-100}]{../src/compilers/px02_devmem_access.cu}
 
-When many threads update the same bins, global atomics contend. Shared memory
-reduces contention by creating one partial histogram per block. With uniform
-bytes the global version takes 14.781\,ms and the shared one 0.490\,ms (30
+When many threads update the same bins the global atomics contend, and shared
+memory reduces this contention by keeping one partial histogram per block. With
+uniform bytes the global version takes 14.781\,ms and the shared one 0.490\,ms (30
 times less); when every byte has the same value the global version doubles
-to 30.472\,ms and the shared one does not change (0.489\,ms). The pair
-distribution variant reuses the pattern from \code{src/bench/pdf.cpp}:
+to 30.472\,ms, while the shared one does not change (0.489\,ms). The pair
+distribution variant reuses the pattern of \code{src/bench/pdf.cpp}, and takes
 154.950\,ms with global bins against 3.370\,ms with shared ones.
 
 \section{Local, shared, and global scratch}
 
 The ring experiment models the 64-word sliding window used by power estimation.
-The same computation runs with the window in local arrays, shared memory,
-interleaved global scratch, and per-thread global scratch. This shows that
-"global memory" is not one cost: layout and reuse determine whether accesses are
-coalesced, cached, or expensive. Measured: local 20.522\,ms, shared
-4.127\,ms, global interleaved 22.576\,ms, global per thread 79.556\,ms. The
-local array is the window of \code{power.cpp} itself: its PTX declares
+We run the same computation with the window in local arrays, in shared memory, in
+interleaved global scratch and in per-thread global scratch. It shows that
+``global memory'' does not have a single cost; the layout and the reuse determine
+whether the accesses are coalesced, cached or expensive. We measured 20.522\,ms
+for local, 4.127\,ms for shared, 22.576\,ms for global interleaved and 79.556\,ms
+for global per thread. The local array is the window of \code{power.cpp} itself;
+its PTX declares
 \code{.local .align 16 .b8 \_\_local\_depot0[512]}
 (\code{\artgb/px02\_power\_sm121.ptx}), and \code{cuobjdump -res-usage}
 reports \code{STACK:512} for \code{power\_k}
 (\code{\artgb/px05\_sass\_resusage.txt}).
 
-A last experiment reads a 256-entry table at pseudo-random indices from
-constant, global and shared memory. Constant memory is the slow one,
-16.502\,ms against 0.635\,ms (global) and 0.632\,ms (shared): the lanes of a
-warp name different entries, and the constant cache serves one address at a
-time. Constant memory is fast only when all lanes read the same word.
+A last experiment reads a 256-entry table at pseudo-random indices from constant,
+global and shared memory. Perhaps surprisingly, constant memory is the slow one,
+with 16.502\,ms against 0.635\,ms (global) and 0.632\,ms (shared), since the lanes
+of a warp name different entries and the constant cache serves one address at a
+time. Constant memory is fast only when all the lanes read the same word.
 
 \section{Managed memory migration}\label{sec:px02-managed}
 
-\code{px02\_devmem\_managed.cu} is written to measure the triad on CUDA
-managed allocations. It times host fill, optional prefetch, first GPU use,
-steady-state GPU use, host sample/readback, and device reuse after host
-access. The program was not run: the \GB{} became unavailable before it
-could be (\code{\artgb/px02\_access\_gb10.txt}), and no number in this
-section comes from it.
+The program \code{px02\_devmem\_managed.cu} is written to measure the triad on
+CUDA managed allocations. It times the host fill, an optional prefetch, the first
+use on the GPU, steady-state GPU use, a host sample and readback, and the reuse on
+the device after host access. Unfortunately the program was not run, since the \GB{}
+became unavailable before it could be (\code{\artgb/px02\_access\_gb10.txt}), and
+no number in this section comes from it.
 
 \lstinputlisting[style=cuda, linerange={41-79}]{../src/compilers/px02_devmem_managed.cu}
 
-On a unified-memory GPU machine, managed memory makes the same pointer usable
-from CPU and GPU, but first-touch and migration behavior still matter. An
+On a unified-memory GPU machine managed memory makes the same pointer usable from
+the CPU and the GPU, but first-touch and migration behavior still matter. An
 earlier program, \code{memkinds.cpp}, measured them on the \GB{}
-(Section~\ref{sec:px11-managed}): the first kernel on managed arrays
-initialized by the host took 0.141\,s, and afterwards the managed triad ran
-in 4.98\,ms against 3.34\,ms on device memory. Whether prefetch and
-\code{cudaMemAdvise} reduce the first-use cost is what
-\code{px02\_devmem\_managed.cu} would show; we expect it, but did not measure
-it.
+(Section~\ref{sec:px11-managed}); the first kernel on managed arrays initialized by
+the host took 0.141\,s, and afterwards the managed triad ran in 4.98\,ms against
+3.34\,ms on device memory. Whether prefetch and \code{cudaMemAdvise} reduce the
+first-use cost is what \code{px02\_devmem\_managed.cu} would show; we expect that
+they do, but we did not measure it.
 
 \section{How this functions on the \GB}
 
-On the \GB{}, CPU and GPU share physical memory, but not every way of
-reaching it is equal: in \code{memkinds.cpp} the triad on mapped
-(zero-copy) host memory took 3.74\,ms against 3.34\,ms on device memory. Coalesced global loads, shared-memory staging,
-and avoiding unnecessary atomics still matter. Managed memory can simplify code,
-especially for irregular data structures, but it does not remove the cost of
-placement and movement. The experiments in \code{px02} make these costs visible
-by keeping the arithmetic fixed and changing only memory behavior.
+On the \GB{} the CPU and the GPU share physical memory, but not every way of
+reaching it is equal; in \code{memkinds.cpp} the triad on mapped (zero-copy) host
+memory took 3.74\,ms against 3.34\,ms on device memory. Coalesced global loads,
+staging through shared memory, and the avoidance of unnecessary atomics all still
+matter. Managed memory can simplify the code, especially for irregular data
+structures, but it does not remove the cost of placement and movement. The
+experiments in \code{px02} make these costs visible by keeping the arithmetic fixed
+and changing only the behavior of memory.

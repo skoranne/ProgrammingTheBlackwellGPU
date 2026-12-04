@@ -1,0 +1,766 @@
+\section{Optimization and geometric search: cuOpt, cuBQL and cuPotential}
+\label{cudax:sec:optimization}
+
+In this section we leave the dense and sparse kernels of the preceding
+sections and turn to libraries which \emph{decide} rather than compute.
+The first is cuOpt, NVIDIA's solver for linear programs (LP), mixed-integer
+linear programs (MILP) and vehicle routing problems; the second is cuBQL, a
+template library of bounding volume hierarchies which answers the geometric
+questions (which point is closest, is this segment blocked) that sit inside
+many search and simulation codes. We close with cuPotential, a library for
+molecular force fields, which I had hoped to measure as well, but which, as we
+shall see, cannot yet run on the \GB{}. Since cuOpt is a solver and not a
+kernel library, the questions we ask of it differ from those of
+Chapter~\ref{ch:libraries}: we want to know not only how fast it is, but how
+good its answer is, and what we give up for the speed.
+
+\begin{measured}[Conditions of the optimization measurements]
+Host spark-bc08 (\GB, sm\_121; 20 Arm cores, ten Cortex-X925 and ten
+Cortex-A725), conda environment \code{cudax}: \code{cuopt-cu13} 26.10.1 with
+\code{libcuopt-mathopt-cu13} and \code{libcuopt-routing-cu13} 26.10.1, cuDF
+26.10.2, NumPy 2.4.6, SciPy 1.18.1; on the CPU side HiGHS 1.16.1
+(\code{highspy}) and OR-Tools 9.15.6755, both installed for this section, and
+cuOpt.jl~0.5 with HiGHS.jl in a private Julia environment. cuBQL is at commit
+\code{669297b}, built with \code{nvcc -O3 -arch=sm\_121} and \code{g++ -O3
+-fopenmp}. Every timed GPU run went through the GPU lock, whose log records
+the co-tenants: the machine was shared with other users' jobs, one of which
+held 28--30~GB of GPU memory throughout, and the one-minute load average of the
+CPU was between 12 and 52 during our runs. CPU solvers ran with 20 threads
+unless stated otherwise, at the same time as other users' work, so their
+times are upper bounds of what an idle machine would give. All numbers are
+the minimum over five solves (median where noted), after one untimed warm-up
+solve for cuOpt; the raw JSON-line logs and their reduction by
+\code{summarize.py} are in \code{artifacts/gb10/cudax/optimization/}.
+\end{measured}
+
+
+\subsection{cuOpt: what it solves and how it is organized}
+\label{cudax:sec:cuopt}
+
+cuOpt began life as a GPU solver for vehicle routing and has since grown a
+complete mathematical-programming engine. The release on the \GB{} is 26.10.1
+(the CUDA~13 wheels \code{cuopt-cu13}, \code{libcuopt-mathopt-cu13},
+\code{libcuopt-routing-cu13}), and it covers three families of problems.
+\begin{description}\setlength{\itemsep}{0pt}
+\item[Linear programs] $\min c^\top x$ subject to $\ell_r \le Ax \le u_r$,
+  $\ell_c \le x \le u_c$, solved by one of four methods chosen with the
+  parameter \code{method}: PDLP (a first-order primal--dual method on the GPU),
+  a barrier (interior-point) method whose linear systems are factored by
+  cuDSS, dual simplex on the CPU, or \emph{concurrent}, the default, which
+  starts all of them and keeps the first to finish.
+\item[Mixed-integer programs] the same with integrality on some variables,
+  solved by branch and bound on the CPU with cuts, presolve and a battery of
+  GPU heuristics (feasibility pump, local search, RINS and others) which
+  search for good incumbents while the tree is explored.
+\item[Routing] travelling salesman, capacitated vehicle routing, time windows,
+  pickup and delivery, breaks and many side constraints, solved by GPU-parallel
+  local search within a time limit set by the user.
+\end{description}
+
+The programming model is that of a solver rather than of a kernel library.
+There is no handle and no stream in the user's view; instead one builds a
+\emph{problem} object, a \emph{settings} object and receives a
+\emph{solution} object. In Python the LP/MILP side lives in
+\code{cuopt.linear\_programming}, with a modeling layer (\code{Problem},
+\code{addVariable}, \code{addConstraint}) for small models and a
+\code{DataModel} that takes the constraint matrix directly in CSR form, which
+is what one wants for anything large. The essential lines of our benchmark
+driver are these (\code{lpgen.py} and \code{lp\_bench.py} in
+\code{src/cudax/optimization/}):
+\lstinputlisting[style=base, language=Python, linerange={95-104}]{../src/cudax/optimization/lpgen.py}
+\lstinputlisting[style=base, language=Python, linerange={39-49}]{../src/cudax/optimization/lp_bench.py}
+The settings are a flat dictionary of named parameters (there are more than
+a hundred, from \code{time\_limit} and \code{method} to the switches of
+individual MIP heuristics); \code{set\_optimality\_tolerance} sets the six
+PDLP termination tolerances at once. The solution object returns the primal
+and dual vectors, the termination status, the solver's own timing, and a
+dictionary of convergence statistics (residuals, gap and iteration count for
+an LP; the MIP gap, the bound and the node count for a MILP).
+
+The C API has the same three objects as opaque handles,
+\code{cuOptOptimizationProblem}, \code{cuOptSolverSettings} and
+\code{cuOptSolution}, with \code{cuOptCreateRangedProblem} taking the CSR
+arrays (it copies them, so the caller may free its own), \code{cuOptSetParameter}
+taking every parameter as a string, and \code{cuOptSolve} producing the
+solution. The core of our C program \code{cuopt\_c\_lp.c} reads:
+\lstinputlisting[style=cuda, linerange={58-78}]{../src/cudax/optimization/cuopt_c_lp.c}
+It is built against the headers and the library of the
+\code{libcuopt\_mathopt} wheel; note that the header \code{cuopt\_c.h}
+includes \code{constants.h} from a \emph{second} wheel,
+\code{libcuopt\_client}, so both include directories are needed:
+\begin{lstlisting}[style=shell]
+SP=$CONDA_PREFIX/lib/python3.12/site-packages
+gcc -O2 -I$SP/libcuopt_mathopt/include -I$SP/libcuopt_client/include \
+    cuopt_c_lp.c -o cuopt_c_lp -L$SP/libcuopt_mathopt/lib64 \
+    -lcuopt_mathopt -Wl,-rpath,$SP/libcuopt_mathopt/lib64 -lm
+\end{lstlisting}
+From Julia, cuOpt.jl~0.5 is a MathOptInterface wrapper of this C library, so
+any JuMP model can be sent to the GPU by naming \code{cuOpt.Optimizer} instead
+of, say, \code{HiGHS.Optimizer}; the only installation step is to put
+\code{libcuopt\_mathopt/lib64} on \code{LD\_LIBRARY\_PATH}, since the Julia
+package does not ship the library itself. Our JuMP model of the
+transportation problem (\code{jump\_transp.jl}) is solved by both optimizers
+from the same source:
+\lstinputlisting[style=julia, linerange={6-18}]{../src/cudax/optimization/jump_transp.jl}
+
+\subsubsection{Why PDLP suits a GPU}
+
+Simplex and interior-point methods, the two classical LP algorithms, are
+dominated by sparse factorizations: simplex updates an LU factorization of
+the basis at every pivot, and a barrier method factors $AD A^\top$ (or an
+augmented system) once per iteration. Neither maps well onto thousands of
+threads, and the barrier factorization can fill in disastrously on
+unstructured matrices, as we shall see. PDLP (primal--dual hybrid gradient,
+enhanced for LP) side-steps factorization altogether. It treats the LP as the
+saddle-point problem
+\[
+  \min_{x\in X}\ \max_{y\in Y}\ c^\top x - y^\top A x + b^\top y
+\]
+and alternates a projected gradient step in $x$ with one in $y$,
+\[
+  x^{k+1} = \mathrm{proj}_X\!\left(x^k - \tau\,(c - A^\top y^k)\right),\qquad
+  y^{k+1} = \mathrm{proj}_Y\!\left(y^k + \sigma\,(b - A(2x^{k+1}-x^k))\right),
+\]
+so that each iteration costs one product with $A$ and one with $A^\top$
+(cuSPARSE SpMV), a few vector updates and projections onto boxes, all of
+them bandwidth-bound and perfectly parallel. The practical method adds
+diagonal preconditioning (Ruiz and Pock--Chambolle scaling), adaptive step
+sizes, averaging and restarts, which is what turns a slowly converging
+textbook iteration into a usable solver. The price is precision: a
+first-order method converges linearly at best, and cuOpt stops when the
+relative primal residual, the relative dual residual and the relative
+duality gap all fall below a tolerance whose default is $10^{-4}$. A PDLP
+answer is therefore an approximately feasible, approximately optimal point,
+not a vertex, and one of our experiments below measures what that means in
+practice.
+
+\subsection{Linear programs of growing size}
+\label{cudax:sec:lp}
+
+I did not want to measure cuOpt on a single friendly problem, and so the LP
+experiment uses two families generated by \code{lpgen.py}, which are friendly
+to opposite kinds of solver. The first is the classical \emph{transportation
+problem}: $n_s$ sources with supplies and $n_d$ sinks with demands placed at
+random in the unit square, a shipping cost equal to the distance, supply
+rows $\sum_j x_{ij}\le s_i$ and demand rows $\sum_i x_{ij}\ge d_j$. It has
+$n_s n_d$ variables but only $n_s+n_d$ rows, every column has two unit
+entries, and it is highly degenerate; simplex methods have solved such
+network problems well for seventy years. The second is a \emph{random sparse
+packing LP}: $\max p^\top x$ subject to $Ax\le b$, $0\le x\le 1$, with $n$
+variables, $n/2$ rows and six random nonzeros per column, $b$ a quarter of
+the row sums. Its matrix has no structure at all, which is the worst case
+for a factorization: the normal-equations matrix $AA^\top$ of a random
+sparse $A$ fills in almost completely.
+
+The CPU baseline is HiGHS~1.16.1 (installed into the \code{cudax} environment
+as \code{highspy} for this section) with 20 threads, in three variants: its
+default choice (dual simplex for these problems), its interior-point method,
+and its own CPU implementation of PDLP, which is the same family of
+algorithm as cuOpt's and therefore the fairest comparison of the hardware.
+On the GPU we ran cuOpt's PDLP, its barrier method and the concurrent
+default. Wall time is measured around the \code{Solve} call (problem upload
+and presolve included, CUDA context creation excluded by a warm-up solve),
+and every returned point was checked by recomputing $Ax$ and $c^\top x$ in
+NumPy; the column ``rel.~err.'' is the relative difference between the
+returned objective and the simplex optimum.
+
+\paragraph{A pitfall first.} The first barrier runs all failed at once with
+\begin{lstlisting}[style=text]
+FAILED: CUDSS call ended unsuccessfully with status = 3,
+        details: "cudssMatrixCreateCsr"
+\end{lstlisting}
+and status \code{NumericalError}, and the concurrent method crashed the
+Python process with a segmentation fault in the second solve on the
+$300\times300$ and $1000\times1000$ instances (\code{lp\_gpu.log}). The
+cause is a version conflict, which \code{pip check} does report.
+\code{libcuopt-mathopt-cu13} 26.10 requires \code{nvidia-cudss-cu13}
+$\ge 0.7,<0.8$, whereas the \code{cudax} environment carries cuDSS 0.8.0.10
+because other libraries of this chapter need it
+(Section~\ref{cudax:sec:sparse}), and cuOpt's calls into cuDSS fail against
+the newer library.
+Since the \code{cuopt} package opens the pip copy of \code{libcudss.so.0} by
+its absolute path, \code{LD\_LIBRARY\_PATH} does not help, but
+\code{LD\_PRELOAD} of the 0.7.1.4 library from NVIDIA's tarball does, and
+with it barrier and concurrent work (\code{run\_gpu2.sh}). The same
+failure appears in Julia, where cuOpt.jl loads the same shared library.
+All barrier, concurrent and MILP figures below were therefore taken with
+cuDSS~0.7.1 preloaded; PDLP does not call cuDSS, and its figures are the
+same either way.
+
+\begin{table}[tbp]\centering\small
+\caption{Transportation LPs: wall time in seconds (minimum of five solves)
+and, for the approximate methods, the relative error of the objective with
+respect to the simplex optimum. HiGHS uses 20 threads; the iteration counts of
+PDLP and barrier are in parentheses; ``DS'' and ``B'' say which method won the
+concurrent race. Artifacts \code{lp\_cpu.log}, \code{lp\_gpu.log},
+\code{lp\_gpu\_cudss07.log}.}
+\label{cudax:tab:transp}
+\begin{tabular}{@{}rrrrrrr@{}}
+\toprule
+ & & \multicolumn{2}{c}{HiGHS (CPU)} & \multicolumn{3}{c}{cuOpt (GPU)}\\
+\cmidrule(lr){3-4}\cmidrule(l){5-7}
+$n_s{=}n_d$ & variables & simplex & PDLP $10^{-7}$ & PDLP $10^{-4}$ & barrier & concurrent\\
+\midrule
+100  & 10\,k & 0.015 & 0.19 & 0.118 (4100)  & 0.122 (28) & 0.026 DS\\
+300  & 90\,k & 0.50  & 5.86 & 0.575 (12800) & 0.263 (36) & 0.269 DS\\
+1000 & 1\,M  & 5.10  & 120.2$^\ast$ & 12.6 (17000) & 2.40 (46) & 10.3 B\\
+2000 & 4\,M  & 25.3  & $>600$ & 76.7 (22600) & 38.6 (55) & 60.9 DS\\
+\midrule
+\multicolumn{4}{@{}l}{relative objective error, $100\ldots2000$}
+ & \multicolumn{1}{r}{$1.1\ldots2.0{\times}10^{-4}$}
+ & \multicolumn{1}{r}{$1.3{\times}10^{-6}\ldots8{\times}10^{-5}$} & 0\\
+\bottomrule
+\multicolumn{7}{@{}l}{\footnotesize $^\ast$ one solve only.}
+\end{tabular}
+\end{table}
+
+Table~\ref{cudax:tab:transp} gives the transportation results, and they are
+not what one might expect of a GPU solver. HiGHS's dual simplex on the Arm
+cores returns an exact vertex with no violation at every size, and only at
+$300\times300$ is it beaten by an exact method, cuOpt's own dual simplex
+inside the concurrent race (which also runs on the CPU). cuOpt's PDLP
+is \emph{slower} than the CPU simplex at every size, by a factor of 1.2 to 7.7,
+and returns an objective which differs from the optimum in the fourth
+significant digit, with a maximum constraint violation of up to 0.03 units of
+flow on the largest instance. The reason is visible in the iteration counts:
+the transportation problem is so degenerate, and its optimal face so flat,
+that PDLP needs 4100 to 22{,}600 iterations to reach even a relative accuracy
+of $10^{-4}$, whereas the simplex method follows the network structure and
+needs about two pivots per row. The GPU does win against the same algorithm
+on the CPU: HiGHS's own PDLP is 1.6 to 10 times slower than cuOpt's and did
+not finish the largest problem in ten minutes, although this comparison is
+not quite fair, since HiGHS asks its PDLP for a relative accuracy of
+$10^{-7}$ by default (we return to this below).
+The best GPU method for this family is the barrier, which is faster than
+simplex at 90 thousand and at one million variables (2.40\,s against
+5.10\,s) and needs only 28
+to 55 iterations, each of them a sparse Cholesky factorization by cuDSS;
+since crossover is off by default, its answer is an interior point whose
+objective lies above the optimum by up to $8\times10^{-5}$ relative. At four
+million variables the factorization dominates and simplex wins again.
+
+The concurrent default behaves as its name promises only on small problems.
+On the $1000\times1000$ instance the barrier won the race, but in 10.3\,s,
+four times its 2.40\,s when it runs alone, because the dual simplex and PDLP
+which start beside it compete for the same CPU cores and the same GPU; on the
+$2000\times2000$ instance dual simplex won in 61 to 75\,s (ten solves),
+which is more than twice the time of HiGHS's simplex and more than the
+barrier alone. Thus, for a problem one solves repeatedly, it pays to time the
+methods individually once and then name the winner in \code{method}.
+
+\begin{table}[tbp]\centering\small
+\caption{Random sparse packing LPs ($n$ variables, $n/2$ rows, six nonzeros
+per column): wall time in seconds, minimum of five solves unless marked.
+Artifacts \code{lp\_cpu.log}, \code{lp\_ref.log}, \code{lp\_gpu\_cudss07.log}.}
+\label{cudax:tab:pack}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+solver & $n=20$\,k & 100\,k & 500\,k & 2\,M\\
+\midrule
+HiGHS dual simplex          & $>600^\ast$ & killed$^\dagger$ & -- & --\\
+HiGHS interior point        & $>600^\ast$ & -- & -- & --\\
+HiGHS PDLP, tol.\ $10^{-7}$ & 4.96 & 154.3$^\ast$ & -- & --\\
+HiGHS PDLP, tol.\ $10^{-4}$ & 0.206 & 6.64 & 15.7$^\ast$ & --\\
+cuOpt barrier               & 24.5 & $>120^\ast$ & -- & --\\
+cuOpt concurrent            & 0.204 & 0.241 & -- & --\\
+cuOpt PDLP, tol.\ $10^{-4}$ & 0.090 & 0.227 & 1.17 & 5.33\\
+\midrule
+cuOpt PDLP iterations       & 620 & 610 & 620 & 620\\
+\bottomrule
+\multicolumn{5}{@{}l}{\footnotesize $^\ast$ one solve; $>$: time limit reached.}\\
+\multicolumn{5}{@{}l}{\footnotesize $^\dagger$ unfinished after 32\,min, then killed when the shared host ran out of memory.}
+\end{tabular}
+\end{table}
+
+The packing LPs (Table~\ref{cudax:tab:pack}) turn the picture around. Here
+the matrix has no structure for a factorization to exploit, and both exact
+CPU methods fail on the smallest instance: HiGHS's dual simplex had performed
+46{,}290 iterations and was still infeasible after ten minutes, and its
+interior-point method completed only 21 iterations in the same time, because
+the Cholesky factor of $AD A^\top$ is nearly dense. cuOpt's barrier, with the
+factorization on the GPU, solves the 20\,k instance in 24.5\,s (23
+iterations), but on the 100\,k instance it did not complete a single
+iteration within the 120\,s limit. PDLP, on the other hand, needs about
+620 iterations whatever the size, and its time grows almost linearly with the
+number of nonzeros, from 0.09\,s for 20 thousand variables to 5.3\,s for two
+million, which is 270 times faster than the GPU barrier on the smallest
+instance and beyond the reach of every exact method on the larger ones.
+A reference solve of the 100\,k instance by HiGHS's dual simplex with a one-hour limit did not finish either: after 32 minutes it was killed by the kernel when the shared machine as a whole ran out of memory (\code{run\_cpu.out}, \code{oom\_kernel\_log.txt}). The concurrent default picks PDLP's answer here, at a small cost for
+starting the other methods beside it. Figure~\ref{cudax:fig:lp} shows both
+families together.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{loglogaxis}[width=0.86\textwidth, height=6.2cm,
+  xlabel={nonzeros of $A$}, ylabel={wall time [s], minimum of 5},
+  legend style={at={(0.02,0.98)}, anchor=north west, font=\scriptsize},
+  legend cell align=left, grid=major, grid style={gray!25}]
+\addplot[thick, mark=square*, black] coordinates
+  {(2e4,0.0154) (1.8e5,0.500) (2e6,5.10) (8e6,25.3)};
+\addplot[thick, mark=*, blue] coordinates
+  {(2e4,0.118) (1.8e5,0.575) (2e6,12.64) (8e6,76.7)};
+\addplot[thick, mark=triangle*, red] coordinates
+  {(2e4,0.122) (1.8e5,0.263) (2e6,2.40) (8e6,38.6)};
+\addplot[thick, dashed, mark=*, blue] coordinates
+  {(1.2e5,0.0896) (6e5,0.227) (3e6,1.166) (1.2e7,5.33)};
+\addplot[thick, dashed, mark=o, black] coordinates
+  {(1.2e5,0.206) (6e5,6.64) (3e6,15.7)};
+\legend{transp.\ HiGHS simplex, transp.\ cuOpt PDLP, transp.\ cuOpt barrier,
+  packing cuOpt PDLP, packing HiGHS PDLP $10^{-4}$}
+\end{loglogaxis}
+\end{tikzpicture}
+\caption{LP solve time against problem size. Solid lines: transportation
+problems ($2n$ nonzeros); dashed lines: random packing LPs (about $6n$
+nonzeros). The HiGHS PDLP point at $3\times10^6$ nonzeros is a single solve.}
+\label{cudax:fig:lp}
+\end{figure}
+
+
+\subsubsection{What the PDLP tolerance buys}
+
+Since PDLP stops at a tolerance which the user chooses, the fair way to
+compare it with an exact method is to ask what each digit of accuracy costs.
+Table~\ref{cudax:tab:tol} varies the tolerance (all six termination
+tolerances at once) from $10^{-2}$ to $10^{-8}$ on one problem of each family.
+The relative error is measured against the simplex optimum for the
+transportation problem and against the $10^{-8}$ solution for the packing LP
+(which agrees with HiGHS's $10^{-7}$ PDLP answer to seven digits), and the
+violation is our own recomputation of $\max(\ell_r-Ax,\,Ax-u_r,\,0)$, in the
+units of the constraints.
+
+\begin{table}[tbp]\centering\small
+\caption{Effect of the PDLP tolerance (cuOpt, double precision; minimum wall
+time of five solves). Artifact \code{tol\_gpu\_cudss07.log}.}
+\label{cudax:tab:tol}
+\begin{tabular}{@{}lrrrrrrrr@{}}
+\toprule
+ & \multicolumn{4}{c}{transportation $300\times300$}
+ & \multicolumn{4}{c}{packing, $n=100{,}000$}\\
+\cmidrule(lr){2-5}\cmidrule(l){6-9}
+tol. & time [s] & iter. & rel.\ err. & viol. & time [s] & iter. & rel.\ err. & viol.\\
+\midrule
+$10^{-2}$ & 0.152 & 810   & $6.8{\times}10^{-3}$ & 2.69     & 0.143 & 90    & $3.1{\times}10^{-3}$ & 0.068\\
+$10^{-3}$ & 0.161 & 1700  & $7.1{\times}10^{-4}$ & 0.33     & 0.186 & 230   & $1.2{\times}10^{-4}$ & 0.012\\
+$10^{-4}$ & 0.591 & 12800 & $1.8{\times}10^{-4}$ & 0.0018   & 0.228 & 610   & $1.3{\times}10^{-6}$ & 0.0027\\
+$10^{-5}$ & 0.641 & 14400 & $5.2{\times}10^{-6}$ & 0.00076  & 0.410 & 2100  & $1.4{\times}10^{-8}$ & 0.00025\\
+$10^{-6}$ & 0.741 & 17600 & $2.1{\times}10^{-6}$ & 0.00009  & 0.800 & 6000  & $2{\times}10^{-9}$ & 0.000037\\
+$10^{-8}$ & 1.929 & 52200 & $1.5{\times}10^{-8}$ & 0.0000007 & 7.350 & 68600 & ref. & 0.0000004\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Two things stand out. First, the tolerance is a relative bound on residuals
+and gap, not on the objective, and the two families translate it very
+differently: at $10^{-4}$ the packing objective is already correct to six
+digits, while the degenerate transportation problem is correct to fewer than
+four and still violates its constraints by 0.0018 units. Second, the cost of
+accuracy grows slowly at first and then steeply. On the transportation
+problem every factor of ten between $10^{-4}$ and $10^{-6}$ costs only 8 to 16\,\%
+more time, and $10^{-8}$ costs 3.3 times the default; on the packing LP
+the same steps cost factors of 1.8, 2.0 and then 9.2. This is linear
+convergence with a poor rate made visible, and it explains why a PDLP answer
+at the default tolerance should be treated as an approximation to be
+polished (by crossover, or by warm-starting a simplex) when an exact vertex
+matters.
+
+It also lets us make the comparison with HiGHS's CPU PDLP fair. At a
+tolerance of $10^{-8}$, ten times tighter than HiGHS's default of
+$10^{-7}$, cuOpt solves the transportation problem in 1.93\,s against 5.86\,s
+and the packing LP in 7.35\,s against 154\,s; at the same tolerance of
+$10^{-4}$ on the packing problem the times are 0.228\,s and 6.64\,s. Thus
+the GPU implementation of the same algorithm is 3 to 29 times faster than the
+CPU one on 20 Arm cores, and the larger factors belong to the larger and less
+structured problem.
+
+Finally, cuOpt can run PDLP in single precision (\code{pdlp\_precision}~0)
+or in a mixed mode (2) which keeps the matrix in single and the iterates in
+double precision. On the packing LP single precision needed almost the same
+number of iterations (610 and 6300 against 610 and 6000) and reached the same
+objective to six digits, and saved a third of
+the time at $10^{-4}$ (0.152\,s against 0.228\,s) and a quarter at $10^{-6}$
+(0.611\,s against 0.800\,s), while mixed precision gave no gain at all
+(0.235\,s and 0.826\,s). The gain is small because this problem is small: an
+iteration takes 0.37\,ms (0.228\,s for 610 iterations), whereas streaming the
+600 thousand nonzeros twice at the \GB{}'s memory bandwidth takes some tens of
+microseconds, so most of the time goes to kernel launches, reductions and the
+restart logic, which precision does not change. Halving the bytes per nonzero
+pays only when the matrix is much larger.
+
+\subsubsection{The cost of the three interfaces}
+
+Does the interface matter? Each of our three drivers generates its own
+$1000\times1000$ transportation instance (with the random number generator
+of its language, so the optima differ slightly: 1595.23 in Python, 1514.51
+in C, 1590.89 in Julia) and records both the wall time around the solve call
+and the solver's own time. The difference between the two is the cost of the
+interface. In C it is 0.05 to 0.08\,s (\code{api\_c.txt}: PDLP wall time
+9.84 to 10.53\,s over six solves; the first, which includes the creation
+of the CUDA context, is no slower than the second), and in Python 0.11\,s,
+both being mainly the copy of the problem's three million array entries to
+the device and of the solution back. From JuMP the picture changes. Building the
+model with a million variables takes 1.3 to 1.9\,s, and \code{optimize!}
+spends a further 1.2 to 1.9\,s on top of the solver's time copying the model
+through MathOptInterface into cuOpt's data structures (\code{api\_cudss07.log}:
+PDLP 12.68\,s against 11.12\,s, barrier 3.46\,s against 2.20\,s, minima of
+five). This is the same cost which HiGHS pays from JuMP (6.36\,s against
+4.63\,s), and so the convenience of writing one model for both solvers
+costs about three seconds per million variables, which matters for a barrier
+solve of two seconds and not at all for a MILP of a minute. Note also that the
+JuMP results agree with the Python ones: barrier is again twice as fast as
+HiGHS's simplex at this size, and PDLP again more than twice as slow.
+
+
+\subsection{A mixed-integer program: capacitated facility location}
+\label{cudax:sec:milp}
+
+For the MILP experiment I chose the capacitated facility location problem,
+which every operations-research course uses and which has the same
+structure as many assignment problems in physical design. There are $F$
+candidate facilities with opening cost $f_i$ and capacity $C_i$, and $N$
+customers with demand $d_j$; $y_i\in\{0,1\}$ says whether facility $i$ is
+opened and $x_{ij}\in[0,1]$ which fraction of customer $j$ it serves:
+\[
+  \min \sum_i f_i y_i + \sum_{i,j} d_j\,\delta_{ij}\,x_{ij}
+  \quad\text{s.t.}\quad \sum_i x_{ij} = 1,\quad
+  \sum_j d_j x_{ij} \le C_i y_i,\quad x_{ij} \le y_i ,
+\]
+with $\delta_{ij}$ ten times the Euclidean distance on the unit square. The
+last family of constraints is redundant for the integer problem but makes
+the LP relaxation much tighter (the ``strong'' formulation); it also makes
+the model large, since it contributes one row per pair. The generator
+(\code{facility\_location} in \code{lpgen.py}) draws demands from 5 to 35 and
+scales the capacities so that the total capacity is 2.5 times the total
+demand. We used three sizes, $50\times200$, $100\times500$ and
+$200\times1000$, which have 10{,}050, 50{,}100 and 200{,}200 variables
+(of them 50, 100 and 200 binary). Both solvers were given a time limit of
+60\,s and the default relative gap tolerance of $10^{-4}$; HiGHS ran with 20
+threads, and cuOpt with \code{num\_cpu\_threads} 20 for its CPU side.
+
+\begin{table}[tbp]\centering\small
+\caption{Capacitated facility location, time limit 60\,s: wall time (minimum
+and median of five solves), best objective found, relative MIP gap and number
+of branch-and-bound nodes. Artifacts \code{milp\_cpu.log},
+\code{milp\_gpu\_cudss07.log}.}
+\label{cudax:tab:milp}
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}llrrrrr@{}}
+\toprule
+instance & solver & time [s] & objective & gap & bound & nodes\\
+\midrule
+$50\times200$   & HiGHS & 4.59 / 4.65 & 5945.86 & $8.0{\times}10^{-5}$ & 5945.38 & 3\\
+                & cuOpt & 2.08 / 2.44 & 5945.86 & $1.9\ldots8.2{\times}10^{-5}$ & 5945.4--5945.7 & 13--29\\
+$100\times500$  & HiGHS & 33.7 / 35.3 & 12032.05 & $9.9{\times}10^{-5}$ & 12030.86 & 3\\
+                & cuOpt & 15.4 / 17.0 & 12032.05 & $1.2\ldots9.4{\times}10^{-5}$ & 12030.9--12031.9 & 187--315\\
+$200\times1000$ & HiGHS & limit & 20993--21107 & 4.9--5.5\,\% & 19952--19957 & 0\\
+                & cuOpt & limit & 20056--20540 & 0.7--3.0\,\% & 19914--19915 & 0\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{cudax:tab:milp} shows the outcome. On the two smaller instances
+both solvers prove the same optimum to the requested gap of $10^{-4}$, and
+cuOpt does so 2.2 times faster (2.08\,s against 4.59\,s, and 15.4\,s against
+33.7\,s). The two solvers get there in different ways: HiGHS closes the gap
+almost entirely at the root, with cuts, and needs only three nodes, while
+cuOpt explores 13 to 315 nodes and relies more on branching, yet finishes sooner. Note that cuOpt is not deterministic in this mode, as the
+heuristics run concurrently with the tree search, and so its node counts, final
+gaps and times vary from solve to solve, while HiGHS repeats itself exactly
+except for the time.
+
+The largest instance, with 200{,}200 variables and 201{,}200 rows, is beyond
+both solvers in one minute, and here the difference is in the quality of
+the answer. Neither solver finished the root node. HiGHS's root processing
+produced a stronger lower bound (about 19{,}955 against cuOpt's 19{,}914) but
+a poor incumbent, at a gap of about 5\,\%; cuOpt's primal heuristics on the
+GPU found incumbents between 20{,}056 and 20{,}540, gaps of 0.7 to 3\,\%,
+each one 2 to 5\,\% better than HiGHS's. Since its bound is weaker, cuOpt's
+true distance from the optimum is even smaller than its reported gap.
+This is the pattern which the design of cuOpt's MILP solver aims for, in
+which the GPU is used to find good solutions quickly, which is what a practitioner with
+a time budget usually wants, while the proof of optimality remains a CPU
+task.
+
+
+\subsection{Vehicle routing with time windows}
+\label{cudax:sec:vrp}
+
+Routing is where cuOpt began, and its routing solver is organized
+differently from the mathematical-programming side. The Python
+\code{cuopt.routing.DataModel} is created with the number of locations and
+vehicles, and the problem is described by attaching data to it: a cost
+matrix (and optionally a separate travel-time matrix) per vehicle type,
+capacity dimensions with demands and vehicle capacities, time windows and
+service times for the orders, time windows for the vehicles, pickup and
+delivery pairs, breaks, prizes for optional orders and so on. Arrays may be
+NumPy or cuDF objects. The solver is a GPU-parallel metaheuristic (many
+candidate moves evaluated at once), so it has no optimality proof and no
+gap; the only control that matters is the time limit, and the objective is
+lexicographic, first the number of vehicles and then the total cost.
+\lstinputlisting[style=base, language=Python, linerange={53-62}]{../src/cudax/optimization/vrp_bench.py}
+
+There is no VRP solver in HiGHS, so the CPU baseline is the routing library
+of Google OR-Tools~9.15, which I installed into the \code{cudax} environment
+for this purpose (\code{pip install ortools}). It runs on one core with
+cheapest-arc construction followed by guided local search, again within a
+time limit; a fixed cost of $10^9$ per vehicle makes its objective the same
+lexicographic one as cuOpt's. The instances (\code{vrp\_bench.py}) imitate
+Solomon's R1 class: a depot in the centre of a $100\times100$ square, $N$
+customers placed uniformly, demands from 1 to 30, vehicles of capacity 200, a
+service time of 10, a horizon of 1000 and a time window of half-width 15 to 45
+around a random time at which the customer can be reached and left. Distances
+are Euclidean, rounded to 0.01 so that both solvers see the same integers
+(OR-Tools needs integers). Every plan returned by either solver was checked
+independently: all customers visited once, no vehicle overloaded, no service
+starting after its window closes.
+
+\begin{table}[tbp]\centering\small
+\caption{Vehicle routing with time windows: vehicles used and total distance
+(minimum / median of five runs) within a time limit of 5 or 20\,s. cuOpt on
+the GPU, OR-Tools on one CPU core. All plans were feasible. Artifacts
+\code{vrp\_gpu.log}, \code{vrp\_cpu.log}.}
+\label{cudax:tab:vrp}
+\begin{tabular}{@{}rr rr rr@{}}
+\toprule
+ & & \multicolumn{2}{c}{cuOpt 26.10} & \multicolumn{2}{c}{OR-Tools 9.15}\\
+\cmidrule(lr){3-4}\cmidrule(l){5-6}
+$N$ & limit & vehicles & distance & vehicles & distance\\
+\midrule
+100  & 5\,s  & 8  & 1797.5 / 1805.2 & 8 & 1937.2 / 1937.2\\
+100  & 20\,s & 8  & 1796.6 / 1797.5 & 8 & 1937.2 / 1937.2\\
+400  & 5\,s  & 33 & 4803.1 / 4822.1 & 42--43 & 5691.4 / 6053.7\\
+400  & 20\,s & 33 & 4779.1 / 4789.4 & 34 & 5257.7 / 5257.7\\
+1000 & 5\,s  & 76 & 9557.6 / 9655.4 & 104--105 & 14702.9 / 14753.1\\
+1000 & 20\,s & 76 & 9433.7 / 9441.0 & 91--93 & 12308.2 / 12842.8\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Routing is where the GPU shows its clearest advantage
+(Table~\ref{cudax:tab:vrp}). With 100 customers both solvers find plans with
+eight vehicles, but cuOpt's plans are 7\,\% shorter, and OR-Tools does not
+improve on its five-second plan in twenty seconds. With 400 and 1000
+customers the gap widens into a different class of answer: in five seconds
+cuOpt needs 33 and 76 vehicles where OR-Tools needs 42 to 43 and 104 to 105,
+and its total distance is 16 and 35\,\% smaller; given four times as long,
+OR-Tools closes part of the gap (34 and 91 to 93 vehicles) but still does not
+reach cuOpt's five-second answer. cuOpt is also consistent, using
+the same number of vehicles in all five runs at every size, with distances
+that vary by about 1\,\%.
+
+Two remarks keep this comparison in proportion. First, OR-Tools ran on one
+core, as its routing solver is single-threaded, and so the comparison is of
+one GPU against one Arm core and not against the whole CPU; a CPU user would
+run several searches with different seeds in parallel and keep the best,
+which would help OR-Tools somewhat. Second, the time limit is respected only
+approximately by cuOpt: the median wall time was 5.07 to 5.86\,s for a limit
+of 5\,s and 20.06 to 20.77\,s for 20\,s, the excess growing with the problem
+size, presumably because the setup of the problem on the GPU is not counted
+against the limit. OR-Tools stopped within 0.04\,s of its limit.
+
+
+\subsection{Where the solvers fit}
+\label{cudax:sec:optfit}
+
+The measurements of this section draw a consistent picture. cuOpt's GPU is
+decisive where the work is a great many cheap, independent evaluations: the
+SpMV of PDLP on large unstructured LPs, the candidate moves of the routing
+search, the primal heuristics of the MILP solver. It is not decisive where
+the classical CPU algorithms exploit structure, as dual simplex does on a
+network LP, and there the concurrent default and the barrier method are the
+safety net. The answers also differ in kind. PDLP returns an approximate
+point whose accuracy is chosen by the user and paid for steeply, the MILP
+heuristics return good incumbents without proof, and the routing solver
+returns no bound at all, so a user who adopts cuOpt for speed should keep the
+independent check of the solution which our drivers perform.
+
+The same trade-offs appear in the physical-design chapters of this book. The
+floorplanner of Chapter~\ref{ch:floorplan} runs one annealing chain on
+sequence pairs per GPU thread, which is the strategy of cuOpt's routing
+solver in miniature (many candidate moves evaluated at once, a good answer
+within a time budget, no proof), and the analytic placer of
+Chapter~\ref{ch:placement} spends its time in conjugate-gradient solves whose
+inner operation is the same SpMV which drives PDLP. The steps around them are
+where a general solver could be slotted in directly: legalizing cells into
+rows is an assignment problem of the same shape as our facility-location
+model, and global routing with edge capacities is classically written as an
+integer program over candidate trees. For such uses, this section suggests
+taking cuOpt's PDLP and its MILP heuristics for speed, and keeping an
+independent check of the answer and, where an exact vertex is needed, a
+final polish on the CPU.
+
+\subsection{cuBQL: bounding volume hierarchies as a library}
+\label{cudax:sec:cubql}
+
+Many optimization and simulation codes spend their time in geometric
+queries: the nearest facility to a customer, the $k$ nearest neighbours of a
+particle, whether a sight line or a wire crosses an obstacle. cuBQL (``CUDA
+BVH Query Library'', github.com/NVIDIA/cuBQL, here at commit
+\code{669297b}) packages the data structure which ray tracers use for such
+questions, the bounding volume hierarchy (BVH), as a mostly header-only C++
+library, templated over the scalar type (\code{int}, \code{float},
+\code{double}, \code{long}) and the dimension (2, 3, 4 or $N$). It is
+organized in three layers. At the bottom are the BVH types themselves
+(\code{BinaryBVH<T,D>}, with aliases such as \code{bvh3f}, and
+\code{WideBVH<T,D,W>} with $W$ children per node) and their builders:
+\code{gpuBuilder} (an adaptive spatial-median build on the GPU, with SAH
+and other variants for \code{float3}), \code{cpuBuilder} (a serial
+spatial-median build on the host) and an OpenMP builder. In the middle are
+traversal templates, which walk the tree and call a user lambda for every
+primitive that the query may touch, the lambda deciding whether to continue,
+shrink the search radius or stop. On top sit ready-made queries: closest
+point and $k$ nearest neighbours on point data, closest point on a triangle
+mesh, inside/outside tests, triangles in a box, an $N$-body aggregation and
+a line-of-sight test.
+
+The programming model is plain. The user owns the primitives
+(points, triangles, anything with a bounding box), computes one box per
+primitive in a kernel of their own, asks the builder for a BVH over the
+boxes, and then calls a query \emph{from inside their own kernel}, one query
+per thread. There are no handles, plans or streams beyond the optional stream
+and memory resource of the builder; the BVH is a plain struct of two device
+pointers (nodes and primitive indices) which can be passed to a kernel by
+value. Our benchmark (\code{cubql\_bench.cu}, with the query code in
+\code{cubql\_common.h}) does exactly this:
+\lstinputlisting[style=cuda, linerange={31-37}]{../src/cudax/optimization/cubql_bench.cu}
+\lstinputlisting[style=cuda, linerange={49-56}]{../src/cudax/optimization/cubql_bench.cu}
+and the query itself is shared between the GPU kernel and the CPU baseline:
+\lstinputlisting[style=cuda, linerange={24-33}]{../src/cudax/optimization/cubql_common.h}
+
+Building needs two remarks. The GPU builder is a template whose
+implementation is compiled only where \code{CUBQL\_GPU\_BUILDER\_IMPLEMENTATION}
+is defined (otherwise one links the prebuilt \code{libcuBQL\_cuda\_float3.so}),
+and queries that take lambdas need \code{--extended-lambda}:
+\begin{lstlisting}[style=shell]
+nvcc -O3 -std=c++17 -arch=sm_121 --extended-lambda \
+     -DCUBQL_GPU_BUILDER_IMPLEMENTATION=1 -I$CUBQL -Xcompiler -fopenmp \
+     cubql_bench.cu cubql_cpu.o -o cubql_bench
+\end{lstlisting}
+The second remark concerns a pitfall. Our first version
+compiled the CPU baseline into the same \code{.cu} file, and the OpenMP loop
+calling \code{findClosest} terminated the program with \code{exit(1)} and no
+message. The cause is that \code{findClosest.h} declares a
+\code{\_\_host\_\_ \_\_device\_\_} and a device-only overload with the same
+signature, distinguished by the preprocessor; under \code{nvcc} the host
+code binds to the device-only one, whose host stub simply exits. The cure is
+to compile the CPU half with the host compiler (\code{cubql\_cpu.cpp}, built
+with \code{g++ -O3 -fopenmp}), exactly as cuBQL's own CPU sample does.
+
+We measured two workloads. The first is a point-cloud query: $N$ random
+points in the unit cube (generated by the suite's \code{mix64} mixer, so that
+every baseline sees the same points) and $Q=N$ query points, for which we
+want the nearest data point ($K=1$, \code{findClosest}) or the distance to
+the eighth nearest ($K=8$, \code{findKNN}). The CPU baselines are the same
+cuBQL code compiled by \code{g++} with the host builder and an OpenMP loop
+over the queries on 20 threads, and SciPy's \code{cKDTree} with
+\code{workers=20}, the tool a Python user would reach for. All three agree:
+the GPU and CPU versions of cuBQL return identical distances for every query
+(zero mismatches), and the mean distances of the k-d tree agree with them
+to all printed digits. The second workload is the viewshed of
+Chapter~\ref{ch:los}, recast as a geometric query. The $2048\times2048$
+terrain of \code{los.cpp} (the same value noise and the same integer
+arithmetic) becomes a triangle mesh of 8.4 million triangles, and for each
+of the four observers on their 30-unit masts and each of the 4.2 million
+grid points we ask whether the segment from the observer to the point is
+blocked by any triangle, using the ray query of
+\code{cubql\_common.h}: 16.8 million any-hit queries.
+
+\begin{table}[tbp]\centering\small
+\caption{cuBQL: BVH build and query times in milliseconds (minimum of five
+runs). GPU: one thread per query; CPU: the same cuBQL code compiled with
+\code{g++} and OpenMP on 20 threads, and SciPy's \code{cKDTree} with 20
+workers. Artifacts \code{cubql.log}, \code{kdtree\_cpu.log}.}
+\label{cudax:tab:cubql}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{cuBQL GPU} & \multicolumn{2}{c}{cuBQL CPU}
+ & \multicolumn{2}{c}{\code{cKDTree}} & query\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+workload & build & query & build & query & build & query & speed-up\\
+\midrule
+$N=1$\,M, $K=1$ & 15.4 & 8.4   & 323  & 149  & 634  & 1402 & 18\\
+$N=1$\,M, $K=8$ & 15.4 & 49.6  & 331  & 381  & 659  & 2705 & 7.7\\
+$N=4$\,M, $K=1$ & 73.5 & 51.1  & 1492 & 744  & 3432 & 5366 & 15\\
+$N=4$\,M, $K=8$ & 74.3 & 229.6 & 1465 & 1746 & 3750 & 7840 & 7.6\\
+\midrule
+line of sight, 4 obs. & 136 & 34.3 & 1358 & 1537 & -- & -- & 45\\
+\bottomrule
+\multicolumn{8}{@{}l}{\footnotesize speed-up: cuBQL query time on the CPU
+divided by that on the GPU.}
+\end{tabular}
+\end{table}
+
+Table~\ref{cudax:tab:cubql} gives the times. For nearest-neighbour queries
+the GPU answers a million queries in 8.4\,ms, 18 times faster than the same
+code on 20 cores and 167 times faster than the k-d tree; the build of the
+hierarchy is 21 times faster than the host builder, which is serial. The
+advantage shrinks to about 7.7 for $K=8$, because each thread then keeps a
+list of eight candidates and visits many more leaves, so that the threads of
+a warp diverge more and use more registers. Note that cuBQL's own CPU path,
+a plain BVH with an OpenMP loop, is itself 4.5 to 9.4 times faster than
+\code{cKDTree} on the same cores, so a CPU baseline built from a convenient
+library would have flattered the GPU by an order of magnitude.
+
+For the line of sight the GPU needs 34.3\,ms for the 16.8 million sight
+lines, 45 times less than the CPU, plus 136\,ms to build the BVH over 8.4
+million triangles. It is instructive to set this beside Chapter~\ref{ch:los},
+where the purpose-written kernel walks the same rays across the height field
+in 7.22\,ms on the same GPU. The specialized kernel is 4.8 times faster
+because it exploits the grid: it visits each cell under the ray exactly once,
+with no tree, no bounding boxes and no triangles. The BVH, in return, makes
+no assumption about the geometry, and the same few lines of query code would
+serve for buildings, overhangs or an irregular mesh of a terrain, which the
+grid walk cannot represent.
+
+The counts of visible points are another matter, and they should be read
+with care. The GPU reports 401{,}797 visible targets and the CPU 387{,}258,
+although both run the same \code{visible} function on the same mesh; the two
+disagree on at least 14{,}539 of the 16.8 million sight lines, 0.09\,\%.
+Chapter~\ref{ch:los} counts 371{,}765 with an integer ray walk, which is a
+different definition of visibility altogether (a cell is blocked when the
+ray passes \emph{above} a sample, not through a triangle). Every one of our
+sight lines ends on the terrain surface itself, so near its end the
+segment grazes the triangles which surround the target, and whether such a
+grazing segment hits a triangle depends on the last bits of the
+intersection test and of the bounding-box tests on the way to it; the GPU
+and CPU builders also produce different trees, and so different box tests.
+Disabling fused multiply-add on both sides (\code{--fmad=false},
+\code{-ffp-contract=off}) did not remove the difference in an exploratory run on a
+smaller terrain, and we have not traced it further. Thus for any-hit queries which graze the
+geometry, cuBQL's answers on the CPU and the GPU should not be expected to
+agree bit for bit, whereas the point queries above, whose answers are
+decided by comparisons of distances, agreed exactly.
+
+
+\subsection{cuPotential}
+\label{cudax:sec:cupotential}
+
+cuPotential (``cupo'', version 0.3.5, early access) is the newest library of
+the family: a CUDA-X library for the interactions of classical molecular
+force fields, that is, the short-range nonbonded terms (Coulomb and
+Lennard-Jones or other dispersion forms with cut-offs and cell lists), the
+long-range electrostatics by particle-mesh methods, and a compact FFT
+convolution used by the latter. It is offered in two ways. The first is an
+OpenMM plugin which replaces OpenMM's \code{NonbondedForce} and adds an
+integrator and a barostat backed by the cuPotential runtime; NVIDIA's own
+chart in the repository reports 2.64 to 3.99 times the speed of stock
+OpenMM~8.4.0 for systems of 24k to 409k atoms on seven GPUs. The second is an
+experimental C API (\code{cupo\_plan\_grid}, \code{cupo\_convolution\_execute}
+and device-side header functions), in the plan-and-execute style of cuFFT,
+together with a scalar math library shipped as LTO-IR objects to be linked
+into the user's own kernels by \code{nvJitLink}.
+
+We could not run it. The repository contains only headers, the plugin and
+samples; the runtime \code{libcupo.so} and the LTO-IR objects come from the
+GitHub release, and the release fetched for the \GB{}
+(\code{cupo-0.3.5+cuda\_13.4.sm\_75\_80\_86\_89\_90\_100\_103\_120}) is an
+\emph{x86-64} shared object (\code{file} reports ``ELF 64-bit LSB shared
+object, x86-64''), whose \code{runtime\_build.json} asks for CUDA 13.4 to
+13.5 and lists the architectures sm\_75 to sm\_120, but not sm\_121. Thus
+there are three independent obstacles on this machine (the instruction set
+of the host, the CUDA version of the driver, which is 13.0, and the absence
+of the \GB{}'s architecture), and since no source of the runtime is
+published, none of them can be removed by rebuilding. I mention the library
+here because force-field evaluation is one of the oldest HPC workloads on
+GPUs, and because an Arm build would make the \GB{} an attractive desktop
+machine for it.
+

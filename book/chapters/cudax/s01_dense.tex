@@ -1,0 +1,631 @@
+% s01_dense: dense linear algebra in CUDA-X (cuBLAS/cuBLASLt, cuSOLVER, cuTENSOR, NVPL BLAS/LAPACK/TENSOR,
+% MathDx, nvmath-python, cuDNN, TensorRT). Sources: ../src/cudax/dense/; raw logs: artifacts/gb10/cudax/dense/.
+\section{Dense linear algebra}
+\label{cudax:sec:dense}
+
+In this section we take up the oldest and best understood part of CUDA-X, the libraries for
+dense matrices and tensors. In Chapter~\ref{ch:libraries} we called cuBLAS for one
+single-precision matrix product and compared it with our own kernels; here we go a good deal
+further. We begin with cuBLASLt, the interface to cuBLAS which exposes every precision the
+\GB{} has, from FP64 down to the 4-bit NVFP4, together with the fused epilogues on which the
+inference libraries are built. We then consider many small products at once, first with
+batched cuBLAS and then with cuBLASDx, the device-side library of MathDx, which lets us place
+a matrix product inside a kernel of our own. After that come the factorizations of cuSOLVER
+(LU, Cholesky, QR, eigenvalues and singular values, and the mixed-precision
+iterative-refinement solvers), the tensor contractions of cuTENSOR, the Python route through
+nvmath-python, and finally, briefly, cuDNN and TensorRT. Throughout the section the CPU of the
+same chip serves as the baseline, programmed with the NVIDIA Performance Libraries (NVPL),
+the BLAS, LAPACK and tensor libraries which NVIDIA ships for its Arm processors.
+
+All programs are in \code{src/cudax/dense/} (\code{build.sh} has the compile lines), and
+every number in this section comes from a log in \code{artifacts/gb10/cudax/dense/}. The
+\GB{} was shared with other users' jobs while I measured. Every GPU experiment ran under the
+lock of the CUDA-X experiments, which serializes our own runs and records the co-tenants and
+the load average in the \code{.log} file next to each result; each GPU number is the
+minimum over five interleaved rounds (the medians are in the logs, and they are within a few
+per cent of the minima unless I say otherwise). The CPU could not be protected in the same
+way, and the load average during the NVPL runs was between 21 and 51 on a 20-core machine;
+the CPU numbers are therefore the best of several runs, and they should be read as what a
+loaded Grace-class CPU delivers, which is less than what an idle one would.
+
+\subsection{cuBLAS and cuBLASLt: one product, eleven precisions}
+\label{cudax:sec:dense:lt}
+
+cuBLAS has two interfaces. The classic one (\code{cublasSgemm}, \code{cublasGemmEx}, the
+batched forms and the rest) follows the Fortran BLAS: one call per
+operation, the precision in the name or in a couple of type arguments, and a handle
+(\code{cublasHandle\_t}) which carries the stream, the workspace and a few modes. The second
+interface, cuBLASLt (``lightweight''), was added for the tensor cores, and it is the one I
+recommend whenever the precision is anything other than FP32 or FP64. It describes a matrix
+product $D = \alpha\,\mathrm{op}(A)\,\mathrm{op}(B) + \beta C$ by four kinds of object: a
+\emph{matmul descriptor} (\code{cublasLtMatmulDesc\_t}) holding the compute type, the scale
+type, the transposes, the epilogue and any scale-factor pointers; a \emph{matrix layout}
+(\code{cublasLtMatrixLayout\_t}) per operand, with its data type, shape, leading dimension
+and, if we wish, a batch count and stride; a \emph{preference}
+(\code{cublasLtMatmulPreference\_t}) which bounds, among other things, the workspace; and the
+\emph{algorithm} (\code{cublasLtMatmulAlgo\_t}) which the heuristic
+\code{cublasLtMatmulAlgoGetHeuristic} returns for that combination. The descriptor, layouts
+and algorithm can be built once and reused for every call with the same shapes, so the
+per-call overhead is that of one launch. Listing~\ref{cudax:lst:lt} shows the setup in
+\code{gemm\_prec.cu}, which runs the same product $C = A^TB$ in every precision.
+
+\lstinputlisting[style=cuda, firstline=104, lastline=131, caption={Setting up a cuBLASLt
+product for one precision; the FP4 case adds block-scale modes and pointers
+(\code{src/cudax/dense/gemm\_prec.cu}).}, label={cudax:lst:lt}]{../src/cudax/dense/gemm_prec.cu}
+
+The program builds the inputs once in FP64, uniformly distributed in $[-1,1)$, and quantizes
+them to each format; the reference is the FP64 product of the unquantized inputs, so that the
+relative (Frobenius) error which it reports includes both the rounding of the inputs and the
+accumulation. A few details are worth recording. The FP8, INT8 and FP4 products require the
+``TN'' form, in which $A$ is transposed and both operands are contiguous along $K$; I
+therefore ran every precision in TN form, and the classic types once more in the
+non-transposed ``NN'' form. INT8 inputs are the values times 127, rounded, with an INT32
+result scaled back on the device. NVFP4 has one UE4M3 scale per 16 elements; I set all scales
+to 1.0 and multiplied the inputs by 6 (the largest E2M1 value) before quantizing, with
+$\alpha = 1/36$, which is what a per-block scale would do for data whose block maximum is 6.
+The last two precisions are the \emph{emulated} types of cuBLAS~13:
+\code{CUBLAS\_COMPUTE\_64F\_EMULATED\_FIXEDPOINT}, which splits FP64 operands into
+fixed-point slices and multiplies them on the integer tensor cores (the Ozaki scheme), and
+\code{CUBLAS\_COMPUTE\_32F\_EMULATED\_16BFX9}, which represents each FP32 value as the sum of
+three BF16 values and forms the nine cross products on the BF16 tensor cores. These are
+reached through \code{cublasGemmEx} on a handle with
+\code{cublasSetEmulationStrategy(h, CUBLAS\_EMULATION\_STRATEGY\_EAGER)}; with the default
+(``performant'') strategy cuBLAS decides by itself whether emulation pays.
+
+\begin{table}[tbp]\centering\small
+\caption{cuBLASLt matrix product $C=A^TB$ on the \GB{} (TN form) in TFLOP/s (TOP/s for
+INT8), best of five rounds, and the relative error against the FP64 product of the
+unquantized inputs at $n=4096$. NN form in parentheses where it differs
+(\code{gemm\_prec\_TN.txt}, \code{gemm\_prec\_NN.txt}).}
+\label{cudax:tab:prec}
+\begin{tabular}{@{}lrrrrl@{}}
+\toprule
+Inputs / compute & $n=1024$ & $2048$ & $4096$ & $8192$ & error \\
+\midrule
+FP64 / FP64 & 0.41 & 0.41 & 0.42 & 0.42 & (reference) \\
+FP64 / emulated & 1.41 & 2.18 & 2.27 & 1.89 (2.35) & $2.1\times10^{-15}$ \\
+FP32 / FP32 & 11.89 & 12.31 & 13.88 (16.00) & 13.05 (18.87) & $6.6\times10^{-7}$ \\
+FP32 / emulated & 9.50 & 11.69 & 13.19 & 11.76 & $6.6\times10^{-7}$ \\
+FP32 / TF32 & 32.47 & 30.36 & 26.37 (34.68) & 37.80 (30.39) & $2.6\times10^{-4}$ \\
+BF16 / FP32 & 56.79 & 75.61 & 78.12 & 78.91 & $2.7\times10^{-3}$ \\
+FP16 / FP32 & 57.79 & 74.45 & 76.24 & 76.66 & $3.3\times10^{-4}$ \\
+FP16 / FP16 & 51.39 & 71.31 & 75.12 & 79.45 & $2.4\times10^{-3}$ \\
+FP8 E4M3 / FP32 & 97.45 & 137.00 & 148.97 & 168.10 & $3.3\times10^{-2}$ \\
+INT8 / INT32 & 87.39 & 106.68 & 128.00 & 115.60 & $5.6\times10^{-3}$ \\
+NVFP4 / FP32 & 147.57 & 239.47 & 277.14 & 302.99 & $1.6\times10^{-1}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[width=9.5cm, height=7cm, xmode=log, log basis x=2, ymode=log,
+  xtick={1024,2048,4096,8192}, xticklabels={1024,2048,4096,8192},
+  xlabel={$n$ ($M=N=K$)}, ylabel={TFLOP/s}, ymin=0.05, ymax=600, grid=major, grid style={black!10},
+  legend style={font=\scriptsize, at={(1.03,1)}, anchor=north west}, tick label style={font=\scriptsize},
+  label style={font=\small}]
+\addplot[mark=*, series3, thick] coordinates {(1024,147.57)(2048,239.47)(4096,277.14)(8192,302.99)};
+\addplot[mark=square*, series2, thick] coordinates {(1024,97.45)(2048,137.00)(4096,148.97)(8192,168.10)};
+\addplot[mark=diamond*, black!60, thick] coordinates {(1024,87.39)(2048,106.68)(4096,128.00)(8192,115.60)};
+\addplot[mark=triangle*, series1, thick] coordinates {(1024,56.79)(2048,75.61)(4096,78.12)(8192,78.91)};
+\addplot[mark=o, series4, thick] coordinates {(1024,33.39)(2048,30.36)(4096,34.68)(8192,37.80)};
+\addplot[mark=square, gpudark, thick] coordinates {(1024,15.94)(2048,14.53)(4096,16.00)(8192,18.87)};
+\addplot[mark=triangle, accent, thick] coordinates {(1024,1.42)(2048,2.18)(4096,2.27)(8192,2.35)};
+\addplot[mark=x, accent, thick, dashed] coordinates {(1024,0.41)(2048,0.41)(4096,0.42)(8192,0.42)};
+\addplot[mark=+, cpuall, thick, densely dotted] coordinates {(1024,0.3955)(2048,0.2518)(4096,0.2610)(8192,0.4027)};
+\addplot[mark=x, cpuall, thick, dotted] coordinates {(1024,0.1877)(2048,0.1712)(4096,0.1033)(8192,0.1685)};
+\legend{NVFP4, FP8 E4M3, INT8 (TOP/s), BF16, TF32, FP32, FP64 emulated, FP64, NVPL SGEMM (CPU), NVPL DGEMM (CPU)}
+\end{axis}
+\end{tikzpicture}
+\caption{Matrix-product throughput on the \GB{} by precision (the better of TN and NN form
+for FP64 emulated, FP32 and TF32), with NVPL on the Arm cores for comparison. From
+\code{gemm\_prec\_TN.txt}, \code{gemm\_prec\_NN.txt} and \code{cpu\_gemm\_*.txt}.}
+\label{cudax:fig:prec}
+\end{figure}
+
+The results are collected in Table~\ref{cudax:tab:prec} and Figure~\ref{cudax:fig:prec}, and
+they span almost three orders of magnitude, from 0.42\,TFLOP/s in FP64 to 303\,TFLOP/s in
+NVFP4. The narrow formats agree with the block-scaled GEMM experiment of
+Chapter~\ref{ch:bwtensor}, which I do not repeat here; what this table adds is the bottom of
+the ladder and the price paid in accuracy at every rung. Three observations seem to me worth
+making.
+
+First, the \GB{} is not an FP64 machine. Native DGEMM runs at 0.42\,TFLOP/s, flat in $n$,
+which is the rate of the FP64 units and not a memory limit. The emulated FP64 product,
+however, reaches 2.27\,TFLOP/s at $n=4096$ in TN form and 2.35\,TFLOP/s at $n=8192$ in NN
+form, factors of 5.4 and 5.6 over native DGEMM (327.55 against 60.62\,ms, and 2628.34
+against 468.44\,ms), and its error against native DGEMM is $2.1\times10^{-15}$ at $n=4096$ and
+$3.0\times10^{-15}$ at $n=8192$, a few units in the last place of a sum of $n$ products. For
+a dense FP64 code on this chip the emulated type is therefore the first thing to try; and
+since the default strategy may choose it on its own, it is also the first thing to check when
+an FP64 result differs in the last bits from that of another machine. Emulated FP32, on the
+other hand, gains nothing over the FP32 cores (13.19 against 13.88\,TFLOP/s at $n=4096$), with
+the same error, and the same holds for the emulated types of cuTENSOR, as we shall see.
+
+Second, the layout matters for FP32. In TN form SGEMM reaches 13.05\,TFLOP/s at $n=8192$,
+whereas in NN form it reaches 18.87\,TFLOP/s (84.28 against 58.26\,ms), the value which
+Chapter~\ref{ch:libraries} measured with \code{cublasSgemm}. The tensor-core types do not show
+this difference. TF32 is, perhaps surprisingly, only about twice as fast as FP32 here, and it
+varies with layout and size (26.37 to 37.80\,TFLOP/s), for a loss of three decimal digits; I
+would use it only where BF16 would also do, and BF16 is twice as fast again.
+
+Third, the errors behave as the formats predict. FP16 inputs with FP32 accumulation lose three
+digits against FP32 ($3.3\times10^{-4}$), BF16 one more ($2.7\times10^{-3}$, from its 8-bit
+significand), and accumulating in FP16 costs a factor of seven at $n=4096$ for no gain in
+speed, a factor which grows with $n$ ($1.2\times10^{-3}$ at $n=1024$, $3.3\times10^{-3}$ at
+$n=8192$). INT8 with one scale for the whole matrix is about as accurate as BF16 on these
+uniform data. FP8 E4M3 has an error of $3.3\times10^{-2}$ and NVFP4 one of $1.6\times10^{-1}$;
+these are the errors of quantizing the inputs (three significand bits and one), not of the
+arithmetic, and they explain why the narrow formats are used with per-block scales, for
+inference, and with care.
+
+\paragraph{NVPL BLAS on the Arm cores.} For the CPU, NVPL BLAS has the standard CBLAS and
+Fortran interfaces plus batched and strided-batched GEMM, and is threaded with OpenMP; the pip
+wheels ship only versioned libraries, so we link with
+\code{-l:libnvpl\_blas\_lp64\_gomp.so.0 -l:libnvpl\_blas\_core.so.0} (\code{build.sh}). It has
+no BF16 or FP8 GEMM, so the comparison stops at FP32 (Figure~\ref{cudax:fig:prec}). With 10
+threads on the loaded machine, the best rates were 188\,GFLOP/s for DGEMM ($n=1024$) and
+403\,GFLOP/s for SGEMM ($n=8192$), and they varied by a factor of two from run to run with the
+load; with 20 threads they were no better (at most 94 and 301\,GFLOP/s, and a third of that in the
+more loaded run), since an OpenMP thread placed on a busy core holds up all the others at
+every barrier. Even so, the
+comparison is instructive. The GPU's native DGEMM is only 2.5 times the CPU's best at
+$n=8192$, whereas its SGEMM is 47 times and its NVFP4 product 750 times faster; for FP64 work,
+the CPU of the \GB{} is a partner worth keeping busy, not a host to be ignored.
+
+\subsection{Epilogues}
+\label{cudax:sec:dense:epilogue}
+
+A layer of a neural network is rarely a bare product; it is $\sigma(AB + b)$, with a bias
+vector $b$ and an activation $\sigma$. cuBLASLt can apply the bias and the activation (ReLU,
+GELU, their gradients, and auxiliary outputs for training) in the \emph{epilogue} of the GEMM
+kernel, while the result tile is still in registers, so that $D$ is written once. One
+attribute selects it:
+\begin{lstlisting}[style=cuda]
+cublasLtEpilogue_t epi = CUBLASLT_EPILOGUE_GELU_BIAS;
+cublasLtMatmulDescSetAttribute(op, CUBLASLT_MATMUL_DESC_EPILOGUE, &epi, sizeof epi);
+cublasLtMatmulDescSetAttribute(op, CUBLASLT_MATMUL_DESC_BIAS_POINTER, &bias, sizeof bias);
+\end{lstlisting}
+\code{gemm\_epilogue.cu} compares this with a plain BF16 GEMM followed by our own
+elementwise kernel for the bias and GELU (the tanh form, which is the one cuBLASLt documents).
+
+\begin{table}[tbp]\centering\small
+\caption{BF16 GEMM with bias and activation, time in ms (best of five rounds;
+\code{gemm\_epilogue.txt}).}
+\label{cudax:tab:epi}
+\begin{tabular}{@{}rrrrr@{}}
+\toprule
+$n$ & plain GEMM & GEMM, then own kernel & fused \code{GELU\_BIAS} & fused \code{RELU\_BIAS} \\
+\midrule
+1024 & 0.0328 & 0.0431 & 0.0330 & 0.0329 \\
+2048 & 0.2228 & 0.2671 & 0.2273 & 0.2273 \\
+4096 & 1.8158 & 2.1665 & 2.1255 & 2.0992 \\
+8192 & 14.5798 & 16.0065 & 17.1584 & 16.5726 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{cudax:tab:epi} shows a result I did not expect. At $n=1024$ and $2048$ the fused
+epilogue is free, and it saves the 23\,\% and 15\,\% which the separate pass costs. At
+$n=4096$, however, the fused version is only 2\,\% faster than the separate one, and at
+$n=8192$ it is 7\,\% \emph{slower} (17.16 against 16.01\,ms), although the separate pass reads
+and writes 128\,MB more. Since the plain GEMM is the same kernel in both separate cases, the
+difference must lie in the kernel which the heuristic chooses once an epilogue is requested.
+A heuristic is a model, and at large sizes it is worth asking it for several candidates (the
+fourth argument of \code{cublasLtMatmulAlgoGetHeuristic}) and timing them. The fused and
+separate results differ by at most 1.0 at $n=8192$, where the outputs are of order 30 and a
+BF16 unit in the last place is 0.25; the fused epilogue applies GELU to the FP32 accumulator
+before rounding to BF16, our kernel to the rounded value.
+
+\subsection{Many small products: batched cuBLAS and cuBLASDx}
+\label{cudax:sec:dense:dx}
+
+Many applications need not one large product but a great many small ones: the element
+matrices of a finite-element code, the blocks of a block-sparse solver, the per-head products
+of attention with a short sequence. cuBLAS offers two batched forms,
+\code{cublasGemmBatchedEx} with an array of pointers and \code{cublasGemmStridedBatchedEx}
+with one base pointer and a fixed stride between problems, and the second is what we use. A
+batched call is still one library call per \emph{operation}, however, and a chain of
+operations (a product, an activation, another product) costs one pass over memory each. This
+is the problem which MathDx addresses.
+
+MathDx is a set of header-only C++ libraries (cuBLASDx, cuFFTDx, cuSolverDx, cuRANDDx, and
+nvCOMPDx for compression) whose functions are called from \emph{device} code, inside a kernel
+we write ourselves. An operation is described at compile time by adding ``operators'' into a
+type, as in Listing~\ref{cudax:lst:dx}: size, precision, data type, function, arrangement of
+the operands, target SM and execution scope (\code{Block()}: the whole thread block
+cooperates, with the block size given by \code{BlockDim}). The type then provides the shared
+memory layouts, a suggested block size and an \code{execute} function. Our kernel loads its
+operands into shared memory, calls \code{execute} twice with a ReLU in between, and stores
+only the final result; the intermediate product never leaves the SM.
+
+\lstinputlisting[style=cuda, firstline=12, lastline=47, caption={A cuBLASDx product type and
+the fused kernel $E=\mathrm{relu}(AB)\,C$, one thread block per problem
+(\code{src/cudax/dense/batched\_dx.cu}).}, label={cudax:lst:dx}]{../src/cudax/dense/batched_dx.cu}
+
+cuBLASDx~0.4 comes from the \code{nvidia-mathdx} wheel, which also carries the CUTLASS headers
+it depends on; the build needs both include directories and, a pitfall I met at once,
+\code{nvcc --expt-relaxed-constexpr}, without which the CuTe layout functions are rejected as
+host functions called from device code. \code{SM<1210>} is accepted, since this release of the
+headers knows the \GB{}.
+
+\begin{table}[tbp]\centering\small
+\caption{Batched FP32 products of $N\times N$ matrices, 64\,MB per operand: time in ms and,
+in parentheses, GFLOP/s (best of five rounds; \code{batched\_dx.txt}). The chain is $E =
+\mathrm{relu}(AB)\,C$: two batched GEMMs and an elementwise kernel with cuBLAS, one kernel
+with cuBLASDx.}
+\label{cudax:tab:dx}
+\begin{tabular}{@{}rrrrrr@{}}
+\toprule
+ & & \multicolumn{2}{c}{$C=AB$} & \multicolumn{2}{c}{$E=\mathrm{relu}(AB)\,C$} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}
+$N$ & batch & strided cuBLAS & cuBLASDx & cuBLAS, 3 launches & cuBLASDx, fused \\
+\midrule
+8 & 262144 & 4.628 (58) & 0.923 (291) & 9.767 (55) & 1.249 (430) \\
+16 & 65536 & 1.471 (365) & 0.946 (568) & 3.546 (303) & 1.237 (868) \\
+32 & 16384 & 1.161 (925) & 0.949 (1131) & 2.905 (739) & 1.242 (1730) \\
+64 & 4096 & 1.245 (1725) & 0.952 (2256) & 3.083 (1393) & 1.526 (2814) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The results are in Table~\ref{cudax:tab:dx}, and they are easy to read once we notice that
+every cuBLASDx product takes 0.92--0.95\,ms whatever $N$ is. At these sizes the work is
+dominated by memory traffic. The single product reads two operands and writes one, 192\,MB in
+0.95\,ms or about 200\,GB/s, close to what the memory system of the \GB{} delivers to a
+streaming kernel (Chapter~\ref{ch:memory}); cuBLASDx is therefore at the memory floor, and
+strided cuBLAS comes within a factor of 1.2--1.6 of it for $N \ge 16$, but is five times
+slower at $N=8$, where it evidently does not pack enough problems into a block. The fused
+chain shows the real advantage of the device-side library: it reads three operands and writes
+one (256\,MB), so that its 1.24--1.53\,ms is again close to the floor, whereas the cuBLAS chain
+moves the intermediate through memory twice more and takes 2.0 to 7.8 times as long. The
+results agree with cuBLAS to a relative difference of at most $2\times10^{-7}$. I take from
+this a rule which recurs in this chapter: for big problems call the host library, and for many
+small problems chained with other work put the device library inside your own kernel.
+
+\subsection{cuSOLVER and NVPL LAPACK: dense factorizations}
+\label{cudax:sec:dense:cusolver}
+
+cuSOLVER is the LAPACK of CUDA-X. Its dense part (\code{cusolverDn}) has LU with partial
+pivoting (\code{getrf}/\code{getrs}), Cholesky (\code{potrf}/\code{potrs}), QR
+(\code{geqrf}, \code{ormqr}), the symmetric eigensolvers (\code{syevd}, the Jacobi
+\code{syevj}, batched variants) and several SVDs (\code{gesvd}, the polar-decomposition
+\code{gesvdp}, Jacobi \code{gesvdj}, randomized \code{gesvdr}); there are also multi-GPU
+(\code{cusolverMg}) and sparse parts. Of its several generations of interfaces I recommend the
+\emph{64-bit generic} one, whose functions are prefixed \code{cusolverDnX}: the data type is an
+argument rather than a letter in the name, sizes are \code{int64\_t}, and a
+\code{cusolverDnParams\_t} object selects algorithms. Each routine comes in two calls, a
+\code{\_bufferSize} query which returns the sizes of a device \emph{and} a host workspace, and
+the routine itself, which takes both workspaces and returns its LAPACK \code{info} in device
+memory:
+\lstinputlisting[style=cuda, firstline=97, lastline=97]{../src/cudax/dense/cusolver_bench.cu}
+The host workspace is not decoration: the eigensolvers and SVDs do part of their work (the
+tridiagonal or bidiagonal stage) on the CPU, which matters on a chip whose CPU and GPU share
+memory, as we shall see.
+
+cuSOLVER also has a family of \emph{iterative-refinement} solvers (IRS) for $Ax=b$. The
+routine \code{cusolverDn<T><L>gesv} factors $A$ in a lower precision $L$, solves, and refines
+the FP64 solution with residuals computed in the full precision $T$, either by classical
+refinement or by GMRES preconditioned with the low-precision factors; if the refinement does
+not converge in its iteration limit it falls back to a full-precision factorization and
+reports a negative iteration count. \code{cusolver\_bench.cu} runs \code{DDgesv} (FP64
+throughout), \code{DSgesv} (FP32 factors), \code{DHgesv} (FP16) and \code{DBgesv} (BF16).
+
+The CPU counterpart is NVPL LAPACK (with NVPL BLAS beneath it), which has the standard
+Fortran interface (\code{dgetrf\_} and the rest, plus LAPACKE) and is threaded with OpenMP;
+\code{nvpl\_dense.c} runs the same routines on the same matrices, which both programs generate
+from the same counter-based generator. The general matrix $A$ is uniformly random in
+$[-1,1)$; the symmetric positive definite one is $(X+X^T)/2 + nI$; the right-hand side is
+$b=Ax^\ast$ for a known random $x^\ast$, so that each solve can be judged by its relative
+residual $\lVert b-Ax\rVert_2/(\lVert A\rVert_F\lVert x\rVert_2)$ and by its forward error
+$\lVert x-x^\ast\rVert_2/\lVert x^\ast\rVert_2$, both computed in FP64.
+
+\begin{table}[tbp]\centering\small
+\caption{Dense factorizations: cuSOLVER 12.0.4 on the \GB{} against NVPL LAPACK on the Arm cores
+(best of runs with 10 and 20 threads on the loaded machine), time in seconds, best of five rounds (three for \code{syevd} and \code{gesvd},
+which were run up to $n=4096$), with the GPU rate in GFLOP/s where the operation count is
+standard (\code{cusolver\_bench.txt}, \code{cpu\_solve\_*.txt}).}
+\label{cudax:tab:solve}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+ & \multicolumn{3}{c}{$n=4096$} & \multicolumn{3}{c}{$n=8192$} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Routine & GPU & CPU & GPU GFLOP/s & GPU & CPU & GPU GFLOP/s \\
+\midrule
+\code{getrf} FP64 & 0.133 & 0.575 & 344 & 0.957 & 3.440 & 383 \\
+\code{getrf} FP32 & 0.0164 & 0.243 & 2787 & 0.0750 & 1.990 & 4888 \\
+\code{potrf} FP64 & 0.0585 & 0.162 & 391 & 0.444 & 1.261 & 413 \\
+\code{potrf} FP32 & 0.00360 & 0.0684 & 6369 & 0.0200 & 0.777 & 9145 \\
+\code{geqrf} FP64 & 0.309 & 0.911 & 297 & 2.069 & 6.700 & 354 \\
+\code{geqrf} FP32 & 0.0342 & 0.434 & 2678 & 0.178 & 3.728 & 4122 \\
+\code{syevd} FP64 (vectors) & 1.666 & 22.39 & -- & -- & -- & -- \\
+\code{gesvd} FP64 (vectors) & 14.43 & 247.8 & -- & -- & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[tbp]\centering\small
+\caption{Solving $Ax=b$ for a random $A$: LU in one precision, and the iterative-refinement
+solvers which return an FP64 solution, at $n=8192$ (GPU, \code{cusolver\_bench.txt}). A negative
+iteration count means that refinement failed and the solver fell back to FP64.}
+\label{cudax:tab:irs}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Method & time [s] & iterations & rel.\ residual & forward error \\
+\midrule
+FP64 LU (\code{getrf}+\code{getrs}; time of \code{getrf}) & 0.957 & -- & $5.6\times10^{-15}$ & $2.2\times10^{-9}$ \\
+FP32 LU (time of \code{getrf}) & 0.075 & -- & $2.9\times10^{-6}$ & $4.2\times10^{-2}$ \\
+\code{DDgesv} (FP64 factors) & 0.982 & 2 & $8.8\times10^{-18}$ & $3.3\times10^{-12}$ \\
+\code{DSgesv} (FP32 factors) & 0.115 & 7 & $2.4\times10^{-17}$ & $9.2\times10^{-13}$ \\
+\code{DHgesv} (FP16 factors) & 0.205 & 31 & $2.8\times10^{-13}$ & $5.2\times10^{-8}$ \\
+\code{DBgesv} (BF16 factors) & 1.253 & $-50$ & $5.6\times10^{-15}$ & $2.2\times10^{-9}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The factorization times are in Table~\ref{cudax:tab:solve}. In FP64 the GPU is limited by the
+same FP64 units as DGEMM: LU reaches 383\,GFLOP/s and Cholesky 413\,GFLOP/s at $n=8192$, that is
+91--98\,\% of the DGEMM rate, which is as good as a blocked factorization can do, and yet only
+three to four times what the loaded CPU delivers (0.957 against 3.440\,s for LU, 2.8 times for
+Cholesky). In FP32 the picture changes completely: LU at 4.89\,TFLOP/s and Cholesky at
+9.14\,TFLOP/s are 27 and 39 times faster than NVPL, and QR is 21 times faster. The eigensolver and the SVD, which have a
+large sequential part, gain 13 and 17 times at $n=4096$ (1.67 against 22.4\,s, and 14.4 against
+248\,s); the SVD is by far the most expensive operation of the table on both processors, and
+anyone who needs only singular values, or only a few of them, should ask for exactly that.
+The accuracy of the GPU and CPU solves is the same (the logs list both): relative residuals of
+$10^{-15}$ to $10^{-17}$ in FP64, and in FP32 a residual of $10^{-6}$ with a forward error that
+grows with the condition number of the random matrix, to $4.2\times10^{-2}$ at $n=8192$.
+
+This last number is the argument for Table~\ref{cudax:tab:irs}. FP32 LU is 13 times faster than
+FP64 LU on the \GB{}, but its solution of a random system of order 8192 has only one correct
+digit. \code{DSgesv} factors in FP32, refines for seven iterations, and returns a solution
+whose residual ($2.4\times10^{-17}$) and forward error ($9.2\times10^{-13}$) are as good as those
+of \code{DDgesv}, in 0.115\,s instead of 0.982\,s, a factor of 8.5. On a machine with slow FP64
+this is the single most useful routine in cuSOLVER. FP16 factors are faster still per
+operation but need 31 iterations and stop at a forward error of $5.2\times10^{-8}$, and BF16
+factors, with their 8-bit significand, did not converge at $n=4096$ and $8192$: the solver gave
+up after 50 iterations and fell back to FP64 LU (the identical error shows the fallback), taking
+1.25\,s in all. At $n=1024$ and $2048$ the same BF16 solver converged in 24 and 40 iterations.
+Thus the precision of the factors must be matched to the conditioning of the matrix, and the
+sign of the iteration count must be checked by the caller.
+
+\subsection{cuTENSOR: tensor contractions}
+\label{cudax:sec:dense:cutensor}
+
+A tensor contraction generalizes the matrix product to arrays with more indices; every index
+which appears in both inputs but not in the output is summed over. Consider the example of the
+cuTENSOR samples,
+\[
+C_{m,u,n,v} = \sum_{h,k} A_{m,h,k,n}\, B_{u,k,v,h},
+\]
+with $m=n=u=96$ and $v=h=k=64$, which is $4.64\times10^{11}$ floating-point operations. It is a
+matrix product in disguise, since grouping $(m,n)$, $(u,v)$ and $(h,k)$ gives a product of
+shape $9216\times9216\times4096$, but the grouped indices are not adjacent in memory, and the
+classical way to compute it (``TTGT'': transpose, transpose, GEMM, transpose) moves every array
+once more to make them so. cuTENSOR does the contraction directly. Its API, in version~2, is a
+close relative of cuBLASLt: a handle, one \code{cutensorTensorDescriptor\_t} per tensor
+(number of modes, extents, optional strides, data type, alignment), an \emph{operation
+descriptor} created by \code{cutensorCreateContraction} from the descriptors, the mode labels
+(integers; we use characters) and a compute descriptor, then a plan preference, a workspace
+estimate and a plan, which \code{cutensorContract} executes on a stream
+(Listing~\ref{cudax:lst:ct}). Elementwise operations, permutations and reductions follow the
+same pattern.
+
+\lstinputlisting[style=cuda, firstline=62, lastline=71, caption={Creating a cuTENSOR
+contraction plan (\code{src/cudax/dense/cutensor\_bench.cu}).},
+label={cudax:lst:ct}]{../src/cudax/dense/cutensor_bench.cu}
+
+\begin{table}[tbp]\centering\small
+\caption{The contraction $C_{munv} = A_{mhkn}B_{ukvh}$ with cuTENSOR 2.8.1 on the \GB{} and
+with NVPL TENSOR on the Arm cores, best of five rounds; error relative to the FP64 result
+(\code{cutensor\_bench.txt}, \code{cpu\_tensor\_*.txt}).}
+\label{cudax:tab:ct}
+\begin{tabular}{@{}llrrl@{}}
+\toprule
+Library & Data / compute & time [ms] & TFLOP/s & error \\
+\midrule
+cuTENSOR & FP64 / FP64 & 1109.48 & 0.42 & (reference) \\
+cuTENSOR & FP64 / \code{8XINT8} & 1118.36 & 0.41 & $2.7\times10^{-15}$ \\
+cuTENSOR & FP32 / FP32 & 27.62 & 16.79 & $1.2\times10^{-6}$ \\
+cuTENSOR & FP32 / \code{3XTF32} & 32.93 & 14.09 & $1.2\times10^{-6}$ \\
+cuTENSOR & FP32 / \code{9X16BF} & 33.09 & 14.02 & $1.2\times10^{-6}$ \\
+cuTENSOR & FP32 / \code{4X16F} & 31.96 & 14.51 & $1.2\times10^{-6}$ \\
+cuTENSOR & FP32 / TF32 & 16.55 & 28.03 & $2.6\times10^{-4}$ \\
+cuTENSOR & FP16 / FP32 & 7.95 & 58.38 & $3.3\times10^{-4}$ \\
+TTGT (permute + SGEMM) & FP32 / FP32 & 38.33 & 12.10 & $1.2\times10^{-6}$ \\
+NVPL TENSOR, 20 threads & FP64 / FP64 & 2732.01 & 0.17 & -- \\
+NVPL TENSOR, 20 threads & FP32 / FP32 & 1446.58 & 0.32 & $4.5\times10^{-7}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{cudax:tab:ct} gives the results. Contracting directly in FP32 takes 27.62\,ms,
+against 38.33\,ms for the TTGT route with our own permutation kernel and cuBLAS (SGEMM in NN
+form), so cuTENSOR saves the 28\,\% which the extra passes over memory cost; its FP32 rate,
+16.79\,TFLOP/s, is that of SGEMM on a matrix of the same shape. The lower precisions scale as
+they do in cuBLASLt (28.03\,TFLOP/s in TF32, 58.38 in FP16). cuTENSOR~2.8 also offers emulated
+compute types, and on this chip they are a disappointment. The three FP32 emulations (three
+TF32 terms, nine BF16 products, four FP16 products) all deliver FP32 accuracy, but at
+14.0--14.5\,TFLOP/s, slower than plain FP32; and the FP64 emulation on INT8
+(\code{CUTENSOR\_COMPUTE\_DESC\_8XINT8}) is no faster than native FP64, unlike the cuBLAS
+emulation above. The same compute descriptor with FP32 data failed with
+\code{CUTENSOR\_STATUS\_INTERNAL\_ERROR} when the plan was created. Since a contraction which
+reduces to a single GEMM can be handed to cuBLAS with its emulation, I would do exactly that for
+FP64 work on the \GB{}.
+
+\paragraph{NVPL TENSOR.} The Arm cores have a twin of cuTENSOR in NVPL TENSOR, whose API is
+cuTENSOR~2 with the prefix \code{nvpltensor} and host pointers, plus
+\code{nvpltensorSetNumThreads}; \code{nvpl\_tensor\_bench.c} is the C program above with the
+prefix changed, and it supports FP32 and FP64 only. Its best times on the loaded machine,
+2.73\,s in FP64 and 1.45\,s in FP32, make the GPU 2.5 times faster in FP64 (1.109\,s) and 52 times
+faster in FP32 (27.62\,ms), the same pattern as for the factorizations. Its FP32 error against
+its own FP64 result, $4.5\times10^{-7}$, is a little smaller than that of cuTENSOR, which
+accumulates in a different order.
+
+\subsection{MathDx and nvmath-python}
+\label{cudax:sec:dense:nvmath}
+
+nvmath-python is NVIDIA's Python interface to the math libraries of CUDA-X, and it has two
+halves. The \emph{host} half (\code{nvmath.linalg}, \code{nvmath.fft}, \code{nvmath.sparse},
+\code{nvmath.tensor}) takes arrays from NumPy, CuPy or PyTorch and calls cuBLASLt, cuFFT, cuDSS
+and cuTENSOR (and NVPL on the CPU) without copies. Every operation exists as a one-line function
+and as a \emph{stateful} object, which separates planning from execution exactly as the C APIs
+do: \code{Matmul(a, b)} is created once, \code{plan(epilog=...)} asks the heuristic,
+\code{autotune()} times the candidates, and \code{execute()} runs the product as often as we
+like. The \emph{device} half (\code{nvmath.device}) exposes the MathDx libraries to kernels
+written in Python with numba-cuda: the same compile-time descriptions as in
+Listing~\ref{cudax:lst:dx}, now as Python objects whose methods are called inside an
+\code{@cuda.jit} kernel and are linked in as LTO code.
+
+\paragraph{The 12.1a workaround.} nvmath-python 1.0.1 identifies the \GB{} by its
+architecture-specific target, compute capability ``12.1a'', which compares greater than the
+largest capability the package accepts (12.1) and is therefore rejected before any code is
+generated. Until a release fixes the comparison, two lines raise the limit to the
+architecture-specific variant of the same capability, and everything else works as documented:
+\lstinputlisting[style=base, language=Python, firstline=57, lastline=58]{../src/cudax/dense/nvmath_bench.py}
+\noindent The package also warns that ``the CUDA driver version is older than the backend
+version'', since its wheels carry CUDA~13.4--13.5 user-mode libraries and the driver is 13.0;
+the code it generates still loaded and ran through minor-version compatibility.
+
+\paragraph{cuSolverDx from Python.} \code{nvmath\_bench.py} solves many small symmetric
+positive definite systems $Sx=b$ with a Cholesky factorization inside a numba kernel
+(Listing~\ref{cudax:lst:solverdx}), and compares it with \code{cupyx.lapack.posv}, which calls
+the batched cuSOLVER routines \code{potrfBatched} and \code{potrsBatched}. The solver object
+chooses the block size and the number of systems per block (``suggested''); the kernel copies
+its systems into shared memory, calls \code{factorize} and \code{solve}, and writes $x$ back.
+
+\lstinputlisting[style=base, language=Python, firstline=63, lastline=88, caption={cuSolverDx
+Cholesky factorization and solve in a numba-cuda kernel (\code{src/cudax/dense/nvmath\_bench.py}).},
+label={cudax:lst:solverdx}]{../src/cudax/dense/nvmath_bench.py}
+
+\begin{table}[tbp]\centering\small
+\caption{Batched Cholesky solves $Sx=b$: cuSolverDx in a numba kernel against batched cuSOLVER
+through \code{cupyx.lapack.posv}, time in ms for the whole batch, best of five rounds, and the
+maximum relative error of $x$ (\code{nvmath\_bench.txt}).}
+\label{cudax:tab:solverdx}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Precision & $N$ & batch & cuSolverDx & batched cuSOLVER & ratio & error (Dx / cuSOLVER) \\
+\midrule
+FP32 & 16 & 65536 & 0.395 & 4.470 & 11.3 & $8.9\times10^{-7}$ / $8.3\times10^{-7}$ \\
+FP32 & 32 & 65536 & 1.575 & 11.823 & 7.5 & $1.3\times10^{-6}$ / $1.0\times10^{-6}$ \\
+FP64 & 32 & 65536 & 7.370 & 26.662 & 3.6 & $2.1\times10^{-15}$ / $1.9\times10^{-15}$ \\
+FP64 & 64 & 16384 & 13.837 & 22.843 & 1.7 & $2.8\times10^{-15}$ / $2.7\times10^{-15}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{cudax:tab:solverdx} shows that the device library wins by a factor of 11.3 for the
+smallest FP32 systems, and by less as the systems grow and the arithmetic, rather than the
+launches and the memory traffic between them, begins to dominate; in FP64 at $N=64$ the factor
+is 1.7, which reflects the slow FP64 units of the \GB{} that both versions share. The accuracy is
+the same. I find it remarkable that this kernel, written in a dozen lines of Python, beats the
+C library by an order of magnitude; the reason is the one we saw with cuBLASDx, that the batched
+library makes several passes over memory (factor, then solve), and the device function makes
+one.
+
+\paragraph{Host API overheads.} The same script measures the host half. A planned and
+autotuned \code{Matmul} with the \code{RELU\_BIAS} epilogue on FP16 matrices of order 4096
+takes 1.830\,ms (75.1\,TFLOP/s), against 2.483\,ms for CuPy's \code{a @ b + bias} followed by
+\code{cp.maximum}, which makes two more passes; at order 1024 the two are equal (0.0762 and
+0.0756\,ms). The one-line \code{matmul(...)} function, however, plans afresh on every call and
+took 0.460\,ms at order 1024, six times the planned version, and 2.009\,ms at order 4096. Thus in
+a loop the stateful object is not optional. The tensor contraction of
+Section~\ref{cudax:sec:dense:cutensor}, finally, written as
+\code{nvmath.tensor.binary\_contraction("mhkn,ukvh->munv", A, B)}, took 33.35\,ms against
+32.22\,ms for \code{cupy.einsum} and 27.62\,ms for the C program; part of the difference is that
+the Python arrays are row-major, so that the same index string describes a different memory
+order, and I did not try to match it.
+
+\paragraph{cuRANDDx.} The fourth device library generates random numbers inside a kernel from
+counter-based (Philox) and other generators, in the same operator style as cuBLASDx, and its
+headers are installed (\code{curanddx.hpp}); I have not measured it, since the cuRAND device API
+of Chapter~\ref{ch:libraries} already covers that use and the random-number family is treated
+in Section~\ref{cudax:sec:signal}.
+
+\subsection{cuDNN and TensorRT}
+\label{cudax:sec:dense:dnn}
+
+cuDNN is the library of deep-learning primitives (convolutions, attention, normalizations,
+pooling, activations, and their backward passes) on which the frameworks are built, and
+TensorRT is NVIDIA's inference compiler, which takes a whole network, fuses its layers, chooses
+precisions and kernels for the target GPU, and produces a serialized \emph{engine}. Neither is
+a linear algebra library in the narrow sense, but both are dense tensor arithmetic, both belong
+to CUDA-X, and both are installed on the \GB{} (cuDNN 9.28 from the system packages and 9.29 in
+the \code{cudax} environment, TensorRT 11.5 from wheels), so I give one small measured example
+of each.
+
+cuDNN~9 has two APIs. The \emph{graph} API (in C++ through the \code{cudnn\_frontend} headers)
+describes a fused subgraph of operations and lets cuDNN find an engine for it; the
+\emph{legacy} API offers one call per operation, with tensor, filter and convolution
+descriptors. For a single convolution the legacy API is still the shortest route, and
+\code{cudnn\_conv.cu} uses it: a $3\times3$ convolution with 128 input and 128 output channels
+on a batch of 32 images of $56\times56$, with the algorithm chosen by
+\code{cudnnFindConvolutionForwardAlgorithm}. In FP32 with NCHW layout it takes 2.99\,ms
+(9.91\,TFLOP/s, with a 223\,MB workspace); in FP16 with NHWC layout and tensor-core math it
+takes 0.392\,ms (75.53\,TFLOP/s, no workspace), a factor of 7.6, and about the FP16 GEMM rate of
+Table~\ref{cudax:tab:prec}: a convolution done well is a GEMM (\code{cudnn\_conv.txt}).
+
+TensorRT is programmed differently. One describes a network, either by importing an ONNX
+file or, as \code{trt\_bench.py} does, layer by layer with the network-definition API
+(\code{add\_input}, \code{add\_convolution\_nd}, \code{add\_activation}, \code{mark\_output});
+a \emph{builder} with a builder configuration (memory pools, precision flags, optimization
+profiles) then compiles it into a serialized engine, which a \emph{runtime} deserializes and an
+\emph{execution context} runs on a stream with \code{execute\_async\_v3}, after the addresses of
+the input and output tensors have been set by name. In TensorRT~11 precision is a property of the
+network: I created it \code{STRONGLY\_TYPED} and gave it FP32 or FP16 inputs and weights. The
+network is four of the convolutions above, each followed by a ReLU, in NCHW layout.
+
+\begin{table}[tbp]\centering\small
+\caption{TensorRT 11.5: four $3\times3$ convolutions with ReLU (batch 32, 128 channels,
+$56\times56$), best of five rounds, error against an FP32 CuPy reference
+(\code{trt\_bench.txt}).}
+\label{cudax:tab:trt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Network type & build [s] & engine [MB] & time [ms] & TFLOP/s & rel.\ error \\
+\midrule
+FP32 & 3.4 & 2.44 & 4.289 & 27.60 & $6.1\times10^{-4}$ \\
+FP16 & 2.4 & 1.26 & 2.244 & 52.75 & $2.7\times10^{-3}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{cudax:tab:trt} shows two things worth knowing. The FP32 engine runs at
+27.60\,TFLOP/s, almost three times the FP32 rate of cuDNN, and its error of $6.1\times10^{-4}$
+gives the reason: TensorRT allows TF32 for FP32 layers unless told otherwise, so an ``FP32''
+engine is not FP32 arithmetic. The FP16 engine takes 2.244\,ms for four layers, 0.56\,ms per
+layer, which is slower than the 0.392\,ms of one cuDNN convolution in NHWC; I suspect that the
+NCHW input and output cost reformatting layers, but I did not investigate. Building the engines
+took 2.4--3.4\,s, which is why engines are built once and serialized.
+
+\subsection{Summary}
+\label{cudax:sec:dense:summary}
+
+Let me collect what these experiments taught me about dense linear algebra on the \GB{}.
+The first lesson concerns precision. The chip spans a factor of more than 700 between its FP64 and its
+NVFP4 matrix rates (0.42 against 303\,TFLOP/s), and its FP64 rate is so low that native DGEMM
+is only a few times faster than NVPL on the Arm cores of the same chip. The ways out are the
+ones the libraries offer: the emulated FP64 product of cuBLAS, 5.4--5.6 times faster at
+FP64 accuracy, and the iterative-refinement solvers of cuSOLVER, of which \code{DSgesv} gave an
+FP64 solution 8.5 times faster than FP64 LU. In FP32 and below, the GPU is 21 to 39 times faster
+than the loaded CPU for the factorizations, and the choice among TF32, BF16, FP16, FP8 and NVFP4
+is a choice of accuracy, which Table~\ref{cudax:tab:prec} quantifies.
+
+The second lesson concerns size and fusion. For large operations the host libraries are at or
+near the hardware limit, and there is no reason to write one's own; but the heuristics that
+pick their kernels are models, as the slow fused epilogue at $n=8192$ showed. For many small
+operations, and above all for chains of them, the device-side libraries of MathDx are the right
+tool: cuBLASDx and cuSolverDx ran at the memory floor and beat the batched host libraries by
+factors of 1.7 to 11, and the reason in every case was the passes over memory which the fused
+kernel does not make.
+
+The third lesson is practical. The APIs of this family have converged on one pattern (a handle;
+descriptors of the data; a descriptor of the operation; a heuristic or plan; a workspace; an
+execute call on a stream), in cuBLASLt, cuSOLVER's X interface, cuTENSOR, NVPL TENSOR and
+nvmath-python alike, and the lesson of nvmath's one-line \code{matmul} is that the planning
+step must be hoisted out of loops. The pitfalls I met were few and specific: the ``12.1a''
+capability check of nvmath-python 1.0.1, the \code{--expt-relaxed-constexpr} flag of
+cuBLASDx, the TF32 default of TensorRT's FP32 engines, an internal error of cuTENSOR's
+\code{8XINT8} compute type with FP32 data, and the negative iteration count with which the IRS
+solvers report a silent fallback.

@@ -1,66 +1,69 @@
 \chapter{Graph Theory on the GPU}
 \label{ch:graphs}
 
-Graphs underlie most of the case studies of Part~III: netlists, floorplans
-and placements are graphs, and so are the adjacency structures of polytopes.
-This chapter fixes the definitions and the device-side representations,
-walks through the classical algorithms of the original chapter and says for
-each whether it is data-parallel, and measures one of them, the
-Floyd--Warshall all-pairs shortest-path algorithm, on all machines. That one
-kernel turns out to say more about caches than about graphs.
+Graphs underlie most of the case studies of Part~III; netlists, floorplans
+and placements are all graphs, as are the adjacency structures of polytopes.
+In this chapter we first fix the definitions and the device-side
+representations of graphs. We then walk through the classical algorithms of
+the original chapter, discussing for each one whether it is data-parallel,
+and finally we measure one of them, the Floyd--Warshall all-pairs
+shortest-path algorithm, on all our machines. It is interesting to observe
+that this one kernel ends up telling us more about caches than about graphs.
 
 \begin{cellnote}
-The original chapter classified graphs by where they fitted: in the 256\,KB
-local store of one SPE, in the main memory of the PPE, or in neither, and
-most of its engineering went into keeping the working set of an SPE inside
-the local store. On the \GB{} the device sees all 128\,GB of the unified
-memory, so the classification by capacity disappears. What remains is a
-classification by \emph{access pattern}: a dense matrix swept in a regular
-order suits every processor we have; a sparse structure traversed along its
-edges turns each step into a gather from memory; and an algorithm driven by
-one priority queue or one union-find forest is sequential no matter how the
-graph is stored. The SPE mailbox that fed work to the solver becomes a
-kernel launch, and the software cache of the SPE becomes the real L2 cache
-of the GPU and of the CPU cores, which, as we shall see, decide the
-running time.
+In the original chapter we classified graphs by where they fitted: in the
+256\,KB local store of one SPE, in the main memory of the PPE, or in
+neither, and most of the engineering went into keeping the working set of an
+SPE inside its local store. On the \GB{} the device sees all 128\,GB of the
+unified memory, and so the classification by capacity disappears. What
+remains is a classification by \emph{access pattern}. A dense matrix swept in
+a regular order suits every processor we have; a sparse structure traversed
+along its edges turns each step into a gather from memory; and an algorithm
+driven by a single priority queue or union-find forest remains sequential
+however the graph is stored. The SPE mailbox which fed work to the solver
+becomes a kernel launch, and the software cache of the SPE becomes the real
+L2 cache of the GPU and of the CPU cores, which, as we shall see, determines
+the running time.
 \end{cellnote}
 
 \section{Definitions}
 
-A graph $G=(V,E)$ has a vertex set $V$ and an edge set $E$; an edge joins
-two vertices $u$ and $v$. If the pair is ordered the graph is directed. We
-write $n=|V|$ and $m=|E|$. Edges may carry weights $w(u,v)$ that stand for a
-distance, a cost or a capacity. A path is a sequence of vertices in which
-consecutive vertices are joined by an edge, and its length is the sum of
-the weights along it. A graph is dense if $m$ is of the order of $n^2$ and
-sparse if $m$ is of the order of $n$; a netlist with a few pins per net is
-sparse, a distance matrix is dense by construction.
+A graph $G=(V,E)$ consists of a vertex set $V$ and an edge set $E$, where an
+edge joins two vertices $u$ and $v$; if the pair is ordered, the graph is
+directed. We write $n=|V|$ and $m=|E|$. Edges may carry weights $w(u,v)$
+which stand for a distance, a cost or a capacity. A path is a sequence of
+vertices in which consecutive vertices are joined by an edge, and its length
+is the sum of the weights along it. We call a graph dense if $m$ is of the
+order of $n^2$, and sparse if $m$ is of the order of $n$; thus a netlist with
+a few pins per net is sparse, whereas a distance matrix is dense by
+construction.
 
 \section{Graph representation}
 
-Three representations cover our needs (Figure~\ref{fig:ch11-repr}).
+For our purposes three representations suffice; they are shown in
+Figure~\ref{fig:ch11-repr}.
 
 The \emph{adjacency matrix} stores $w(i,j)$ in an $n\times n$ array, with a
-large value for missing edges. It costs $n^2$ words whatever $m$ is, and it
-is the only representation in which the neighbors of a vertex are found
-without indirection: row $i$ is contiguous. Dense algorithms such as
-Floyd--Warshall use it, and on a GPU it maps to a two-dimensional grid of
-threads.
+large value standing for a missing edge. It costs $n^2$ words regardless of
+$m$, and it is the only representation in which the neighbors of a vertex
+can be found without indirection, since row $i$ is contiguous. Dense
+algorithms such as Floyd--Warshall use it, and on a GPU it maps naturally
+onto a two-dimensional grid of threads.
 
-The \emph{edge list} is three arrays of length $m$: source, target, weight.
-It is the natural input of algorithms that treat edges uniformly: sorting
-the edges for Kruskal's method, or relaxing all edges in one sweep. One
-thread per edge is the obvious kernel.
+The \emph{edge list} consists of three arrays of length $m$, holding source,
+target and weight. It is the natural input for algorithms which treat all
+edges alike, such as sorting the edges for Kruskal's method, or relaxing all
+edges in one sweep, and the obvious kernel assigns one thread per edge.
 
 \emph{Compressed sparse row} (CSR) storage keeps the targets and weights of
-all edges sorted by source in two arrays of length $m$, and an array
-\code{rowptr} of length $n+1$ such that the edges leaving vertex $i$ are at
-positions \code{rowptr[i]} to \code{rowptr[i+1]-1}. It costs $n+2m$ words,
-gives the neighbors of a vertex as a contiguous slice, and is the format of
-the sparse libraries of Chapter~\ref{ch:libraries}. One thread per vertex
-loops over its slice; vertices with very different degrees then make
-threads of very different length, the same imbalance we saw for the Collatz
-kernel in Chapter~\ref{ch:basic}.
+all edges, sorted by source, in two arrays of length $m$, together with an
+array \code{rowptr} of length $n+1$ such that the edges leaving vertex $i$
+are at positions \code{rowptr[i]} to \code{rowptr[i+1]-1}. It costs $n+2m$
+words, gives the neighbors of a vertex as a contiguous slice, and is the
+format used by the sparse libraries of Chapter~\ref{ch:libraries}. When one
+thread per vertex loops over its slice, vertices of very different degree
+produce threads of very different length; this is the same imbalance we saw
+for the Collatz kernel in Chapter~\ref{ch:basic}.
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}[font=\footnotesize]
@@ -105,71 +108,75 @@ kernel in Chapter~\ref{ch:basic}.
     \node[note] at (1.5,-2.3) {CSR, $n+1+2m$ words};
   \end{scope}
 \end{tikzpicture}
-\caption{A directed graph, its adjacency matrix and its compressed sparse
-row form. The edges of vertex $i$ occupy positions \code{rowptr[i]} to
-\code{rowptr[i+1]-1} of \code{col} and \code{w}.}
+\caption{A directed graph, together with its adjacency matrix and its
+compressed sparse row form. The edges of vertex $i$ occupy positions
+\code{rowptr[i]} to \code{rowptr[i+1]-1} of the arrays \code{col} and
+\code{w}.}
 \label{fig:ch11-repr}
 \end{figure}
 
 \section{Minimum spanning tree and min-cut}
 
-Kruskal's method sorts the edges by weight and adds an edge to the tree
-whenever its end points lie in different components, which a union-find
-forest decides. The original chapter put the sort on the SPEs and kept the
-union-find on the PPE. The split is the same today. Sorting is the part
-with a parallel formulation (Chapter~\ref{ch:basic}); the scan with
-union-find is a chain of decisions, each depending on all earlier ones.
-The data-parallel alternative is Bor\r{u}vka's method: in every round each
-component selects its lightest outgoing edge (a minimum per component, one
-thread per edge with an atomic minimum), the selected edges are contracted,
-and the number of components at least halves, so there are at most
-$\log_2 n$ rounds. We have not implemented either on the device.
+Kruskal's method sorts the edges by weight, and adds an edge to the tree
+whenever its end points lie in different components, which is decided by a
+union-find forest. In the original chapter we put the sort on the SPEs and
+kept the union-find on the PPE, and the division of labor is the same today.
+Sorting is the part which has a parallel formulation
+(Chapter~\ref{ch:basic}), whereas the scan with union-find is a chain of
+decisions, each of which depends on all the earlier ones. The data-parallel
+alternative is Bor\r{u}vka's method. In every round each component selects
+its lightest outgoing edge (a minimum per component, computed with one
+thread per edge and an atomic minimum), the selected edges are contracted,
+and the number of components at least halves, so that there are at most
+$\log_2 n$ rounds. We have not implemented either method on the device.
 
-Karger's randomized min-cut contracts randomly chosen edges until two
-vertices remain; the edges between them form a cut, which is minimal with a
-probability that is small for one trial and approaches one over many
-trials. A single trial is sequential, but trials are independent, and
-running thousands of independent randomized trials, one per thread, each
-with its own small state, is exactly the scheme we measure for annealing in
-Chapter~\ref{ch:floorplan}. For a graph small enough that a thread can hold
-a contracted copy in local memory, Karger's method takes that form
-unchanged. The original chapter's observation that contraction in random
-order is Kruskal's method on random weights still gives the simplest
-implementation.
+Karger's randomized min-cut algorithm contracts randomly chosen edges until
+only two vertices remain; the edges between them form a cut, which is
+minimal with a probability that is small for a single trial but approaches
+one over many trials. Although a single trial is sequential, the trials are
+independent of one another, and running thousands of independent randomized
+trials, one per thread and each with its own small state, is exactly the
+scheme we measure for annealing in Chapter~\ref{ch:floorplan}. For a graph
+small enough that a thread can hold a contracted copy in local memory,
+Karger's method takes that form unchanged. The observation we made in the
+original chapter, that contraction in random order is simply Kruskal's
+method on random weights, still gives the simplest implementation.
 
 \section{Dijkstra's algorithm for shortest paths}
 
-Dijkstra's algorithm settles one vertex at a time, the one with the
+Dijkstra's algorithm settles one vertex at a time, namely the one with the
 smallest tentative distance, and relaxes its outgoing edges. The priority
-queue makes it efficient and sequential: the order in which vertices are
-settled is the output of the computation so far. On the Cell the queue
-lived on the PPE. On a GPU the algorithm is replaced rather than ported.
-The Bellman--Ford iteration relaxes all $m$ edges in a sweep (one thread per
-edge, atomic minimum on the target distance) and repeats until nothing
-changes; it does more work than Dijkstra but every sweep is fully parallel.
-Delta-stepping sits between the two: vertices are kept in buckets of width
-$\Delta$ by tentative distance, and all vertices of the lowest bucket are
-relaxed together. Breadth-first search is the special case of unit weights,
-with the frontier as the bucket. We did not measure single-source shortest
-paths.
+queue is what makes it efficient, and also what makes it sequential, since
+the order in which vertices are settled is itself the output of the
+computation so far. On the Cell the queue lived on the PPE. On a GPU we do
+not port the algorithm at all, but replace it. The Bellman--Ford iteration
+relaxes all $m$ edges in one sweep (one thread per edge, with an atomic
+minimum on the target distance), and repeats until nothing changes; it does
+more work than Dijkstra, but every sweep is fully parallel. Delta-stepping
+lies between the two; vertices are kept in buckets of width $\Delta$
+according to their tentative distance, and all vertices of the lowest
+bucket are relaxed together. Breadth-first search is the special case of
+unit weights, with the frontier playing the role of the bucket. We did not
+measure single-source shortest paths.
 
 \section{Floyd--Warshall all-pairs shortest paths}
 
 \subsection{The algorithm}
 
-Let $d^{(k)}(i,j)$ be the length of the shortest path from $i$ to $j$ whose
-intermediate vertices all have numbers below $k$. Then $d^{(0)}$ is the
-weight matrix and
+Let $d^{(k)}(i,j)$ denote the length of the shortest path from $i$ to $j$
+all of whose intermediate vertices have numbers below $k$. Then $d^{(0)}$ is
+the weight matrix, and
 \[
   d^{(k+1)}(i,j)=\min\bigl(d^{(k)}(i,j),\; d^{(k)}(i,k)+d^{(k)}(k,j)\bigr),
 \]
-and $d^{(n)}$ holds all shortest distances. The algorithm is a triple loop
-with $n^3$ min-plus updates. Two properties make it a good kernel. The
-update can be done in place in a single matrix, because row $k$ and column
-$k$ do not change in step $k$ ($d(k,k)=0$). And for a fixed pivot $k$ the
-$n^2$ updates are independent of one another: each reads its own cell, one
-cell of the pivot row and one of the pivot column
-(Figure~\ref{fig:ch11-fw}). Only the loop over $k$ is sequential.
+and $d^{(n)}$ holds all the shortest distances. The algorithm is a triple
+loop with $n^3$ min-plus updates, and it has two properties which make it a
+good kernel. First, the update can be done in place in a single matrix,
+because row $k$ and column $k$ do not change in step $k$ ($d(k,k)=0$).
+Second, for a fixed pivot $k$ the $n^2$ updates are independent of one
+another; each reads its own cell, one cell of the pivot row and one of the
+pivot column (see Figure~\ref{fig:ch11-fw}). Only the loop over $k$ is
+sequential.
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}[x=0.42cm, y=0.42cm, font=\footnotesize]
@@ -193,55 +200,59 @@ cell of the pivot row and one of the pivot column
   \node[note, anchor=west] at (12.3,10.5) {pivot row and column\\are not modified in step $k$};
   \node[note] at (6,-0.9) {one kernel launch per $k$; $n^2$ threads, one per cell};
 \end{tikzpicture}
-\caption{Step $k$ of Floyd--Warshall. Every cell $(i,j)$ is updated from
+\caption{Step $k$ of Floyd--Warshall. Every cell $(i,j)$ is updated using
 the pivot column entry of its row and the pivot row entry of its column.
-The whole matrix is read, and where a shorter path is found written, once
-per step.}
+Once per step the whole matrix is read, and written wherever a shorter path
+is found.}
 \label{fig:ch11-fw}
 \end{figure}
 
 \subsection{The kernel}
 
-The device code is the recurrence and nothing else, on a two-dimensional
-grid of $32\times8$ thread blocks:
+The device code implements the recurrence and nothing more, on a
+two-dimensional grid of $32\times8$ thread blocks:
 
 \lstinputlisting[style=cuda, linerange={7-14}]{\benchsrc/apsp.cpp}
 
-The host launches it $n$ times and copies the matrix back; the launches are
-queued and the copy synchronizes:
+The host launches it $n$ times and then copies the matrix back; the launches
+are queued, and the copy acts as the synchronization point:
 
 \lstinputlisting[style=cuda, linerange={40-41}]{\benchsrc/apsp.cpp}
 
-The CPU program opens one parallel region, shares the rows of each step
-among the threads and lets the compiler vectorize the row update:
+The CPU program opens a single parallel region, divides the rows of each
+step among the threads, and leaves the vectorization of the row update to
+the compiler:
 
 \lstinputlisting[style=cuda, linerange={50-63}]{\benchsrc/apsp.cpp}
 
-The test graph has $n=2048$ vertices and eight random out-edges per vertex
+Our test graph has $n=2048$ vertices and eight random out-edges per vertex,
 with integer weights from 1 to 100, so that all sums are exact in single
-precision and every machine must produce the same matrix. They do: all
-$n^2$ pairs are reachable, the mean distance is 102.96, and the checksum of
-the distance matrix is identical on the eleven device configurations.
+precision and every machine must produce the same matrix. Indeed they all
+do; all $n^2$ pairs are reachable, the mean distance is 102.96, and the
+checksum of the distance matrix is identical on the eleven device
+configurations.
 
-\benchfig{apsp}{Floyd--Warshall on $n=2048$ vertices: rate in $10^{9}$
+\benchfig{apsp}{Floyd--Warshall on $n=2048$ vertices; rate in $10^{9}$
 min-plus updates per second.}
 
 \benchtab{apsp}{Floyd--Warshall on $n=2048$ vertices ($8.6\times10^{9}$
-updates). The GPU time includes the copy of the 16\,MB result to the host.}
+updates). The GPU time includes copying the 16\,MB result to the host.}
 
-\subsection{What the CPUs measure: caches}
+\subsection{Caches and the CPU results}
 
-Figure~\ref{fig:apsp} and Table~\ref{tab:apsp} do not look like the other
-kernels of this book. The 24 Xeon threads are 18 times faster than one, yet
-the four TX2 threads are no faster than one, and on the \GB{} twenty
-threads (1.54\,s) barely improve on one (1.66\,s on an A725 core). The MacBook was heavily
-loaded by other jobs during its runs, and its eight threads are slower
-than one; we report it and draw no conclusion from it.
+The results in Figure~\ref{fig:apsp} and Table~\ref{tab:apsp} look quite
+unlike those of the other kernels in this book. The 24 Xeon threads are 18
+times faster than one, yet the four TX2 threads are no faster than one, and
+on the \GB{} twenty threads (1.54\,s) barely improve on a single thread
+(1.66\,s on an A725 core). The MacBook was heavily loaded by other jobs
+during its runs, and its eight threads are slower than one; we report it,
+but draw no conclusion from it.
 
-The explanation is in the bytes. The matrix is $2048^2$ floats, 16.8\,MB, and
-the CPU loop reads and writes all of it in every step: eight bytes per
-update, 33.6\,MB per step, 68.7\,GB over the 2048 steps. Dividing by the
-single-thread times gives the rate at which each core moved data:
+To explain these numbers we have to count bytes. The matrix holds $2048^2$
+floats, or 16.8\,MB, and the CPU loop reads and writes all of it in every
+step; that is eight bytes per update, 33.6\,MB per step, and 68.7\,GB over
+the 2048 steps. Dividing by the single-thread times gives the rate at which
+each core moved data:
 \begin{center}\small
 \begin{tabular}{lrrr}
 \toprule
@@ -254,25 +265,27 @@ TX2 (Cortex-A57) & 10.65\,s & 6.5\,GB/s & 6.4\,GB/s \\
 \bottomrule
 \end{tabular}
 \end{center}
-On the TX2 and on an A725 core of the \GB{} one thread already runs at the
-memory bandwidth that the triad kernel of Chapter~\ref{ch:memory} measured
-for one thread: the row update is so cheap that the processor waits for
-memory. An X925 core of the \GB{} does not: it moves more than twice its
-own triad rate, so much of the matrix comes from its caches, as on the Xeon
-below. More
-threads can only help as far as the memory system has bandwidth left (the
-TX2 has almost none: 8.7\,GB/s with four threads) or as far as the data
-stops coming from memory at all. The Xeon is the second case. Each socket
-has a 30\,MB third-level cache, the 16\,MB matrix fits, and its
-single-thread data rate is three times its own memory bandwidth because the
-data never leaves the cache. With the matrix in cache the loop is limited
-by arithmetic, and arithmetic scales with cores: 0.102\,s on 24 threads.
+On the TX2, and on an A725 core of the \GB{}, a single thread already runs
+at the memory bandwidth which the triad kernel of Chapter~\ref{ch:memory}
+measured for one thread; the row update is so cheap that the processor
+simply waits for memory. An X925 core of the \GB{} behaves differently, for
+it moves more than twice its own triad rate, so that much of the matrix
+must come from its caches, as on the Xeon below. More threads can help
+only as far as the memory system has bandwidth to spare (the TX2 has almost
+none, reaching 8.7\,GB/s with four threads), or as far as the data stops
+coming from memory altogether. The Xeon is an example of the second case.
+Each socket has a 30\,MB third-level cache into which the 16\,MB matrix
+fits, and its single-thread data rate is three times its own memory
+bandwidth, because the data never leaves the cache. With the matrix in
+cache the loop is limited by arithmetic, and arithmetic scales with the
+number of cores, giving 0.102\,s on 24 threads.
 
-The \GB{} can be put into the same regime with several threads, and a
-thread sweep on it shows how. The values are those of
-Table~\ref{tab:cpu-apsp} of Chapter~\ref{ch:cpu}, which lists the thread
-placement; as noted there, only the 1-thread, 20-thread and 0.178\,s
-results have a kept \code{RESULT} line, and neither has the 6.2\,s run:
+The \GB{} can also be put into this regime with several threads, and a
+thread sweep on it shows how this comes about. The values below are those
+of Table~\ref{tab:cpu-apsp} of Chapter~\ref{ch:cpu}, which also lists the
+thread placement; as noted there, only the 1-thread, 20-thread and
+0.178\,s results have a kept \code{RESULT} line, and the 6.2\,s run does
+not have one either:
 \begin{center}\small
 \begin{tabular}{lr}
 \toprule
@@ -288,70 +301,76 @@ results have a kept \code{RESULT} line, and neither has the 6.2\,s run:
 \bottomrule
 \end{tabular}
 \end{center}
-With a static schedule each thread always processes the same band of rows.
-With ten threads a band is 1.6\,MB. \code{lscpu} reports 25\,MiB of L2
-cache in 20 instances on this machine, consistent with 2\,MiB for each
-Cortex-X925 and 512\,KiB for each Cortex-A725; a 1.6\,MB band fits in the
-private L2 of a big core, and only the 8\,KB pivot row is shared. Bound to
-the ten big cores the loop takes 0.122\,s in the best run and 0.178\,s in
-another, 9 to 14 times faster than one thread and within a factor of two
-of the Xeon.
+With a static schedule each thread always processes the same band of rows,
+and with ten threads a band is 1.6\,MB. On this machine \code{lscpu} reports
+25\,MiB of L2 cache in 20 instances, which is consistent with 2\,MiB for
+each Cortex-X925 and 512\,KiB for each Cortex-A725; thus a 1.6\,MB band fits
+in the private L2 of a big core, and only the 8\,KB pivot row is shared.
+When bound to the ten big cores the loop takes 0.122\,s in the best run and
+0.178\,s in another, 9 to 14 times faster than one thread, and within a
+factor of two of the Xeon.
 
-Twenty threads undo this. Half of the bands now belong to the smaller
-cores, whose band of 0.8\,MB does not fit in their L2, and all threads meet
-at a barrier 2048 times, once per pivot, so the step time is that of the
-slowest thread. Any thread that is delayed, by its core or by another
-process (the machine was running other work, with a load average near 2),
-delays the other nineteen. Asking the idle threads to spin at the barrier
-instead of sleeping made it four times worse. A loop that synchronizes
-every 0.1\,ms is the hardest case for a heterogeneous processor, and the
-remedy here was to use fewer, equal cores.
+With twenty threads this advantage is undone. Half of the bands now belong
+to the smaller cores, whose band of 0.8\,MB does not fit in their L2, and
+all the threads meet at a barrier 2048 times, once per pivot, so that the
+step time is that of the slowest thread. Any thread which is delayed, either
+by its core or by another process (the machine was running other work, with
+a load average near 2), delays the other nineteen as well. Asking the idle
+threads to spin at the barrier instead of sleeping made matters four times
+worse. A loop which synchronizes every 0.1\,ms is the hardest case for a
+heterogeneous processor, and in this case the remedy was to use fewer, but
+equal, cores.
 
-\subsection{What the GPU measures}
+\subsection{The GPU results}
 
-The \GB{} GPU runs the 2048 launches in 49.9\,ms: 33 times faster than one
-A725 thread (13.5 times faster than one X925 thread), 31 times faster than twenty, still 2.4 times faster than the
-best ten-core run and 2.0 times faster than the 24 Xeon threads. That is
-24\,$\mu$s per pivot for 4.2 million cells, of which the launch itself is
-about 2\,$\mu$s (Chapter~\ref{ch:transfer}). The \TX{} GPU needs 2.41\,s
-and the K600 5.27\,s; both are slower than a single Cortex-X925 or Xeon
-thread, and the TX2 GPU is 4.4 times faster than its own CPU.
+The \GB{} GPU runs the 2048 launches in 49.9\,ms; this is 33 times faster
+than one A725 thread (13.5 times faster than one X925 thread), 31 times
+faster than twenty threads, and still 2.4 times faster than the best
+ten-core run and 2.0 times faster than the 24 Xeon threads. It amounts to
+24\,$\mu$s per pivot for 4.2 million cells, of which the launch itself
+accounts for about 2\,$\mu$s (Chapter~\ref{ch:transfer}). The \TX{} GPU
+needs 2.41\,s and the K600 5.27\,s; both are slower than a single
+Cortex-X925 or Xeon thread, although the TX2 GPU is 4.4 times faster than
+its own CPU.
 
-The GPU has the same cache story one size up. The device query of the
-\GB{} reports an L2 cache of 24\,MiB (Appendix~\ref{app:machines}); the
-16\,MB matrix fits. Nsight Systems shows it: at $n=2048$ the median kernel
-takes 27.4\,$\mu$s per pivot, a read rate of 612\,GB/s, far above what
-the memory delivers (Nsight Compute cannot show this, because it flushes
-the caches before each replay of a kernel). At $n=4096$ the matrix is 64\,MB and no longer fits,
-and the run takes 1.20\,s: 24 times longer for 8 times the updates, with
-the rate falling from $172\times10^{9}$ to $57\times10^{9}$ updates per
+On the GPU the same cache story repeats itself one size up. The device
+query of the \GB{} reports an L2 cache of 24\,MiB
+(Appendix~\ref{app:machines}), so the 16\,MB matrix fits, and Nsight Systems
+confirms this; at $n=2048$ the median kernel takes 27.4\,$\mu$s per pivot,
+a read rate of 612\,GB/s, far above what the memory can deliver. (Nsight
+Compute cannot show this, because it flushes the caches before each replay
+of a kernel.) At $n=4096$ the matrix occupies 64\,MB and no longer fits, and
+the run takes 1.20\,s, that is, 24 times longer for 8 times the updates,
+with the rate falling from $172\times10^{9}$ to $57\times10^{9}$ updates per
 second (Table~\ref{tab:scale}). Each pivot now takes 293\,$\mu$s to read
-67.1\,MB, about 229\,GB/s, which is the memory bandwidth of the device
-(the triad of Chapter~\ref{ch:memory} reached 239--247\,GB/s). The kernel
-has become a memory benchmark on the GPU too. The CPUs at this size: twenty
-threads 4.86\,s, ten big cores 6.59\,s; the bands no longer fit in any
-private cache and the advantage of the big-core binding is gone. The GPU
-leads by a factor of 4.05.
+67.1\,MB, about 229\,GB/s, which is the memory bandwidth of the device (the
+triad of Chapter~\ref{ch:memory} reached 239--247\,GB/s). Thus the kernel
+has become a memory benchmark on the GPU as well. At this size the CPUs take
+4.86\,s with twenty threads and 6.59\,s on the ten big cores; the bands no
+longer fit in any private cache, and the advantage of binding to the big
+cores is gone. The GPU leads by a factor of 4.05.
 
 \begin{measured}
-For this textbook formulation the order of the machines is decided by
-whether the matrix fits in a cache: the Xeon's L3, the big cores' L2, the
-GPU's L2. The standard cure is the blocked algorithm, which processes the
-matrix in tiles that fit in cache and applies many pivots to a tile before
-moving on, as is done for matrix multiplication in
-Chapter~\ref{ch:optimization}. We did not implement blocked Floyd--Warshall;
-the numbers above are for the plain triple loop on every machine.
+For this textbook formulation, the order of the machines is decided by
+whether the matrix fits in a cache, be it the Xeon's L3, the L2 of the big
+cores, or the L2 of the GPU. The standard cure is the blocked algorithm,
+which processes the matrix in tiles that fit in cache and applies many
+pivots to a tile before moving on, as we do for matrix multiplication in
+Chapter~\ref{ch:optimization}. We did not implement blocked
+Floyd--Warshall; the numbers above are for the plain triple loop on every
+machine.
 \end{measured}
 
 \section{Maximal independent set and matching}
 
-An independent set is a set of vertices no two of which are adjacent; it is
-maximal if no vertex can be added. The greedy sequential algorithm visits
-the vertices in some order and takes each one that has no chosen neighbor.
-Luby's algorithm removes the order. Every remaining vertex draws a random
-priority; a vertex whose priority is higher than that of all its remaining
-neighbors enters the set; it and its neighbors are removed; the round
-repeats. A round is one kernel over the CSR arrays:
+An independent set is a set of vertices no two of which are adjacent, and it
+is maximal if no further vertex can be added to it. The greedy sequential
+algorithm visits the vertices in some order, and takes each one which has no
+chosen neighbor. Luby's algorithm does away with the order. In each round
+every remaining vertex draws a random priority, and a vertex whose priority
+is higher than that of all its remaining neighbors enters the set; it is
+then removed together with its neighbors, and the round repeats. A round is
+a single kernel over the CSR arrays:
 
 \begin{lstlisting}[style=cuda]
 // state[v]: 0 undecided, 1 in the set, 2 removed; prio from mix64(v ^ round)
@@ -371,42 +390,44 @@ __global__ void mis_round(const int *rowptr, const int *col,
 }
 \end{lstlisting}
 
-Because priorities are recomputed from the vertex number, no array of random
-numbers is needed. The expected number of rounds is logarithmic in $n$.
-This kernel is a sketch; we did not run it. The same local rule gives
-parallel graph coloring (the chosen set takes the next color) and, applied
-to edges, the approximate weighted matching by local domination of Preis
-that the original chapter presented: an edge heavier than all edges that
-share a vertex with it can be matched without looking at the rest of the
-graph.
+Since the priorities are recomputed from the vertex number, no array of
+random numbers is needed, and the expected number of rounds is logarithmic
+in $n$. Note that this kernel is only a sketch; we did not run it. The same
+local rule yields parallel graph coloring (the chosen set takes the next
+color), and when applied to edges it gives the approximate weighted
+matching by local domination of Preis which we presented in the original
+chapter, in which an edge heavier than all the edges sharing a vertex with
+it can be matched without looking at the rest of the graph.
 
 \section{Partitioning}
 
-The original chapter partitioned graphs in two ways. Simulated annealing on
-a bisection moves a vertex across the cut and accepts the move depending on
-the change of the cut size; its GPU form is many independent chains, which
-we measure for floorplans in Chapter~\ref{ch:floorplan} and discuss for
-placement in Chapter~\ref{ch:placement}. Spectral partitioning computes the
-eigenvector of the second smallest eigenvalue of the graph Laplacian and
-splits the vertices at its median; the computation is a Lanczos or power
-iteration whose only large operation is a sparse matrix--vector product in
-CSR form, which is a library call (Chapter~\ref{ch:libraries}). Neither was
-measured for this chapter. The streaming algorithms of the original, which
-estimate graph properties from one pass over an edge stream with a small
-memory, were a response to the local store and have no particular GPU
-form; on a machine with 128\,GB of unified memory the graph is simply kept.
+In the original chapter we partitioned graphs in two ways. Simulated
+annealing on a bisection moves a vertex across the cut, and accepts or
+rejects the move depending on the change in the cut size; its GPU form
+consists of many independent chains, which we measure for floorplans in
+Chapter~\ref{ch:floorplan} and discuss for placement in
+Chapter~\ref{ch:placement}. Spectral partitioning computes the eigenvector
+of the second smallest eigenvalue of the graph Laplacian, and splits the
+vertices at its median; the computation is a Lanczos or power iteration
+whose only large operation is a sparse matrix--vector product in CSR form,
+and that is a library call (Chapter~\ref{ch:libraries}). Neither method was
+measured for this chapter. The streaming algorithms of the original chapter,
+which estimate graph properties from one pass over an edge stream using a
+small memory, were a response to the local store, and have no particular
+GPU form; on a machine with 128\,GB of unified memory we simply keep the
+graph.
 
 \section{Conclusion}
 
-Of the algorithms in this chapter only the dense one was measured, and it
-was dominated by the memory hierarchy on every machine: a 16\,MB matrix
-that fits the Xeon's L3, the L2 of a Cortex-X925 when the work is split ten
-ways, and the L2 of the \GB{} GPU, and a 64\,MB matrix that fits none of
-them. The GPU was the fastest device at both sizes, by a factor of 2 over
-the best CPU configuration at the small size and 4 at the large one, far
-from the factors of 20 to 50 of the compute-bound kernels in
-Chapter~\ref{ch:basic}. For the sparse algorithms the useful question is
-not how to port the sequential method but which formulation has
-independent steps: Bor\r{u}vka instead of Kruskal, bucketed relaxation
-instead of Dijkstra, Luby instead of the greedy scan, many random trials
-instead of one long one.
+Of the algorithms in this chapter only the dense one was measured, and on
+every machine it was dominated by the memory hierarchy; a 16\,MB matrix fits
+in the Xeon's L3, in the L2 of the Cortex-X925 cores when the work is split
+ten ways, and in the L2 of the \GB{} GPU, whereas a 64\,MB matrix fits in
+none of them. The GPU was the fastest device at both sizes, by a factor of 2
+over the best CPU configuration at the small size and of 4 at the large one,
+which is a long way from the factors of 20 to 50 seen for the compute-bound
+kernels of Chapter~\ref{ch:basic}. For the sparse algorithms, in my
+opinion, the useful question is which formulation has independent steps,
+rather than how the sequential method might be ported; hence Bor\r{u}vka
+instead of Kruskal, bucketed relaxation instead of Dijkstra, Luby instead of
+the greedy scan, and many random trials instead of one long one.

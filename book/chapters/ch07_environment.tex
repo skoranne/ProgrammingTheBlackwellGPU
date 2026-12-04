@@ -1,28 +1,30 @@
 \chapter{The Development Environment}
 \label{ch:environment}
 
-This chapter describes how the four machines of this book are set up for
-development: which compilers and CUDA toolkits they carry, how one source file
-is built into a CPU program and a GPU program, how the remote machines are
-driven from a laptop, and which debugging and profiling tools are at hand.
+In this chapter we describe how the four machines of this book are set up for
+development. We look at the compilers and CUDA toolkits each of them carries,
+at how a single source file is built into both a CPU program and a GPU
+program, and at how I drive the remote machines from a laptop; we then list
+the debugging and profiling tools which are at hand.
 
 \begin{cellnote}
 The Cell chapter explained how to install GNU/Linux on a PlayStation~3, how to
 use the simulator when no hardware was available, and how the CESOF format
-embedded an SPE executable inside a PPE object file so that one binary carried
-both. The GPU counterparts are less exotic. The \GB{} ships with Linux and the
-toolkit installed; the ``other processor's'' code is embedded in the host
-executable by \code{nvcc}, as a device code image next to the host code, much
-as CESOF did for the SPE; and where no GPU is available, as on our MacBook, the
-CPU build of the same source stands in for the simulator.
+embedded an SPE executable inside a PPE object file, so that a single binary
+carried both. The GPU counterparts are less exotic. The \GB{} ships with Linux
+and the toolkit already installed; the ``other processor's'' code is embedded
+in the host executable by \code{nvcc}, as a device code image placed next to
+the host code, much as CESOF did for the SPE; and where no GPU is available,
+as on our MacBook, the CPU build of the same source takes the place of the
+simulator.
 \end{cellnote}
 
 \section{Four machines, four generations of tools}
 
 The machines span about twelve years of hardware and seven of compilers, and
-no two have the same toolchain (Table~\ref{ch07:tab:tools}). The suite was
-written to the lowest common denominator: C++11, OpenMP~4.5 and the CUDA~10.2
-runtime interface.
+no two of them have the same toolchain (Table~\ref{ch07:tab:tools}). For this
+reason I wrote the suite to the lowest common denominator, namely C++11,
+OpenMP~4.5 and the CUDA~10.2 runtime interface.
 
 \begin{table}[tbp]\centering\footnotesize
 \caption{Toolchains used for the measurements in this book.}
@@ -47,73 +49,77 @@ Other & gfortran-15 (Homebrew) & gfortran 8.5 & Julia 1.8.5, CUDA.jl 3.13.1 & HP
 \end{tabular}
 \end{table}
 
-\paragraph{MacBook.} The laptop is where the sources and this text are
-edited. Its discrete Radeon is not a CUDA device, so it contributes CPU numbers
+\paragraph{MacBook.} The laptop is where I edit the sources and this text.
+Since its discrete Radeon is not a CUDA device, it contributes CPU numbers
 only. The Homebrew \code{g++-15} could not link against the installed macOS
-SDK (the linker rejected the SDK's \code{libSystem.tbd}), so the CPU programs
-are built with Apple clang and Homebrew's \code{libomp}:
+SDK (the linker rejected the SDK's \code{libSystem.tbd}), and so we build the
+CPU programs with Apple clang and Homebrew's \code{libomp}:
 \begin{lstlisting}[style=shell]
 make cpu CXX=clang++ CXXFLAGS="-O3 -march=native -std=c++11 -Xpreprocessor \
   -fopenmp -I/usr/local/opt/libomp/include -L/usr/local/opt/libomp/lib -lomp"
 \end{lstlisting}
 
-\paragraph{Xeon server.} A two-socket RHEL~8.5 machine with 48 hardware
-threads and 125\,GB of memory. It holds a Quadro~K600, a 1\,GB card of the
-Kepler generation with compute capability 3.0. CUDA~10.2 is the last toolkit
-that still generates code for it, with a deprecation warning that we silence:
+\paragraph{Xeon server.} This is a two-socket RHEL~8.5 machine with 48
+hardware threads and 125\,GB of memory. It holds a Quadro~K600, a 1\,GB card
+of the Kepler generation with compute capability 3.0. CUDA~10.2 is the last
+toolkit which still generates code for it, and it does so with a deprecation
+warning that we silence:
 \begin{lstlisting}[style=shell]
 make cpu
 make gpu NVCC=/usr/local/cuda-10.2/bin/nvcc \
   NVFLAGS="-O3 -std=c++11 -arch=sm_30 -Wno-deprecated-gpu-targets" \
   CUBLAS="-DUSE_CUBLAS -lcublas -L/usr/local/cuda-10.2/lib64"
 \end{lstlisting}
-The K600 was not part of the plan for this book. It is included because it
-worked, and because a third GPU, older than the \TX{}, makes the trend across
-generations easier to see.
+The K600 was not part of my original plan for this book. I have included it
+because it worked, and because a third GPU, older than the
+\TX{}, makes the trend across generations easier to see.
 
 \paragraph{Jetson TX2.} The module runs NVIDIA's Linux for Tegra R32.5.2,
 which fixes the toolkit at CUDA~10.2 and the compiler at g++~7.5. Of its six
-cores the two Denver cores are removed from the scheduler by the boot
-parameter \code{isolcpus=1-2}, so OpenMP sees four Cortex-A57. The system
-toolkit on this board has no cuBLAS; we compile and link against the copy that
-an earlier Julia installation had downloaded:
+cores, the two Denver cores are removed from the scheduler by the boot
+parameter \code{isolcpus=1-2}, and thus OpenMP sees four Cortex-A57. Since the
+system toolkit on this board has no cuBLAS, we compile and link against the
+copy which an earlier Julia installation had downloaded:
 \begin{lstlisting}[style=shell]
 A=$HOME/.julia/artifacts/d0edc3e02f0cb432315c5d0922d033150abb56f5
 make cpu CXXFLAGS="-O3 -mcpu=native -fopenmp -std=c++11"
 make gpu NVCC=/usr/local/cuda-10.2/bin/nvcc \
   CUBLAS="-DUSE_CUBLAS -I$A/include -L$A/lib -lcublas"
 \end{lstlisting}
-Julia on this board needs care of its own (Chapter~\ref{ch:iso}): CUDA~10.2
-limits CUDA.jl to version 3.13.1 and therefore Julia to 1.8.5, whose JIT
+Julia on this board needs some care of its own (Chapter~\ref{ch:iso}). CUDA~10.2
+limits CUDA.jl to version 3.13.1, and therefore Julia to 1.8.5, whose JIT
 crashes on this kernel unless a small \code{LD\_PRELOAD} shim makes it fall
 back to a different way of mapping executable memory.
 
-\paragraph{DGX Spark.} The \GB{} machine runs Ubuntu~24.04. CUDA~13 is
+\paragraph{DGX Spark.} The \GB{} machine runs Ubuntu~24.04, with CUDA~13
 installed under \code{/usr/local/cuda}. The NVIDIA HPC SDK, which provides the
 compilers \code{nvfortran}, \code{nvc++} and \code{nvc}, is installed under
-\code{/opt/nvidia/hpc\_sdk} and is selected with environment modules:
+\code{/opt/nvidia/hpc\_sdk}, and we select it with environment modules:
 \begin{lstlisting}[style=shell]
 export MODULEPATH=/opt/nvidia/hpc_sdk/modulefiles/:$MODULEPATH
 module load nvhpc-hpcx-cuda13/25.9      # or call the 26.1 compilers by path
 make cpu
 make gpu NVCC=/usr/local/cuda/bin/nvcc
 \end{lstlisting}
-Nothing else is needed, but note what \code{nvcc}~13.0 produces by default:
-code for \code{sm\_75} plus PTX, not code for the installed device. On the
-\GB{} the driver compiles the PTX for compute capability 12.1 at the first
-launch, 23~ms with the compute cache disabled (\code{data/raw/compilers.txt}).
-Building with \code{-arch=sm\_121} avoids that step; the suite's timings
-change little with it (the largest difference is \code{fplan}, 25.7 against
+Nothing else is needed. Note, however, what \code{nvcc}~13.0 produces by
+default: code for \code{sm\_75} together with PTX, rather than code for the
+installed device. On the \GB{} the driver therefore compiles the PTX for
+compute capability 12.1 at the first launch, which takes 23~ms with the
+compute cache disabled (\code{data/raw/compilers.txt}). Building with
+\code{-arch=sm\_121} avoids that step, although the suite's timings change
+little with it (the largest difference is \code{fplan}, 25.7 against
 22.4~ms). The \code{ARCH=} variable mentioned in the header of the
-\code{Makefile} is not used by it; pass the flag through \code{NVFLAGS}.
+\code{Makefile} is in fact not used by it, so you should pass the flag through
+\code{NVFLAGS}.
 
 \section{One source, two builds}
 
 Each kernel of the suite is a single file, \code{src/bench/<kernel>.cpp}. The
-host compiler turns it into \code{bin/<kernel>\_cpu}; \code{nvcc -x cu}, which
-tells the CUDA compiler to treat a \code{.cpp} file as CUDA source, turns the
-same file into \code{bin/<kernel>\_gpu} (Fig.~\ref{ch07:fig:builds}). The
-whole build system is the following \code{Makefile}.
+host compiler turns it into \code{bin/<kernel>\_cpu}, while \code{nvcc -x cu}
+(the flag tells the CUDA compiler to treat a \code{.cpp} file as CUDA source)
+turns the same file into \code{bin/<kernel>\_gpu}, as shown in
+Fig.~\ref{ch07:fig:builds}. The whole build system is contained in the
+following \code{Makefile}.
 
 \lstinputlisting[style=text, linerange={4-24}]{\benchsrc/Makefile}
 
@@ -134,42 +140,43 @@ whole build system is the following \code{Makefile}.
   \draw[flow] (cpu.east) -- ++(4mm,0) |- (res.west);
   \draw[flow] (gpu.east) -- ++(4mm,0) |- (res.west);
 \end{tikzpicture}
-\caption{One source file, two programs. The preprocessor symbol
-\code{\_\_CUDACC\_\_}, defined by \code{nvcc}, selects the driver; the core
-function is compiled for both.}
+\caption{One source file yields two programs. The preprocessor symbol
+\code{\_\_CUDACC\_\_}, which \code{nvcc} defines, selects the driver, and the
+core function is compiled for both.}
 \label{ch07:fig:builds}
 \end{figure}
 
-The header \code{bench.h} carries what the two builds share. Under
+The header \code{bench.h} carries whatever the two builds share. Under
 \code{nvcc} it defines \code{HD} as \code{\_\_host\_\_ \_\_device\_\_}, so that
-a function so marked is compiled for the CPU and for the GPU; under the host
-compiler \code{HD} is empty. It also wraps the four runtime calls that every
-GPU driver needs, with error checking:
+a function marked with it is compiled for the CPU as well as for the GPU;
+under the host compiler \code{HD} is simply empty. The header also wraps, with
+error checking, the four runtime calls which every GPU driver needs:
 
 \lstinputlisting[style=cuda, linerange={17-43}]{\benchsrc/bench.h}
 
 \noindent The remaining pieces are a clock, a best-of-$N$ timer, the 64-bit
-mixer that generates all input data, and \code{report}, which prints one line
-per measurement (Chapter~\ref{ch:hello}).
+mixer from which all input data are generated, and \code{report}, which prints
+one line per measurement (Chapter~\ref{ch:hello}).
 
-Two scripts run the programs. \code{run\_gpu.sh} simply runs the thirteen GPU
-programs. \code{run\_cpu.sh} runs every CPU program with one thread and with
-the machine's full thread count, then sweeps intermediate counts for four
-kernels to produce the scaling figures of Chapter~\ref{ch:foundations}:
+The programs are run by two scripts. The first, \code{run\_gpu.sh}, simply
+runs the thirteen GPU programs. The second, \code{run\_cpu.sh}, runs every CPU
+program with one thread and with the machine's full thread count, and then
+sweeps intermediate counts for four kernels in order to produce the scaling
+figures of Chapter~\ref{ch:foundations}:
 
 \lstinputlisting[style=shell]{\benchsrc/run_cpu.sh}
 
 \noindent The thread counts we used are \code{8 2 4 16} on the MacBook,
 \code{24 2 4 8 12 48} on the Xeon, \code{4 2} on the \TX{} and
 \code{20 2 4 10} on the \GB{}. The output files are collected into
-\code{book/data/raw/}, and \code{book/data/aggregate.py} turns them into every
-measured figure and table of this book (Appendix~\ref{app:reproduce}).
+\code{book/data/raw/}, from which \code{book/data/aggregate.py} produces every
+measured figure and table in this book (Appendix~\ref{app:reproduce}).
 
 \section{Working on remote machines}
 
-Only the MacBook has a screen. The other three are reached with \code{ssh},
-and the cycle is always the same: copy the sources, build remotely, start the
-run detached, fetch the results.
+Of the four machines only the MacBook has a screen. I reach the other three
+with \code{ssh}, and the cycle of work is always the same: we copy the
+sources, build remotely, start the run detached, and later fetch the results.
 
 \begin{lstlisting}[style=shell]
 rsync -a -e "ssh -4" --exclude bin src/bench/ spark-bc08.local:blackwell_bench/
@@ -180,30 +187,34 @@ ssh -4 spark-bc08.local 'cd blackwell_bench && nohup sh -c \
 scp -4 spark-bc08.local:blackwell_bench/gpu.txt book/data/raw/spark_gpu.txt
 \end{lstlisting}
 
-Three details cost time when first met. The \code{-4} forces IPv4: the
-\code{.local} name of the Spark resolves to an IPv6 address first, over which
-our network gave ``no route to host''. The compilers of the HPC SDK and Julia
-are not on the \code{PATH} of a non-interactive shell, so remote commands name
-them by full path. And CPU and GPU runs on one machine are started in
-sequence, never together, so that they do not disturb each other; we could
-not prevent other users' jobs, and the Spark carried a resident language-model
-server holding about 23\,GB of GPU memory throughout.
+Three details cost me time when I first met them. The \code{-4} forces IPv4,
+since the \code{.local} name of the Spark resolves to an IPv6 address first,
+and over that address our network gave ``no route to host''. The compilers of
+the HPC SDK and Julia are not on the \code{PATH} of a non-interactive shell,
+and so remote commands name them by their full path. Finally, the CPU and GPU
+runs on one machine are started in sequence and never together, so that they
+do not disturb each other; we could not, however, prevent other users' jobs,
+and the Spark carried a resident language-model server holding about 23\,GB of
+GPU memory throughout.
 
-NVIDIA also provides a graphical route to the Spark, the \emph{Sync}
-application and the DGX dashboard, which we used for monitoring only.
+NVIDIA also provides a graphical route to the Spark, in the form of the
+\emph{Sync} application and the DGX dashboard, which we used for monitoring
+only.
 
 \section{Debugging and profiling}
 
-On the Cell, debugging SPU code meant a second \code{gdb} for a second
-architecture. For CUDA the situation is similar in form and better in
-practice, because the first debugger is the CPU build: since both builds run
-the same core function on the same data, a wrong answer on the GPU that also
-appears in the OpenMP program can be found with ordinary host tools. This is
-how most errors in the suite were located; the lost-update problem of
-Chapter~\ref{ch:foundations} is an example in the other direction, a CPU-side
-error exposed by the GPU's correct answer.
+On the Cell, debugging SPU code meant running a second \code{gdb} for a second
+architecture. With CUDA the situation is similar in form but better in
+practice, because the first debugger is the CPU build. Since both builds run
+the same core function on the same data, a wrong answer on the GPU which also
+appears in the OpenMP program can be tracked down with ordinary host tools.
+This is how most errors in the suite were located. It is interesting to
+observe that the lost-update problem of Chapter~\ref{ch:foundations} went in
+the other direction: it was a CPU-side error, exposed by the GPU's correct
+answer.
 
-For errors that are specific to the device the toolkits provide:
+For errors which are specific to the device, the toolkits provide the
+following:
 \begin{itemize}
 \item \code{cuda-gdb}, a \code{gdb} that can stop inside a kernel and switch
 between blocks and threads;
@@ -217,19 +228,21 @@ properties of the device (Chapter~\ref{ch:gpu}), and \code{nvidia-smi} for its
 current state.
 \end{itemize}
 All of these are present in the HPC SDK and toolkit directories of the Spark,
-and \code{cuda-gdb}, \code{cuda-memcheck} and \code{nvprof} in the CUDA~10.2
-directory of the \TX{}. The timings of this book are wall-clock times and do
-not depend on them, but we ran \code{nsys} and \code{ncu} on all thirteen
-kernels on the \GB{} to check the explanations given in the text;
-Chapter~\ref{ch:profiling} presents the results. The \TX{}
-has no \code{nvidia-smi}; its counterpart there is \code{tegrastats}.
+and \code{cuda-gdb}, \code{cuda-memcheck} and \code{nvprof} are present in the
+CUDA~10.2 directory of the \TX{}. The timings in this book are wall-clock
+times and do not depend on any of these tools; nevertheless, we ran
+\code{nsys} and \code{ncu} on all thirteen kernels on the \GB{} in order to
+check the explanations given in the text, and Chapter~\ref{ch:profiling}
+presents the results. Note that the \TX{} has no \code{nvidia-smi}; its
+counterpart there is \code{tegrastats}.
 
-The cheapest tool is the one built into every program of the suite: the
-\code{check} value. A kernel that is fast and wrong is caught the moment its
-result line is put next to the others.
+In my experience the cheapest tool of all is the one built into every program
+of the suite, namely the \code{check} value. A kernel which is fast but wrong
+is caught the moment its result line is put next to the others.
 
 \section{Conclusion}
 
-A current machine like the \GB{} needs one \code{make} command; the old ones
-need a compiler flag, a library path or a workaround each, all of which are
-recorded above. With the tools in place we can write the first GPU program.
+A current machine such as the \GB{} needs a single \code{make} command, whereas
+each of the older ones needs a compiler flag, a library path or a workaround,
+all of which are recorded above. With the tools in place, we can now write our
+first GPU program.

@@ -1,0 +1,883 @@
+\section{Quantum computing: cuQuantum and CUDA-Q}\label{cudax:sec:quantum}
+
+In this section we simulate quantum circuits on the \GB{}. I should say at
+once that there is no quantum processor anywhere near the DGX Spark; what NVIDIA
+offers under the CUDA-X name is a set of libraries which compute, on a classical
+GPU, what a quantum computer would compute, and a programming model, CUDA-Q, in
+which the same kernel can be sent either to such a simulator or to quantum
+hardware in the cloud. Simulation is where nearly all quantum software is
+developed and tested today, and it is also a demanding workload for a GPU: a
+state of $n$ qubits is a vector of $2^n$ complex amplitudes, every gate touches
+all of them, and the memory needed doubles with every qubit added. The \GB{},
+with its 121~GB of memory shared between CPU and GPU, is thus an interesting
+machine to try, because it can hold a larger state than most discrete GPUs of its
+class, while its memory bandwidth is that of an LPDDR5X system.
+
+The family consists of four libraries of the cuQuantum SDK and the CUDA-Q
+platform on top of them. \emph{cuStateVec} keeps the full state vector in GPU
+memory and applies gates, measurements and sampling to it. \emph{cuTensorNet}
+represents a circuit as a network of small tensors and contracts it, which
+avoids the exponential state vector altogether when the circuit is shallow or
+its entanglement is limited; it also provides matrix product states (MPS).
+\emph{cuDensityMat} evolves density matrices of open quantum systems, that is,
+of systems which exchange energy with an environment and are governed by a
+Lindblad master equation rather than by the Schr\"odinger equation.
+\emph{cuPauliProp} is the newest member; it works in the Heisenberg picture and
+propagates an observable, written as a sum of Pauli strings, backwards through
+the circuit. We take each of them in turn, run a real example, and measure it
+against the 20 Arm cores of the same machine; along the way we use CUDA-Q for
+the qubit-scaling experiment and for a small variational algorithm (QAOA). The
+sources are in \code{src/cudax/quantum/}, and every number below comes from a
+file in \code{artifacts/gb10/cudax/quantum/}.
+
+\begin{measured}[Conditions of all quantum measurements]
+Host spark-bc08 (\GB, sm\_121, driver 580.178.04), conda environment
+\code{cudax}: \code{cuquantum-python-cu13} 26.11.0 (cuStateVec 1.15.1,
+cuTensorNet 2.15.0, cuDensityMat 0.7.1, cuPauliProp 0.5.1),
+\code{cuda-quantum-cu13} 0.17.0, CuPy 14.2.0, NumPy 2.4.6. Every timed run went
+through the GPU lock \code{gpurun.sh}, whose log records the co-tenants; the
+machine was shared with other users' jobs (processes holding 8--31~GB of GPU
+memory were resident during most runs) and the CPU load average was between 12
+and 42 on 20 cores. We report the minimum over at least three, usually five,
+repetitions after one warm-up run; the medians are in the raw files. CPU
+baselines run on the Arm cores of the same machine with the thread count
+stated.
+\end{measured}
+
+\subsection{The libraries and how to reach them}\label{cudax:sec:quantum:libs}
+
+Table~\ref{cudax:tab:qlibs} summarizes the family. All four libraries are C
+libraries with a handle-based API in the style of the CUDA math libraries of
+Chapter~\ref{ch:libraries}: one creates a handle (\code{custatevecCreate},
+\code{cutensornetCreate}, \ldots), describes the data with descriptors, asks the
+library how much workspace an operation needs, allocates it, and calls the
+operation on a stream. On this machine they were installed as pip wheels, so
+both the headers (\code{site-packages/cuquantum/include}) and the shared
+libraries (\code{site-packages/cuquantum/lib}, for example
+\code{libcustatevec.so.1}) live inside the conda environment; a C program
+compiles with \code{-I\$SP/cuquantum/include} and links with
+\code{-L\$SP/cuquantum/lib} \code{-l:libcustatevec.so.1} and an \code{rpath},
+exactly as for the other pip-installed libraries of the inventory. In practice,
+however, I have used the Python layer for everything in this section:
+\code{cuquantum.bindings} exposes the C API one function at a time (pointers are
+plain integers, CuPy arrays supply the device memory), and
+\code{cuquantum.tensornet}, \code{cuquantum.densitymat} and
+\code{cuquantum.pauliprop} add object-oriented interfaces on top. CUDA-Q is a
+separate package; its Python kernels are compiled by a just-in-time MLIR
+compiler and executed by a \emph{target}, of which \code{nvidia} (cuStateVec in
+FP32), \code{nvidia} with \code{option="fp64"}, \code{tensornet} and
+\code{tensornet-mps} (both cuTensorNet), \code{dynamics} (cuDensityMat) and
+\code{qpp-cpu} (the CPU simulator qpp) are the ones relevant here.
+
+\begin{table}[tbp]\centering\small
+\caption{The quantum libraries of CUDA-X on the \GB{} and the main objects of
+their programming models.}\label{cudax:tab:qlibs}
+\begin{tabular}{@{}llp{7.2cm}@{}}
+\toprule
+Library & Version & Model and main API objects \\
+\midrule
+cuStateVec & 1.15.1 & dense state vector in device memory; handle, gate
+  matrices, workspace, sampler descriptor \\
+cuTensorNet & 2.15.0 & tensor network; network descriptor, contraction
+  path (optimizer), slicing, workspace; \code{NetworkState} with exact or MPS
+  configuration \\
+cuDensityMat & 0.7.1 & density matrix or pure state; elementary operators,
+  operator terms with ket/bra duality, \code{Operator}, operator action \\
+cuPauliProp & 0.5.1 & Pauli expansion (packed X/Z bits, coefficients);
+  Pauli-rotation, Clifford and noise operators, truncation \\
+CUDA-Q & 0.17.0 & kernels (decorator or builder), \code{observe},
+  \code{sample}, \code{get\_state}, targets, optimizers \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Two pitfalls of the installation deserve a word. First, CUDA-Q~0.17 pins
+cuTensorNet~2.14 while \code{cuquantum-python} 26.11 wants 2.15; both run with
+2.15, although \code{pip check} complains (finding~6 of the inventory). Second,
+CUDA-Q has renamed its double-precision GPU target: \code{nvidia-fp64} still
+works but prints a deprecation warning on every use, and the new spelling is
+\code{cudaq.set\_target("nvidia", option="fp64")}, which we use throughout
+(the tables keep the short name \code{nvidia-fp64}).
+
+%% ---------------------------------------------------------------- cuStateVec
+\subsection{cuStateVec: gates, sampling and measurement}\label{cudax:sec:quantum:sv}
+
+A state of $n$ qubits is the vector
+$|\psi\rangle = \sum_{i=0}^{2^n-1} a_i |i\rangle$, and qubit $k$ is bit $k$ of
+the index $i$. A one-qubit gate $U$ on qubit $k$ acts on the $2^{n-1}$ pairs
+$(a_{i}, a_{i + 2^k})$ with bit $k$ of $i$ clear, replacing each pair by $U$
+times the pair; a controlled gate does the same only for the indices whose
+control bit is set. Thus every gate reads and writes the whole vector (or half
+of it) and performs a handful of complex multiply-adds per amplitude, so it is
+bounded by memory bandwidth unless several gates are fused into one. cuStateVec
+has no notion of a ``state object''; the vector is an ordinary device array
+which the caller owns, and \code{custatevecApplyMatrix} takes its pointer, its
+data type, the number of index bits, the gate matrix (on host or device), the
+target and control bits and a workspace. Listing~\ref{cudax:lst:applymatrix}
+shows the call as we use it from Python; the small simulator built on it in
+\code{qcommon.py} serves as the reference for the tensor-network,
+Pauli-propagation and CUDA-Q results later in this section.
+
+\lstinputlisting[language=Python, firstline=74, lastline=82,
+  caption={Applying a gate with cuStateVec (\code{qcommon.py}): query the
+  workspace size, grow the workspace, apply.},
+  label=cudax:lst:applymatrix]{../src/cudax/quantum/qcommon.py}
+
+Our first experiment (\code{custatevec\_direct.py}) times one application of a
+Hadamard gate, a CNOT and a dense random two-qubit unitary (U4) on a complex64
+state of 20 to 29 qubits, with the target qubit at the bottom, the middle and
+the top of the index, and converts the time into an effective bandwidth of two
+passes over the vector (read and write). Table~\ref{cudax:tab:svgates} gives the
+result. From 24 qubits (128~MiB) upwards the one- and two-qubit gates run at
+208--220~GB/s, which is close to the 239--247~GB/s that a plain copy kernel
+reaches on this memory (Chapter~\ref{ch:bwchip}); cuStateVec applies a gate at
+the speed of the memory, and the position of the target bit does not matter,
+with one exception. A CNOT reads and writes only the half of the vector whose
+control bit is set, so its time is half that of a Hadamard (the 415--448~GB/s
+of the table count the full vector, while the bytes actually moved are
+208--224~GB/s); but with the target on qubit~0 the two amplitudes of a pair are
+neighbours in memory and the control is the next bit, and this access pattern
+costs it dearly: 80--84~GB/s of useful traffic. At 20 qubits the 8~MiB vector
+stays in the 24~MB L2 cache and the apparent bandwidth rises to 658--733~GB/s.
+
+\begin{table}[tbp]\centering\small
+\caption{One gate applied by cuStateVec to a complex64 state: time per gate
+and effective bandwidth (two passes over the state). \code{CX} on target
+$k$ has control $k+1$; U4 is a dense two-qubit unitary on qubits 0 and 1.
+Source: \code{custatevec\_direct.json}.}\label{cudax:tab:svgates}
+\begin{tabular}{@{}rr rrr rrr@{}}
+\toprule
+ & & \multicolumn{3}{c}{time per gate (ms)} & \multicolumn{3}{c}{GB/s (2 $\times$ state)} \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}
+$n$ & state & H, $k{=}0$ & CX, $k{=}0$ & CX, $k{=}\lfloor n/2\rfloor$ & H & U4 & CX, $k{=}\lfloor n/2\rfloor$ \\
+\midrule
+20 & 8 MiB   & 0.025 & 0.034 & 0.0083 & 674 & 733 & 2027 \\
+24 & 128 MiB & 1.258 & 1.687 & 0.647 & 213 & 210 & 415 \\
+26 & 512 MiB & 5.016 & 6.686 & 2.509 & 214 & 211 & 428 \\
+28 & 2 GiB   & 20.18 & 25.65 & 9.912 & 213 & 216 & 433 \\
+29 & 4 GiB   & 39.22 & 51.11 & 20.04 & 219 & 214 & 429 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Sampling is the operation which a quantum computer actually performs: run the
+circuit, measure all qubits, and repeat. On a simulator one computes the
+cumulative probabilities $\sum_{j\le i} |a_j|^2$ once and then draws each shot
+by a binary search for a uniform random number. cuStateVec splits this into
+\code{sampler\_create} (which sizes a workspace), \code{sampler\_preprocess}
+(the prefix sums) and \code{sampler\_sample}, which takes an array of random
+numbers chosen by the caller and returns the bit strings in host memory
+(Listing~\ref{cudax:lst:sampler}). We drew $10^6$ shots from a random 4-layer
+state and repeated the same search with NumPy on the CPU, given the same random
+numbers; Table~\ref{cudax:tab:sampling} compares the two. At 26--29 qubits the
+GPU draws the million shots in 32--57~ms after 2.6--22~ms of preprocessing,
+while the CPU needs 0.28--1.9~s for the prefix sum and the search alone, plus
+about as much again to copy the state to the host and form the probabilities.
+The bit strings agree for at least 99.78\,\% of the shots; the others fall on a
+boundary between two cumulative probabilities which the GPU computes in single
+precision and NumPy in double, so that a few random numbers land on the other
+side. A projective measurement of one qubit with collapse
+(\code{custatevecMeasureOnZBasis}) costs 7.5~ms at 26 qubits and 59~ms at 29,
+again about one pass over the vector.
+
+\lstinputlisting[language=Python, firstline=52, lastline=62,
+  caption={Sampling $10^6$ shots with cuStateVec (\code{custatevec\_direct.py}).},
+  label=cudax:lst:sampler]{../src/cudax/quantum/custatevec_direct.py}
+
+\begin{table}[tbp]\centering\small
+\caption{$10^6$ shots from a complex64 state: the cuStateVec sampler against
+NumPy (\code{cumsum} and \code{searchsorted}, double precision) on the Arm CPU,
+best of three; agreement is the lowest of the three runs. Source:
+\code{custatevec\_direct.json}.}\label{cudax:tab:sampling}
+\begin{tabular}{@{}r rr rr r@{}}
+\toprule
+ & \multicolumn{2}{c}{GPU (ms)} & \multicolumn{2}{c}{CPU (ms)} & identical \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+$n$ & preprocess & sample & copy, $|a|^2$ & cumsum, search & shots \\
+\midrule
+20 & 0.17 & 42.4 & 5.7 & 24.1 & 99.996\,\% \\
+24 & 0.75 & 28.1 & 54.5 & 89.1 & 99.986\,\% \\
+26 & 2.6 & 32.0 & 219 & 281 & 99.944\,\% \\
+28 & 10.1 & 43.2 & 801 & 952 & 99.934\,\% \\
+29 & 22.3 & 57.2 & 1800 & 1859 & 99.776\,\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%% ---------------------------------------------------------------- CUDA-Q scaling
+\subsection{CUDA-Q on a state vector: how many qubits?}\label{cudax:sec:quantum:scaling}
+
+CUDA-Q is the layer at which most users meet these libraries. A kernel is a
+Python function decorated with \code{@cudaq.kernel} (we shall see one in
+Listing~\ref{cudax:lst:qaoa}), or, as in Listing~\ref{cudax:lst:build}, a kernel
+assembled gate by gate with the builder interface, which is convenient when the
+circuit is generated by a program. Either way the kernel is compiled once, and
+\code{cudaq.observe(kernel, H, args)} runs it on the current target and returns
+the expectation value of a spin operator \code{H}; \code{cudaq.sample} returns
+measurement counts and \code{cudaq.get\_state} the state itself. The target is
+chosen with \code{cudaq.set\_target}, so the same kernel object can be timed on
+the GPU and on the CPU in one process, which is what \code{sv\_cudaq\_scaling.py}
+does, round by round with the targets interleaved.
+
+\lstinputlisting[language=Python, firstline=20, lastline=29,
+  caption={A brickwork circuit of \code{depth} layers built with the CUDA-Q
+  builder (\code{sv\_cudaq\_scaling.py}); the angles are a run-time list.},
+  label=cudax:lst:build]{../src/cudax/quantum/sv_cudaq_scaling.py}
+
+Our test circuit has 10 layers; every layer applies $R_y R_z$ to each qubit and
+a CNOT to every other neighbouring pair, alternating between even and odd
+pairs, so an $n$-qubit instance has $20n$ rotations and about $5n$ CNOTs (595
+gates at 24 qubits), and after 10 layers the state is thoroughly entangled. We
+time \code{observe} of $Z_0$, that is, the whole simulation plus one expectation
+value. Figure~\ref{cudax:fig:svscaling} shows the result for the GPU in single
+precision (\code{nvidia}) and double precision (\code{nvidia-fp64}), for CUDA-Q's
+CPU target \code{qpp-cpu}, and for a CPU simulator of my own,
+\code{sv\_cpu.c}, a plain OpenMP loop over amplitude pairs which applies the
+same gate list without any fusion.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{semilogyaxis}[width=0.92\textwidth, height=7.2cm, xlabel={qubits $n$},
+  ylabel={time of one \code{observe} (s)}, xmin=9, xmax=31, ymin=1e-4, ymax=60,
+  legend pos=north west, legend style={font=\scriptsize, cells={anchor=west}},
+  grid=major, grid style={black!10}, tick label style={font=\footnotesize}]
+\addplot[mark=*, color=gpudark, thick] coordinates {(10,0.0023) (14,0.0033)
+  (18,0.0042) (20,0.0045) (22,0.0092) (24,0.0324) (25,0.0661) (26,0.1394)
+  (27,0.3202) (28,0.6724) (29,1.2291) (30,2.4294)};
+\addlegendentry{GPU \code{nvidia} (FP32)}
+\addplot[mark=square*, color=gpu, thick] coordinates {(10,0.0016) (14,0.0024)
+  (18,0.0050) (20,0.0101) (22,0.0660) (24,0.2786) (25,0.5834) (26,1.3046)
+  (27,2.7652) (28,6.3027) (29,11.6299) (30,22.6421)};
+\addlegendentry{GPU \code{nvidia-fp64}}
+\addplot[mark=triangle*, color=cpuall, thick] coordinates {(10,0.000211)
+  (14,0.000986) (18,0.0140) (20,0.0848) (22,0.380) (24,1.545) (25,3.361)
+  (26,10.45)};
+\addlegendentry{CPU \code{sv\_cpu.c}, complex64, best of 1/4/10 threads}
+\addplot[mark=triangle, color=cpuall, dashed] coordinates {(10,0.000178)
+  (14,0.00118) (18,0.0153) (20,0.0821) (22,0.712) (24,1.863) (25,4.510)
+  (26,12.12)};
+\addlegendentry{CPU \code{sv\_cpu.c}, complex128}
+\addplot[mark=diamond*, color=series3, thick] coordinates {(10,0.184)
+  (14,0.6225) (18,6.2296) (20,13.2823)};
+\addlegendentry{CPU \code{qpp-cpu} (CUDA-Q target, 20 threads)}
+\end{semilogyaxis}
+\end{tikzpicture}
+\caption{Qubit scaling of a 10-layer brickwork circuit: CUDA-Q on the GPU in
+single and double precision, CUDA-Q's CPU target, and a hand-written OpenMP
+simulator on the Arm cores (machine shared, load average 12--42). Sources:
+\code{sv\_cudaq\_scaling.json}, \code{sv\_cpu.jsonl}.}\label{cudax:fig:svscaling}
+\end{figure}
+
+The GPU curves have two regimes. Up to 22 qubits (32~MiB in FP32) the time is
+flat at 2--9~ms in FP32; this is the cost of launching the compiled kernel, building the
+fused gate sequence and returning the result through Python, and the state is
+small enough to live in the L2 cache. From 24 qubits onwards the time doubles
+with every qubit, as it must, from 32~ms at 24 qubits to 2.43~s at 30 qubits
+in FP32. At 28 qubits the 695 gates of the circuit take 672~ms, that is,
+0.97~ms per gate on a 2~GiB vector, whereas one unfused gate costs 20~ms
+(Table~\ref{cudax:tab:svgates}); the difference is gate fusion, which we
+examine next. Double precision is 8.6--9.5 times slower from 26 qubits
+upwards, although the vector is only twice as large; the \GB{} executes FP64
+at 1/64 of the FP32 rate (Chapter~\ref{ch:bwchip}), and once gates are fused
+the simulation does enough arithmetic per byte that this rate, and not the
+memory, sets the pace. The CPU target \code{qpp-cpu} is a reference
+implementation rather than a fast simulator: it needs 13.3~s at 20 qubits,
+where the GPU needs 4.5~ms, and it was dropped from the run after its
+22-qubit warm-up exceeded the 40~s limit of the script. A fairer CPU baseline is
+\code{sv\_cpu.c}, which streams through memory at a few tens of GB/s with all
+the threads it can get on this busy machine (the best of 1, 4 and 10 threads
+is plotted; with load averages of 32--42 recorded when the run started, more threads did not
+always help). It beats the GPU for small states, where it has no launch
+overhead (0.2~ms at 10 qubits against 2.3~ms), the two cross between 14 and 18 qubits,
+and from there on the GPU pulls away: at 24 qubits 1.55~s on the CPU against
+32~ms, at 26 qubits 10.5~s against 139~ms, a factor of 75 in single precision.
+In double precision the factor shrinks to 9 (12.1~s against 1.30~s), since the
+GPU's FP64 rate, not its memory, is then the limit; the CPU, which is never
+anywhere near its arithmetic limit here, pays only for the doubled bytes.
+
+\paragraph{Gate fusion.} The \code{nvidia} target does not apply the gates of
+a kernel one at a time; it groups consecutive gates which together act on at
+most $k$ qubits into one dense $2^k \times 2^k$ matrix and applies that with
+one pass over the vector. The environment variable
+\code{CUDAQ\_FUSION\_MAX\_QUBITS} sets $k$, and a value of 0 disables fusion.
+Table~\ref{cudax:tab:fusion} gives the time of the 26-qubit circuit for
+$k = 0, \ldots, 6$. In FP32 fusion is worth a factor of 21 (3.15~s unfused,
+0.147~s at $k=5$): with $k = 5$ the 520 rotations and 125 CNOTs of the
+circuit collapse into a few dozen passes over memory, and a $32 \times 32$
+complex matrix costs 32 complex multiply-adds per amplitude, which the FP32
+units absorb. In FP64 the optimum is at $k=3$ (0.693~s) and larger blocks
+become slower again (1.36~s at $k=6$), because each doubling of $k$ doubles the
+arithmetic per amplitude and the FP64 pipe saturates first. On this chip it is
+thus worth setting \code{CUDAQ\_FUSION\_MAX\_QUBITS=3} for double-precision
+simulation, which halves the time of the default setting (1.30~s in the scaling
+run, Figure~\ref{cudax:fig:svscaling}).
+
+\begin{table}[tbp]\centering\small
+\caption{CUDA-Q, 26 qubits, 10 layers: time of one \code{observe} against the
+gate-fusion size \code{CUDAQ\_FUSION\_MAX\_QUBITS} ($k=0$: no fusion), best
+of three. Sources: \code{fusion\_<k>.json}.}\label{cudax:tab:fusion}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+$k$ & 0 & 1 & 2 & 3 & 4 & 5 & 6 \\
+\midrule
+\code{nvidia} (FP32), s & 3.155 & 1.859 & 0.678 & 0.360 & 0.191 & \textbf{0.147} & 0.243 \\
+\code{nvidia-fp64}, s   & 6.173 & 3.612 & 1.380 & \textbf{0.693} & 0.867 & 0.992 & 1.359 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{The memory ceiling.} A complex64 state of $n$ qubits occupies
+$8 \cdot 2^n$ bytes and a complex128 state twice that. On the 121~GB of the
+\GB{} the largest state that fits at all is thus 33 qubits in single precision
+(64~GiB; 34 qubits would need 128~GiB) and 32 qubits in double precision
+(64~GiB), and in practice the GPU must also hold the fusion workspace, the
+operating system and the CPU side of the program. Since the machine was
+shared, I stopped at 30 qubits, where the FP32 state is 8~GiB and the FP64 state
+16~GiB; the script checks \code{MemAvailable} before each size and skips any
+that would leave less than 6~GiB free. Extrapolating the measured doubling, a
+33-qubit FP32 run of this circuit would take about $2.43 \times 8 \approx
+19$~s, which is quite acceptable, so on this machine memory, not time, ends the
+state-vector method. A discrete GPU with 32~GB stops at 31 qubits; the unified
+memory buys two more, and for anything beyond we need the methods of the next
+subsections.
+
+\paragraph{Agreement between the targets.} For 10--20 qubits the script also
+fetched the full state from every target with \code{cudaq.get\_state} and
+compared it with the FP64 state. The \code{qpp-cpu} state agrees to
+$|1 - F| \le 4 \times 10^{-15}$ and $1.1 \times 10^{-16}$ per amplitude, so the two
+double-precision simulators produce the same state up to rounding; the FP32
+state has fidelity $1 - F = 0.75$--$1.2 \times 10^{-6}$ and amplitudes off by at
+most $1.5 \times 10^{-7}$, the expected single-precision error after 10
+layers, and $\langle Z_0\rangle$ of the two GPU targets differs by at most
+$7 \times 10^{-7}$ at every size up to 30 qubits.
+
+%% ---------------------------------------------------------------- cuTensorNet
+\subsection{cuTensorNet: circuits as tensor networks}\label{cudax:sec:quantum:tn}
+
+A circuit need not be simulated by storing its state. Each gate is a small
+tensor (a $2 \times 2$ matrix is a tensor with one input and one output index,
+a two-qubit gate a tensor with four indices), the initial state is a product of
+vectors $|0\rangle$, and a quantity such as the amplitude
+$\langle x | C | 0 \rangle$ or an expectation value
+$\langle 0 | C^\dagger O C | 0 \rangle$ is the full contraction of the network
+obtained by wiring the output index of every gate to the input index of the
+next gate on the same qubit. The cost of the contraction depends on the order in
+which pairs of tensors are merged, not on $2^n$: for a shallow circuit the
+intermediate tensors stay small even when $n$ is in the hundreds, and for a deep
+one they grow as fast as the state vector, or faster. Finding a good order is
+itself a hard optimization problem, and much of cuTensorNet is devoted to it.
+
+The library thus has two halves. The \emph{network} API takes an Einstein
+summation (in Python, either a string or the ``interleaved'' form of operand,
+index list, operand, index list, \ldots, which has no limit on the number of
+index labels), runs a path optimizer (graph partitioning plus a stochastic
+search over many samples, configurable in \code{OptimizerOptions}), reports the
+predicted cost in floating-point operations, the largest intermediate and the
+number of \emph{slices}, and then contracts. Slicing is how cuTensorNet stays
+within a memory limit: it fixes the value of a few indices, contracts the
+resulting smaller networks one after the other and sums them, trading
+additional work for memory. The \emph{state} API (\code{NetworkState} in
+\code{cuquantum.tensornet.experimental}) hides the network: one applies gates
+to a state of given mode extents with \code{apply\_tensor\_operator}
+(Listing~\ref{cudax:lst:networkstate}) and asks for amplitudes, samples, reduced
+density matrices or expectation values of a \code{NetworkOperator}, either by
+exact contraction (\code{TNConfig}) or by first compressing the state into an
+MPS of bounded bond extent (\code{MPSConfig}).
+
+\subsubsection*{Amplitudes of grid circuits with the network API}
+
+Our first tensor-network experiment (\code{tn\_grid\_amplitude.py}) computes one
+amplitude $\langle x | C | 0 \rangle$, for a random bit string $x$, of a
+Sycamore-like random circuit on an $R \times C$ grid of qubits: each cycle
+applies a randomly chosen $\sqrt{X}$, $\sqrt{Y}$ or $\sqrt{W}$ to every qubit
+and then CZ gates on one of four patterns of grid edges, and the circuit ends
+with one more layer of single-qubit gates. Listing~\ref{cudax:lst:tnbuild}
+shows how the gate list becomes interleaved operands, and the contraction
+itself is three calls (\code{Network}, \code{contract\_path},
+\code{contract}). We check every amplitude against the cuStateVec simulator
+where the state fits, and we contract the same network on the CPU with
+\code{numpy.tensordot}, pair by pair along the path that cuTensorNet found, as a
+baseline.
+
+\lstinputlisting[language=Python, firstline=52, lastline=70,
+  caption={A circuit as interleaved operands for cuTensorNet
+  (\code{tn\_grid\_amplitude.py}).},
+  label=cudax:lst:tnbuild]{../src/cudax/quantum/tn_grid_amplitude.py}
+
+\begin{table}[tbp]\centering\small
+\caption{One amplitude of a random grid circuit by cuTensorNet (complex64,
+memory limit 8~GiB): the optimizer's cost estimate (FLOP), the largest
+intermediate tensor, the number of slices, the time of path finding (16
+samples, 8 host threads), of the contraction on the GPU, and of the same
+pairwise contraction with \code{numpy.tensordot} on the CPU; last column:
+relative error of the amplitude against the cuStateVec state vector.
+Contractions predicted above $2 \times 10^{13}$~FLOP were not run.
+Source: \code{tn\_grid.json}.}\label{cudax:tab:tngrid}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrr rrr r rr r@{}}
+\toprule
+grid & cyc. & tensors & cost (FLOP) & largest & slices & path & GPU & CPU & error \\
+ & & & & (MiB) & & (s) & (ms) & (ms) & ($10^{-6}$) \\
+\midrule
+4$\times$4 & 8 & 224 & $2.5 \times 10^{5}$ & 0.03 & 1 & 0.05 & 0.96 & 4.6 & 1.3 \\
+5$\times$5 & 8 & 355 & $3.4 \times 10^{6}$ & 0.13 & 1 & 0.10 & 1.97 & 21.4 & 7.2 \\
+6$\times$6 & 8 & 516 & $5.8 \times 10^{7}$ & 2 & 1 & 0.17 & 2.28 & 177 & -- \\
+7$\times$7 & 8 & 707 & $6.7 \times 10^{8}$ & 16 & 1 & 0.17 & 5.58 & 423 & -- \\
+8$\times$8 & 8 & 928 & $2.0 \times 10^{10}$ & 512 & 1 & 0.26 & 34.1 & 3496 & -- \\
+\midrule
+4$\times$4 & 12 & 312 & $1.0 \times 10^{7}$ & 0.5 & 1 & 0.07 & 1.37 & 65.5 & 2.4 \\
+5$\times$5 & 12 & 495 & $5.8 \times 10^{9}$ & 512 & 1 & 0.20 & 18.6 & 1102 & 2.3 \\
+6$\times$6 & 12 & 720 & $9.3 \times 10^{11}$ & 2048 & 4 & 0.37 & 1198 & -- & -- \\
+7$\times$7 & 12 & 987 & $2.3 \times 10^{13}$ & 2048 & 512 & 3.48 & -- & -- & -- \\
+8$\times$8 & 12 & 1296 & $9.8 \times 10^{14}$ & 2048 & 8192 & 6.63 & -- & -- & -- \\
+\midrule
+4$\times$4 & 16 & 400 & $2.1 \times 10^{7}$ & 0.5 & 1 & 0.15 & 2.10 & 235 & 3.4 \\
+5$\times$5 & 16 & 635 & $8.5 \times 10^{10}$ & 256 & 1 & 0.35 & 89.7 & -- & 3.8 \\
+6$\times$6 & 16 & 924 & $3.4 \times 10^{13}$ & 2048 & 256 & 4.14 & -- & -- & -- \\
+7$\times$7 & 16 & 1267 & $7.0 \times 10^{17}$ & 2048 & $8.4 \times 10^{6}$ & 10.2 & -- & -- & -- \\
+\midrule
+4$\times$4 & 20 & 488 & $3.4 \times 10^{7}$ & 0.5 & 1 & 0.11 & 2.16 & 434 & 4.8 \\
+5$\times$5 & 20 & 775 & $3.7 \times 10^{11}$ & 1024 & 1 & 0.22 & 275 & -- & 7.7 \\
+6$\times$6 & 20 & 1128 & $2.5 \times 10^{15}$ & 2048 & 512 & 5.92 & -- & -- & -- \\
+8$\times$8 & 20 & 2032 & $5.9 \times 10^{26}$ & 2048 & $1.4 \times 10^{14}$ & 68.7 & -- & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{cudax:tab:tngrid} shows how quickly the depth decides everything.
+At 8 cycles even the $8 \times 8$ grid (64 qubits, whose state vector would
+need 128~EiB) costs only $2 \times 10^{10}$ operations and is contracted in
+34~ms; the amplitude of the 36-qubit grid, whose state would fill 512~GiB, takes
+2.3~ms. Each additional four cycles multiplies the cost by a large factor,
+because the network must then carry entanglement across the grid: at 12 cycles
+the $6 \times 6$ grid needs $9.3 \times 10^{11}$ operations and four slices to
+fit the largest intermediates into the memory limit (1.2~s), and at 16 or 20
+cycles everything from $6 \times 6$ upwards is out of reach, with predicted
+costs from $3.4 \times 10^{13}$ to $5.9 \times 10^{26}$ operations and up to
+$1.4 \times 10^{14}$ slices. Path finding itself stays cheap, from 0.05~s to
+69~s for the largest network, and it is the right thing to run first: it tells
+us in seconds whether a contraction is feasible at all, which is how the
+script decides which ones to attempt.
+
+Where the contraction is large enough to keep the GPU busy, the rate implied by
+the optimizer's estimate grows with the problem, from 0.3~GFLOP/s for the
+smallest network (pure overhead) to 572~GFLOP/s at $8 \times 8 \times 8$,
+779~GFLOP/s for the sliced $6 \times 6 \times 12$ network and 1.3~TFLOP/s for
+$5 \times 5 \times 20$, where single large pairwise contractions dominate and
+cuTENSOR runs near the GPU's complex FP32 rate. The CPU baseline contracts the
+very same path with \code{numpy.tensordot} and is 5 to 200 times slower (3.5~s
+against 34~ms at $8 \times 8 \times 8$; 1.1~s against 18.6~ms at
+$5 \times 5 \times 12$). All amplitudes agree with the state vector to a
+relative $1.3$--$7.7 \times 10^{-6}$, the accuracy of complex64 after several
+hundred contractions, and the CPU contraction agrees with the GPU one to
+$0.9$--$3.2 \times 10^{-6}$. Note also how cheap the state vector itself is at
+these sizes: for 25 qubits our Python-driven cuStateVec loop needs 0.7--1.7~s
+for the whole circuit, so for amplitudes of 25-qubit circuits the tensor
+network wins by a factor of 6 to 370, while for a full state, or for millions
+of samples, the state vector is the better tool.
+
+\subsubsection*{Expectation values of wide circuits with the state API}
+
+An amplitude of one bit string is rarely what one wants; expectation values of
+local observables are. Our second experiment (\code{tn\_chain\_expect.py}) takes
+the brickwork circuit of Listing~\ref{cudax:lst:build} on a chain, depth 6,
+builds it as a \code{NetworkState} (Listing~\ref{cudax:lst:networkstate}) and
+computes $\langle Z_0 \rangle$ and the magnetization
+$\frac1n \sum_k \langle Z_k \rangle$ for $n = 20$ to 256, by exact contraction
+(\code{TNConfig}) and through an MPS, with the state vector of cuStateVec as
+reference up to 28 qubits. With depth 6 at most three CNOTs cross any bond, so
+an MPS of bond extent $2^3 = 8$ is exact. We had to say so: with the default
+\code{MPSConfig()} the library bounds the bond extents by
+$2^{\min(\mathrm{left},\,\mathrm{right})}$ without looking at the gates, and
+from 24 qubits on it refuses to start, because that bound exceeds its default
+limit of 1024; \code{MPSConfig(max\_extent=8)} is enough.
+
+\lstinputlisting[language=Python, firstline=21, lastline=37,
+  caption={A circuit as a cuTensorNet \code{NetworkState} and two
+  \code{NetworkOperator}s built from Pauli strings
+  (\code{tn\_chain\_expect.py}).},
+  label=cudax:lst:networkstate]{../src/cudax/quantum/tn_chain_expect.py}
+
+\begin{table}[tbp]\centering\small
+\caption{Expectation values of a depth-6 brickwork circuit on $n$ qubits
+(complex128): one \code{compute\_expectation} on a \code{NetworkState}
+(exact contraction and MPS with bond extent 8), the same through the CUDA-Q
+targets \code{tensornet}, \code{tensornet-mps} and \code{nvidia}, and the
+cuStateVec reference (time of the full circuit). Minimum of three calls after
+the first, in ms. Sources: \code{tn\_chain\_wide2.json},
+\code{tn\_chain\_wide3.json}, \code{cudaq\_tensornet.json}.}\label{cudax:tab:tnchain}
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}r rr rr rr rr r@{}}
+\toprule
+ & \multicolumn{4}{c}{\code{NetworkState}} & \multicolumn{4}{c}{CUDA-Q \code{tensornet} / \code{-mps}} & SV \\
+\cmidrule(lr){2-5}\cmidrule(lr){6-9}
+ & \multicolumn{2}{c}{exact} & \multicolumn{2}{c}{MPS} & \multicolumn{2}{c}{exact} & \multicolumn{2}{c}{MPS} & \\
+$n$ & $Z_0$ & $\bar Z$ & $Z_0$ & $\bar Z$ & $Z_0$ & $\bar Z$ & $Z_0$ & $\bar Z$ & \\
+\midrule
+20 & 5.3 & 72 & 2.3 & 12 & 18 & 415 & 283 & 374 & 17 \\
+24 & 6.5 & 108 & 2.7 & 17 & 29 & 520 & 353 & 473 & 480 \\
+28 & 7.4 & 148 & 3.2 & 23 & 31 & 631 & 412 & 576 & 8810 \\
+32 & 8.4 & 190 & 3.6 & 29 & 24 & 716 & 478 & 679 & -- \\
+64 & 17 & 766 & 7.4 & 110 & 33 & 1709 & 997 & 1788 & -- \\
+128 & 36 & 3277 & 15 & 426 & 69 & 5219 & 2029 & 5708 & -- \\
+256 & 71 & 13110 & 29 & 1691 & & & & & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{cudax:tab:tnchain} shows the result. All methods agree: the exact
+network and the MPS agree with the cuStateVec state to $2 \times 10^{-15}$ or
+better up to 28 qubits, with each other to $1.2 \times 10^{-14}$ up to 256
+qubits, and the CUDA-Q \code{tensornet} target agrees with our
+\code{NetworkState} to $1.3 \times 10^{-15}$ (\code{tensornet-mps} to
+$6 \times 10^{-13}$; the \code{nvidia} target, which runs in complex64, to
+$2 \times 10^{-7}$). One $\langle Z_0 \rangle$ costs a few milliseconds at any
+width, because cuTensorNet contracts only the light cone of $Z_0$, which for
+depth 6 contains a handful of qubits; the magnetization is a sum of $n$ Pauli
+strings and costs roughly $n$ times as much with the exact network (13~s at 256
+qubits), while the MPS needs 1.7~s for all 256 terms. For a
+circuit of this depth the state vector loses already at 24 qubits
+(0.48~s for the full state against a few milliseconds), and at 28 qubits
+(8.8~s, mostly the Python loop over 249 gates, each of which streams 4~GiB)
+it is 380 to 2700 times slower than the MPS.
+
+Note the CUDA-Q columns. The \code{tensornet} target is 1.6 to 6 times slower
+than the same contraction with \code{NetworkState}, and \code{tensornet-mps} is
+120 to 135 times slower than our MPS for one $\langle Z_0 \rangle$, because
+every \code{observe} simulates the kernel again and recompresses the state
+instead of reusing it. For a parameter sweep the convenience of CUDA-Q is
+worth it; for many observables on one state the cuTensorNet API is the better
+tool. The state-vector target \code{nvidia} is the fastest of the three CUDA-Q
+targets up to 24 qubits, and from 32 qubits on our memory guard skips it.
+
+What if the circuit is deep? We repeated the experiment at depth 16 on 24
+qubits, where the worst-case bond extent is $2^{12} = 4096$, with the bond
+extent $\chi$ of the MPS bounded (\code{tn\_chain\_chi.json}). The true values
+are small ($\langle Z_0 \rangle = -0.066$, $\bar Z = -0.015$), and with
+$\chi \le 8$ the MPS returns almost zero, an error of more than 90\%; the error
+of $\langle Z_0 \rangle$ falls to $1.0 \times 10^{-2}$ at $\chi = 32$,
+$1.7 \times 10^{-3}$ at 64 and $7.7 \times 10^{-5}$ at 128, and at
+$\chi = 256$ the MPS is exact to rounding ($3.4 \times 10^{-15}$), because the
+brickwork of depth 16 puts at most eight CNOTs across a bond. One
+$\langle Z_0 \rangle$ takes 5.5 to 20~ms over this whole range. Thus the MPS is
+a knob between cost and accuracy, and the right setting is found by doubling
+$\chi$ until the result stops changing.
+
+%% ---------------------------------------------------------------- QAOA
+\subsection{A variational algorithm: QAOA for MaxCut with CUDA-Q}\label{cudax:sec:quantum:qaoa}
+
+The workloads for which near-term quantum computers are proposed are mostly
+\emph{variational}: a parameterized circuit prepares a state, the expectation
+value of a Hamiltonian is measured, and a classical optimizer adjusts the
+parameters. The simulator is then called hundreds or thousands of times on small
+circuits, and the latency of one call matters as much as the throughput on a
+large state. Consider the quantum approximate optimization algorithm (QAOA) for
+MaxCut: for a graph with edges $E$ the cost Hamiltonian is
+$H = \sum_{(a,b) \in E} \tfrac12 (Z_a Z_b - 1)$, whose ground state is minus the
+size of the largest cut, and the circuit of depth $p$ alternates
+$e^{-i\gamma_l H}$ (one $R_{ZZ}$ per edge, written as CNOT, $R_Z$, CNOT) with a
+mixer $e^{-i\beta_l \sum X_k}$. In CUDA-Q this is a kernel in the Python
+subset that the \code{@cudaq.kernel} decorator compiles to Quake/MLIR, with the
+graph passed as two integer lists and the angles as two float lists
+(Listing~\ref{cudax:lst:qaoa}); the Hamiltonian is built from \code{spin}
+operators, and \code{cudaq.observe} returns $\langle H \rangle$.
+
+\lstinputlisting[language=Python, firstline=19, lastline=36,
+  caption={QAOA kernel and MaxCut Hamiltonian in CUDA-Q (\code{qaoa\_cudaq.py}).},
+  label=cudax:lst:qaoa]{../src/cudax/quantum/qaoa_cudaq.py}
+
+We used random 3-regular graphs with $n = 12$ to 26 vertices (one per qubit),
+$p = 2$, and first timed one \code{observe} at fixed random angles on three
+targets, interleaved, five rounds after a warm-up
+(Table~\ref{cudax:tab:qaoatime}). Since $H$ has one term per edge and CUDA-Q
+evaluates all of them on one simulated state, the cost of a call is one circuit
+of $2 \times (3n/2)$ two-qubit rotations plus $2n$ mixers, and the expectation
+values of the terms. Up to 20 qubits one call on the GPU takes 0.9 to 6.8~ms
+whatever the precision; the FP64 target is even slightly faster than FP32 at 12
+and 16 qubits, which tells us that the time goes into launches and host
+overhead and that the arithmetic hardly matters. From 24 qubits on, the state no longer fits in the L2 cache and the
+ratio between FP64 and FP32 grows to 6.3 at 24 and 6.5 at 26 qubits. The CPU
+target \code{qpp-cpu} needs 61~ms at 12 qubits and 3.5~s at 20, 50 to 1240
+times longer than the GPU, and at 24 qubits a single call exceeded the 60~s
+limit of the script. All targets agree: the FP64 target and \code{qpp-cpu}
+agree to $2 \times 10^{-13}$, and FP32 differs from both by
+$7 \times 10^{-7}$ to $1.6 \times 10^{-6}$ relative.
+
+\begin{table}[tbp]\centering\small
+\caption{One \code{cudaq.observe} of the QAOA energy ($p = 2$, random 3-regular
+graph), minimum of five calls after a warm-up, and the full optimization: 100
+COBYLA iterations on the \code{nvidia} target, approximation ratio
+$\langle -H \rangle / \mathrm{MaxCut}$ (MaxCut by brute force), and the
+probability of sampling an optimal cut in $10^4$ shots. Sources:
+\code{qaoa\_time.json}, \code{qaoa\_opt.json}.}\label{cudax:tab:qaoatime}
+\begin{tabular}{@{}rr rrr rrrr@{}}
+\toprule
+ & & \multicolumn{3}{c}{one \code{observe} (ms)} & \multicolumn{4}{c}{optimization (\code{nvidia})} \\
+\cmidrule(lr){3-5}\cmidrule(l){6-9}
+$n$ & edges & \code{nvidia} & \code{fp64} & \code{qpp-cpu} & time (s) & ratio & MaxCut & $P_{\mathrm{opt}}$ \\
+\midrule
+12 & 18 & 1.19 & 0.88 & 60.6 & 0.16 & 0.841 & 16 & 0.208 \\
+16 & 24 & 3.38 & 2.16 & 273 & 0.23 & 0.823 & 22 & 0.034 \\
+20 & 30 & 2.83 & 6.76 & 3510 & 0.26 & 0.804 & 27 & 0.0047 \\
+24 & 36 & 30.4 & 190 & -- & 3.04 & 0.828 & 32 & 0.0021 \\
+26 & 39 & 126 & 820 & -- & & & & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The optimization is \code{cudaq.optimizers.COBYLA} wrapped around \code{observe}.
+With 100 iterations it takes 0.16 to 0.26~s up to 20 qubits and 3.0~s at 24,
+so that on the GPU an entire variational run costs less than a single energy
+evaluation on the CPU target at 20 qubits. The approximation ratios of 0.80 to
+0.84 are what one expects for $p = 2$ on 3-regular graphs, and sampling the
+optimized circuit (10\,000 shots, 2 to 66~ms) found a maximum cut in every case,
+although the probability of an optimal bit string falls from 21\% at 12
+vertices to 0.2\% at 24, which is the well-known weakness of shallow QAOA
+and has nothing to do with the simulator.
+
+%% ---------------------------------------------------------------- cuDensityMat
+\subsection{cuDensityMat: open-system dynamics}\label{cudax:sec:quantum:dm}
+
+A real qubit is never isolated. It loses energy to its surroundings, its phase
+drifts, and its state is then no longer a vector but a density matrix $\rho$,
+a $2^N \times 2^N$ Hermitian, positive matrix of unit trace, which evolves
+under the Lindblad master equation
+\begin{equation*}
+\frac{d\rho}{dt} = \mathcal{L}(\rho)
+= -i\,[H, \rho] + \sum_k \gamma \Bigl( L_k \rho L_k^\dagger
+  - \tfrac12 \{ L_k^\dagger L_k, \rho \} \Bigr).
+\end{equation*}
+This is the equation which engineers who design superconducting qubits,
+couplers and readout chains integrate all day long, and it is what CUDA-Q's
+\code{dynamics} target and the cuDensityMat library are for. Since the density
+matrix has $4^N$ entries, the memory wall arrives at half the number of
+qubits: 13 spins already need 1~GiB in complex128.
+
+The programming model of cuDensityMat follows the structure of the equation.
+An \emph{elementary operator} is a small dense (or multidiagonal) matrix acting
+on one or a few modes; \code{tensor\_product} combines elementary operators on
+different modes into an \code{OperatorTerm}, with a coefficient and, for every
+factor, a \emph{duality} flag which says whether it multiplies $\rho$ from the
+left (the ket side) or from the right (the bra side); an \code{Operator} is a
+sum of terms, each again with a coefficient and a duality. Coefficients may be
+time-dependent callbacks, so a driven system costs nothing extra to describe.
+The state is a \code{DenseMixedState} (or a pure state, or an MPS) whose
+storage is a CuPy array the user can attach, and the central call is
+\code{Operator.compute\_action(t, params, rho\_in, rho\_out)}, which
+\emph{accumulates} $\mathcal{L}(\rho_{in})$ into $\rho_{out}$ without ever
+forming the $4^N \times 4^N$ superoperator. Time integration is left to the
+caller (the library ships a Krylov propagator and TDVP for the MPS states,
+which we did not use), so we wrote the classical fourth-order Runge--Kutta
+step around \code{compute\_action}.
+
+Listing~\ref{cudax:lst:lindblad} builds the Liouvillian of a transverse-field
+Ising chain, $H = J\sum_k Z_k Z_{k+1} + h \sum_k X_k$ with $J = 1$, $h = 0.7$,
+in which every spin decays to $|0\rangle$ through
+$L_k = \sigma^-_k$ at rate $\gamma = 0.1$; all spins start in $|1\rangle$. Note how
+the commutator becomes the pair \code{(H, -1j, False)}, \code{(H, +1j, True)},
+and the jump term one tensor product with \code{L} on the ket side and
+$L^\dagger$ on the bra side. The duality convention is easy to get wrong, so the
+script first compares one action on a random $8 \times 8$ density matrix with a
+NumPy implementation of the same equation; the largest difference is $8.4 \times 10^{-17}$ (file
+\code{lindblad\_check.json}), so that both describe the same equation. The CPU
+baseline (\code{CPUIntegrator} in the same file) applies the same Liouvillian
+to the $2^N \times 2^N$ matrix site by site with reshaped NumPy views, which is
+the same $O(N\,4^N)$ algorithm, and uses the same Runge--Kutta step.
+
+\lstinputlisting[language=Python, firstline=23, lastline=40,
+  caption={The Lindblad operator of a dissipative Ising chain in cuDensityMat
+  (\code{lindblad\_cudm.py}).},
+  label=cudax:lst:lindblad]{../src/cudax/quantum/lindblad_cudm.py}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.75\textwidth, height=4.4cm, xlabel={time $t$},
+  ylabel={$\frac1N \sum_k \langle Z_k \rangle$}, xmin=0, xmax=4, ymin=-1.05, ymax=0.1,
+  grid=major, grid style={black!10}, tick label style={font=\footnotesize}]
+\addplot[thick, mark=*, mark size=1.2pt, blue!70!black] coordinates {(0.0,-1.00000) (0.2,-0.92392) (0.4,-0.79750) (0.6,-0.66228) (0.8,-0.54715) (1.0,-0.45694) (1.2,-0.38309) (1.4,-0.31855) (1.6,-0.26254) (1.8,-0.21631) (2.0,-0.17871) (2.2,-0.14640) (2.4,-0.11650) (2.6,-0.08804) (2.8,-0.06143) (3.0,-0.03747) (3.2,-0.01673) (3.4,0.00059) (3.6,0.01477) (3.8,0.02644) (4.0,0.03642)};
+\end{axis}
+\end{tikzpicture}
+\caption{Magnetization of the dissipative Ising chain ($N = 8$, $J = 1$,
+$h = 0.7$, $\gamma = 0.1$), 400 RK4 steps of $\Delta t = 0.01$ with
+cuDensityMat, every twentieth step shown; the NumPy integration lies on the
+same curve to $7 \times 10^{-16}$. Source:
+\code{lindblad\_traj.json}.}\label{cudax:fig:lindblad}
+\end{figure}
+
+\begin{table}[tbp]\centering\small
+\caption{Time of one RK4 step (four applications of the Liouvillian) for $N$
+spins, complex128, GPU (cuDensityMat) and CPU (NumPy, one core for the
+element-wise work); minimum of 10 steps on the GPU and of 2 on the CPU after a
+warm-up step. Source: \code{lindblad\_time.json}.}\label{cudax:tab:lindblad}
+\begin{tabular}{@{}r r rr r@{}}
+\toprule
+$N$ & $\rho$ (MiB) & GPU (ms) & CPU (ms) & CPU/GPU \\
+\midrule
+4 & 0.004 & 3.30 & 0.26 & 0.08 \\
+6 & 0.06 & 2.80 & 1.25 & 0.45 \\
+8 & 1 & 4.72 & 19.3 & 4.1 \\
+9 & 4 & 13.8 & 107 & 7.8 \\
+10 & 16 & 77.3 & 411 & 5.3 \\
+11 & 64 & 394 & 2113 & 5.4 \\
+12 & 256 & 1730 & 8632 & 5.0 \\
+13 & 1024 & 7320 & -- & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Figure~\ref{cudax:fig:lindblad} shows the result for 8 spins: the
+magnetization relaxes from $-1$ towards the steady state, which for this
+choice of $h$ and $\gamma$ lies slightly above zero, and the GPU and CPU
+trajectories agree to $6.7 \times 10^{-16}$ in $\bar Z$ and to
+$1.6 \times 10^{-17}$ in every entry of $\rho$ after 400 steps. The density
+matrix stays physical: its trace is 1 to $2 \times 10^{-16}$, its smallest
+eigenvalue is positive ($2.5 \times 10^{-4}$), and its purity has fallen to
+0.027 from 1, as it must under decay towards a mixed steady state.
+
+The timings in Table~\ref{cudax:tab:lindblad} are less flattering. Up to six
+spins a step costs about 3~ms on the GPU, which is the overhead of four
+\code{compute\_action} calls (each with its own launches) and a few CuPy
+kernels, and the CPU is faster. From 8 spins on the GPU wins, but by a factor
+of only 4 to 8, and from 10 spins on its time grows by a factor of 4.2 to 5.1
+per spin, close to the factor of 4 of the matrix size. Our Liouvillian has
+$4N - 1$ distinct terms, and with the commutator and the anticommutator split
+into a ket and a bra part one action applies $7N - 2$ products. If each of them
+reads and writes the matrix once, a step at 12 spins moves about 175~GB, which
+in 1.7~s is about 100~GB/s, less than half of what a copy achieves; the
+times suggest that cuDensityMat applies the terms one after another with
+generic contractions, while the NumPy code folds all the diagonal terms
+into two element-wise products. At 13 spins (1~GiB) a step takes 7.3~s; the
+CPU, which needed 8.6~s per step at 12 spins, was not run there.
+
+%% ---------------------------------------------------------------- cuPauliProp
+\subsection{cuPauliProp: propagating the observable}\label{cudax:sec:quantum:pp}
+
+The last library turns the problem around. Instead of evolving the state
+forwards, one evolves the observable backwards, in the Heisenberg picture:
+$\langle 0 | U^\dagger O U | 0 \rangle$ with $U = G_L \cdots G_1$ is computed
+by conjugating $O$ with $G_L$ first and $G_1$ last. If $O$ is a Pauli string
+(such as $Z$ on one qubit) and every $G$ is a Pauli rotation
+$e^{-i\theta P/2}$, each conjugation maps a Pauli string to itself when it
+commutes with $P$, and to a combination of two Pauli strings with coefficients
+$\cos\theta$ and $\sin\theta$ when it anticommutes; Clifford gates map one
+string to one string. The observable is thus a growing sum of weighted Pauli
+strings, each stored as two bit masks (X and Z part) of $n$ bits, and
+$\langle 0 | P | 0 \rangle$ is 1 for strings made of $I$ and $Z$ only and 0
+otherwise. The number of terms can grow by a factor of two per non-Clifford
+gate, so the method works because one may \emph{truncate}: drop the terms whose
+coefficient is below a cutoff, or whose weight (number of non-identity factors)
+is above a limit. It is approximate, but it handles hundreds of qubits whenever
+the observable stays local, and it is the method behind several of the recent
+classical simulations of ``utility-scale'' quantum experiments.
+
+cuPauliProp keeps the expansion in GPU memory (packed \code{uint64} bit masks
+and a coefficient array) and offers gate application with built-in
+deduplication and truncation, sorting, and the trace with $|0\ldots0\rangle$.
+The Python interface \code{cuquantum.pauliprop.experimental} wraps it in a
+\code{PauliExpansion} object whose \code{apply\_gate} returns a new expansion,
+allocated at the size the library computes in a ``rehearsal'' step;
+Listing~\ref{cudax:lst:pp} is the whole propagation. Since the smoke test of the
+inventory only created a handle, I was curious whether this young library would
+hold up on a real problem.
+
+\lstinputlisting[language=Python, firstline=43, lastline=57,
+  caption={Heisenberg-picture propagation of $Z_{\mathrm{mid}}$ with cuPauliProp
+  (\code{pauliprop\_ising.py}).},
+  label=cudax:lst:pp]{../src/cudax/quantum/pauliprop_ising.py}
+
+Our test (\code{pauliprop\_ising.py}) is a kicked Ising chain of 100 qubits,
+the circuit class of IBM's ``utility'' experiment, here in one dimension: each step
+applies $R_X(\theta)$, $\theta = 0.6$, to every qubit and then
+$R_{ZZ}(-\pi/2)$ on every bond, a Clifford gate, in two brickwork layers. We
+propagate $Z_{50}$ through 2 to 12 steps (398 to 2388 rotation gates on the
+chain of 100) with no truncation and with coefficient cutoffs $10^{-5}$,
+$10^{-4}$ and $10^{-3}$. The reference is a cuStateVec state vector on the
+smallest chain that contains the light cone of $Z_{\mathrm{mid}}$ ($2s + 3$
+qubits for $s$ steps), which we checked by comparing with the untruncated
+propagation on 100 qubits: up to 8 steps the two agree to $10^{-14}$. Before
+that, the script tests the gate convention, since a sign error in the rotation
+angle would give a plausible but wrong value; both settings of the
+\code{adjoint} flag reproduce the state vector to $2 \times 10^{-15}$ for this
+circuit, which therefore cannot tell them apart: reversing the sign of every
+angle replaces $U$ by its complex conjugate and leaves the real number
+$\langle 0 | U^\dagger Z U | 0 \rangle$ unchanged.
+
+\begin{table}[tbp]\centering\small
+\caption{Pauli propagation of $\langle Z_{50} \rangle$ on a kicked Ising chain
+of 100 qubits ($\theta = 0.6$): number of Pauli strings at the end, time
+(minimum of three after a warm-up) and absolute error against the state vector
+on $n_{\mathrm{ref}}$ qubits. $^*$Reference on 25 qubits, slightly less than
+the light cone of 27. Source: \code{pauliprop.json}.}\label{cudax:tab:pp}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}r r rrr rrr rrr@{}}
+\toprule
+ & & \multicolumn{3}{c}{exact} & \multicolumn{3}{c}{cutoff $10^{-4}$} & \multicolumn{3}{c}{cutoff $10^{-3}$} \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}\cmidrule(l){9-11}
+steps & $\langle Z \rangle$ & terms & s & error & terms & s & error & terms & s & error \\
+\midrule
+2 & 0.898 & 14 & 0.03 & $2 \times 10^{-15}$ & 10 & 0.04 & $2 \times 10^{-15}$ & 10 & 0.04 & $2 \times 10^{-15}$ \\
+4 & 0.772 & 1430 & 0.06 & $4 \times 10^{-15}$ & 588 & 0.08 & $4 \times 10^{-15}$ & 438 & 0.08 & $5 \times 10^{-4}$ \\
+6 & 0.710 & 208012 & 0.10 & $7 \times 10^{-15}$ & 7527 & 0.12 & $9 \times 10^{-4}$ & 2358 & 0.12 & $5 \times 10^{-3}$ \\
+8 & 0.645 & $3.5 \times 10^{7}$ & 3.17 & $1 \times 10^{-14}$ & 44238 & 0.17 & $3 \times 10^{-3}$ & 9281 & 0.16 & 0.018 \\
+10 & 0.580 & & & & 208033 & 0.24 & $9 \times 10^{-3}$ & 30649 & 0.21 & 0.050 \\
+12 & 0.529$^*$ & & & & 784295 & 0.49 & 0.022 & 67510 & 0.26 & 0.12 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{cudax:tab:pp} shows the expected picture. Without truncation the
+number of terms grows by a factor of 100 to 170 per step, reaching 35 million
+strings after 8 steps (3.2~s, and 1.4~GB for the strings and coefficients alone), and the result is
+exact to rounding. With truncation the number of terms stays in the thousands
+to hundreds of thousands, the time stays below half a second, and the error
+grows with the depth: a cutoff of $10^{-4}$ costs $10^{-3}$ to $2 \times
+10^{-2}$ in $\langle Z \rangle$ from 6 steps on, a cutoff of $10^{-3}$ about 5.6 times
+more, and with $10^{-5}$ (in \code{pauliprop.json}) the error is $4 \times
+10^{-4}$ at 8 steps and $3.4 \times 10^{-3}$ at 12 steps, at 1.8~s and 4.4
+million strings. Each step of the truncated propagation takes tens of
+milliseconds on the \GB{}, for a chain of 100 qubits whose state vector could
+never be stored; but the truncation error is systematic (the truncated values
+are all too small), so one should report results at several cutoffs as we did
+here. The library held up well; the only surprise was that \code{apply\_gate}
+returns a new expansion with freshly allocated buffers on every gate, so the
+2388 gates of a 12-step circuit allocate new buffers 2388 times, a cost that
+CuPy's memory pool keeps small.
+
+%% ---------------------------------------------------------------- summary
+\subsection{What we learned}\label{cudax:sec:quantum:summary}
+
+The four methods of this section answer different questions, and the
+\GB{} is a good machine for all of them, for reasons that differ from method to
+method. A state vector is limited by memory, and the 121~GB of unified memory
+take single precision to 33 qubits, two more than a 32~GB discrete GPU; but the
+GPU is fast only in FP32, since FP64 runs at a fraction of the rate and
+costs a factor of 6 to 9 on large states; gate fusion is worth a factor
+of 20 in FP32, but the best fused size is 5 qubits in FP32 and 3 in FP64,
+where larger fused gates cost twice as much. Tensor networks are limited by the depth of the circuit rather
+than by the width, and the most useful output of cuTensorNet is the cost
+estimate of the path optimizer, which decides within seconds whether a
+contraction will take milliseconds or thousands of years.
+Density matrices square the problem and the GPU wins only modestly, by 4 to 8
+in our example. Pauli propagation trades exactness for width, and the
+truncation threshold, like the bond extent of an MPS, has to be chosen by
+watching the result converge.
+
+A few practical lessons we paid for while writing this section:
+\begin{itemize}
+\item Interleave the targets and repeat. The first call to any CUDA-Q target
+  costs 0.1 to 2~s of JIT compilation and library setup, and in a shared
+  machine single measurements are noise.
+\item The target name \code{nvidia-fp64} is deprecated in CUDA-Q 0.17; the
+  same simulator is selected with
+  \code{set\_target("nvidia", option="fp64")}.
+\item Check conventions on a tiny case before scaling up: the duality flag of
+  cuDensityMat, the sign convention of the rotation gates in cuPauliProp, and the X-then-Z layout of the packed Pauli
+  strings in cuPauliProp each could have silently produced plausible wrong
+  numbers.
+\item The default \code{MPSConfig()} of the cuTensorNet state API refuses
+  circuits of 24 or more qubits; give it an explicit \code{max\_extent}.
+\item The CPU simulators we could compare against (\code{qpp-cpu} and our own
+  OpenMP code) are 50 to 3000 times slower, so that every serious use of these
+  methods on the \GB{} belongs on the GPU, with the CPU cores free to drive the
+  optimizer, the path search and the Python glue.
+\end{itemize}

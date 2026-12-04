@@ -4,31 +4,33 @@
 \providecommand{\bwchipcite}[1]{[\ref{bw01_chip-src-#1}]}
 \usepgfplotslibrary{groupplots}
 
-This chapter opens the part of the book that looks inside Blackwell. Earlier
-chapters treated the GPU as the programmer sees it through CUDA: streaming
-multiprocessors that run warps, a global memory, a cache, a launch
-(Chapters~\ref{ch:gpu}, \ref{ch:memory} and~\ref{ch:exec}). Here we take the
-other point of view and walk through the hardware itself, one block at a
-time, following the structure of NVIDIA's \emph{RTX Blackwell GPU
-Architecture} whitepaper~\bwchipcite{wp}: the full chip, the graphics
-processing cluster, the texture processing cluster, the streaming
+With this chapter we begin the part of the book which looks inside Blackwell.
+In the earlier chapters we treated the GPU as the programmer sees it through
+CUDA, as streaming multiprocessors running warps, a global memory, a cache and
+a launch (Chapters~\ref{ch:gpu}, \ref{ch:memory} and~\ref{ch:exec}). In this
+chapter we take the other point of view and walk through the hardware itself,
+one block at a time, following the structure of NVIDIA's \emph{RTX Blackwell
+GPU Architecture} whitepaper~\bwchipcite{wp}; we look at the full chip, the
+graphics processing cluster, the texture processing cluster, the streaming
 multiprocessor and its four partitions, the memory system, the fixed-function
 engines and the power management. We then turn to the datacenter members of
-the family, the B200 and the Blackwell Ultra B300, which are built
-differently and have hardware the consumer chips lack, and we end with the
-chip this book runs on, the GB10 of the DGX Spark. For the GB10 we report only
-what is documented or what we measured; NVIDIA has published no whitepaper for
-it. Three small experiments, run for this chapter, fill some of the gaps: how
-many instructions of each kind an SM completes per clock, how the 48 SMs are
-grouped, and how long a load takes at each level of the memory hierarchy.
+the family, the B200 and the Blackwell Ultra B300, which are built differently
+and have hardware which the consumer chips lack, and we end with the chip on
+which this book runs, the GB10 of the DGX Spark. Since NVIDIA has published no
+whitepaper for the GB10, I report for it only what is documented or what we
+measured ourselves. Three small experiments, which I ran for this chapter, fill
+some of the gaps; they tell us how many instructions of each kind an SM
+completes per clock, how the 48 SMs are grouped, and how long a load takes at
+each level of the memory hierarchy.
 
 \begin{cellnote}
-The \cbe{} and the GB10 are built on the same plan: a general-purpose
-processor and an array of throughput processors share one memory. On the Cell
-the PPE ran the operating system and the eight SPEs did the arithmetic, all on
-one die around the Element Interconnect Bus, with 256~MB of XDR memory. On the
-GB10 twenty Arm cores run Linux and 48 SMs do the arithmetic, with 128~GB of
-LPDDR5X that both sides address (Section~\ref{sec:bw01_chip-gb10}).
+It is interesting to observe that the \cbe{} and the GB10 are built on the same
+plan, in which a general-purpose processor and an array of throughput processors
+share one memory. On the Cell the PPE ran the operating system and the eight SPEs
+did the arithmetic, all on one die around the Element Interconnect Bus, with
+256~MB of XDR memory. On the GB10 twenty Arm cores run Linux and 48 SMs do the
+arithmetic, with 128~GB of LPDDR5X which both sides address
+(Section~\ref{sec:bw01_chip-gb10}).
 
 \smallskip\begin{tabular}{@{}p{0.44\linewidth}p{0.50\linewidth}@{}}
 \toprule
@@ -46,38 +48,39 @@ MFC DMA with tag groups & TMA bulk copies with mbarriers (Chapter~\ref{ch:bwdata
 
 \section{One architecture, three kinds of chip}\label{sec:bw01_chip-family}
 
-``Blackwell'' names an architecture, not a chip. NVIDIA uses the name for
-three groups of products that share the instruction-set family and the
-generation of tensor cores but differ in almost everything else
+The name ``Blackwell'' refers to an architecture rather than to a single chip.
+NVIDIA uses it for three groups of products, which share the instruction-set
+family and the generation of tensor cores but differ in almost everything else
 (Figure~\ref{fig:bw01_chip-family}).
 
 \begin{description}
 \item[RTX Blackwell (GB20x).] The graphics chips GB202, GB203, GB205 and
-  smaller ones, sold as GeForce RTX~50 and RTX PRO cards. They have raster
-  engines, ray-tracing cores and video engines, use GDDR7 memory and connect
-  to the host over PCI Express~5.0. Compute capability~12.0
-  (\code{sm\_120}). The whitepaper~\bwchipcite{wp} describes them.
-\item[Datacenter Blackwell (B200, B300).] Two dies in one package with HBM3e
+  smaller ones, which are sold as GeForce RTX~50 and RTX PRO cards. They have
+  raster engines, ray-tracing cores and video engines, use GDDR7 memory, and
+  connect to the host over PCI Express~5.0. Their compute capability is~12.0
+  (\code{sm\_120}), and the whitepaper~\bwchipcite{wp} describes them.
+\item[Datacenter Blackwell (B200, B300).] Two dies in one package, with HBM3e
   memory, NVLink and the new tensor-core instruction set \code{tcgen05} with
-  its tensor memory. Compute capability~10.0 for the B200 and~10.3 for the
-  B300 (table of supported GPUs in the CUTLASS~4 README~\bwchipcite{cutlass}).
-  The \emph{Blackwell Architecture Technical Brief}~\bwchipcite{tb} and the
-  developer blog post \emph{Inside NVIDIA Blackwell Ultra}~\bwchipcite{ultra}
-  describe them.
+  its tensor memory. The compute capability is~10.0 for the B200 and~10.3 for
+  the B300 (see the table of supported GPUs in the CUTLASS~4
+  README~\bwchipcite{cutlass}). They are described in the \emph{Blackwell
+  Architecture Technical Brief}~\bwchipcite{tb} and in the developer blog post
+  \emph{Inside NVIDIA Blackwell Ultra}~\bwchipcite{ultra}.
 \item[GB10.] The GPU of the DGX Spark, packaged with twenty Arm cores and a
-  shared LPDDR5X memory. Compute capability~12.1 (\code{sm\_121}), which puts
-  it in the same family as the RTX chips: \code{compute\_120f} covers 12.0
-  and~12.1 in the CUDA Programming Guide~\bwchipcite{pg}.
+  shared LPDDR5X memory. Its compute capability is~12.1 (\code{sm\_121}), which
+  puts it in the same family as the RTX chips, since in the CUDA Programming
+  Guide~\bwchipcite{pg} \code{compute\_120f} covers both 12.0 and~12.1.
 \end{description}
 
-The compute capability matters to us more than the product name, because it
-decides which instructions \code{ptxas} accepts. The suffix~\code{a}
-(\code{sm\_100a}, \code{sm\_121a}) selects ``architecture-specific'' features
-that run only on that exact target; the suffix~\code{f} selects features that
-the whole family shares~\bwchipcite{pg}. Chapter~\ref{ch:nvcc} explains the
-compilation targets; in this chapter we only need the consequence: an
-instruction that compiles for \code{sm\_100a} may be rejected for
-\code{sm\_121a}, and Section~\ref{sec:bw01_chip-features} shows exactly which.
+For the programmer the compute capability matters more than the product name,
+since it decides which instructions \code{ptxas} will accept. The
+suffix~\code{a} (\code{sm\_100a}, \code{sm\_121a}) selects
+``architecture-specific'' features which run only on that exact target, whereas
+the suffix~\code{f} selects the features which the whole family
+shares~\bwchipcite{pg}. The compilation targets are explained in
+Chapter~\ref{ch:nvcc}; in this chapter we need only the consequence, which is
+that an instruction which compiles for \code{sm\_100a} may be rejected for
+\code{sm\_121a}. Section~\ref{sec:bw01_chip-features} shows exactly which ones are.
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}[x=1mm, y=1mm, font=\footnotesize]
@@ -101,18 +104,18 @@ feature probe.}\label{fig:bw01_chip-family}
 
 \section{The GB202 full chip}\label{sec:bw01_chip-gb202}
 
-The whitepaper takes the GB202, the largest RTX Blackwell die, as its
-example, and so do we. The full die has 92.2~billion transistors on 750~mm$^2$
-in TSMC's 4N process, organised as 12 graphics processing clusters (GPCs), 96
+The whitepaper takes the GB202, the largest RTX Blackwell die, as its example,
+and we shall do the same. The full die has 92.2~billion transistors on 750~mm$^2$
+in TSMC's 4N process, organized as 12 graphics processing clusters (GPCs), 96
 texture processing clusters (TPCs) and 192 streaming multiprocessors (SMs),
 with a 512-bit memory interface built from sixteen 32-bit memory controllers.
 It carries 24\,576 FP32 ``CUDA cores'', 192 ray-tracing (RT) cores, 768 tensor
 cores, 768 texture units, 192 ROPs, 128~MB of L2 cache, 24\,576~KB of L1 and
 49\,152~KB of register file in total (\bwchipcite{wp}, Appendix~A). No product
-enables all of it: the GeForce RTX~5090 uses 11 GPCs, 85 TPCs and 170 SMs, and
-96~MB of the L2 (Table~\ref{tab:bw01_chip-gb202}).
-Figure~\ref{fig:bw01_chip-full} is our redrawing of the whitepaper's block
-diagram.
+enables all of it; the GeForce RTX~5090, for example, uses 11 GPCs, 85 TPCs and
+170 SMs, and 96~MB of the L2 (Table~\ref{tab:bw01_chip-gb202}).
+Figure~\ref{fig:bw01_chip-full} is our redrawing of the block diagram of the
+whitepaper.
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
@@ -156,29 +159,29 @@ encoders and decoders. The whitepaper notes that the two FP64 units per SM
 are not drawn; the display engine is not drawn either.}\label{fig:bw01_chip-full}
 \end{figure}
 
-Reading Figure~\ref{fig:bw01_chip-full} from top to bottom, each block has one
-job:
+If we read Figure~\ref{fig:bw01_chip-full} from top to bottom, we find that each
+block has one job, as follows.
 
 \begin{description}
 \item[Host interface.] The PCI Express~5.0 endpoint through which the CPU
-  writes commands and through which copies to and from host memory pass. It
-  is the only link of a discrete RTX card to the rest of the system.
+  writes its commands, and through which the copies to and from host memory
+  pass. It is the only link of a discrete RTX card to the rest of the system.
 \item[AI Management Processor.] A RISC-V processor ``at the front of the GPU
-  pipeline'' that schedules GPU contexts in place of the CPU
+  pipeline'' which schedules GPU contexts in place of the CPU
   (Section~\ref{sec:bw01_chip-engines}).
 \item[GigaThread engine.] The global work distributor. It takes the grids of
-  launched kernels (and graphics work) and hands thread blocks to SMs that
-  have room for them. The whitepaper only names it; Chapter~\ref{ch:bwdata}
-  returns to what it does for clusters.
-\item[Optical flow engine, NVENC, NVDEC.] Fixed-function video units. The
-  diagram of the full chip draws four encoders and four decoders; the
+  the launched kernels (and the graphics work) and hands thread blocks to those
+  SMs which have room for them. The whitepaper only names it, and we return in
+  Chapter~\ref{ch:bwdata} to what it does for clusters.
+\item[Optical flow engine, NVENC, NVDEC.] The fixed-function video units. The
+  diagram of the full chip draws four encoders and four decoders, of which the
   RTX~5090 enables three and two (Table~\ref{tab:bw01_chip-gb202}).
-\item[GPCs.] Twelve copies of the same cluster, which contain all the shader
-  and graphics units (next section).
-\item[L2 cache.] A single cache shared by all SMs and by the copy engines.
-  Every access to device memory goes through it.
+\item[GPCs.] Twelve copies of the same cluster, which between them contain all
+  the shader and graphics units (see the next section).
+\item[L2 cache.] A single cache, shared by all the SMs and by the copy engines;
+  every access to device memory goes through it.
 \item[Memory controllers.] Sixteen 32-bit GDDR7 controllers, each driving its
-  own memory devices; together the 512-bit interface.
+  own memory devices, which together make up the 512-bit interface.
 \end{description}
 
 \begin{table}[tbp]\centering\small
@@ -211,11 +214,11 @@ Total graphics power & --- & 575 W \\
 \end{tabular}
 \end{table}
 
-\paragraph{Reading the peak numbers.} Vendor peak rates are products of
-unit counts, clock and work per unit and clock, so dividing a rate by the
-number of SMs and the boost clock recovers the work per SM and clock that the
-vendor assumes. For the RTX~5090 (170 SMs, 2407~MHz) the dense figures of
-Table~\ref{tab:bw01_chip-gb202} give:
+\paragraph{Reading the peak numbers.} The peak rates of a vendor are products
+of unit counts, clock, and work per unit and clock; thus, if we divide a rate by
+the number of SMs and by the boost clock, we recover the work per SM and clock
+which the vendor assumes. For the RTX~5090 (170 SMs, 2407~MHz) the dense figures
+of Table~\ref{tab:bw01_chip-gb202} give the following:
 \begin{center}\small
 \begin{tabular}{@{}lrrr@{}}
 \toprule
@@ -230,28 +233,29 @@ FP4 tensor, FP32 accumulate & 1676 & 4096 & 1024 \\
 \bottomrule
 \end{tabular}
 \end{center}
-The FP32 row is $128 \times 2$: 128 lanes, two floating-point operations per
-fused multiply-add, as we measure on the GB10 in
+The FP32 row is $128 \times 2$, that is, 128 lanes with two floating-point
+operations per fused multiply-add, as we measure on the GB10 in
 Section~\ref{sec:bw01_chip-int}. Each halving of the operand width doubles the
 tensor-core rate, and on this card FP32 accumulation costs a factor of two
-against FP16 accumulation; the whitepaper does not explain that factor. The
-arithmetic is a tool for reading vendor tables, not a way to predict another
-chip: the same division cannot be applied to the GB10, whose tensor-core
-rates NVIDIA does not state (Section~\ref{sec:bw01_chip-tc}).
+against FP16 accumulation, a factor which the whitepaper does not explain. Note
+that this arithmetic is a tool for reading vendor tables and cannot be used to
+predict another chip; in particular the same division cannot be applied to the
+GB10, whose tensor-core rates NVIDIA does not state
+(Section~\ref{sec:bw01_chip-tc}).
 
 \subsection{The graphics processing cluster}\label{sec:bw01_chip-gpc}
 
-The GPC is the largest replicated block. The whitepaper describes a GB20x GPC
-as a raster engine, two ROP partitions of eight ROP units each, and eight TPCs
-of two SMs each (Figure~\ref{fig:bw01_chip-gpc}). The raster engine converts
-triangles into pixel fragments; the ROPs (raster operation units) do the
-final blending, depth test and write of pixels. Neither is used by a CUDA
-kernel. For compute the GPC matters for a different reason: it is the unit
-inside which a \emph{thread block cluster} is placed. All blocks of one
-cluster run on SMs of the same GPC, so that they can reach each other's shared
-memory, and the largest cluster a chip can schedule is bounded by the number
-of SMs in a GPC. Section~\ref{sec:bw01_chip-topology} uses this to find the
-groups of SMs on the GB10.
+The GPC is the largest replicated block of the chip. The whitepaper describes a
+GB20x GPC as a raster engine, two ROP partitions of eight ROP units each, and
+eight TPCs of two SMs each (Figure~\ref{fig:bw01_chip-gpc}). The raster engine
+converts triangles into pixel fragments, and the ROPs (raster operation units)
+do the final blending, depth test and write of the pixels; a CUDA kernel uses
+neither of them. For compute the GPC matters for a different reason, since it
+is the unit inside which a \emph{thread block cluster} is placed. All the blocks
+of one cluster run on SMs of the same GPC, so that they can reach each other's
+shared memory, and thus the largest cluster which a chip can schedule is bounded
+by the number of SMs in a GPC. In Section~\ref{sec:bw01_chip-topology} we use
+this fact to find the groups of SMs on the GB10.
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
@@ -283,18 +287,18 @@ Section~\ref{sec:bw01_chip-sm}.}\label{fig:bw01_chip-gpc}
 \subsection{The texture processing cluster}\label{sec:bw01_chip-tpc}
 
 A TPC pairs two SMs with one \emph{PolyMorph engine}, the geometry front end
-that prepares primitives for the raster engine; the whitepaper names it
-without describing it further. In a compute workload a TPC is simply two SMs
-that sit next to each other. Two observations from our own tools show the
-pairing on the GB10: Nsight Compute reports ``\# TPCs 24'' next to
+which prepares primitives for the raster engine; the whitepaper names it
+without describing it any further. In a compute workload a TPC is simply two
+SMs which sit next to each other. Two observations made with our own tools show
+this pairing on the GB10. Nsight Compute reports ``\# TPCs 24'' next to
 ``\# SMs 48'' for every kernel
 (\code{artifacts/\allowbreak gb10/\allowbreak gold\_prof/\allowbreak ncu\_cuda\_v1.txt}), and in the cluster
 experiment of Section~\ref{sec:bw01_chip-topology} the two blocks of every
 2-block cluster land on SMs $2k$ and $2k+1$ (Figure~\ref{fig:bw01_chip-tpc}).
-The datacenter chips give the pair a role in the tensor-core instruction set:
-a \code{tcgen05} MMA with \code{cta\_group::2} lets two CTAs on paired SMs
-execute one matrix multiply together (\bwchipcite{cutedsl},
-\bwchipcite{ultra}). The GB10 does not have that instruction
+The datacenter chips go further and give the pair a role in the tensor-core
+instruction set; a \code{tcgen05} MMA with \code{cta\_group::2} lets two CTAs on
+paired SMs execute one matrix multiply together (\bwchipcite{cutedsl},
+\bwchipcite{ultra}). The GB10, however, does not have that instruction
 (Section~\ref{sec:bw01_chip-features}).
 
 \begin{figure}[tbp]\centering
@@ -330,15 +334,15 @@ TPCs.}\label{fig:bw01_chip-tpc}
 
 \section{The streaming multiprocessor}\label{sec:bw01_chip-sm}
 
-Each GB202 SM contains 128 CUDA cores, one fourth-generation RT core, four
-fifth-generation tensor cores, four texture units, a 256~KB register file and
-128~KB of combined L1 data cache and shared memory~\bwchipcite{wp}. Like every
-NVIDIA SM since Volta, it is divided into four \emph{partitions} (also called
-sub-partitions, SMSPs), each with its own scheduler, register file and
-execution units; the L1/shared memory, the texture units and the RT core are
-shared by the four (Figure~\ref{fig:bw01_chip-sm}). Two FP64 units per SM are
-present but not drawn by NVIDIA; the whitepaper says they are there so that
-programs with FP64 code run correctly, at 1/64 of the FP32 rate.
+Each SM of the GB202 contains 128 CUDA cores, one fourth-generation RT core,
+four fifth-generation tensor cores, four texture units, a 256~KB register file
+and 128~KB of combined L1 data cache and shared memory~\bwchipcite{wp}. Like
+every NVIDIA SM since Volta, it is divided into four \emph{partitions} (also
+called sub-partitions, or SMSPs), each with its own scheduler, register file and
+execution units, while the L1/shared memory, the texture units and the RT core
+are shared by the four (Figure~\ref{fig:bw01_chip-sm}). There are also two FP64
+units per SM, which NVIDIA does not draw; according to the whitepaper they are
+there so that programs with FP64 code run correctly, at 1/64 of the FP32 rate.
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
@@ -379,23 +383,23 @@ SM are not drawn.}\label{fig:bw01_chip-sm}
 
 \subsection{A partition}\label{sec:bw01_chip-partition}
 
-Figure~\ref{fig:bw01_chip-part} follows one instruction through a partition.
-The \emph{warp scheduler} holds the warps assigned to this partition and, in
-every clock, may select one that is ready and issue one instruction for its 32
-threads; ``32 threads/clk'' in the whitepaper's label is this rate. On the
-GB10 a scheduler can hold up to 12 warps (Nsight Compute: ``hardware maximum
-of 12'' warps per scheduler), and four partitions times 12 gives the 48
-resident warps, or 1536 threads, that the device query reports. The
-instruction reads its operands from the partition's register file of
-16\,384 32-bit registers (64~KB), and the dispatch unit sends it to one of the
-execution pipes. The whitepaper draws the pipes as blocks; NVIDIA does not
-document their internal structure, but Nsight Compute counts instructions per
-pipe under names that we use in what follows: \code{fma} (split into
-\code{fmaheavy} and \code{fmalite}), \code{alu}, \code{fp64}, \code{xu} (the
-SFU), \code{lsu}, \code{tensor}. The register file of an SM (four times
-64~KB) is the 256~KB of the whitepaper; the CUDA limits that follow from it,
-65\,536 registers per SM and at most 255 per thread, are the same on every
-Blackwell variant~\bwchipcite{tg}.
+In Figure~\ref{fig:bw01_chip-part} we follow one instruction through a
+partition. The \emph{warp scheduler} holds the warps assigned to this partition,
+and in every clock it may select one which is ready and issue one instruction for
+its 32 threads; this is the rate meant by ``32 threads/clk'' in the label of the
+whitepaper. On the GB10 a scheduler can hold up to 12 warps (Nsight Compute
+reports a ``hardware maximum of 12'' warps per scheduler), and four partitions
+times 12 gives the 48 resident warps, or 1536 threads, which the device query
+reports. The instruction reads its operands from the register file of the
+partition, of 16\,384 32-bit registers (64~KB), and the dispatch unit sends it to
+one of the execution pipes. The whitepaper draws the pipes as blocks, and NVIDIA
+does not document their internal structure; Nsight Compute, however, counts
+instructions per pipe, under names which we shall use in what follows:
+\code{fma} (split into \code{fmaheavy} and \code{fmalite}), \code{alu},
+\code{fp64}, \code{xu} (the SFU), \code{lsu} and \code{tensor}. The register file
+of an SM (four times 64~KB) is the 256~KB of the whitepaper, and the CUDA limits
+which follow from it, 65\,536 registers per SM and at most 255 per thread, are
+the same on every Blackwell variant~\bwchipcite{tg}.
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
@@ -421,20 +425,21 @@ Blackwell variant~\bwchipcite{tg}.
 \end{tikzpicture}
 \caption{The path of an instruction through one SM partition: fetched from the
 L0 instruction cache, selected by the warp scheduler, operands read from the
-64~KB register file, executed in one pipe. The organisation follows the
+64~KB register file, executed in one pipe. The organization follows the
 whitepaper~\bwchipcite{wp}; the lane numbers are measured on the GB10 and are
 not vendor figures.}\label{fig:bw01_chip-part}
 \end{figure}
 
 \subsection{The unified FP32/INT32 datapath}\label{sec:bw01_chip-int}
 
-The change to the SM that the whitepaper emphasises is the integer datapath.
-In the Ada SM (RTX~40) each partition had 16 lanes that could do FP32 or INT32
-and 16 lanes that could do only FP32. In Blackwell all 32 lanes are drawn as
-``FP32/INT32'' (Figure~\ref{fig:bw01_chip-ada}). Version~1.1 of the
-whitepaper qualifies the claim: integer throughput is doubled for many, not
-all, integer instructions, and a unified lane executes either an FP32 or an
-INT32 operation in a given clock. Table~3 of the whitepaper accordingly lists
+The change to the SM which the whitepaper emphasizes most is the integer
+datapath. In the Ada SM (RTX~40) each partition had 16 lanes which could do FP32
+or INT32 and 16 lanes which could do only FP32; in Blackwell all 32 lanes are
+drawn as ``FP32/INT32'' (Figure~\ref{fig:bw01_chip-ada}). Version~1.1 of the
+whitepaper qualifies the claim somewhat, saying that integer throughput is
+doubled for many (but not all) integer instructions, and that a unified lane
+executes either an FP32 or an INT32 operation in a given clock. Accordingly,
+Table~3 of the whitepaper lists
 the RTX~5090 at 104.8~TOP/s INT32, equal to its FP32 rate, against 41.3 for
 the RTX~4090 at 82.6~TFLOP/s FP32.
 
@@ -462,20 +467,22 @@ become FP32/INT32 lanes. What this means in instructions per clock is measured
 in Table~\ref{tab:bw01_chip-tput}.}\label{fig:bw01_chip-ada}
 \end{figure}
 
-What does ``unified'' mean in instructions per clock? The whitepaper does not
-say, and the CUDA Programming Guide no longer lists per-instruction throughput
-for compute capability~12.x~\bwchipcite{pg}. We measured it. The program
+What, then, does ``unified'' mean in instructions per clock? The whitepaper
+does not say, and the CUDA Programming Guide no longer lists the
+per-instruction throughput for compute capability~12.x~\bwchipcite{pg}, so we
+measured it ourselves. The program
 \code{src/\allowbreak bw/\allowbreak bw01\_chip\_probe.cu} (mode \code{tput}) launches six 256-thread
-blocks per SM, enough for the maximum of 48 warps; every thread runs eight
-independent dependency chains of one instruction type, so that latency is
-hidden and only the issue rate counts. We read the rate two ways: from
-\code{clock64()} at the start and end of each block, grouped by the SM the
-block ran on (\code{\%smid}), and from Nsight Compute counters
-(\code{sm\_\_inst\_executed\_pipe\_*} divided by \code{sm\_\_cycles\_active}),
-which count only cycles in which our kernel was active on the SM and so are
-not disturbed by the other users of the shared GPU. We checked in the SASS
-that each chain compiles to the instruction named (\code{FFMA}, \code{IMAD},
-\code{IADD3}, \code{HFMA2}, \code{DFMA}, \code{MUFU.EX2}).
+blocks per SM, which is enough for the maximum of 48 warps; every thread runs
+eight independent dependency chains of one instruction type, so that the
+latency is hidden and only the issue rate counts. We read the rate in two ways.
+The first is from \code{clock64()} at the start and end of each block, grouped
+by the SM on which the block ran (\code{\%smid}); the second is from the Nsight
+Compute counters (\code{sm\_\_inst\_executed\_pipe\_*} divided by
+\code{sm\_\_cycles\_active}), which count only the cycles in which our kernel was
+active on the SM, and so are not disturbed by the other users of the shared
+GPU. We also checked in the SASS that each chain compiles to the instruction
+named (\code{FFMA}, \code{IMAD}, \code{IADD3}, \code{HFMA2}, \code{DFMA},
+\code{MUFU.EX2}).
 
 \begin{table}[tbp]\centering\small
 \caption{Instructions completed per clock per SM on the GB10, in thread
@@ -503,31 +510,33 @@ Instruction & ncu & \code{clock64} & pipes used (ncu) \\
 
 \begin{measured}[Measured: the integer and floating-point pipes of a GB10 SM]
 Table~\ref{tab:bw01_chip-tput} and Figure~\ref{fig:bw01_chip-tputfig} show
-what the GB10 does per SM and clock:
+what the GB10 does per SM and clock, and we can read the following from them.
 \begin{itemize}
 \item \code{FFMA} reaches 124 of a possible 128 lanes, issued half to
   \code{fmaheavy} and half to \code{fmalite}. These are the 128 ``CUDA cores''
-  per SM of the device query; the \code{deviceQuery} sample takes that number
-  from a table indexed by compute capability, and our count confirms it.
-\item An integer multiply-add (\code{IMAD}) runs only on \code{fmaheavy}, an
-  integer add (\code{IADD3}) only on \code{alu}; each alone reaches 64 lanes.
-  Mixed one to one they reach 118, close to the 128-lane issue limit of four
-  schedulers. Integer throughput doubles when the instruction stream mixes
-  the two kinds, which is one way to read the whitepaper's ``doubled for many
-  integer instructions''.
-\item \code{FFMA} mixed with \code{IMAD} also stays near 128: the integer
-  multiply takes the heavy half and the floating-point FMA the lite half.
-  This is the sense of ``either FP32 or INT32 in a given clock''.
+  per SM of the device query; since the \code{deviceQuery} sample takes that
+  number from a table indexed by compute capability, it is good to see our
+  count confirm it.
+\item An integer multiply-add (\code{IMAD}) runs only on \code{fmaheavy}, and an
+  integer add (\code{IADD3}) only on \code{alu}; each of them alone reaches 64
+  lanes. Mixed one to one they reach 118, close to the 128-lane issue limit of
+  four schedulers. Thus integer throughput doubles when the instruction stream
+  mixes the two kinds, which is one way to read the ``doubled for many integer
+  instructions'' of the whitepaper.
+\item \code{FFMA} mixed with \code{IMAD} also stays near 128, the integer
+  multiply taking the heavy half and the floating-point FMA the lite half; this
+  is the sense in which a lane does ``either FP32 or INT32 in a given clock''.
 \item \code{FFMA} mixed with \code{IADD3} reaches only 87. We expected close to
-  128, since the two use different pipes; we do not know the reason, and
-  NVIDIA does not document the dispatch rules that would explain it.
+  128, since the two use different pipes, but we do not know the reason, and
+  NVIDIA does not document the dispatch rules which would explain it.
 \item \code{HFMA2} issues 64 lanes per clock, each doing two FP16
-  multiply-adds, so FP16 without tensor cores has the FLOP rate of FP32, as
+  multiply-adds, so that FP16 without tensor cores has the FLOP rate of FP32, as
   Table~3 of the whitepaper states for the RTX~5090.
-\item \code{DFMA}: 1.7 lanes per clock, against 2 expected from two FP64 units
-  per SM; the device reports a single-to-double performance ratio of 64
-  (\code{bw01\_chip\_attrs.txt}).
-\item The SFU computes 16 exponentials per clock per SM, four per partition.
+\item \code{DFMA} reaches 1.7 lanes per clock, against the 2 we would expect from
+  two FP64 units per SM; the device reports a single-to-double performance ratio
+  of 64 (\code{bw01\_chip\_attrs.txt}).
+\item The SFU computes 16 exponentials per clock per SM, that is, four per
+  partition.
 \end{itemize}
 \end{measured}
 
@@ -549,15 +558,15 @@ is the issue limit of four warp schedulers, $4 \times 32 = 128$ lanes per
 clock. GB10, Nsight Compute, 25~Nov~2026.}\label{fig:bw01_chip-tputfig}
 \end{figure}
 
-\paragraph{What the scheduler sees.} The SASS of the kernels
-(Chapter~\ref{ch:sass} explains the notation; the full listing is in the
-file \code{bw01\_chip\_probe\_sm121.sass} of the artifacts) shows why these streams keep every pipe busy. The FFMA
-kernel is a run of independent fused multiply-adds, each on its own
-accumulator register, all reading the same multiplier \code{R7}; the
-\code{.reuse} flag tells the hardware to keep that operand in the operand
-reuse cache rather than read the register file again. The mixed integer kernel
-alternates \code{IADD3} and \code{IMAD} instructions on different registers,
-so that consecutive instructions go to different pipes:
+\paragraph{What the scheduler sees.} The SASS of the kernels shows why these
+streams keep every pipe busy (Chapter~\ref{ch:sass} explains the notation, and
+the full listing is in the file \code{bw01\_chip\_probe\_sm121.sass} of the
+artifacts). The FFMA kernel is a run of independent fused multiply-adds, each
+on its own accumulator register and all reading the same multiplier \code{R7};
+the \code{.reuse} flag tells the hardware to keep that operand in the operand
+reuse cache instead of reading the register file again. The mixed integer
+kernel alternates \code{IADD3} and \code{IMAD} instructions on different
+registers, so that consecutive instructions go to different pipes:
 
 \begin{lstlisting}[style=asm]
 /*0570*/ FFMA R30, R7.reuse, R30, 0.99989998340606689453 ;   // tput_kernel<0>
@@ -571,33 +580,34 @@ so that consecutive instructions go to different pipes:
 /*0840*/ IMAD R13, R13, R13, 0x7 ;
 \end{lstlisting}
 
-\noindent Each instruction occupies one issue slot of its partition's
-scheduler for one warp, so one partition can start at most one of these lines
-per clock. A pipe that is only 16 lanes wide needs two clocks for a 32-thread
-warp; that is why \code{IMAD} alone, which can use only \code{fmaheavy},
-reaches 64 lanes per SM and clock (16 per partition) while \code{FFMA}, which
-can use both halves, reaches 128. NVIDIA does not document this mechanism; it
-is the simplest model consistent with all rows of Table~\ref{tab:bw01_chip-tput}
-except the \code{FFMA}+\code{IADD3} mixture.
+\noindent Each instruction occupies one issue slot of the scheduler of its
+partition for one warp, so a partition can start at most one of these lines per
+clock. Since a pipe which is only 16 lanes wide needs two clocks for a 32-thread
+warp, \code{IMAD} alone, which can use only \code{fmaheavy}, reaches 64 lanes per
+SM and clock (16 per partition), while \code{FFMA}, which can use both halves,
+reaches 128. NVIDIA does not document this mechanism; I offer it as the simplest
+model consistent with all the rows of Table~\ref{tab:bw01_chip-tput}, except the
+\code{FFMA}+\code{IADD3} mixture.
 
 \subsection{Load/store units, L1 data cache and shared memory, texture}
 
-Each partition has four load/store units, which compute addresses and pass
-memory instructions to the SM's L1. The L1 data cache and the shared memory
-are one SRAM array of 128~KB per SM on the GB20x~\bwchipcite{wp}, divided at
-run time between cache and software-managed shared memory; a kernel requests
-the split with \code{cudaFuncAttributePreferredSharedMemoryCarveout}. The
-four texture units filter and fetch image data; on Blackwell they do twice as
-many point-sampled lookups per clock as on Ada~\bwchipcite{wp}. A compute
-kernel reaches them through texture objects.
+Each partition has four load/store units, which compute the addresses and pass
+the memory instructions on to the L1 of the SM. On the GB20x the L1 data cache
+and the shared memory are one SRAM array of 128~KB per SM~\bwchipcite{wp}, which
+is divided at run time between cache and software-managed shared memory; a
+kernel requests the split with
+\code{cudaFuncAttributePreferredSharedMemoryCarveout}. The four texture units
+filter and fetch image data, and on Blackwell they do twice as many
+point-sampled lookups per clock as on Ada~\bwchipcite{wp}; a compute kernel
+reaches them through texture objects.
 
-The sources disagree on how much of the 128~KB a CUDA program may use as
-shared memory on compute capability~12.x. The Blackwell tuning
+Unfortunately the sources disagree on how much of the 128~KB a CUDA program may
+use as shared memory on compute capability~12.x. The Blackwell tuning
 guide~\bwchipcite{tg} gives 128~KB per SM and 99~KB per block for compute
-capability~12.0, and 32 resident blocks per SM. The CUDA Programming
+capability~12.0, with 32 resident blocks per SM, whereas the CUDA Programming
 Guide~\bwchipcite{pg} gives a 128~KB unified array of which up to 100~KB can
-be shared memory, 99~KB per block and 24 blocks per SM. The GB10 agrees with
-the Programming Guide (Table~\ref{tab:bw01_chip-limits}): it reports
+be shared memory, with 99~KB per block and 24 blocks per SM. The GB10 agrees
+with the Programming Guide (Table~\ref{tab:bw01_chip-limits}); it reports
 102\,400~bytes of shared memory per SM, 101\,376 per block after opt-in (1~KB
 per block is reserved by CUDA), and at most 24 blocks per SM, which is also
 the ``Block Limit SM'' that Nsight Compute prints for every kernel in
@@ -627,11 +637,11 @@ Portable / largest cluster & 8 / 16 & 8 / --- & 8 / 12 (measured) \\
 \end{table}
 
 \paragraph{Occupancy on the two SM designs.} The difference between the
-datacenter SM and the 12.x SM is easiest to see in a worked example. Take a
+datacenter SM and the 12.x SM is easiest to see in a worked example. Consider a
 kernel with 256 threads per block (8 warps), 64 registers per thread and
-33~KB of shared memory per block, a typical shape for a tiled matrix kernel.
-Each resource limits the number of resident blocks per SM separately, and the
-smallest limit wins:
+33~KB of shared memory per block, which is a typical shape for a tiled matrix
+kernel. Each resource limits the number of resident blocks per SM separately,
+and the smallest of these limits wins:
 \begin{center}\small
 \begin{tabular}{@{}lcc@{}}
 \toprule
@@ -647,37 +657,37 @@ Resident warps / occupancy & 16 of 48 = 33\,\% & 32 of 64 = 50\,\% \\
 \bottomrule
 \end{tabular}
 \end{center}
-On the GB10 the shared memory is the binding limit, on the B200 the
-registers. A kernel tuned for one design is therefore not tuned for the
-other: halving the shared memory per block doubles the GB10's occupancy and
-leaves the B200's unchanged. Nsight Compute prints these limits as ``Block
+On the GB10 the binding limit is the shared memory, and on the B200 it is the
+registers. Thus a kernel tuned for one design is not tuned for the other;
+halving the shared memory per block doubles the occupancy of the GB10 and
+leaves that of the B200 unchanged. Nsight Compute prints these limits as ``Block
 Limit Registers'', ``Block Limit Shared Mem'' and ``Block Limit Warps''
 (Chapter~\ref{ch:profiling}); the occupancy experiment of
 Chapter~\ref{ch:exec} varies them one at a time on the GB10.
 
 \subsection{Fifth-generation tensor cores and the new formats}\label{sec:bw01_chip-tc}
 
-Each partition has one tensor core, a unit that executes a small matrix
+Each partition has one tensor core, a unit which executes a small matrix
 multiply-accumulate $D = A \times B + C$ on tiles held in registers (or, on
 the datacenter chips, in shared and tensor memory). The RTX Blackwell tensor
-cores support FP16, BF16, TF32, INT8 and the FP8 formats of Hopper's
-Transformer Engine, and add FP6 and FP4 together with the ``second-generation
-FP8 Transformer Engine'' of the datacenter chips~\bwchipcite{wp}. NVIDIA's
-dense figures for the RTX~5090 (Table~\ref{tab:bw01_chip-gb202}) are
-209.5~TFLOP/s for FP16 and 419 for FP8, both with FP32 accumulation, 838 for
-FP8 with FP16 accumulation, and 1676 for FP4 with FP32 accumulation: FP4 runs
-at twice the best FP8 rate, as the whitepaper's Figure~8 says. The sparse
-figures are twice the dense ones.
+cores support FP16, BF16, TF32, INT8 and the FP8 formats of the Hopper
+Transformer Engine, and they add FP6 and FP4, together with the
+``second-generation FP8 Transformer Engine'' of the datacenter
+chips~\bwchipcite{wp}. The dense figures which NVIDIA gives for the RTX~5090
+(Table~\ref{tab:bw01_chip-gb202}) are 209.5~TFLOP/s for FP16 and 419 for FP8,
+both with FP32 accumulation, 838 for FP8 with FP16 accumulation, and 1676 for
+FP4 with FP32 accumulation; thus FP4 runs at twice the best FP8 rate, as
+Figure~8 of the whitepaper says. The sparse figures are twice the dense ones.
 
-The formats themselves are short floating-point numbers with a sign, a few
-exponent bits and fewer mantissa bits (Figure~\ref{fig:bw01_chip-formats}).
+The formats themselves are short floating-point numbers, with a sign, a few
+exponent bits and even fewer mantissa bits (Figure~\ref{fig:bw01_chip-formats}).
 FP4 (E2M1) can represent only the values $0, \pm 0.5, \pm 1, \pm 1.5, \pm 2,
-\pm 3, \pm 4, \pm 6$, so it is always used with a scale factor shared by a
-small block of values. NVIDIA's NVFP4 stores one FP8 (E4M3) scale per block of
-16 FP4 values plus one FP32 scale per tensor~\bwchipcite{ultra}.
-Chapter~\ref{ch:bwtensor} treats the formats, the block-scaled MMA
-instructions and their rounding in detail; here it is enough to know which
-ones each chip executes. On the GB10 the feature probe compiles an FP8
+\pm 3, \pm 4, \pm 6$, and so it is always used with a scale factor shared by a
+small block of values; the NVFP4 scheme of NVIDIA stores one FP8 (E4M3) scale per
+block of 16 FP4 values plus one FP32 scale per tensor~\bwchipcite{ultra}.
+We treat the formats, the block-scaled MMA instructions and their rounding in
+detail in Chapter~\ref{ch:bwtensor}; here it is enough to know which of them
+each chip executes. On the GB10 the feature probe compiles an FP8
 \code{mma.sync} (shape m16n8k32, E4M3) and the block-scaled FP4
 \code{mma.sync} (\code{kind::mxf4nvf4.block\_scale}, E2M1 with UE4M3 scales)
 for \code{sm\_121a}; the same block-scaled \code{mma.sync} is rejected for
@@ -714,11 +724,11 @@ finite values are those of the standard encodings; Chapter~\ref{ch:bwtensor}
 derives them and the scaled instructions.}\label{fig:bw01_chip-formats}
 \end{figure}
 
-What the GB10's tensor cores deliver is not known from NVIDIA documents; we
-have only earlier runs of the CUTLASS profiler on this machine
+What the tensor cores of the GB10 deliver cannot be learnt from the NVIDIA
+documents; all we have are some earlier runs of the CUTLASS profiler on this machine
 (\code{\textasciitilde/\allowbreak SYSTEM\_INFORMATION/\allowbreak CUTLASS\_PROFILER.md} on
 spark-bc08). They used kernels built on the Ampere-style \code{mma.sync}
-instructions; the fastest results were:
+instructions, and the fastest results were the following:
 \begin{itemize}
 \item 56~TFLOP/s with FP16 inputs at $1024^3$, kernel\\
   \code{cutlass\_tensorop\_h16816gemm\_256x128\_32x3};
@@ -728,42 +738,43 @@ instructions; the fastest results were:
   kernels at $4352 \times 4096 \times 4096$
   (\code{CUTLASS\_PROFILER\_FEB2026.md}).
 \end{itemize}
-These are profiler outputs under unrecorded load, not peak figures;
-Chapter~\ref{ch:bwgemm} measures matrix multiplication properly.
+These are profiler outputs taken under an unrecorded load, and should not be
+read as peak figures; we measure matrix multiplication properly in
+Chapter~\ref{ch:bwgemm}.
 
 \subsection{Fourth-generation RT cores}
 
-The RT core accelerates ray tracing: it traverses a bounding volume hierarchy
-(BVH) and tests rays against boxes and triangles while the SM does shading.
-Blackwell's RT core doubles the ray--triangle intersection rate of Ada and adds
-hardware for \emph{Mega Geometry}: a triangle cluster intersection engine and
-a triangle cluster compression engine that work on clusters of up to 256
+The RT core accelerates ray tracing; it traverses a bounding volume hierarchy
+(BVH) and tests rays against boxes and triangles while the SM does the shading.
+The Blackwell RT core doubles the ray--triangle intersection rate of Ada and adds
+hardware for \emph{Mega Geometry}, namely a triangle cluster intersection engine
+and a triangle cluster compression engine, which work on clusters of up to 256
 triangles as BVH primitives, so that level-of-detail systems such as Nanite
-can rebuild acceleration structures every frame. It also intersects
-\emph{linear swept spheres}, a primitive for hair and fur that NVIDIA reports
-as about twice as fast and five times smaller than triangle strips, and keeps
-Ada's opacity micromap engine~\bwchipcite{wp}. \emph{Shader Execution
-Reordering}~2.0 regroups divergent threads of ray-tracing and neural shaders
-into coherent warps; the whitepaper states that its reorder logic is twice as
-efficient as Ada's. None of this is reachable from CUDA C++; OptiX, DirectX
-Raytracing and Vulkan expose it. Whether the GB10 contains RT cores is not
-stated in any source we have.
+can rebuild their acceleration structures every frame. It also intersects
+\emph{linear swept spheres}, a primitive for hair and fur which NVIDIA reports
+as about twice as fast and five times smaller than triangle strips, and it keeps
+the opacity micromap engine of Ada~\bwchipcite{wp}. \emph{Shader Execution
+Reordering}~2.0 regroups the divergent threads of ray-tracing and neural shaders
+into coherent warps, and the whitepaper states that its reorder logic is twice as
+efficient as that of Ada. None of this is reachable from CUDA C++, since it is
+exposed through OptiX, DirectX Raytracing and Vulkan. Whether the GB10 contains
+RT cores at all is not stated in any source we have.
 
 \section{The memory subsystem}\label{sec:bw01_chip-mem}
 
 \subsection{GDDR7 on the GB202}
 
-The RTX~50 cards are the first GPUs with GDDR7. The whitepaper explains the
-change of signalling: GDDR6X used PAM4 (four voltage levels, two bits per
-symbol), GDDR7 uses PAM3 (three levels, 1.5 bits per symbol with NVIDIA's pin
-encoding). Fewer levels give a larger voltage step between them and so a
-better signal-to-noise ratio, which in turn allows higher symbol rates; GDDR7
+The RTX~50 cards are the first GPUs with GDDR7, and the whitepaper explains the
+change of signaling. GDDR6X used PAM4 (four voltage levels, two bits per
+symbol), while GDDR7 uses PAM3 (three levels, 1.5 bits per symbol with the pin
+encoding of NVIDIA). Fewer levels give a larger voltage step between them, and so
+a better signal-to-noise ratio, which in turn allows higher symbol rates; GDDR7
 also doubles the number of independent channels
 (Figure~\ref{fig:bw01_chip-pam}). The RTX~5090 runs its 512-bit bus at
-28~Gbps per pin for 1792~GB/s, the RTX~5080 its 256-bit bus at 30~Gbps for
-960~GB/s. GDDR7 on RTX cards has error correction inside the DRAM die
-(single-bit correction, always on, with no performance cost according to
-NVIDIA), CRC on the link, and error detection and replay~\bwchipcite{wp}.
+28~Gbps per pin for 1792~GB/s, and the RTX~5080 its 256-bit bus at 30~Gbps for
+960~GB/s. On RTX cards GDDR7 has error correction inside the DRAM die
+(single-bit correction, always on, and according to NVIDIA with no performance
+cost), CRC on the link, and error detection and replay~\bwchipcite{wp}.
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
@@ -792,13 +803,13 @@ GDDR7~\bwchipcite{wp}.}\label{fig:bw01_chip-pam}
 
 \subsection{The hierarchy, chip by chip}
 
-Figure~\ref{fig:bw01_chip-hier} puts the levels that a load passes through
-side by side for three chips. The structure is the same everywhere: registers
-in the partition, the L1/shared array in the SM, one L2 for the chip (split
-over two dies on the B200), memory controllers, DRAM. The sizes differ by
-large factors, and so do the memory technologies: GDDR7 soldered next to a
-discrete GPU, HBM3e stacks inside the package of a datacenter GPU, and LPDDR5X
-shared with a CPU on the GB10.
+In Figure~\ref{fig:bw01_chip-hier} we place side by side, for three chips, the
+levels through which a load passes. The structure is the same everywhere, with
+registers in the partition, the L1/shared array in the SM, one L2 for the chip
+(split over two dies on the B200), the memory controllers and the DRAM. The
+sizes, however, differ by large factors, and so do the memory technologies:
+GDDR7 soldered next to a discrete GPU, HBM3e stacks inside the package of a
+datacenter GPU, and LPDDR5X shared with a CPU on the GB10.
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
@@ -836,19 +847,19 @@ Programming Guide~\bwchipcite{pg} (128~KB unified) and Chapter~\ref{ch:memory}
 
 \subsection{Measured latency on the GB10}
 
-Bandwidth on the GB10 was measured in Chapter~\ref{ch:memory}: a triad
-kernel moves 239~GB/s at the default size and 247~GB/s at the best size, about
-90\,\% of the 273~GB/s that the device query's memory clock and bus width
-imply. The other property of a memory level, its latency, we measured for this
-chapter with a pointer chase (\code{bw01\_chip\_probe chase}): one thread
-follows a random cyclic permutation of 128-byte-spaced elements, so that every
-load depends on the previous one and touches a new cache line, and reads
+We measured the bandwidth of the GB10 in Chapter~\ref{ch:memory}; a triad
+kernel moves 239~GB/s at the default size and 247~GB/s at the best size, which is
+about 90\,\% of the 273~GB/s implied by the memory clock and bus width of the
+device query. The other property of a memory level, its latency, I measured for
+this chapter with a pointer chase (\code{bw01\_chip\_probe chase}). One thread
+follows a random cyclic permutation of elements spaced 128 bytes apart, so that
+every load depends on the previous one and touches a new cache line, and it reads
 \code{clock64} around 2000 such loads. The footprint of the permutation varies
 from 8~KB to 512~MB; a pass over the whole footprint precedes the measurement,
-and each of 40 launches starts at a different point of the cycle. Because
-other contexts share the GPU, a single launch can be slowed by a time slice,
-so we take the minimum over the 40 launches and the median over five complete
-runs (Figure~\ref{fig:bw01_chip-lat}).
+and each of 40 launches starts at a different point of the cycle. Since other
+contexts share the GPU, a single launch can be slowed by a time slice, and so we
+take the minimum over the 40 launches and the median over five complete runs
+(Figure~\ref{fig:bw01_chip-lat}).
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}
@@ -882,39 +893,39 @@ perfect 24~MiB cache with the measured L2 and DRAM latencies.}\label{fig:bw01_ch
 \end{figure}
 
 \begin{measured}[Measured: load latency on the GB10]
-A load that hits in L1 takes 43 SM clocks, about 18~ns at the nominal
+A load which hits in L1 takes 43 SM clocks, about 18~ns at the nominal
 2418~MHz; a load served by the L2 takes 344 clocks (142~ns), and one served by
 the LPDDR5X about 970 clocks (400~ns). The L1 holds the whole footprint up to
-64~KB and part of it at 96 and 128~KB, consistent with a 128~KB array of which
-not all is available as cache. The L2 plateau ends between 16 and 32~MB; the
-points between 24 and 64~MB scatter around the curve of a perfect 24~MB
-cache, as expected when other processes on the GPU also occupy the L2. The
-DRAM latency is less than three times the L2 latency: much of the cost of a
-DRAM access is already paid on the way to the L2.
+64~KB and part of it at 96 and 128~KB, which is consistent with a 128~KB array of
+which not all is available as cache. The L2 plateau ends between 16 and 32~MB,
+and the points between 24 and 64~MB scatter around the curve of a perfect 24~MB
+cache, as we would expect when other processes on the GPU also occupy the L2.
+It is interesting to observe that the DRAM latency is less than three times the
+L2 latency; much of the cost of a DRAM access is already paid on the way to the L2.
 \end{measured}
 
-Two remarks on what these numbers include. Each step of the chase is two
-SASS instructions, an \code{IMAD.WIDE.U32} that turns the loaded index into
-an address and the \code{LDG.E} that loads from it, so the 43 clocks of an L1
-hit include one integer multiply-add; the load itself is a few clocks faster.
-And the numbers are latencies of single loads with nothing else in flight;
-the SM is built to overlap many of them.
+I should make two remarks on what these numbers include. First, each step of
+the chase is two SASS instructions, an \code{IMAD.WIDE.U32} which turns the
+loaded index into an address and the \code{LDG.E} which loads from it, so that
+the 43 clocks of an L1 hit include one integer multiply-add, and the load itself
+is a few clocks faster. Second, the numbers are latencies of single loads with
+nothing else in flight, whereas the SM is built to overlap many of them.
 
-The two measurements together say how much overlap the GB10 needs. By
-Little's law, the number of bytes that must be in flight to sustain a
+Taken together, the two measurements tell us how much overlap the GB10 needs.
+By Little's law, the number of bytes which must be in flight to sustain a
 bandwidth $B$ against a latency $L$ is $B \times L$. With $B = 247$~GB/s and
-$L \approx 400$~ns for LPDDR5X,
+$L \approx 400$~ns for LPDDR5X we have
 \[
   B \times L \approx 247 \times 10^9\ \text{B/s} \times 400 \times 10^{-9}\ \text{s}
   \approx 99\ \text{KB},
 \]
-or about 770 cache lines of 128~bytes for the whole chip, 16 per SM. A warp
-whose 32 threads load consecutive 4-byte words requests one such line per
-load instruction, so each SM needs about 16 warps with one load outstanding,
-or fewer warps with several independent loads each, to keep the memory busy.
-This is the quantitative reason behind the occupancy and instruction-level
-parallelism advice of Chapter~\ref{ch:optimization}, and the reason why the
-datacenter chips, with about 30 times the bandwidth, have the larger shared
+or about 770 cache lines of 128~bytes for the whole chip, which is 16 per SM.
+A warp whose 32 threads load consecutive 4-byte words requests one such line per
+load instruction, and so each SM needs about 16 warps with one load outstanding
+(or fewer warps, with several independent loads each) to keep the memory busy.
+This is the quantitative reason behind the advice on occupancy and
+instruction-level parallelism in Chapter~\ref{ch:optimization}, and it is also why
+the datacenter chips, with about 30 times the bandwidth, have the larger shared
 memory and the asynchronous copy machinery of Chapter~\ref{ch:bwdata}.
 
 \section{The front end and the fixed-function engines}\label{sec:bw01_chip-engines}
@@ -922,16 +933,16 @@ memory and the asynchronous copy machinery of Chapter~\ref{ch:bwdata}.
 \subsection{AI Management Processor}
 
 The AI Management Processor (AMP) is new in RTX Blackwell. It is a RISC-V core
-at the front of the GPU that schedules GPU \emph{contexts}, the complete state
-under which one application's work runs, instead of the CPU doing it through
-the driver~\bwchipcite{wp}. Its purpose is quality of service when several
-applications share the GPU, for example a game, a speech model and a language
-model: AMP decides which context runs and when, with lower latency than a
-round trip through the CPU. It implements the scheduling model of Windows
+at the front of the GPU which schedules GPU \emph{contexts} (the complete state
+under which the work of one application runs), a job which the CPU used to do
+through the driver~\bwchipcite{wp}. Its purpose is quality of service when
+several applications share the GPU, for example a game, a speech model and a
+language model; AMP decides which context runs and when, with lower latency than
+a round trip through the CPU, and it implements the scheduling model of Windows
 Hardware-Accelerated GPU Scheduling (HAGS). Figure~\ref{fig:bw01_chip-amp}
-shows its place. For CUDA programmers AMP is invisible; what we can observe on
-a shared GPU is the effect of context scheduling, the time slices that made
-us measure per active cycle in Table~\ref{tab:bw01_chip-tput}. Whether the
+shows its place. To the CUDA programmer AMP is invisible; what we can observe on
+a shared GPU is the effect of context scheduling, namely the time slices which
+made us measure per active cycle in Table~\ref{tab:bw01_chip-tput}. Whether the
 GB10 has an AMP is not stated in our sources.
 
 \begin{figure}[tbp]\centering
@@ -959,53 +970,53 @@ description and Figure~17 of the whitepaper~\bwchipcite{wp}).}\label{fig:bw01_ch
 
 \subsection{Video, display and neural rendering}
 
-The video engines are fixed-function codecs that run without using the SMs.
+The video engines are fixed-function codecs which run without using the SMs.
 The ninth-generation encoder (NVENC) improves AV1 and HEVC quality by 5\,\%
 BD-rate, adds an AV1 ``ultra high quality'' mode, and encodes 4:2:2 chroma for
-H.264 and HEVC; the sixth-generation decoder (NVDEC) decodes H.264 twice as
+H.264 and HEVC, while the sixth-generation decoder (NVDEC) decodes H.264 twice as
 fast as before and also handles 4:2:2. The RTX~5090 has three encoders and two
 decoders. The display engine drives DisplayPort~2.1b at up to 80~Gbps (UHBR20)
-and, new for DLSS~4, paces generated frames in hardware (``flip metering'')
+and, new for DLSS~4, paces the generated frames in hardware (``flip metering''),
 with twice the pixel processing of Ada~\bwchipcite{wp}. The datacenter brief
-lists NVDEC and NVJPEG engines and a decompression engine for LZ4, Snappy and
+lists NVDEC and NVJPEG engines, and a decompression engine for LZ4, Snappy and
 Deflate at up to 800~GB/s~\bwchipcite{tb}.
 
-The whitepaper spends about a third of its pages on neural rendering, which
-we summarise in a paragraph because this is a compute book. \emph{Neural
-shaders} replace parts of a hand-written shader by a small trained network
-evaluated on the tensor cores; the \emph{Cooperative Vectors} API of DirectX~12
-and Vulkan lets any shader stage, pixel or ray tracing, issue such tensor-core
-work. Examples are neural texture compression, neural materials (NVIDIA
-quotes 333~MB instead of 1110~MB of material data in one demo), a neural
+The whitepaper spends about a third of its pages on neural rendering, which,
+since this is a book about compute, we summarize in a single paragraph.
+\emph{Neural shaders} replace parts of a hand-written shader by a small trained
+network evaluated on the tensor cores, and the \emph{Cooperative Vectors} API of
+DirectX~12 and Vulkan lets any shader stage, pixel or ray tracing, issue such
+tensor-core work. Examples are neural texture compression, neural materials
+(NVIDIA quotes 333~MB instead of 1110~MB of material data in one demo), a neural
 radiance cache for indirect light, and neural faces. DLSS~4 replaces the
-convolutional networks of earlier versions by transformers and generates up
-to three frames for every rendered one; AMP schedules the networks, the
-display engine paces the frames. The point for us is architectural: a growing
-share of graphics work is small matrix multiplication, which is why the
-consumer chip carries the same tensor-core generation and formats as the
+convolutional networks of the earlier versions by transformers and generates up
+to three frames for every rendered one; AMP schedules the networks, and the
+display engine paces the frames. What interests us here is architectural: a
+growing share of graphics work is small matrix multiplication, and this is why
+the consumer chip carries the same tensor-core generation and formats as the
 datacenter chip.
 
 \section{Power management}\label{sec:bw01_chip-power}
 
-The whitepaper's Max-Q section describes four mechanisms, aimed at laptops
-but part of the architecture (Figure~\ref{fig:bw01_chip-power}):
+The Max-Q section of the whitepaper describes four mechanisms which, although
+aimed at laptops, are part of the architecture (Figure~\ref{fig:bw01_chip-power}).
 
 \begin{description}
 \item[Clock gating.] Whole clock trees can be switched off quickly, so that
   dynamic power is saved even in idle gaps so short that they used to count as
-  active. For the first time the entire memory clock tree can be gated, using
-  the fast wake-up of GDDR7.
-\item[Power and rail gating.] More levels of power gating than in earlier
-  NVIDIA GPUs, and a new separate voltage rail: the GPU cores and the memory
-  system are supplied separately, so each can run at its own voltage and the
-  cores can be switched off entirely, at the granularity of a frame.
+  active time. For the first time the entire memory clock tree can be gated,
+  making use of the fast wake-up of GDDR7.
+\item[Power and rail gating.] There are more levels of power gating than in
+  earlier NVIDIA GPUs, and a new separate voltage rail; the GPU cores and the
+  memory system are supplied separately, so that each can run at its own voltage
+  and the cores can be switched off entirely, at the granularity of a frame.
 \item[Accelerated frequency switching.] A new clock architecture changes the
-  frequency 1000 times faster than before, within a frame rather than once per
+  frequency 1000 times faster than before, within a frame instead of once per
   frame, so that the clock can rise during bursts of work and fall in the gaps
   between them.
 \item[Low-latency sleep.] Entry into the deepest sleep state is ten times
-  faster than on Ada. NVIDIA cites up to 50\,\% power saving for inference of
-  small language models from these mechanisms together.
+  faster than on Ada. Taking these mechanisms together, NVIDIA cites a power
+  saving of up to 50\,\% for inference of small language models.
 \end{description}
 
 \begin{figure}[tbp]\centering
@@ -1040,28 +1051,28 @@ illustrative, not measured.}\label{fig:bw01_chip-power}
 \end{figure}
 
 For the GB10 we have no document, only what \code{nvidia-smi} reports while we
-measure. The device query gives a maximum clock of 2418~MHz; during the runs
+measure. The device query gives a maximum clock of 2418~MHz, but during the runs
 of this chapter \code{nvidia-smi} showed SM clocks between 2125 and 2509~MHz
-and board power between 16 and 54~W
+and a board power between 16 and 54~W
 (\code{artifacts/\allowbreak gb10/\allowbreak bw/\allowbreak bw01\_chip\_cond\_*.txt},
 \code{artifacts/\allowbreak gb10/\allowbreak gold\_prof/\allowbreak conditions.txt}). It reports no power limit
-(``N/A'') and a non-zero counter for ``SW Power Capping''
-(\code{sysinfo/\allowbreak spark/\allowbreak NVIDIA\_SMI\_Q\_OCT2026.txt}). The clock therefore varies
-from run to run, which is one more reason to state results in clocks rather
-than in seconds where we can.
+(``N/A''), and a non-zero counter for ``SW Power Capping''
+(\code{sysinfo/\allowbreak spark/\allowbreak NVIDIA\_SMI\_Q\_OCT2026.txt}). Thus the clock varies
+from run to run, which is one more reason why, wherever we can, I state results
+in clocks rather than in seconds.
 
 \section{Datacenter Blackwell: B200}\label{sec:bw01_chip-b200}
 
-The datacenter Blackwell GPU is a different design that shares the
-architecture name. The technical brief~\bwchipcite{tb} describes it as two
+The datacenter Blackwell GPU is a different design which merely shares the name
+of the architecture. The technical brief~\bwchipcite{tb} describes it as two
 dies, each as large as the reticle of the lithography allows, joined by a
 10~TB/s chip-to-chip link, the \emph{NV-HBI} (high-bandwidth interface), so
 that software sees one fully coherent GPU. Together the two dies have 208
-billion transistors in TSMC's 4NP process. Around them sit the HBM3e stacks:
+billion transistors in TSMC's 4NP process. Around them sit the HBM3e stacks;
 the GB200 table of the brief lists ``HBM3e 8x2-sites'' for the two GPUs of a
-GB200 superchip, so eight per GPU, and the HGX B200 table gives up to 192~GB
-and 8~TB/s per GPU; the tuning guide says up to 180~GB for the
-B200~\bwchipcite{tg}, so the capacity depends on the product.
+GB200 superchip, hence eight per GPU, and the HGX B200 table gives up to 192~GB
+and 8~TB/s per GPU, whereas the tuning guide says up to 180~GB for the
+B200~\bwchipcite{tg}, so the capacity evidently depends on the product.
 Figure~\ref{fig:bw01_chip-b200} shows the package.
 
 \begin{figure}[tbp]\centering
@@ -1098,53 +1109,52 @@ number of GPCs per die consistently; the eight boxes per die are placeholders,
 not a count.}\label{fig:bw01_chip-b200}
 \end{figure}
 
-The brief lists the other datacenter blocks:
+The brief lists the other datacenter blocks as follows.
 
 \begin{description}
 \item[Second-generation Transformer Engine.] Tensor-core support for
-  ``micro-tensor scaling'' (block-scaled formats) and FP4, which NVIDIA says
-  doubles the throughput and the model size per GPU compared with FP8.
-\item[Fifth-generation NVLink.] 18 links of 50~GB/s per direction each,
-  1.8~TB/s total per GPU, and the NVLink Switch that connects 72 GPUs in one
+  ``micro-tensor scaling'' (block-scaled formats) and for FP4, which according to
+  NVIDIA doubles the throughput and the model size per GPU compared with FP8.
+\item[Fifth-generation NVLink.] 18 links of 50~GB/s per direction each, for
+  1.8~TB/s in total per GPU, and the NVLink Switch, which connects 72 GPUs in one
   NVLink domain (130~TB/s in the GB200 NVL72) and up to 576 in total.
 \item[Confidential computing.] A trusted execution environment extended to
-  the GPU, with TEE-I/O and inline protection of NVLink traffic.
-\item[Decompression engine.] LZ4, Snappy and Deflate at up to 800~GB/s for
+  the GPU, with TEE-I/O and inline protection of the NVLink traffic.
+\item[Decompression engine.] LZ4, Snappy and Deflate at up to 800~GB/s, for
   data analytics.
 \item[RAS engine.] A dedicated reliability, availability and serviceability
-  unit that monitors the hardware and predicts faults.
+  unit, which monitors the hardware and predicts faults.
 \end{description}
 
-Inside the SM the datacenter chip differs from the consumer chip in ways that
+Inside the SM the datacenter chip differs from the consumer chip in ways which
 matter directly to kernels (Figure~\ref{fig:bw01_chip-smvar}). The unified
-L1/shared array is 256~KB with up to 228~KB of shared memory, as on Hopper,
+L1/shared array is 256~KB, with up to 228~KB of shared memory, as on Hopper,
 and an SM holds 64 warps instead of 48~\bwchipcite{tg}. Most importantly,
 each SM has \emph{tensor memory} (TMEM), an on-chip memory dedicated to the
 accumulators of the tensor cores~\bwchipcite{cutedsl}, whose size the
-Blackwell Ultra post gives as 256~KB per SM for the B300~\bwchipcite{ultra};
-and the tensor cores are driven by the \code{tcgen05}
-instructions: one thread issues an MMA whose operands come from shared memory
-through descriptors and whose accumulator lives in TMEM, so that the register
-file is free for other work; with \code{cta\_group::2} two CTAs on paired SMs
-execute one larger MMA together. Thread block clusters of up to 16 blocks are
-allowed with a non-portable opt-in on the B200~\bwchipcite{tg}.
-Chapters~\ref{ch:bwdata} and~\ref{ch:bwtensor} explain these mechanisms;
-none of them runs on the GB10.
+Blackwell Ultra post gives as 256~KB per SM for the B300~\bwchipcite{ultra}.
+Moreover, the tensor cores are driven by the \code{tcgen05} instructions; one
+thread issues an MMA whose operands come from shared memory through descriptors
+and whose accumulator lives in TMEM, so that the register file is free for other
+work, and with \code{cta\_group::2} two CTAs on paired SMs execute one larger
+MMA together. On the B200 thread block clusters of up to 16 blocks are allowed
+with a non-portable opt-in~\bwchipcite{tg}. We explain these mechanisms in
+Chapters~\ref{ch:bwdata} and~\ref{ch:bwtensor}, but none of them runs on the GB10.
 
 \paragraph{The Grace Blackwell superchip.} The datacenter GPU is also sold
-paired with a CPU. The GB200 superchip of the technical brief connects one
+paired with a CPU; the GB200 superchip of the technical brief connects one
 Grace CPU (72 Arm Neoverse~V2 cores, 114~MB of L3, up to 480~GB of LPDDR5X at
 up to 512~GB/s) to two Blackwell GPUs over NVLink-C2C at 900~GB/s, with up to
 384~GB of HBM3e and 16~TB/s on the GPU side (Table~1 of the
-brief~\bwchipcite{tb}). Structurally this is the same idea as the GB10, a
-CPU and a GPU with a coherent path between them, at a very different scale
-(Figure~\ref{fig:bw01_chip-superchip}). The difference that matters for
-programming is the memory: on the GB200 the CPU's LPDDR5X and the GPUs' HBM
-are separate memories, the HBM about 30 times faster per superchip
-(16~TB/s against 512~GB/s), and data placement decides performance; on the
-GB10 there is one physical memory, so the distinction between ``host'' and
-``device'' memory is one of allocation and mapping, not of two memories with
-their own bandwidths (Chapter~\ref{ch:devmem}).
+brief~\bwchipcite{tb}). Structurally this is the same idea as the GB10, a CPU
+and a GPU with a coherent path between them, although at a very different scale
+(Figure~\ref{fig:bw01_chip-superchip}). The difference which matters for
+programming is the memory. On the GB200 the LPDDR5X of the CPU and the HBM of the
+GPUs are separate memories, the HBM being about 30 times faster per superchip
+(16~TB/s against 512~GB/s), and data placement decides performance. On the GB10
+there is one physical memory, so that the distinction between ``host'' and
+``device'' memory is a matter of allocation and mapping, rather than of two
+memories with bandwidths of their own (Chapter~\ref{ch:devmem}).
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
@@ -1183,60 +1193,61 @@ which CPU and GPU share one LPDDR5X memory.}\label{fig:bw01_chip-superchip}
 
 The Blackwell Ultra GPU (B300, compute capability~10.3 in the CUTLASS
 README~\bwchipcite{cutlass}) keeps the two-die design and the 208 billion
-transistors and changes the balance of the units. NVIDIA's blog
-post~\bwchipcite{ultra} gives:
+transistors, but changes the balance of the units. The blog post of
+NVIDIA~\bwchipcite{ultra} gives the following figures.
 
 \begin{itemize}
 \item 160 SMs in the full GPU, with 128 CUDA cores, four tensor cores and
-  256~KB of TMEM per SM. The text says the SMs are organised in eight GPCs
+  256~KB of TMEM per SM. The text says that the SMs are organized in eight GPCs
   ``in the full GPU implementation'', while the description of its Figure~1
-  says eight GPCs per die. The available SM count varies by product.
+  says eight GPCs per die; the number of SMs available varies by product.
 \item Dense NVFP4 throughput raised from 10 to 15~PFLOP/s per GPU, while dense
   FP8 stays at 5~PFLOP/s. For the B200 the HGX table of the brief gives 18
-  sparse, so 9 dense, FP4~PFLOP/s per GPU at 1000~W~\bwchipcite{tb}; the post
-  does not say which configuration its 10 refers to.
+  sparse (hence 9 dense) FP4~PFLOP/s per GPU at 1000~W~\bwchipcite{tb}, and the
+  post does not say to which configuration its 10 refers.
 \item SFU throughput for the exponential (\code{EX2}) doubled, from 5 to 10.7
   tera-exponentials per second, to speed up the softmax of attention, where
   the faster tensor cores would otherwise wait for the SFU.
 \item 288~GB of HBM3e at 8~TB/s. The post first described eight 12-high
-  stacks with sixteen 512-bit controllers and was later corrected to twelve
-  stacks; we cannot tell from our sources which configuration is right.
-\item PCIe Gen~6 (256~GB/s), NVLink~5 (1.8~TB/s), NVLink-C2C (900~GB/s), up to
-  1400~W.
+  stacks with sixteen 512-bit controllers, and was later corrected to twelve
+  stacks; from our sources we cannot tell which configuration is right.
+\item PCIe Gen~6 (256~GB/s), NVLink~5 (1.8~TB/s) and NVLink-C2C (900~GB/s), at
+  up to 1400~W.
 \end{itemize}
 
 Figure~\ref{fig:bw01_chip-ultra} compares the three datacenter generations on
-the numbers the post tabulates. The SFU change connects to one of our
-measurements: the GB10's SFU completes 16 exponentials per clock per SM
-(Table~\ref{tab:bw01_chip-tput}), or $48 \times 16 \times 2.418 \times 10^9 =
-1.86 \times 10^{12}$ per second at the nominal clock. The datacenter figures
-are per GPU; NVIDIA does not give the per-SM rate, so the two cannot be
-compared per SM.
+the numbers which the post tabulates. The change to the SFU connects with one of
+our own measurements, since the SFU of the GB10 completes 16 exponentials per
+clock per SM (Table~\ref{tab:bw01_chip-tput}), or $48 \times 16 \times 2.418 \times 10^9 =
+1.86 \times 10^{12}$ per second at the nominal clock. The
+datacenter figures, however, are per GPU, and since NVIDIA does not give the
+per-SM rate the two cannot be compared per SM.
 
-Why the exponential matters can be estimated from the post's own numbers. In
-the attention layer of a transformer with head dimension $d$, every score
-$s_{ij} = q_i \cdot k_j$ costs $2d$ floating-point operations, multiplying the
-softmax weight by the value vector costs another $2d$, and the softmax needs
-one exponential per score. For $d = 128$ that is 512 tensor-core operations
+Why the exponential matters can be estimated from the numbers of the post
+itself. In the attention layer of a transformer with head dimension $d$, every
+score $s_{ij} = q_i \cdot k_j$ costs $2d$ floating-point operations, multiplying
+the softmax weight by the value vector costs another $2d$, and the softmax needs
+one exponential per score; for $d = 128$ that is 512 tensor-core operations
 per exponential. A B300 at 15~PFLOP/s of NVFP4 and 10.7~tera-exponentials per
 second can supply $15 \times 10^{15} / 10.7 \times 10^{12} \approx 1400$
-operations per exponential, so the SFU limits attention at about
+operations per exponential, and so the SFU limits attention to about
 $512/1400 \approx 37\,\%$ of the tensor-core peak unless the exponentials
-overlap with the matrix work; with the 5~tera-exponentials and 10~PFLOP/s of
-the post's Blackwell column it was 2000 operations per exponential, about 26\,\%. This is our
-arithmetic, not NVIDIA's, and it ignores the lower precision that attention
-kernels often keep for the softmax, but it shows why a doubling of a
-``special function'' unit is listed next to the tensor-core improvements.
-The cuTile samples that Chapter~\ref{ch:tile} uses include an attention kernel.
+overlap with the matrix work; with the 5~tera-exponentials and 10~PFLOP/s of the
+Blackwell column of the post it was 2000 operations per exponential, or about
+26\,\%. This arithmetic is mine rather than NVIDIA's, and it ignores the lower
+precision which attention kernels often keep for the softmax, but it does show
+why the doubling of a ``special function'' unit is listed next to the
+tensor-core improvements. The cuTile samples used in Chapter~\ref{ch:tile}
+include an attention kernel.
 
 \paragraph{From SM to rack.} The datacenter parts are designed to be
-combined, and the sources describe each level of the combination.
-Figure~\ref{fig:bw01_chip-scale} stacks them: SMs form GPCs, GPCs form a die,
-two dies form a GPU, two GPUs and a Grace CPU form a GB200 or GB300
-superchip, and 36 superchips in 18 compute nodes form an NVL72 rack whose 72
-GPUs share one NVLink domain of 130~TB/s~\bwchipcite{tb}. The GB10 sits at
-the bottom of this picture: one GPU of 48 SMs, comparable in SM count to a
-fraction of one datacenter die.
+combined, and the sources describe each level of the combination, which we
+stack in Figure~\ref{fig:bw01_chip-scale}. SMs form GPCs, GPCs form a die, two
+dies form a GPU, two GPUs and a Grace CPU form a GB200 or GB300 superchip, and
+36 superchips in 18 compute nodes form an NVL72 rack, whose 72 GPUs share one
+NVLink domain of 130~TB/s~\bwchipcite{tb}. The GB10 sits at the bottom of this
+picture, one GPU of 48 SMs, comparable in SM count to a fraction of a single
+datacenter die.
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
@@ -1294,11 +1305,11 @@ brief.}\label{fig:bw01_chip-ultra}
 
 \section{The GB10, our machine}\label{sec:bw01_chip-gb10}
 
-The GB10 is the chip of this book's main machine, spark-bc08. NVIDIA has not
-published an architecture document for it, so everything in this section is
-either read from the device by our programs or measured.
-Figure~\ref{fig:bw01_chip-gb10pkg} draws the system as far as we can describe
-it from those observations and Appendix~\ref{app:machines}.
+The GB10 is the chip of the main machine of this book, spark-bc08. Since NVIDIA
+has not published an architecture document for it, everything in this section
+has either been read from the device by our programs or measured. In
+Figure~\ref{fig:bw01_chip-gb10pkg} I have drawn the system as far as we can
+describe it from those observations and from Appendix~\ref{app:machines}.
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
@@ -1342,48 +1353,51 @@ our sources.}\label{fig:bw01_chip-gb10pkg}
 
 \subsection{What the device reports}
 
-The device query and our attribute dump (\code{bw01\_chip\_probe attrs},
-output in \code{artifacts/\allowbreak gb10/\allowbreak bw/\allowbreak bw01\_chip\_attrs.txt}) give the following,
-consistent with the 12.x column of the CUDA Programming Guide:
+The device query and our attribute dump (\code{bw01\_chip\_probe attrs}, with its
+output in \code{artifacts/\allowbreak gb10/\allowbreak bw/\allowbreak bw01\_chip\_attrs.txt}) give the following
+values, which are consistent with the 12.x column of the CUDA Programming Guide.
 
 \begin{itemize}
-\item 48 SMs at a maximum of 2418~MHz; 128 FP32 lanes per SM (measured in
-  Table~\ref{tab:bw01_chip-tput}), so $48 \times 128 \times 2 \times 2.418 =
-  29.7$~TFLOP/s FP32 is the arithmetic peak. cuBLAS SGEMM reaches
-  16.7--19.8~TFLOP/s and our tiled kernel 2.5~TFLOP/s (\code{data/\allowbreak summary.txt}).
+\item 48 SMs at a maximum of 2418~MHz, with 128 FP32 lanes per SM (as measured
+  in Table~\ref{tab:bw01_chip-tput}), so that the arithmetic peak is $48 \times 128 \times 2 \times 2.418 =
+  29.7$~TFLOP/s FP32. cuBLAS SGEMM reaches
+  16.7--19.8~TFLOP/s, and our tiled kernel 2.5~TFLOP/s (\code{data/\allowbreak summary.txt}).
 \item 24~MB of L2 (25\,165\,824 bytes), of which up to 18~MB can be reserved
   for persisting accesses.
-\item 1536 threads, 24 blocks and 65\,536 registers per SM; 100~KB shared
+\item 1536 threads, 24 blocks and 65\,536 registers per SM, and 100~KB of shared
   memory per SM, 99~KB per block after opt-in.
-\item Memory: 256-bit interface, memory clock 8533~MHz, 128~GB total
-  (122\,570~MB visible to CUDA). The device is \code{integrated}, has the
-  attributes \code{pageableMemoryAccess} and
+\item The memory has a 256-bit interface, a memory clock of 8533~MHz and
+  128~GB in total (122\,570~MB visible to CUDA). The device is
+  \code{integrated}, has the attributes \code{pageableMemoryAccess} and
   \code{pageableMemoryAccess\allowbreak UsesHostPageTables} set, and supports
-  host-native atomics: the GPU uses the CPU's page tables
-  and can operate atomically on the memory that the CPU uses.
-\item One asynchronous copy engine, compute preemption, ECC disabled, a
+  host-native atomics; in other words, the GPU uses the page tables of the CPU
+  and can operate atomically on the memory which the CPU uses.
+\item One asynchronous copy engine, compute preemption, ECC disabled, and a
   single-to-double precision ratio of 64.
 \end{itemize}
 
 Nsight Compute reads the same limits. In the profile of the Gold kernel
-(Chapter~\ref{ch:gold}), \code{gold\_v1} with 56 registers per thread is
-limited to 9 warps per scheduler out of a hardware maximum of 12, that is 36 of
+(Chapter~\ref{ch:gold}), \code{gold\_v1}, with 56 registers per thread, is
+limited to 9 warps per scheduler out of a hardware maximum of 12, that is, 36 of
 48 warps per SM, a theoretical occupancy of 75\,\% of which it achieves
 69.7\,\% (\code{artifacts/\allowbreak gb10/\allowbreak gold\_prof/\allowbreak ncu\_cuda\_v1.txt}). ``Per
-scheduler'' is per partition of Figure~\ref{fig:bw01_chip-part}; the four
-schedulers of an SM are why occupancy limits come in steps of four warps.
+scheduler'' means per partition of Figure~\ref{fig:bw01_chip-part}, and it is
+because an SM has four schedulers that occupancy limits come in steps of four
+warps.
 
-The register limit can be read directly off the whitepaper's register file.
-A warp of \code{gold\_v1} needs $56 \times 32 = 1792$ registers; a partition
-has 16\,384, so it holds $\lfloor 16\,384 / 1792 \rfloor = 9$ such warps and
-leaves 256 registers unused (Figure~\ref{fig:bw01_chip-regfile}). A tenth
-warp would need 17\,920. Four partitions of nine warps give the 36 warps that
-Nsight Compute reports, and the 75\,\% theoretical occupancy is $9/12$. The
-same arithmetic shows the lever: at 48 registers per thread a partition holds
-$\lfloor 16\,384/1536 \rfloor = 10$ warps, and at 40 it holds 12, the hardware
-maximum. Whether the hardware really allocates a warp's registers within one
-partition's file is not documented; at the level of the SM, $65\,536 /
-(56 \times 128) = 9.1$ blocks of 128 threads gives the same nine blocks.
+The register limit can be read directly off the register file of the
+whitepaper. A warp of \code{gold\_v1} needs $56 \times 32 = 1792$ registers, and
+since a partition has 16\,384, it holds $\lfloor 16\,384 / 1792 \rfloor = 9$ such
+warps and leaves 256 registers unused (Figure~\ref{fig:bw01_chip-regfile}); a
+tenth warp would need 17\,920. Four partitions of nine warps give the 36 warps
+which Nsight Compute reports, and the 75\,\% theoretical occupancy is $9/12$.
+The same arithmetic shows us the lever: at 48 registers per thread a partition
+holds $\lfloor 16\,384/1536 \rfloor = 10$ warps, and at 40 it holds 12, the
+hardware maximum. Whether the hardware really allocates the registers of a warp
+within the file of one partition is not documented; at the level of the SM,
+however, $65\,536 /
+(56 \times 128) = 9.1$ blocks of 128 threads gives the same
+nine blocks.
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
@@ -1410,10 +1424,9 @@ nine warps of 1792 registers fill a 16\,384-register partition file
 occupancy).}\label{fig:bw01_chip-regfile}
 \end{figure}
 
-\paragraph{Against the book's older GPUs.} The GB10's SM is not simply a
-larger version of the SMs of the book's other machines.
-Appendix~\ref{app:machines} gives the device queries; per SM they compare as
-follows:
+\paragraph{Against the older GPUs of the book.} The SM of the GB10 is not simply
+a larger version of the SMs of our other machines. The device queries are given
+in Appendix~\ref{app:machines}, and per SM the machines compare as follows:
 \begin{center}\small
 \begin{tabular}{@{}lccc@{}}
 \toprule
@@ -1428,29 +1441,29 @@ Clock & 876 MHz & 1300 MHz & 2418 MHz \\
 \end{tabular}
 \end{center}
 The number of FP32 lanes per SM has been 128 since Pascal, but the GB10 keeps
-fewer threads resident per SM than either older GPU, has twice the L2 per SM,
-and runs at almost twice the clock of the Tegra~X2. Latency hiding on the
-GB10 relies less on many resident warps and more on instruction-level
-parallelism within each warp, which is what the eight independent chains of
-our throughput kernel provide.
+fewer threads resident per SM than either of the older GPUs, has twice the L2
+per SM, and runs at almost twice the clock of the Tegra~X2. Thus latency hiding
+on the GB10 relies less on many resident warps and more on instruction-level
+parallelism within each warp, which is precisely what the eight independent
+chains of our throughput kernel provide.
 
 \subsection{How the 48 SMs are grouped}\label{sec:bw01_chip-topology}
 
 The GB10 does not tell us its GPCs, but thread block clusters reveal how its
-SMs are grouped, because all blocks of a cluster must run in one GPC. Our
+SMs are grouped, since all the blocks of a cluster must run in one GPC. Our
 program asks the occupancy calculator, \code{cudaOccupancyMaxActiveClusters},
 how many clusters of size $c$ can be resident at once when each block needs a
-whole SM (99~KB of shared memory, so one block per SM), and then launches
+whole SM (99~KB of shared memory, hence one block per SM); it then launches
 clusters and records the SM of every block. If the groups have $s_1, s_2,
 \ldots$ SMs, the answer must be $\sum_i \lfloor s_i / c \rfloor$.
 
 \begin{measured}[Measured: thread block clusters on the GB10]
 With one block per SM, the number of co-resident clusters is 48, 24, 16, 12,
 8, 8, 4, 4, 4, 4, 4, 4 for cluster sizes $c = 1, \ldots, 12$, and 0 for
-$c = 13$ to 16: no cluster larger than 12 can be launched
+$c = 13$ to 16, so that no cluster larger than 12 can be launched
 (\code{bw01\_chip\_attrs.txt}). Four groups of 12 SMs give exactly this
 sequence, $4 \lfloor 12/c \rfloor$, and no other division of 48 SMs into
-groups of at most 12 does: six groups of eight, for example, would allow no
+groups of at most 12 does; six groups of eight, for example, would allow no
 cluster of nine, and any group smaller than 12 would lower the count for
 $c = 12$ below four. The SM numbers of the blocks show the groups
 (\code{bw01\_chip\_clusters.txt}): a 4-block cluster ran on SMs $\{0, 1, 8,
@@ -1478,27 +1491,27 @@ Compute: ``Max Cluster Size 8''); sizes 9 to 12 need the non-portable opt-in.
 \caption{The 48 SMs of the GB10 grouped as the cluster experiment found them:
 four groups of 12 SMs (six TPC pairs each); SM $s$ is in group
 $\lfloor s/2 \rfloor \bmod 4$. Every cluster we launched stayed inside one
-group. We call them groups and not GPCs because NVIDIA has not documented the
-GB10's GPCs; on the chips where it is documented, the cluster constraint is the
-GPC.}\label{fig:bw01_chip-topo}
+group. We call them groups rather than GPCs, since NVIDIA has not documented the
+GPCs of the GB10; on the chips where it is documented, the cluster constraint is
+the GPC.}\label{fig:bw01_chip-topo}
 \end{figure}
 
 \subsection{What the GB10 can and cannot execute}\label{sec:bw01_chip-features}
 
-The book's feature probe (\code{artifacts/\allowbreak gb10/\allowbreak bw/\allowbreak bw\_feature\_probe.txt},
-sources in \code{feature\_probe\_src/\allowbreak }) assembled small PTX kernels with
-\code{ptxas}~13.0 for three targets. Figure~\ref{fig:bw01_chip-matrix} shows
-the result; Figure~\ref{fig:bw01_chip-smvar} turns it, together with the
-documents, into a picture of the three SM variants. A ``yes'' means that
-\code{ptxas} accepts the instruction for that target, which for
-\code{sm\_121a} we take as evidence that the hardware has it; for
-\code{sm\_100a} and \code{sm\_120a} we have no device to run on. TMA bulk
-tensor copies with mbarriers, thread block clusters and TMA multicast are
-present on the GB10 (Chapter~\ref{ch:bwdata}); the Hopper warpgroup MMA
-(\code{wgmma}) is absent from all three Blackwell targets; the
-tensor-memory instructions (\code{tcgen05}) exist only on \code{sm\_100a};
-and the block-scaled FP4 MMA exists on the 12.x targets as a
-\code{mma.sync} variant and on \code{sm\_100a} only through \code{tcgen05}.
+The feature probe of this book (\code{artifacts/\allowbreak gb10/\allowbreak bw/\allowbreak bw\_feature\_probe.txt},
+with its sources in \code{feature\_probe\_src/\allowbreak }) assembled small PTX
+kernels with \code{ptxas}~13.0 for three targets. Figure~\ref{fig:bw01_chip-matrix}
+shows the result, and in Figure~\ref{fig:bw01_chip-smvar} we combine it with the
+documents into a picture of the three SM variants. A ``yes'' means that
+\code{ptxas} accepts the instruction for that target, which for \code{sm\_121a}
+we take as evidence that the hardware has it; for \code{sm\_100a} and
+\code{sm\_120a} we have no device to run on. We find that TMA bulk tensor copies
+with mbarriers, thread block clusters and TMA multicast are present on the GB10
+(Chapter~\ref{ch:bwdata}), that the Hopper warpgroup MMA (\code{wgmma}) is absent
+from all three Blackwell targets, that the tensor-memory instructions
+(\code{tcgen05}) exist only on \code{sm\_100a}, and that the block-scaled FP4 MMA
+exists on the 12.x targets as a \code{mma.sync} variant, but on \code{sm\_100a}
+only through \code{tcgen05}.
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
@@ -1573,14 +1586,14 @@ measurements; the B200 FP64 rate is from the HGX table of the brief.}\label{fig:
 \subsection{A kernel's path through the GB10}\label{sec:bw01_chip-path}
 
 The blocks of this chapter come together in Figure~\ref{fig:bw01_chip-path},
-which follows a kernel from the launch to the memory and attaches to each step
+where we follow a kernel from the launch to the memory and attach to each step
 the number we have measured for it on the GB10. A launch queued by the host
-costs 1.9~$\mu$s of host time, a launch followed by a synchronisation
+costs 1.9~$\mu$s of host time, and a launch followed by a synchronization
 4.9~$\mu$s (Table~\ref{tab:gpu-launch} in Chapter~\ref{ch:gpu}). The work
-distributor places blocks on SMs, at most 24 per SM and, for a cluster, all
-in one of the four groups. In each SM the four schedulers issue at most 128
-lanes of instructions per clock, and the load/store path reaches the L1 in
-43~clocks, the L2 in 344 and the LPDDR5X in about 970, at up to 247~GB/s for
+distributor places the blocks on SMs, at most 24 per SM and, in the case of a
+cluster, all in one of the four groups. In each SM the four schedulers issue at
+most 128 lanes of instructions per clock, and the load/store path reaches the L1
+in 43~clocks, the L2 in 344 and the LPDDR5X in about 970, at up to 247~GB/s for
 the whole chip.
 
 \begin{figure}[tbp]\centering
@@ -1621,9 +1634,9 @@ instruction throughput (Table~\ref{tab:bw01_chip-tput}), load latency
 (Chapter~\ref{ch:memory}).}\label{fig:bw01_chip-path}
 \end{figure}
 
-Not every block of the whitepaper is on this path. Table~\ref{tab:bw01_chip-reach}
-lists, for each block of the chip, whether and how a CUDA program reaches it,
-and where in the book it is used.
+Of course not every block of the whitepaper lies on this path.
+Table~\ref{tab:bw01_chip-reach} lists, for each block of the chip, whether and
+how a CUDA program reaches it, and where in the book we use it.
 
 \begin{table}[tbp]\centering\small
 \caption{The blocks of a Blackwell GPU and how a program reaches them. ``GB10''
@@ -1653,11 +1666,11 @@ AMP & not exposed & unknown & --- \\
 
 \subsection{GB202, B200, B300 and GB10 compared}
 
-Table~\ref{tab:bw01_chip-compare} collects the numbers of this chapter in one
-place. Every cell names its source; ``---'' means that none of our sources
-gives the value. The table is also a reminder of the rule we follow throughout
-the book: the four chips are different silicon, and a number from one says
-nothing about another.
+In Table~\ref{tab:bw01_chip-compare} I have collected the numbers of this
+chapter in one place. Every cell names its source, and ``---'' means that none
+of our sources gives the value. The table also serves as a reminder of a rule
+which we follow throughout the book; the four chips are different silicon, and
+a number measured on one of them says nothing about another.
 
 \begin{table}[tbp]\centering\scriptsize
 \setlength{\tabcolsep}{2.5pt}
@@ -1699,66 +1712,67 @@ Power & 575 W TGP (W) & 1000 W (T) & 1400 W (U) & 16--54 W seen (nvidia-smi) \\
 \section*{Summary}
 \addcontentsline{toc}{section}{Summary}
 \begin{enumerate}
-\item ``Blackwell'' covers three different designs: the RTX chips GB20x
-  (cc~12.0), the two-die datacenter GPUs B200 and B300 (cc~10.0 and~10.3) and
-  the GB10 (cc~12.1). The GB10 belongs to the 12.x family of the RTX chips,
-  not to the datacenter family.
+\item The name ``Blackwell'' covers three different designs, namely the RTX chips
+  GB20x (cc~12.0), the two-die datacenter GPUs B200 and B300 (cc~10.0 and~10.3)
+  and the GB10 (cc~12.1). The GB10 belongs to the 12.x family of the RTX chips
+  rather than to the datacenter family.
 \item The GB202 is built from 12 GPCs of 8 TPCs of 2 SMs around a 128~MB L2,
-  with sixteen 32-bit GDDR7 controllers and a front end of host interface,
-  AMP, GigaThread engine and video engines.
-\item An SM has four partitions, each with a scheduler that issues one warp
+  with sixteen 32-bit GDDR7 controllers and a front end consisting of the host
+  interface, AMP, the GigaThread engine and the video engines.
+\item An SM has four partitions, each with a scheduler which issues one warp
   instruction per clock, a 64~KB register file, 32 FP32/INT32 lanes, a tensor
   core, four load/store units and an SFU; the L1/shared memory (128~KB on the
-  12.x chips), the texture units and the RT core are shared.
-\item Measured on the GB10, an SM completes 124 FFMA lanes per clock (half on
-  each FMA sub-pipe), 64 IMAD or 64 IADD3 lanes alone, 118 when the two
-  integer kinds are mixed, 16 SFU exponentials and 1.7 FP64 FMAs.
+  12.x chips), the texture units and the RT core are shared by the four.
+\item As measured on the GB10, an SM completes 124 FFMA lanes per clock (half on
+  each FMA sub-pipe), 64 IMAD or 64 IADD3 lanes alone, 118 when the two integer
+  kinds are mixed, 16 SFU exponentials and 1.7 FP64 FMAs.
 \item On the GB10 a dependent load takes 43 clocks from L1, 344 from L2 and
-  about 970 from LPDDR5X; the bandwidth is 239--247~GB/s.
-\item Thread block clusters show that the GB10's 48 SMs form four groups of
-  12; clusters of up to 12 blocks can be launched, 8 portably.
+  about 970 from LPDDR5X, and the bandwidth is 239--247~GB/s.
+\item Thread block clusters show that the 48 SMs of the GB10 form four groups of
+  12, and that clusters of up to 12 blocks can be launched (8 portably).
 \item The datacenter chips add what the GB10 lacks: tensor memory (256~KB
-  per SM on the B300), the \code{tcgen05} instructions with 2-CTA MMA, 228~KB of shared
-  memory, 64 warps per SM, HBM3e and NVLink. Blackwell Ultra raises dense
-  NVFP4 and SFU exponential throughput by 1.5 and 2.1 times and HBM capacity
-  to 288~GB.
-\item Where sources disagree (shared memory and blocks per SM for cc~12.0,
-  B200 memory capacity, B300 GPC and HBM stack counts) we say so; for the GB10
-  the device and our measurements decide.
+  per SM on the B300), the \code{tcgen05} instructions with 2-CTA MMA, 228~KB of
+  shared memory, 64 warps per SM, HBM3e and NVLink. Blackwell Ultra raises the
+  dense NVFP4 and SFU exponential throughput by 1.5 and 2.1 times, and the HBM
+  capacity to 288~GB.
+\item Where the sources disagree (shared memory and blocks per SM for cc~12.0,
+  the memory capacity of the B200, the GPC and HBM stack counts of the B300) we
+  have said so; for the GB10 the device and our own measurements decide.
 \end{enumerate}
 
 \section*{Exercises}
 \addcontentsline{toc}{section}{Exercises}
 \begin{enumerate}
-\item Build \code{src/\allowbreak bw/\allowbreak bw01\_chip\_probe.cu} and run \code{attrs}. Compare
-  every value with Table~\ref{tab:bw01_chip-limits}. Which attribute tells you
-  that the GPU shares the CPU's page tables, and what does that allow a
-  kernel to dereference?
+\item Build \code{src/\allowbreak bw/\allowbreak bw01\_chip\_probe.cu} and run \code{attrs}, and
+  compare every value with Table~\ref{tab:bw01_chip-limits}. Which attribute
+  tells you that the GPU shares the page tables of the CPU, and what does that
+  allow a kernel to dereference?
 \item Add two instruction types to the \code{tput} mode: a logical operation
-  (for example \code{i = (i \^{} j) \& k} in a chain) and \code{FMUL}. Find in
-  the SASS which instruction the compiler emits, and with Nsight Compute which
-  pipe executes it.
+  (for example \code{i = (i \^{} j) \& k} in a chain) and \code{FMUL}. Find out
+  from the SASS which instruction the compiler emits, and from Nsight Compute
+  which pipe executes it.
 \item Investigate the \code{FFMA}+\code{IADD3} result of
-  Table~\ref{tab:bw01_chip-tput}. Try ratios of 2:1 and 1:2, and a version in
-  which the integer chain does not depend on its neighbour. Does the total
-  approach 128?
+  Table~\ref{tab:bw01_chip-tput}. Try ratios of 2:1 and 1:2, and also a version
+  in which the integer chain does not depend on its neighbor. Does the total
+  then approach 128?
 \item In \code{chase}, replace the plain load by \code{\_\_ldcg} (cache in L2
   only) and repeat the measurement. Which plateau disappears? Then set a
-  persisting L2 window (\code{accessPolicyWindow}) over a 16~MB footprint
-  while another stream reads through 256~MB.
+  persisting L2 window (\code{accessPolicyWindow}) over a 16~MB footprint,
+  while another stream reads through 256~MB, and observe the effect.
 \item Using the group formula of Section~\ref{sec:bw01_chip-topology}, launch
   a 12-block cluster kernel in which each block writes \code{\%smid} and
   \code{\%cluster\_ctarank}, and check that each cluster occupies one whole
   group. What happens to the number of co-resident clusters when each block
-  uses only half the shared memory of an SM?
+  uses only half of the shared memory of an SM?
 \item From Table~\ref{tab:bw01_chip-gb202}, compute the FP32 FLOPs per clock
-  per SM of the RTX~5090 and compare with our 124 FFMA lanes per clock on the
-  GB10. Then compute the GB10's FP32 peak from the clock that
+  per SM of the RTX~5090, and compare them with our 124 FFMA lanes per clock on
+  the GB10. Then compute the FP32 peak of the GB10 from the clock which
   \code{nvidia-smi} reports during a run, and compare it with the cuBLAS SGEMM
   rate in \code{data/\allowbreak summary.txt}.
 \item Assemble the probe's \code{tcgen05\_alloc\_100a.ptx} for \code{sm\_100a}
   with \code{ptxas} and disassemble the cubin with \code{cuobjdump -sass}.
-  Which SASS instructions implement the allocation, and why can we not run it?
+  Which SASS instructions implement the allocation, and why are we unable to
+  run it?
 \end{enumerate}
 
 \section*{Sources}
@@ -1793,12 +1807,13 @@ Power & 575 W TGP (W) & 1000 W (T) & 1400 W (U) & 16--54 W seen (nvidia-smi) \\
 \end{enumerate}
 \endgroup
 
-\noindent Our experiments: \code{src/\allowbreak bw/\allowbreak bw01\_chip\_probe.cu} (modes
-\code{attrs}, \code{clusters}, \code{tput}, \code{chase}) and
+\noindent The experiments of this chapter are
+\code{src/\allowbreak bw/\allowbreak bw01\_chip\_probe.cu} (modes
+\code{attrs}, \code{clusters}, \code{tput}, \code{chase}) and the script
 \code{src/\allowbreak bw/\allowbreak bw01\_chip\_parse\_ncu.py}, built with \code{nvcc}~13.0
 (\code{-O3 -arch=sm\_121a}) and run in
 \code{\textasciitilde/\allowbreak blackwell\_bench/\allowbreak x\_bw01\_chip} on spark-bc08 on
-25~November~2026; each kernel was first run at a tiny size under
-\code{compute-sanitizer --tool memcheck} (no errors). Outputs and the
-\code{nvidia-smi} process lists recorded with them are in
+25~November~2026. Each kernel was first run at a tiny size under
+\code{compute-sanitizer --tool memcheck}, which reported no errors. The outputs,
+and the \code{nvidia-smi} process lists recorded with them, are in
 \code{book/\allowbreak artifacts/\allowbreak gb10/\allowbreak bw/\allowbreak bw01\_chip\_*}.

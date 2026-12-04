@@ -1,0 +1,139 @@
+### 2026-12-03T16:11:48-08:00 host=spark-bc08 cmd: bash bundles.sh g96_1 spmv g128_1
+### co-tenants before:
+1454145, /home/skoranne/venvs/max/bin/python3, 16573 MiB
+1457276, /scratch1/skoranne/gpuwork/lowmem/n6/src/MAGPARSER.exe, 3426 MiB
+### load: 23.41 21.75 22.00 29/1196 1460705
+problem g=96 n=884736 nnz=6137856 solver=cudss
+round 0 analysis 7.8283 fact 12.7483 solve 0.0910 s  LU_nnz 757627893  mem_dev_perm 7014.6 MB mem_dev_peak 7014.6 MB mem_host_perm 82.3 MB mem_host_peak 140.5 MB flops 2.648e-311 relres 6.11e-16 relerr 2.19e-14
+round 1 analysis 6.4383 fact 11.6604 solve 0.0699 s  LU_nnz 757627893  mem_dev_perm 7014.6 MB mem_dev_peak 7014.6 MB mem_host_perm 82.3 MB mem_host_peak 140.5 MB flops 2.648e-311 relres 6.11e-16 relerr 2.20e-14
+round 2 analysis 6.4527 fact 11.6360 solve 0.0692 s  LU_nnz 757627893  mem_dev_perm 7014.6 MB mem_dev_peak 7014.6 MB mem_host_perm 82.3 MB mem_host_peak 140.5 MB flops 2.648e-311 relres 6.11e-16 relerr 2.22e-14
+SUMMARY solver=cudss g=96 n=884736 nnz=6137856 rounds=3 setup_min 6.4383 fact_min 11.6360 solve_min 0.0692 total_min 18.1579 total_med 18.1686 iters 0 relres 6.11e-16 relerr 2.22e-14
+problem g=96 n=884736 nnz=6137856 solver=cg
+round 0 solve 0.1675 s iters 224 relres 9.83e-09 relerr 9.39e-07  device_bytes 112606643
+round 1 solve 0.1616 s iters 224 relres 9.83e-09 relerr 9.39e-07  device_bytes 112606643
+round 2 solve 0.1603 s iters 224 relres 9.83e-09 relerr 9.39e-07  device_bytes 112606643
+SUMMARY solver=cg g=96 n=884736 nnz=6137856 rounds=3 setup_min 0.0000 fact_min 0.0000 solve_min 0.1603 total_min 0.1603 total_med 0.1616 iters 224 relres 9.83e-09 relerr 9.39e-07
+problem g=96 n=884736 nnz=6137856 solver=amgx
+AMGX version 2.5.0
+Built on Dec  3 2026, 15:13:36
+Compiled with CUDA Runtime 13.0, using CUDA driver 13.0
+Thrust failure: parallel_for failed: cudaErrorInvalidDeviceFunction: invalid device function
+File and line number are not available for this exception.
+ERROR AMGX_solver_setup(s, mA) -> 6 (line 122)
+problem g=96 n=884736 nnz=6137856 solver=amgx
+AMGX version 2.5.0
+Built on Dec  3 2026, 15:13:36
+Compiled with CUDA Runtime 13.0, using CUDA driver 13.0
+round 0 upload 0.0029 setup 0.0527 solve 0.2407 s iters 37 status 0 relres 7.86e-09 relerr 3.07e-07
+round 1 upload 0.0016 setup 0.0334 solve 0.2230 s iters 37 status 0 relres 7.86e-09 relerr 3.07e-07
+round 2 upload 0.0016 setup 0.0325 solve 0.2296 s iters 37 status 0 relres 7.86e-09 relerr 3.07e-07
+SUMMARY solver=amgx_amgx_pcg_aggregation.json g=96 n=884736 nnz=6137856 rounds=3 setup_min 0.0016 fact_min 0.0325 solve_min 0.2230 total_min 0.2581 total_med 0.2637 iters 37 relres 7.86e-09 relerr 3.07e-07
+### bundle g96_1 done
+matrix poisson 64 n=262144 nnz=1810432
+sliced ELL slice 32 stored 1818624 (padding 0.5%)
+csr        min 8.120e-05 s med 8.212e-05 s  GFLOPs 44.59  GBs 332.1
+           max |y - y_csr| = 0.00e+00
+csr_alg2   min 9.278e-05 s med 9.707e-05 s  GFLOPs 39.03  GBs 290.7
+           max |y - y_csr| = 0.00e+00
+coo        min 1.133e-04 s med 1.137e-04 s  GFLOPs 31.96  GBs 292.7
+           max |y - y_csr| = 0.00e+00
+sell       min 7.471e-05 s med 1.108e-04 s  GFLOPs 48.47  GBs 348.7
+           max |y - y_csr| = 0.00e+00
+spmm16     min 1.125e-03 s med 1.201e-03 s  GFLOPs 51.50  GBs 79.0
+spgemm buffers 21.8 MB + 403.0 MB
+spgemm     min 2.108e-02 s med 2.194e-02 s  nnz(A*A) 6382336
+matrix poisson 96 n=884736 nnz=6137856
+sliced ELL slice 32 stored 6156288 (padding 0.3%)
+csr        min 4.109e-04 s med 4.243e-04 s  GFLOPs 29.88  GBs 222.3
+           max |y - y_csr| = 0.00e+00
+csr_alg2   min 4.210e-04 s med 4.334e-04 s  GFLOPs 29.16  GBs 217.0
+           max |y - y_csr| = 0.00e+00
+coo        min 5.723e-04 s med 5.873e-04 s  GFLOPs 21.45  GBs 196.3
+           max |y - y_csr| = 0.00e+00
+sell       min 3.865e-04 s med 3.958e-04 s  GFLOPs 31.76  GBs 228.1
+           max |y - y_csr| = 0.00e+00
+spmm16     min 4.192e-03 s med 4.205e-03 s  GFLOPs 46.85  GBs 71.6
+spgemm buffers 73.8 MB + 1371.4 MB
+spgemm     min 6.732e-02 s med 6.864e-02 s  nnz(A*A) 21732480
+matrix poisson 128 n=2097152 nnz=14581760
+sliced ELL slice 32 stored 14614528 (padding 0.2%)
+csr        min 1.200e-03 s med 1.218e-03 s  GFLOPs 24.31  GBs 180.8
+           max |y - y_csr| = 0.00e+00
+csr_alg2   min 1.213e-03 s med 1.227e-03 s  GFLOPs 24.05  GBs 178.9
+           max |y - y_csr| = 0.00e+00
+coo        min 1.438e-03 s med 1.448e-03 s  GFLOPs 20.29  GBs 185.6
+           max |y - y_csr| = 0.00e+00
+sell       min 1.010e-03 s med 1.028e-03 s  GFLOPs 28.89  GBs 207.2
+           max |y - y_csr| = 0.00e+00
+spmm16     min 9.774e-03 s med 9.856e-03 s  GFLOPs 47.74  GBs 72.8
+spgemm buffers 175.2 MB + 3264.3 MB
+spgemm     min 1.583e-01 s med 1.606e-01 s  nnz(A*A) 51742208
+matrix poisson 160 n=4096000 nnz=28518400
+sliced ELL slice 32 stored 28569600 (padding 0.2%)
+csr        min 2.395e-03 s med 2.414e-03 s  GFLOPs 23.81  GBs 177.1
+           max |y - y_csr| = 0.00e+00
+csr_alg2   min 2.405e-03 s med 2.432e-03 s  GFLOPs 23.72  GBs 176.4
+           max |y - y_csr| = 0.00e+00
+coo        min 2.799e-03 s med 2.814e-03 s  GFLOPs 20.37  GBs 186.4
+           max |y - y_csr| = 0.00e+00
+sell       min 1.989e-03 s med 2.005e-03 s  GFLOPs 28.67  GBs 205.5
+           max |y - y_csr| = 0.00e+00
+spmm16     min 2.054e-02 s med 2.067e-02 s  GFLOPs 44.42  GBs 67.7
+spgemm buffers 342.7 MB + 6391.6 MB
+spgemm     min 3.183e-01 s med 3.221e-01 s  nnz(A*A) 101326720
+matrix rand 1000000 n=1000000 nnz=13989567
+sliced ELL slice 32 stored 26585120 (padding 47.4%)
+csr        min 9.441e-04 s med 9.892e-04 s  GFLOPs 29.64  GBs 199.0
+           max |y - y_csr| = 0.00e+00
+csr_alg2   min 9.285e-04 s med 9.474e-04 s  GFLOPs 30.13  GBs 202.3
+           max |y - y_csr| = 0.00e+00
+coo        min 1.188e-03 s med 1.216e-03 s  GFLOPs 23.55  GBs 201.9
+           max |y - y_csr| = 0.00e+00
+sell       min 1.751e-03 s med 1.780e-03 s  GFLOPs 15.98  GBs 191.4
+           max |y - y_csr| = 7.11e-15
+spmm16     min 6.984e-02 s med 7.021e-02 s  GFLOPs 6.41  GBs 6.1
+spgemm buffers 168.1 MB + 6270.9 MB
+spgemm     min 4.154e-01 s med 4.287e-01 s  nnz(A*A) 195692848
+matrix rand 4000000 n=4000000 nnz=55993973
+sliced ELL slice 32 stored 106336832 (padding 47.3%)
+csr        min 1.285e-02 s med 1.297e-02 s  GFLOPs 8.72  GBs 58.5
+           max |y - y_csr| = 0.00e+00
+csr_alg2   min 1.293e-02 s med 1.305e-02 s  GFLOPs 8.66  GBs 58.2
+           max |y - y_csr| = 0.00e+00
+coo        min 1.459e-02 s med 1.475e-02 s  GFLOPs 7.67  GBs 65.8
+           max |y - y_csr| = 0.00e+00
+sell       min 1.554e-02 s med 1.563e-02 s  GFLOPs 7.21  GBs 86.3
+           max |y - y_csr| = 8.88e-15
+spmm16     min 2.857e-01 s med 3.176e-01 s  GFLOPs 6.27  GBs 5.9
+spgemm buffers 672.9 MB + 25116.1 MB
+spgemm     min 1.884e+00 s med 1.998e+00 s  nnz(A*A) 783852853
+### bundle spmv done
+### cuDSS skipped at g=128: the factor would exceed the 20 GB memory budget of the shared GPU
+problem g=128 n=2097152 nnz=14581760 solver=cg
+round 0 solve 0.6212 s iters 252 relres 9.84e-09 relerr 5.06e-07  device_bytes 267312779
+round 1 solve 0.9555 s iters 252 relres 9.84e-09 relerr 5.06e-07  device_bytes 267312779
+round 2 solve 0.5636 s iters 252 relres 9.84e-09 relerr 5.06e-07  device_bytes 267312779
+SUMMARY solver=cg g=128 n=2097152 nnz=14581760 rounds=3 setup_min 0.0000 fact_min 0.0000 solve_min 0.5636 total_min 0.5636 total_med 0.6212 iters 252 relres 9.84e-09 relerr 5.06e-07
+problem g=128 n=2097152 nnz=14581760 solver=amgx
+AMGX version 2.5.0
+Built on Dec  3 2026, 15:13:36
+Compiled with CUDA Runtime 13.0, using CUDA driver 13.0
+Thrust failure: parallel_for failed: cudaErrorInvalidDeviceFunction: invalid device function
+File and line number are not available for this exception.
+ERROR AMGX_solver_setup(s, mA) -> 6 (line 122)
+problem g=128 n=2097152 nnz=14581760 solver=amgx
+AMGX version 2.5.0
+Built on Dec  3 2026, 15:13:36
+Compiled with CUDA Runtime 13.0, using CUDA driver 13.0
+round 0 upload 0.0047 setup 0.2176 solve 0.6298 s iters 40 status 0 relres 7.81e-09 relerr 7.60e-07
+round 1 upload 0.0038 setup 0.1688 solve 0.6123 s iters 40 status 0 relres 7.81e-09 relerr 7.60e-07
+round 2 upload 0.0039 setup 0.1735 solve 0.6090 s iters 40 status 0 relres 7.81e-09 relerr 7.60e-07
+SUMMARY solver=amgx_amgx_pcg_aggregation.json g=128 n=2097152 nnz=14581760 rounds=3 setup_min 0.0038 fact_min 0.1688 solve_min 0.6090 total_min 0.7849 total_med 0.7865 iters 40 relres 7.81e-09 relerr 7.60e-07
+### bundle g128_1 done
+bundles.sh: line 54: =ba_.bin: command not found
+bundles.sh: line 55: 1472421 Segmentation fault      (core dumped) ./cunls_ba $pn 3 $s $d
+bundles.sh: line 56: syntax error near unexpected token `done'
+bundles.sh: line 56: `      done'
+### co-tenants after:
+1457276, /scratch1/skoranne/gpuwork/lowmem/n6/src/MAGPARSER.exe, 28198 MiB
+### exit 2

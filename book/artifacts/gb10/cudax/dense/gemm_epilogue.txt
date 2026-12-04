@@ -1,0 +1,18 @@
+# BF16 in/out, FP32 compute, D = epi(A^T B + bias); rounds 5
+n variant min_ms med_ms TFLOPS_best maxdiff_vs_separate
+1024 plain_gemm 0.0328 0.0330 65.41 -
+1024 gemm+separate_bias_gelu 0.0431 0.0441 49.79 -
+1024 fused_GELU_BIAS 0.0330 0.0358 65.11 0.250000
+1024 fused_RELU_BIAS 0.0329 0.0355 65.21 -
+2048 plain_gemm 0.2228 0.2249 77.09 -
+2048 gemm+separate_bias_gelu 0.2671 0.2683 64.33 -
+2048 fused_GELU_BIAS 0.2273 0.2285 75.58 0.500000
+2048 fused_RELU_BIAS 0.2273 0.2298 75.59 -
+4096 plain_gemm 1.8158 1.8573 75.69 -
+4096 gemm+separate_bias_gelu 2.1665 2.2124 63.44 -
+4096 fused_GELU_BIAS 2.1255 2.1431 64.66 0.500000
+4096 fused_RELU_BIAS 2.0992 2.1348 65.47 -
+8192 plain_gemm 14.5798 15.0109 75.41 -
+8192 gemm+separate_bias_gelu 16.0065 16.5285 68.69 -
+8192 fused_GELU_BIAS 17.1584 18.0313 64.08 1.000000
+8192 fused_RELU_BIAS 16.5726 17.2243 66.35 -

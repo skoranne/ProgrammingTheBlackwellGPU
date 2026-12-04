@@ -20,11 +20,11 @@ measured on four machines\par}
 \medskip
 \noindent This draft is a chapter-by-chapter conversion of the author's
 \emph{Practical Programming on the Cell Broadband Engine} (Springer, 2009) to
-graphics processors. The text is new; the structure, the problems and their
-order follow the original. All programs are in the repository
-\code{ProgrammingTheBlackwellGPU} under \code{src/bench} and
+graphics processors. Although the text is new, the structure, the problems and
+their order follow the original. All the programs are in the repository
+\code{ProgrammingTheBlackwellGPU}, under \code{src/bench} and
 \code{src/Chapter12}; every number printed in a table or a chart was produced
-by those programs on 23 November 2026 and is inserted by
+by those programs on 23 November 2026 and inserted into the text by
 \code{book/data/aggregate.py}.
 \clearpage
 
@@ -33,72 +33,76 @@ by those programs on 23 November 2026 and is inserted by
 \markboth{Preface}{Preface}
 
 The Cell Broadband Engine paired one general-purpose core with eight simple
-vector processors, each with a private 256~KB store, and asked the programmer
-to move data between them explicitly. Programs that were written that way,
-with the data laid out for the accelerator, the transfers planned and the
-branches removed, ran very fast; programs that were not, did not. Seventeen
-years later the same sentence describes a graphics processor. The machine on
-the desk is now an NVIDIA GB10: twenty Arm cores and a Blackwell-generation
-GPU with 48 streaming multiprocessors in one package, sharing 128~GB of memory.
-The division of labor is the one the Cell proposed. What changed is the scale,
+vector processors, each with a private 256~KB store, and it asked the
+programmer to move data between them explicitly. Programs which were written
+in that manner, with the data laid out for the accelerator, the transfers
+planned in advance and the branches removed, ran very fast indeed; programs
+which were not written that way did not. Seventeen years later the same
+sentence describes a graphics processor. The machine on my desk is now an
+NVIDIA GB10, which places twenty Arm cores and a Blackwell-generation GPU with
+48 streaming multiprocessors in one package, sharing 128~GB of memory. The
+division of labor is the one the Cell proposed; what has changed is the scale,
 and the fact that the accelerator no longer has a memory of its own.
 
-This book takes the earlier one apart chapter by chapter and puts it together
-again for that machine. Part~I describes the hardware: the CPU cores that take
-the place of the Power Processing Element, the GPU that takes the place of the
-Synergistic Processing Elements, the unified memory that replaces the Element
-Interconnect Bus, and the copies that replace DMA. Part~II develops programs:
-the environment, a first kernel, the libraries, basic algorithms, graphs,
-programming in ISO Fortran, C++ and Julia without writing CUDA, numerical
-kernels, geometry, and optimization. Part~III keeps the case studies of the
-original: line of sight on terrain, pair distribution functions, polytope
-enumeration, synthetic aperture radar, and four chapters on VLSI design
-automation.
+In this book I take the earlier one apart, chapter by chapter, and put it
+together again for that machine. Part~I describes the hardware: the CPU cores
+which take the place of the Power Processing Element, the GPU which takes the
+place of the Synergistic Processing Elements, the unified memory which
+replaces the Element Interconnect Bus, and the copies which replace DMA.
+Part~II develops programs, beginning with the environment and a first kernel,
+and then moving on to the libraries, basic algorithms, graphs, programming in
+ISO Fortran, C++ and Julia without writing CUDA, numerical kernels, geometry
+and optimization. Part~III keeps the case studies of the original book: line
+of sight on terrain, pair distribution functions, polytope enumeration,
+synthetic aperture radar, and four chapters on VLSI design automation.
 
 \section*{Four machines}
 
-A book about one processor says little unless the processor is compared with
-something. Every kernel in this book was therefore run, from the same source
-file, on four computers that span about twelve years:
+A book about one processor says little unless that processor is compared
+with something else. Thus, every kernel in this book was run, from the same
+source file, on four computers which together span about twelve years:
 
 \begin{itemize}
 \item a MacBook Pro with an 8-core Intel Core i9-9880H (macOS, Apple clang);
 \item a Linux workstation with two 12-core Intel Xeon E5-2680~v3 processors
   (RHEL~8.5, GCC~8.5), which also holds a Quadro K600 from 2013;
-\item an NVIDIA Jetson TX2 (JN6-TX2): four Cortex-A57 cores and a 256-core
-  Tegra~X2 GPU, CUDA~10.2;
-\item an NVIDIA DGX Spark (spark-bc08): the GB10, ten Cortex-X925 and ten
-  Cortex-A725 cores and a 6144-core Blackwell GPU, CUDA~13.
+\item an NVIDIA Jetson TX2 (JN6-TX2), with four Cortex-A57 cores and a 256-core
+  Tegra~X2 GPU, running CUDA~10.2;
+\item an NVIDIA DGX Spark (spark-bc08), which is the GB10 with ten Cortex-X925
+  and ten Cortex-A725 cores and a 6144-core Blackwell GPU, running CUDA~13.
 \end{itemize}
 
-That gives four CPUs and three GPUs, eleven device configurations in the
-tables. One source file per kernel is compiled by \code{g++} with OpenMP for
-the CPUs and by \code{nvcc} for the GPUs, and the two programs call the same
-core function, so they can be checked against each other. They agree: eleven of
-the thirteen kernels print identical check values on all eleven
-configurations; the two that do not, both single-precision kernels (matrix
-multiply and the radar matched filter), differ by a relative $1.2\times10^{-8}$
-and $4.2\times10^{-10}$. Appendix~\ref{app:machines} is the
-full report on the machines and the measurements;
-Appendix~\ref{app:reproduce} says how to repeat them.
+This gives us four CPUs and three GPUs, or eleven device configurations in the
+tables. For each kernel a single source file is compiled by \code{g++} with
+OpenMP for the CPUs and by \code{nvcc} for the GPUs, and since the two programs
+call the same core function, they can be checked against each other. They do
+agree: eleven of the thirteen kernels print identical check values on all
+eleven configurations, and the two which do not (both of them
+single-precision kernels, the matrix multiply and the radar matched filter)
+differ by a relative $1.2\times10^{-8}$ and $4.2\times10^{-10}$ respectively.
+Appendix~\ref{app:machines} contains the full report on the machines and the
+measurements, and Appendix~\ref{app:reproduce} describes how you can repeat
+them.
 
 \section*{What to expect from the numbers}
 
 The measurements are wall-clock times of small kernels, the best of two to
-five runs, on machines that were doing other work. The MacBook in particular
-was running other jobs on all of its cores while it was measured, and its
-numbers should be read as lower bounds. A kernel that takes three
-milliseconds on the GB10 is timed less reliably than one that takes three
-seconds on the Jetson; for that reason the GB10 was also run with problem
-sizes up to 256 times larger (Table~\ref{tab:scale}). Where a topic of the
-original book has no measured counterpart here, the chapter says so.
+five runs, taken on machines which were doing other work at the same time.
+The MacBook in particular was running other jobs on all of its cores while it
+was being measured, and its numbers should be read as lower bounds. Note that
+a kernel which takes three milliseconds on the GB10 is timed less reliably
+than one which takes three seconds on the Jetson; for that reason I also ran
+the GB10 with problem sizes up to 256 times larger (Table~\ref{tab:scale}).
+Where a topic of the original book has no measured counterpart here, the
+chapter in question says so.
 
-Not every result favors the GPU. A double-precision integration runs as fast
-on the twenty CPU cores of the GB10 as on its GPU; a sorting network loses to
-a merge sort at $2^{26}$ keys; an annealer with data-dependent branches gains
-a factor of three. These results are reported next to the ones where the GPU
-is several hundred times faster than one core, because the difference between
-the two groups is what a programmer needs to learn.
+You should not expect every result to favor the GPU. A double-precision
+integration runs as fast on the twenty CPU cores of the GB10 as it does on its
+GPU; a sorting network loses to a merge sort at $2^{26}$ keys; and an annealer
+with data-dependent branches gains only a factor of three. I have reported
+these results next to the ones where the GPU is several hundred times faster
+than a single core, because it is the difference between the two groups which
+a programmer most needs to learn.
 
 \bigskip
 \noindent\emph{Sandeep Koranne}\hfill November 2026

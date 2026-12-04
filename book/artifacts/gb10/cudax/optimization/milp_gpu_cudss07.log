@@ -1,0 +1,57 @@
+### 2026-12-03T17:28:53-08:00 host=spark-bc08 cmd: bash -c ./cuopt_c_lp 1000 1000 1 > logs/api_c.txt; P cfl:50:200 cuopt --tl 60 --rounds 5
+### co-tenants before:
+1965277, /home/skoranne/venvs/max/bin/python3, 2220 MiB
+### load: 35.16 31.12 29.49 35/1139 1966950
+Traceback (most recent call last):
+  File "/home/skoranne/cudax_bench/optimization/lp_bench.py", line 49, in <module>
+    t0 = time.perf_counter(); sol = cs.Solve(dm, s); w = time.perf_counter() - t0
+                                    ^^^^^^^^^^^^^^^
+  File "/home/skoranne/miniconda3/envs/cudax/lib/python3.12/site-packages/cuopt/utilities/exception_handler.py", line 48, in func
+    raise e
+  File "/home/skoranne/miniconda3/envs/cudax/lib/python3.12/site-packages/cuopt/utilities/exception_handler.py", line 24, in func
+    return f(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^
+  File "/home/skoranne/miniconda3/envs/cudax/lib/python3.12/site-packages/cuopt/linear_programming/solver/solver.py", line 102, in Solve
+    s = solver_wrapper.Solve(
+        ^^^^^^^^^^^^^^^^^^^^^
+  File "cuopt/linear_programming/solver/solver_wrapper.pyx", line 636, in cuopt.linear_programming.solver.solver_wrapper.Solve
+RuntimeError: CUDA error at: /__w/rmm/rmm/cpp/src/cuda_stream.cpp:20: cudaErrorMemoryAllocation out of memory
+### co-tenants after:
+1965277, /home/skoranne/venvs/max/bin/python3, 63404 MiB
+### exit 1
+### 2026-12-03T17:39:34-08:00 host=spark-bc08 cmd: bash -c P cfl:100:500 cuopt --tl 60 --rounds 5
+### co-tenants before:
+2005782, /usr/local/lib/ollama/llama-server, 11 MiB
+### load: 11.57 18.90 24.55 13/1062 2006539
+{"load": 11.56884765625, "problem": "cfl_100x500", "m": 50600, "n": 50100, "nnz": 200100, "solver": "cuopt", "method": "mip", "tol": null, "prec": -1, "mode": -1, "threads": 20, "gen_s": 0.051, "round": -1, "wall_s": 17.42513315199176, "solver_s": 16.920984812, "obj": 12032.052551687339, "cx": 12032.052551687339, "viol": 2.4158453015843406e-13, "status": "Optimal", "mip_gap": 5.8326464229846374e-05, "bound": 12031.350764604571, "nodes": 271, "maxviol": 2.3447910280083306e-13}
+{"load": 11.56884765625, "problem": "cfl_100x500", "m": 50600, "n": 50100, "nnz": 200100, "solver": "cuopt", "method": "mip", "tol": null, "prec": -1, "mode": -1, "threads": 20, "gen_s": 0.051, "round": 0, "wall_s": 15.427456539007835, "solver_s": 15.35212883, "obj": 12032.052551687339, "cx": 12032.052551687339, "viol": 1.9895196601282805e-13, "status": "Optimal", "mip_gap": 9.353246480144058e-05, "bound": 12030.927164155559, "nodes": 192, "maxviol": 2.2737367544323206e-13}
+{"load": 11.56884765625, "problem": "cfl_100x500", "m": 50600, "n": 50100, "nnz": 200100, "solver": "cuopt", "method": "mip", "tol": null, "prec": -1, "mode": -1, "threads": 20, "gen_s": 0.051, "round": 1, "wall_s": 22.54368835699279, "solver_s": 22.481041638, "obj": 12032.05255168734, "cx": 12032.052551687339, "viol": 7.105427357601002e-15, "status": "Optimal", "mip_gap": 1.160349548018395e-05, "bound": 12031.91293781994, "nodes": 273, "maxviol": 1.4210854715202004e-14}
+{"load": 11.56884765625, "problem": "cfl_100x500", "m": 50600, "n": 50100, "nnz": 200100, "solver": "cuopt", "method": "mip", "tol": null, "prec": -1, "mode": -1, "threads": 20, "gen_s": 0.051, "round": 2, "wall_s": 16.99552706198301, "solver_s": 16.933156867, "obj": 12032.052551687339, "cx": 12032.052551687339, "viol": 2.4158453015843406e-13, "status": "Optimal", "mip_gap": 5.8326464229846374e-05, "bound": 12031.350764604571, "nodes": 187, "maxviol": 2.3447910280083306e-13}
+{"load": 11.56884765625, "problem": "cfl_100x500", "m": 50600, "n": 50100, "nnz": 200100, "solver": "cuopt", "method": "mip", "tol": null, "prec": -1, "mode": -1, "threads": 20, "gen_s": 0.051, "round": 3, "wall_s": 21.92751860100543, "solver_s": 21.793585535, "obj": 12032.052551687339, "cx": 12032.052551687339, "viol": 1.1368683772161603e-13, "status": "Optimal", "mip_gap": 2.4489726460939238e-05, "bound": 12031.757890011584, "nodes": 315, "maxviol": 1.1368683772161603e-13}
+{"load": 11.56884765625, "problem": "cfl_100x500", "m": 50600, "n": 50100, "nnz": 200100, "solver": "cuopt", "method": "mip", "tol": null, "prec": -1, "mode": -1, "threads": 20, "gen_s": 0.051, "round": 4, "wall_s": 16.011353767942637, "solver_s": 15.951062562, "obj": 12032.052551687339, "cx": 12032.052551687339, "viol": 1.5987211554602254e-14, "status": "Optimal", "mip_gap": 5.832646423014873e-05, "bound": 12031.350764604567, "nodes": 197, "maxviol": 1.4210854715202004e-14}
+### co-tenants after:
+### exit 0
+### 2026-12-03T17:42:22-08:00 host=spark-bc08 cmd: bash -c timeout 900 python lp_bench.py cfl:50:200 cuopt --tl 60 --rounds 5
+### co-tenants before:
+### load: 13.20 17.95 23.36 11/1044 2056405
+{"load": 13.20361328125, "problem": "cfl_50x200", "m": 10250, "n": 10050, "nnz": 40050, "solver": "cuopt", "method": "mip", "tol": null, "prec": -1, "mode": -1, "threads": 20, "gen_s": 0.012, "round": -1, "wall_s": 3.2078702120343223, "solver_s": 3.000562811, "obj": 5945.855546291097, "cx": 5945.855546291095, "viol": 1.4210854715202004e-14, "status": "Optimal", "mip_gap": 1.862901014278674e-05, "bound": 5945.744780887818, "nodes": 15, "maxviol": 2.842170943040401e-14}
+{"load": 13.20361328125, "problem": "cfl_50x200", "m": 10250, "n": 10050, "nnz": 40050, "solver": "cuopt", "method": "mip", "tol": null, "prec": -1, "mode": -1, "threads": 20, "gen_s": 0.012, "round": 0, "wall_s": 2.4447645260370336, "solver_s": 2.425163441, "obj": 5945.8555462910945, "cx": 5945.855546291094, "viol": 3.694822225952521e-13, "status": "Optimal", "mip_gap": 8.171092333830816e-05, "bound": 5945.369704944371, "nodes": 13, "maxviol": 3.694822225952521e-13}
+{"load": 13.20361328125, "problem": "cfl_50x200", "m": 10250, "n": 10050, "nnz": 40050, "solver": "cuopt", "method": "mip", "tol": null, "prec": -1, "mode": -1, "threads": 20, "gen_s": 0.012, "round": 1, "wall_s": 2.7011082870303653, "solver_s": 2.677043673, "obj": 5945.855546291085, "cx": 5945.855546291085, "viol": 1.6715517858756357e-12, "status": "Optimal", "mip_gap": 6.144685268561298e-05, "bound": 5945.4901921812425, "nodes": 17, "maxviol": 1.673328142715036e-12}
+{"load": 13.20361328125, "problem": "cfl_50x200", "m": 10250, "n": 10050, "nnz": 40050, "solver": "cuopt", "method": "mip", "tol": null, "prec": -1, "mode": -1, "threads": 20, "gen_s": 0.012, "round": 2, "wall_s": 3.00296727695968, "solver_s": 2.980855169, "obj": 5945.855546291097, "cx": 5945.855546291097, "viol": 1.4210854715202004e-13, "status": "Optimal", "mip_gap": 7.73226827948642e-05, "bound": 5945.395796788747, "nodes": 13, "maxviol": 1.4210854715202004e-13}
+{"load": 13.20361328125, "problem": "cfl_50x200", "m": 10250, "n": 10050, "nnz": 40050, "solver": "cuopt", "method": "mip", "tol": null, "prec": -1, "mode": -1, "threads": 20, "gen_s": 0.012, "round": 3, "wall_s": 2.0821487299981527, "solver_s": 2.06399728, "obj": 5945.855546291097, "cx": 5945.855546291097, "viol": 9.237055564881302e-14, "status": "Optimal", "mip_gap": 6.35213180597212e-05, "bound": 5945.477857709804, "nodes": 29, "maxviol": 8.526512829121202e-14}
+{"load": 13.20361328125, "problem": "cfl_50x200", "m": 10250, "n": 10050, "nnz": 40050, "solver": "cuopt", "method": "mip", "tol": null, "prec": -1, "mode": -1, "threads": 20, "gen_s": 0.012, "round": 4, "wall_s": 2.4423010399914347, "solver_s": 2.421007982, "obj": 5945.855546290863, "cx": 5945.855546290863, "viol": 9.28368493191556e-13, "status": "Optimal", "mip_gap": 1.8629010103323076e-05, "bound": 5945.744780887818, "nodes": 15, "maxviol": 9.28368493191556e-13}
+### co-tenants after:
+### exit 0
+### 2026-12-03T17:46:30-08:00 host=spark-bc08 cmd: bash -c P cfl:200:1000 cuopt --tl 60 --rounds 5
+### co-tenants before:
+2070546, /usr/local/bin/ollama, 21 MiB
+### load: 10.65 14.84 20.89 3/1052 2070739
+{"load": 10.6494140625, "problem": "cfl_200x1000", "m": 201200, "n": 200200, "nnz": 800200, "solver": "cuopt", "method": "mip", "tol": null, "prec": -1, "mode": -1, "threads": 20, "gen_s": 0.069, "round": -1, "wall_s": 60.99414531001821, "solver_s": 60.438497574, "obj": 20132.01165746784, "cx": 20132.01165746784, "viol": 1.4210854715202004e-13, "status": "FeasibleFound", "mip_gap": 0.010780544165406651, "bound": 19914.977616656026, "nodes": 0, "maxviol": 1.1368683772161603e-13}
+{"load": 10.6494140625, "problem": "cfl_200x1000", "m": 201200, "n": 200200, "nnz": 800200, "solver": "cuopt", "method": "mip", "tol": null, "prec": -1, "mode": -1, "threads": 20, "gen_s": 0.069, "round": 0, "wall_s": 60.73029678699095, "solver_s": 60.549290196, "obj": 20439.401696739937, "cx": 20439.40169673994, "viol": 1.1368683772161603e-13, "status": "FeasibleFound", "mip_gap": 0.025666097346119306, "bound": 19914.802023094973, "nodes": 0, "maxviol": 8.526512829121202e-14}
+{"load": 10.6494140625, "problem": "cfl_200x1000", "m": 201200, "n": 200200, "nnz": 800200, "solver": "cuopt", "method": "mip", "tol": null, "prec": -1, "mode": -1, "threads": 20, "gen_s": 0.069, "round": 1, "wall_s": 61.38713969202945, "solver_s": 61.259590196, "obj": 20382.99824539502, "cx": 20382.998245395018, "viol": 5.684341886080802e-14, "status": "FeasibleFound", "mip_gap": 0.023024150336839935, "bound": 19913.697029477502, "nodes": 0, "maxviol": 5.684341886080802e-14}
+{"load": 10.6494140625, "problem": "cfl_200x1000", "m": 201200, "n": 200200, "nnz": 800200, "solver": "cuopt", "method": "mip", "tol": null, "prec": -1, "mode": -1, "threads": 20, "gen_s": 0.069, "round": 2, "wall_s": 60.57357227400644, "solver_s": 60.421474002, "obj": 20539.50373763671, "cx": 20539.503737636704, "viol": 2.842170943040401e-14, "status": "FeasibleFound", "mip_gap": 0.030414644994417775, "bound": 19914.802023094973, "nodes": 0, "maxviol": 2.842170943040401e-14}
+{"load": 10.6494140625, "problem": "cfl_200x1000", "m": 201200, "n": 200200, "nnz": 800200, "solver": "cuopt", "method": "mip", "tol": null, "prec": -1, "mode": -1, "threads": 20, "gen_s": 0.069, "round": 3, "wall_s": 61.21744821697939, "solver_s": 61.051502262, "obj": 20250.36202352879, "cx": 20250.362023528793, "viol": 1.1368683772161603e-13, "status": "FeasibleFound", "mip_gap": 0.016570567975225842, "bound": 19914.802023094973, "nodes": 0, "maxviol": 1.1368683772161603e-13}
+{"load": 10.6494140625, "problem": "cfl_200x1000", "m": 201200, "n": 200200, "nnz": 800200, "solver": "cuopt", "method": "mip", "tol": null, "prec": -1, "mode": -1, "threads": 20, "gen_s": 0.069, "round": 4, "wall_s": 60.37294683599612, "solver_s": 60.250726749, "obj": 20055.96604114993, "cx": 20055.966041149928, "viol": 1.1368683772161603e-13, "status": "FeasibleFound", "mip_gap": 0.0070666758163902155, "bound": 19914.237030952594, "nodes": 0, "maxviol": 1.1368683772161603e-13}
+### co-tenants after:
+2084017, /home/skoranne/GITHUB/nesl/build/aarch64/vx-cpp, 172 MiB
+### exit 0

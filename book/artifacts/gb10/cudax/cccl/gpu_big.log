@@ -1,0 +1,84 @@
+### 2026-12-03T18:52:15-08:00 host=spark-bc08 cmd: bin/cccl_bench big 20 24 7
+### co-tenants before:
+2246971, /home/skoranne/venvs/max/bin/python3, 7596 MiB
+### load: 11.41 12.59 15.52 10/1011 2247138
+# device NVIDIA GB10 sm_121 SMs=48 CCCL 3.0.1
+RESULT op=reduce_f32 impl=cub lg=20 n=1048576 min_ms=0.0095 med_ms=0.0122 rate=439.837 unit=GB/s ok=1 relerr=8.79e-09
+RESULT op=reduce_f32 impl=thrust lg=20 n=1048576 min_ms=0.0193 med_ms=0.0377 rate=217.175 unit=GB/s ok=1 relerr=8.79e-09
+RESULT op=reduce_f32 impl=own lg=20 n=1048576 min_ms=0.0094 med_ms=0.0096 rate=445.821 unit=GB/s ok=1 relerr=6.84e-08
+RESULT op=scan_u32 impl=cub lg=20 n=1048576 min_ms=0.0146 med_ms=0.0192 rate=572.993 unit=GB/s ok=1 
+RESULT op=scan_u32 impl=thrust lg=20 n=1048576 min_ms=0.0173 med_ms=0.0220 rate=485.902 unit=GB/s ok=1 
+RESULT op=sort_u32 impl=cub lg=20 n=1048576 min_ms=0.1698 med_ms=0.2120 rate=6174.959 unit=Mkeys/s ok=1 
+RESULT op=sort_u32 impl=thrust lg=20 n=1048576 min_ms=0.5764 med_ms=0.6554 rate=1819.045 unit=Mkeys/s ok=1 
+RESULT op=sort_u32 impl=thrust_pool lg=20 n=1048576 min_ms=0.1372 med_ms=0.2013 rate=7639.898 unit=Mkeys/s ok=1 
+RESULT op=sort_u32 impl=bitonic lg=20 n=1048576 min_ms=1.7798 med_ms=2.0659 rate=589.166 unit=Mkeys/s ok=1 
+RESULT op=sort_u64 impl=cub lg=20 n=1048576 min_ms=0.5312 med_ms=0.5955 rate=1973.820 unit=Mkeys/s ok=1 
+RESULT op=sort_u64 impl=thrust lg=20 n=1048576 min_ms=1.1470 med_ms=1.1735 rate=914.153 unit=Mkeys/s ok=1 
+RESULT op=sort_u64 impl=thrust_pool lg=20 n=1048576 min_ms=0.5358 med_ms=0.5943 rate=1957.138 unit=Mkeys/s ok=1 
+RESULT op=sort_pairs_u32 impl=cub lg=20 n=1048576 min_ms=0.2811 med_ms=0.3638 rate=3729.915 unit=Mkeys/s ok=1 
+RESULT op=sort_pairs_u32 impl=thrust lg=20 n=1048576 min_ms=0.8908 med_ms=0.9999 rate=1177.158 unit=Mkeys/s ok=1 
+RESULT op=reduce_f32 impl=cub lg=22 n=4194304 min_ms=0.0175 med_ms=0.0227 rate=958.477 unit=GB/s ok=1 relerr=2.68e-08
+RESULT op=reduce_f32 impl=thrust lg=22 n=4194304 min_ms=0.0250 med_ms=0.0318 rate=671.304 unit=GB/s ok=1 relerr=3.28e-08
+RESULT op=reduce_f32 impl=own lg=22 n=4194304 min_ms=0.0195 med_ms=0.0241 rate=858.784 unit=GB/s ok=1 relerr=2.65e-07
+RESULT op=scan_u32 impl=cub lg=22 n=4194304 min_ms=0.1156 med_ms=0.1227 rate=290.216 unit=GB/s ok=1 
+RESULT op=scan_u32 impl=thrust lg=22 n=4194304 min_ms=0.1217 med_ms=0.1224 rate=275.608 unit=GB/s ok=1 
+RESULT op=sort_u32 impl=cub lg=22 n=4194304 min_ms=0.6266 med_ms=0.6465 rate=6694.221 unit=Mkeys/s ok=1 
+RESULT op=sort_u32 impl=thrust lg=22 n=4194304 min_ms=1.6347 med_ms=1.7472 rate=2565.791 unit=Mkeys/s ok=1 
+RESULT op=sort_u32 impl=thrust_pool lg=22 n=4194304 min_ms=0.5863 med_ms=0.6511 rate=7154.255 unit=Mkeys/s ok=1 
+RESULT op=sort_u32 impl=bitonic lg=22 n=4194304 min_ms=17.1685 med_ms=17.5205 rate=244.302 unit=Mkeys/s ok=1 
+RESULT op=sort_u64 impl=cub lg=22 n=4194304 min_ms=2.8337 med_ms=2.8682 rate=1480.151 unit=Mkeys/s ok=1 
+RESULT op=sort_u64 impl=thrust lg=22 n=4194304 min_ms=4.4704 med_ms=4.5520 rate=938.232 unit=Mkeys/s ok=1 
+RESULT op=sort_u64 impl=thrust_pool lg=22 n=4194304 min_ms=2.7875 med_ms=2.7961 rate=1504.679 unit=Mkeys/s ok=1 
+RESULT op=sort_pairs_u32 impl=cub lg=22 n=4194304 min_ms=1.3952 med_ms=1.5619 rate=3006.217 unit=Mkeys/s ok=1 
+RESULT op=sort_pairs_u32 impl=thrust lg=22 n=4194304 min_ms=3.1671 med_ms=3.3069 rate=1324.350 unit=Mkeys/s ok=1 
+RESULT op=reduce_f32 impl=cub lg=24 n=16777216 min_ms=0.2348 med_ms=0.2367 rate=285.808 unit=GB/s ok=1 relerr=1.31e-08
+RESULT op=reduce_f32 impl=thrust lg=24 n=16777216 min_ms=0.2611 med_ms=0.2633 rate=257.015 unit=GB/s ok=1 relerr=4.65e-08
+RESULT op=reduce_f32 impl=own lg=24 n=16777216 min_ms=0.2660 med_ms=0.2895 rate=252.315 unit=GB/s ok=1 relerr=1.66e-07
+RESULT op=scan_u32 impl=cub lg=24 n=16777216 min_ms=0.6242 med_ms=0.6738 rate=215.039 unit=GB/s ok=1 
+RESULT op=scan_u32 impl=thrust lg=24 n=16777216 min_ms=0.6198 med_ms=0.6596 rate=216.543 unit=GB/s ok=1 
+RESULT op=sort_u32 impl=cub lg=24 n=16777216 min_ms=3.1578 med_ms=3.3087 rate=5312.939 unit=Mkeys/s ok=1 
+RESULT op=sort_u32 impl=thrust lg=24 n=16777216 min_ms=6.5250 med_ms=6.7583 rate=2571.227 unit=Mkeys/s ok=1 
+RESULT op=sort_u32 impl=thrust_pool lg=24 n=16777216 min_ms=3.0810 med_ms=3.2776 rate=5445.294 unit=Mkeys/s ok=1 
+RESULT op=sort_u32 impl=bitonic lg=24 n=16777216 min_ms=160.9309 med_ms=161.8613 rate=104.251 unit=Mkeys/s ok=1 
+RESULT op=sort_u64 impl=cub lg=24 n=16777216 min_ms=11.7318 med_ms=11.7771 rate=1430.063 unit=Mkeys/s ok=1 
+RESULT op=sort_u64 impl=thrust lg=24 n=16777216 min_ms=18.2780 med_ms=18.5424 rate=917.892 unit=Mkeys/s ok=1 
+RESULT op=sort_u64 impl=thrust_pool lg=24 n=16777216 min_ms=11.7202 med_ms=11.8331 rate=1431.480 unit=Mkeys/s ok=1 
+RESULT op=sort_pairs_u32 impl=cub lg=24 n=16777216 min_ms=5.8671 med_ms=6.0075 rate=2859.525 unit=Mkeys/s ok=1 
+RESULT op=sort_pairs_u32 impl=thrust lg=24 n=16777216 min_ms=12.4610 med_ms=12.6605 rate=1346.373 unit=Mkeys/s ok=1 
+### co-tenants after:
+2246971, /home/skoranne/venvs/max/bin/python3, 9388 MiB
+### exit 0
+### 2026-12-03T18:52:19-08:00 host=spark-bc08 cmd: bin/cccl_bench big 26 28 7
+### co-tenants before:
+2246971, /home/skoranne/venvs/max/bin/python3, 9388 MiB
+### load: 11.29 12.55 15.49 10/1007 2247157
+# device NVIDIA GB10 sm_121 SMs=48 CCCL 3.0.1
+RESULT op=reduce_f32 impl=cub lg=26 n=67108864 min_ms=1.1616 med_ms=1.1750 rate=231.096 unit=GB/s ok=1 relerr=1.04e-07
+RESULT op=reduce_f32 impl=thrust lg=26 n=67108864 min_ms=1.1462 med_ms=1.1814 rate=234.203 unit=GB/s ok=1 relerr=4.46e-08
+RESULT op=reduce_f32 impl=own lg=26 n=67108864 min_ms=1.4528 med_ms=1.4887 rate=184.772 unit=GB/s ok=1 relerr=2.83e-07
+RESULT op=scan_u32 impl=cub lg=26 n=67108864 min_ms=2.3884 med_ms=2.5189 rate=224.781 unit=GB/s ok=1 
+RESULT op=scan_u32 impl=thrust lg=26 n=67108864 min_ms=2.4191 med_ms=2.5219 rate=221.933 unit=GB/s ok=1 
+RESULT op=sort_u32 impl=cub lg=26 n=67108864 min_ms=12.8950 med_ms=13.1221 rate=5204.245 unit=Mkeys/s ok=1 
+RESULT op=sort_u32 impl=thrust lg=26 n=67108864 min_ms=26.0332 med_ms=26.1932 rate=2577.821 unit=Mkeys/s ok=1 
+RESULT op=sort_u32 impl=thrust_pool lg=26 n=67108864 min_ms=12.8210 med_ms=13.0184 rate=5234.277 unit=Mkeys/s ok=1 
+RESULT op=sort_u32 impl=bitonic lg=26 n=67108864 min_ms=753.8017 med_ms=756.6280 rate=89.027 unit=Mkeys/s ok=1 
+RESULT op=sort_u64 impl=cub lg=26 n=67108864 min_ms=45.4075 med_ms=46.7839 rate=1477.926 unit=Mkeys/s ok=1 
+RESULT op=sort_u64 impl=thrust lg=26 n=67108864 min_ms=71.1820 med_ms=72.0066 rate=942.779 unit=Mkeys/s ok=1 
+RESULT op=sort_u64 impl=thrust_pool lg=26 n=67108864 min_ms=46.1724 med_ms=46.8666 rate=1453.442 unit=Mkeys/s ok=1 
+RESULT op=sort_pairs_u32 impl=cub lg=26 n=67108864 min_ms=22.6853 med_ms=22.7486 rate=2958.258 unit=Mkeys/s ok=1 
+RESULT op=sort_pairs_u32 impl=thrust lg=26 n=67108864 min_ms=45.0572 med_ms=45.8054 rate=1489.416 unit=Mkeys/s ok=1 
+RESULT op=reduce_f32 impl=cub lg=28 n=268435456 min_ms=4.7082 med_ms=4.7507 rate=228.058 unit=GB/s ok=1 relerr=8.69e-08
+RESULT op=reduce_f32 impl=thrust lg=28 n=268435456 min_ms=4.6622 med_ms=4.6967 rate=230.306 unit=GB/s ok=1 relerr=9.19e-08
+RESULT op=reduce_f32 impl=own lg=28 n=268435456 min_ms=5.0909 med_ms=5.1674 rate=210.915 unit=GB/s ok=1 relerr=1.46e-07
+RESULT op=scan_u32 impl=cub lg=28 n=268435456 min_ms=11.2243 med_ms=11.4514 rate=191.324 unit=GB/s ok=1 
+RESULT op=scan_u32 impl=thrust lg=28 n=268435456 min_ms=11.4397 med_ms=11.7669 rate=187.722 unit=GB/s ok=1 
+RESULT op=sort_u32 impl=cub lg=28 n=268435456 min_ms=72.9821 med_ms=112.2552 rate=3678.102 unit=Mkeys/s ok=1 
+RESULT op=sort_u32 impl=thrust lg=28 n=268435456 min_ms=315.9148 med_ms=323.8822 rate=849.708 unit=Mkeys/s ok=1 
+RESULT op=sort_u32 impl=thrust_pool lg=28 n=268435456 min_ms=107.5710 med_ms=109.9162 rate=2495.426 unit=Mkeys/s ok=1 
+RESULT op=sort_u64 impl=cub lg=28 n=268435456 min_ms=174.7148 med_ms=175.3916 rate=1536.421 unit=Mkeys/s ok=1 
+RESULT op=sort_u64 impl=thrust lg=28 n=268435456 min_ms=284.5608 med_ms=287.9539 rate=943.333 unit=Mkeys/s ok=1 
+RESULT op=sort_u64 impl=thrust_pool lg=28 n=268435456 min_ms=175.9238 med_ms=177.0449 rate=1525.862 unit=Mkeys/s ok=1 
+RESULT op=sort_pairs_u32 impl=cub lg=28 n=268435456 min_ms=92.2330 med_ms=92.6308 rate=2910.405 unit=Mkeys/s ok=1 
+RESULT op=sort_pairs_u32 impl=thrust lg=28 n=268435456 min_ms=185.1064 med_ms=187.1680 rate=1450.168 unit=Mkeys/s ok=1 
+### co-tenants after:
+### exit 0

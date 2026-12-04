@@ -1,17 +1,18 @@
 \chapter{Data Transfer between Host and Device}\label{ch:transfer}
 
-This chapter covers the movement of data between host memory and device
-memory: how a CUDA program allocates on the device, how it copies, what the
-copies cost on our three GPUs, and when the cost decides whether a kernel is
+In this chapter we discuss the movement of data between host memory and
+device memory. We shall see how a CUDA program allocates memory on the device
+and how it copies data there and back; we then measure what these copies cost
+on our three GPUs, and consider when that cost decides whether a kernel is
 worth running on the GPU at all.
 
 \begin{cellnote}
 An SPE could compute only on what was in its local store, and data came and
-went by DMA: \code{mfc\_get} and \code{mfc\_put} commands with a tag, queued
-at the memory flow controller, in pieces of at most 16~KB, aligned to
-16~bytes (preferably 128). The first edition taught tag groups, fences and
-barriers to order them, and double buffering to overlap them with
-computation. The GPU counterparts:
+went by DMA, as \code{mfc\_get} and \code{mfc\_put} commands carrying a tag
+and queued at the memory flow controller, in pieces of at most 16~KB aligned
+to 16~bytes (and preferably to 128). The first edition taught tag groups,
+fences and barriers to order these commands, and double buffering to overlap
+them with computation. Their counterparts on the GPU are as follows.
 \begin{center}\small
 \begin{tabular}{@{}p{0.40\linewidth}p{0.54\linewidth}@{}}
 \toprule
@@ -32,25 +33,27 @@ Effective-address aliasing & Managed and unified memory \\
 \section{Introduction}
 
 In the separate-memory model of CUDA a pointer belongs either to the host or
-to the device. A kernel may dereference only device pointers; host code may
-dereference only host pointers. The program therefore has three duties that
-correspond one to one to what a PPE program did for its SPEs: allocate space
-on the device, copy the input there before the launch, and copy the result
+to the device; a kernel may dereference only device pointers, and host code
+only host pointers. The program therefore has three duties, which correspond
+one to one to what a PPE program used to do for its SPEs: it allocates space
+on the device, copies the input there before the launch, and copies the result
 back afterwards.
 
-All kernels of the suite do this through four small helpers:
+All the kernels of our suite do this through the following four small
+helpers.
 
 \lstinputlisting[style=cuda, linerange={29-40}]{\benchsrc/bench.h}
 
-\code{cudaMemcpy} is synchronous. It waits for kernels launched earlier to
-finish, performs the copy and returns when the data has arrived. Many of our
-kernels use this instead of an explicit synchronization: the timed region is
-a launch followed by \code{to\_host}, which cannot complete before the kernel
-has. Compared with DMA there is little to get wrong. There is no size limit
-per call, no alignment requirement and no tag to wait for.
+Note that \code{cudaMemcpy} is synchronous. It waits for any kernels launched
+earlier to finish, performs the copy, and returns only when the data has
+arrived. Many of our kernels rely on this in place of an explicit
+synchronization, since their timed region is a launch followed by
+\code{to\_host}, and the copy cannot complete before the kernel has. Compared
+with DMA there is very little to get wrong: there is no size limit per call,
+no alignment requirement, and no tag to wait for.
 
-Figure~\ref{fig:transfer-kinds} shows the kinds of memory that a CUDA
-program can allocate and the calls that connect them.
+Figure~\ref{fig:transfer-kinds} shows the kinds of memory which a CUDA
+program can allocate, together with the calls which connect them.
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}
@@ -67,22 +70,23 @@ program can allocate and the calls that connect them.
   \draw[accent, thick, rounded corners=3pt] (59mm,-17mm) rectangle (97mm,-3mm);
 \end{tikzpicture}
 \caption{Kinds of memory in a CUDA program. The benchmark suite uses the two
-outlined ones with synchronous copies; the managed model is used by the
-standard-language programs of Chapter~\ref{ch:iso}.}\label{fig:transfer-kinds}
+outlined kinds with synchronous copies, while the standard-language programs
+of Chapter~\ref{ch:iso} use the managed model.}\label{fig:transfer-kinds}
 \end{figure}
 
 \section{Measuring the copies}
 
-The triad program times its transfers in addition to its kernel. After the
-device buffers have been written once, it copies one array of $2^{25}$
-doubles (256~MB) to the device three times and keeps the best time, and does
-the same in the other direction after the kernel:
+Besides its kernel, the triad program also times its transfers. Once the
+device buffers have been written, it copies one array of $2^{25}$ doubles
+(256~MB) to the device three times and keeps the best of the three times; after
+the kernel it does the same in the other direction.
 
 \lstinputlisting[style=cuda, linerange={26-39}]{\benchsrc/triad.cpp}
 
-Table~\ref{tab:gpumisc} gives the rates, with the bandwidth of the kernel on
-the same device and the launch costs of Chapter~\ref{ch:gpu} for
-comparison. The copy rates count the payload once, 8~bytes per element.
+Table~\ref{tab:gpumisc} gives the resulting rates; for comparison we also
+show the bandwidth of the kernel on the same device and the launch costs from
+Chapter~\ref{ch:gpu}. The copy rates count the payload only once, at 8~bytes
+per element.
 
 \begin{table}[tbp]\centering\small
 \caption{Transfers and launches on the three GPUs. The host buffers are
@@ -93,35 +97,36 @@ ordinary pageable memory.}\label{tab:gpumisc}
 \begin{measured}
 \begin{itemize}
 \item On the \GB{} a copy between a host array and a device array runs at
-  59~GB/s of payload in either direction. Since both arrays are in the same
-  physical memory, this is a memory-to-memory copy: 118~GB/s of traffic,
-  half of what the triad kernel sustains. A single host thread calling
-  \code{memcpy} on the same machine moves 23.9~GB/s of payload (47.7~GB/s
-  counting source and destination, Chapter~\ref{ch:cpu}), so the driver's
-  copy is evidently not a single-threaded \code{memcpy}. The device query
-  reports one copy engine (``Concurrent copy and kernel execution: Yes with
-  1 copy engine(s)''), which is the likely mechanism; Nsight Systems shows
-  the 16.8~MB download of Floyd--Warshall at 278~$\mu$s, 60~GB/s, the rate
-  of the table.
-\item On the \TX, also integrated, the same call moves 2.45~GB/s to the
-  device and 2.23~GB/s back, less than the 3.6~GB/s of payload that one of
-  its host threads copies with \code{memcpy}.
-\item On the Quadro~K600 the data crosses the bus between host and card at
-  6.0~GB/s to the device and 6.5~GB/s back.
+  59~GB/s of payload in either direction. Since both arrays live in the same
+  physical memory, this is really a memory-to-memory copy, with 118~GB/s of
+  traffic, or half of what the triad kernel sustains. A single host thread
+  calling \code{memcpy} on the same machine moves 23.9~GB/s of payload
+  (47.7~GB/s counting source and destination, Chapter~\ref{ch:cpu}), so the
+  driver's copy is evidently something other than a single-threaded
+  \code{memcpy}. The device query reports one copy engine (``Concurrent copy
+  and kernel execution: Yes with 1 copy engine(s)''), which is the likely
+  mechanism, and Nsight Systems shows the 16.8~MB download of Floyd--Warshall
+  taking 278~$\mu$s, that is 60~GB/s, the rate given in the table.
+\item On the \TX, which is also integrated, the same call moves 2.45~GB/s to
+  the device and 2.23~GB/s back; this is less than the 3.6~GB/s of payload
+  which one of its host threads copies with \code{memcpy}.
+\item On the Quadro~K600 the data has to cross the bus between host and card,
+  at 6.0~GB/s to the device and 6.5~GB/s back.
 \end{itemize}
 \end{measured}
 
-An integrated device does not make transfers free. The call still copies,
-because the program asked for a second allocation; what the integrated
-device removes is the bus, not the copy.
+Thus an integrated device does not make transfers free. The call still
+copies, because the program asked for a second allocation; the integrated
+device removes the bus, but it does not remove the copy.
 
 \section{When the transfer decides}
 
-The triad is the extreme case of a kernel that does little per byte, and it
-makes the cost of transfers plain. Suppose the data starts and ends on the
-host, as it would in a program that uses the GPU for this one loop. The GPU
-path then consists of two uploads, the kernel and one download.
-Table~\ref{tab:transfer-total} adds them up from the measured parts.
+The triad is the extreme case of a kernel which does little work per byte,
+and for that reason it shows the cost of transfers very clearly. Suppose that
+the data starts and ends on the host, as it would in a program which uses the
+GPU for this one loop only. The GPU path then consists of two uploads, the
+kernel, and one download, and in Table~\ref{tab:transfer-total} we add them
+up from the measured parts.
 
 \begin{table}[tbp]\centering\small
 \caption{The triad with its transfers, composed from the measured parts
@@ -139,71 +144,71 @@ Tegra X2 & 219\,ms & 24.1\,ms & 121\,ms & 364\,ms & 92.3\,ms \\
 \end{tabular}
 \end{table}
 
-On every machine the host finishes before the GPU path does, although the
-kernel alone is faster than the host on the two integrated devices. The
-kernel is 20\% of the GPU path on the \GB{} and 7\% on the \TX. The rule
-that the first edition gave for the SPE holds unchanged: do not ship data to
-the accelerator for one cheap pass. A kernel pays for its transfers when it
-does much work per byte moved, or when the data stays on the device across
-many kernels.
+On every machine the host finishes before the GPU path does, even though on
+the two integrated devices the kernel by itself is faster than the host. The
+kernel accounts for 20\% of the GPU path on the \GB{} and for 7\% on the \TX.
+The rule which the first edition gave for the SPE therefore holds unchanged:
+do not ship data to the accelerator for one cheap pass. A kernel pays for its
+transfers when it does much work per byte moved, or when the data stays on the
+device across many kernels.
 
 The kernels of Part~III are of the first kind. The pair distribution
-function reads 393~KB of coordinates and returns 4~KB of histogram for half
-a billion distances; the merit-factor search has no input at all and returns
-one word per chunk. For Floyd--Warshall the data stays: one upload of
-16~MB, 2048 launches on it, one download. In those programs the transfers
-are a negligible part of the time, and the reported GPU times include the
-download of the result.
+function reads 393~KB of coordinates and returns 4~KB of histogram for half a
+billion distances, and the merit-factor search has no input at all and
+returns one word per chunk. In Floyd--Warshall the data stays on the device,
+with one upload of 16~MB, 2048 launches on it, and one download. In such
+programs the transfers are a negligible part of the time, and the GPU times
+we report include the download of the result.
 
 \section{Pinned, asynchronous and managed memory}
 
-The thirteen kernels of the suite use none of the following. A separate
-program, \code{src/compilers/memkinds.cpp}, measures the triad of $2^{25}$
-doubles with each kind of memory (\code{data/raw/compilers.txt}); its
-results are given with each item.
+None of the thirteen kernels of the suite uses the kinds of memory described
+in this section. A separate program, \code{src/compilers/memkinds.cpp},
+measures the triad of $2^{25}$ doubles with each kind of memory
+(\code{data/raw/compilers.txt}), and we give its results with each item.
 
 \begin{description}
 \item[Pinned host memory.] A host buffer allocated with \code{cudaHostAlloc}
-  is page-locked, so the driver can transfer from it directly without an
-  intermediate copy. This is the analogue of the 128-byte alignment that made
-  DMA efficient on the Cell: a property of the host buffer that the transfer
-  mechanism rewards. On the \TX{} it pays: the upload of \code{b} and
-  \code{c} (512~MB) takes 98.7~ms from pinned buffers against 518~ms from
-  pageable ones, a factor of 5.2. On the \GB{} it does not: 9.09~ms either
-  way. (The download into a newly allocated pageable array took 51.6~ms
-  there, against 4.5~ms into pinned memory, but that figure includes the
-  page faults of the first touch of the host array.)
+  is page-locked, so the driver can transfer from it directly, without an
+  intermediate copy. It is the analogue of the 128-byte alignment which made
+  DMA efficient on the Cell, in that it is a property of the host buffer which
+  the transfer mechanism rewards. On the \TX{} it pays off handsomely: the
+  upload of \code{b} and \code{c} (512~MB) takes 98.7~ms from pinned buffers
+  against 518~ms from pageable ones, a factor of 5.2. On the \GB{} it makes no
+  difference, with 9.09~ms either way. (The download into a newly allocated
+  pageable array took 51.6~ms there, against 4.5~ms into pinned memory, but
+  that figure includes the page faults of the first touch of the host array.)
 \item[Asynchronous copies.] \code{cudaMemcpyAsync} on a stream returns at
-  once; operations on one stream execute in order, operations on different
-  streams may overlap. This is how the double buffering of the first edition
-  is written for a GPU: one stream uploads block $k+1$ while another
-  computes on block $k$. The ordering guarantee within a stream takes the
-  place of the fenced and barriered DMA commands.
-\item[Managed memory.] \code{cudaMallocManaged} returns one pointer that is
-  valid on both sides, and the system migrates or maps pages on demand. The
-  NVIDIA compilers apply this model to ordinary allocations when asked
-  (\code{-gpu=mem:managed}), and on the \GB{} they can go further and let
-  kernels use host memory as it is (\code{-gpu=mem:unified}). The
-  standard-language triad of Chapter~\ref{ch:iso}, compiled this way with no
-  copy in the source, takes 4.96~ms on the \GB{} against 3.37~ms for the
-  CUDA kernel on a device allocation and 7.1~ms for twenty OpenMP threads.
-  It is faster than the composed 17.0~ms of
-  Table~\ref{tab:transfer-total} because nothing is copied. With
-  \code{cudaMallocManaged} in CUDA C++ the first use on the device costs
-  141~ms on the \GB{} (the pages are set up then), and the kernel afterwards
-  takes 4.98~ms, the same as the standard-language build. Mapped host memory
-  (zero copy, \code{cudaHostAlloc} with \code{cudaHostAllocMapped}) gives
-  3.74~ms, close to the 3.34~ms on a device allocation.
+  once. Operations on one stream execute in order, whereas operations on
+  different streams may overlap, and this is how we write the double
+  buffering of the first edition for a GPU: one stream uploads block $k+1$
+  while another computes on block $k$. The ordering guarantee within a
+  stream takes the place of the fenced and barriered DMA commands.
+\item[Managed memory.] \code{cudaMallocManaged} returns a single pointer
+  which is valid on both sides, and the system migrates or maps pages on
+  demand. When asked (\code{-gpu=mem:managed}) the NVIDIA compilers apply
+  this model to ordinary allocations, and on the \GB{} they can go further and
+  let kernels use host memory as it is (\code{-gpu=mem:unified}). Compiled in
+  this way, with no copy in the source, the standard-language triad of
+  Chapter~\ref{ch:iso} takes 4.96~ms on the \GB, against 3.37~ms for the CUDA
+  kernel on a device allocation and 7.1~ms for twenty OpenMP threads; it beats
+  the composed 17.0~ms of Table~\ref{tab:transfer-total} simply because
+  nothing is copied. With \code{cudaMallocManaged} in CUDA C++ the first use
+  on the device costs 141~ms on the \GB{} (this is when the pages are set
+  up), and afterwards the kernel takes 4.98~ms, the same as the
+  standard-language build. Mapped host memory (zero copy, \code{cudaHostAlloc}
+  with \code{cudaHostAllocMapped}) gives 3.74~ms, close to the 3.34~ms on a
+  device allocation.
 \end{description}
 
 \section{Errors}
 
-The first edition tabulated DMA errors and their causes: misaligned
-addresses, transfers that were too long, pages that were not mapped. The
-corresponding list for a CUDA program is short, because every runtime call
-returns a status. The \code{CK} macro of \code{bench.h} checks it and stops
-with the file and line; Table~\ref{tab:transfer-errors} lists the conditions
-a transfer can meet.
+The first edition tabulated DMA errors and their causes, such as misaligned
+addresses, transfers which were too long, and pages which were not mapped.
+The corresponding list for a CUDA program is short, since every runtime call
+returns a status. The \code{CK} macro of \code{bench.h} checks that status and
+stops with the file and line, and Table~\ref{tab:transfer-errors} lists the
+conditions which a transfer can run into.
 
 \begin{table}[tbp]\centering\small
 \caption{Errors related to allocation and transfer, and their usual
@@ -221,17 +226,17 @@ Status & Usual cause \\
 \end{table}
 
 One difference from DMA deserves emphasis. An error inside a kernel is
-reported asynchronously, by whichever runtime call next waits for the
-device. A program that never checks the status of its copies and
-synchronizations can run to the end and print garbage.
+reported asynchronously, by whichever runtime call next waits for the device,
+so a program which never checks the status of its copies and
+synchronizations can run happily to the end and print garbage.
 
 \section{Conclusions}
 
-Transfers on the GPU are easier to program than DMA was, and on the \GB{}
-they are fast: 59~GB/s between host and device allocations. They are still
-copies, and for a kernel as light as the triad they outweigh the kernel on
-all three devices. The measurements of the following chapters keep data on
-the device for as long as it is needed there; for nine of the thirteen
-kernels they count the download of the result as part of the kernel time,
-while \code{triad}, \code{lower}, \code{matmul} and \code{sar} copy the
-result after the timed region (Chapter~\ref{ch:intro}).
+Transfers on the GPU are easier to program than DMA ever was, and on the \GB{}
+they are fast, at 59~GB/s between host and device allocations. They are
+nevertheless still copies, and for a kernel as light as the triad they
+outweigh the kernel on all three devices. In the measurements of the following
+chapters we keep data on the device for as long as it is needed there. For
+nine of the thirteen kernels we count the download of the result as part of
+the kernel time, while \code{triad}, \code{lower}, \code{matmul} and \code{sar}
+copy the result after the timed region (Chapter~\ref{ch:intro}).

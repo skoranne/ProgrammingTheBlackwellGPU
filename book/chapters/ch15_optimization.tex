@@ -1,46 +1,46 @@
 \chapter{Optimizing GPU Programs}
 \label{ch:optimization}
 
-This chapter is about finding out what limits a GPU kernel and what to do
-about it. It proposes a short method, measure, name the bound, change one
-thing, and applies it to kernels of the suite whose measurements point at
-different bounds: memory bandwidth and cache capacity, the number of kernel
-launches, the use of shared memory, atomic updates, divergent control flow,
-and double precision. The timings are from the runs recorded in
-Appendix~\ref{app:machines}; where a reading needs hardware counters, we
-quote the Nsight Compute and Nsight Systems reports of
+In this chapter we discuss how to find out what limits a GPU kernel, and what
+to do about it once we know. I propose a short method (measure, name the
+bound, change one thing) and apply it to those kernels of the suite whose
+measurements point at different bounds, namely memory bandwidth and cache
+capacity, the number of kernel launches, the use of shared memory, atomic
+updates, divergent control flow, and double precision. The timings are taken
+from the runs recorded in Appendix~\ref{app:machines}; where a reading needs
+hardware counters, we quote the Nsight Compute and Nsight Systems reports of
 Chapter~\ref{ch:profiling}.
 
 \begin{cellnote}
-The original chapter had four tools: \code{gprof} to find the hot function,
-profile-directed feedback (\code{-fprofile-generate}, \code{-fprofile-use})
-to supply branch probabilities to a processor without a branch predictor,
+The original chapter used four tools: \code{gprof} to find the hot function,
+profile-directed feedback (\code{-fprofile-generate}, \code{-fprofile-use}) to
+supply branch probabilities to a processor which had no branch predictor,
 static timing of SPU assembly (\code{spu\_timing}, the ASM Visualizer) to see
-stalls in the two pipelines, and FDPR-Pro to reorganize the linked binary.
+the stalls in the two pipelines, and FDPR-Pro to reorganize the linked binary.
 \begin{itemize}\setlength{\itemsep}{1pt}
-\item \emph{Where is the time?} \code{gprof} still answers that for the
-  host program; for the device the first-order answer comes from wall-clock
-  timing around a synchronized kernel, and the detailed one from the
-  Nsight tools.
-\item \emph{Branch hints} have no GPU counterpart. A GPU core does not
-  predict branches; the cost of a branch is that threads of one warp
-  that disagree are executed one group after the other.
-  The remedy is in the algorithm and in how work is grouped.
-\item \emph{Reading the generated code} is still possible and still
-  useful: \code{cuobjdump} and \code{nvdisasm} take the place of the SPU
-  assembly listings.
+\item \emph{Where is the time?} \code{gprof} still answers this question for
+  the host program; for the device a first-order answer comes from wall-clock
+  timing around a synchronized kernel, and a detailed one from the Nsight
+  tools.
+\item \emph{Branch hints} have no GPU counterpart. A GPU core does not predict
+  branches; instead, the cost of a branch is that threads of one warp which
+  disagree are executed one group after the other. The remedy therefore lies
+  in the algorithm, and in how the work is grouped.
+\item \emph{Reading the generated code} is still possible, and still useful;
+  \code{cuobjdump} and \code{nvdisasm} take the place of the SPU assembly
+  listings.
 \item \emph{Fitting the local store} becomes fitting shared memory, the
-  registers of a thread, and, on the \GB{}, the 24\,MB cache.
-\item \emph{Post-link optimization} is replaced by the library: for the
-  operations it covers, cuBLAS is the optimized binary.
+  registers of a thread and, on the \GB{}, the 24\,MB cache.
+\item \emph{Post-link optimization} is replaced by the library, since for the
+  operations it covers cuBLAS is the optimized binary.
 \end{itemize}
 \end{cellnote}
 
 \section{A method}
 
-Optimization without measurement is guessing, and on a GPU the guesses
-inherited from textbooks are often wrong for a particular device, as the
-matrix product below will show. The loop we follow is drawn in
+Optimization without measurement is merely guessing, and on a GPU the guesses
+we inherit from textbooks are often wrong for a particular device, as the
+matrix product below will show. The loop which we follow is drawn in
 Figure~\ref{ch15:fig:loop}.
 
 \begin{figure}[tbp]
@@ -63,31 +63,32 @@ Figure~\ref{ch15:fig:loop}.
 \label{ch15:fig:loop}
 \end{figure}
 
-Three habits make the loop work. \emph{Synchronize before reading the
-clock}: a kernel launch returns at once, and a timer stopped before
-\code{cudaDeviceSynchronize()} or a blocking copy measures the launch, not
-the kernel. \emph{Take the best of several runs and discard the first}: the
-first launch pays for loading the module and, on unified memory, for the
-first touch of the buffers. \emph{Keep a check value}: every kernel in the
-suite prints one, and \code{data/aggregate.py} refuses a mismatch across
-devices. An optimization that changes the answer has not been verified.
+In my experience three habits make the loop work. \emph{Synchronize before
+reading the clock}, since a kernel launch returns at once, and a timer stopped
+before \code{cudaDeviceSynchronize()} or a blocking copy measures the launch
+rather than the kernel. \emph{Take the best of several runs and discard the
+first}, because the first launch pays for loading the module and, on unified
+memory, for the first touch of the buffers. \emph{Keep a check value}; every
+kernel in the suite prints one, and \code{data/aggregate.py} refuses a
+mismatch across devices. An optimization which changes the answer has not been
+verified.
 
-Step 2 is the one most often skipped. A time of 49.9\,ms means nothing by
-itself; $172\times10^9$ updates per second, or so many gigabytes per second
-of traffic, can be compared with what Chapters~\ref{ch:gpu}
-and~\ref{ch:memory} say the device can do, and the comparison names the
-bound.
+Step 2 is the step most often skipped. A time of 49.9\,ms means nothing by
+itself, whereas $172\times10^9$ updates per second, or so many gigabytes per
+second of traffic, can be compared with what Chapters~\ref{ch:gpu}
+and~\ref{ch:memory} say the device can do, and it is this comparison which
+names the bound.
 
 \section{The reference numbers of the three devices}
 
-Table~\ref{ch15:tab:ref} collects the device-level figures that the rest of
-the chapter compares against. The triad rates are those of
-Chapter~\ref{ch:memory}; the launch costs come from the same program
+Table~\ref{ch15:tab:ref} collects the device-level figures against which the
+rest of the chapter compares. The triad rates are those of
+Chapter~\ref{ch:memory}, and the launch costs come from the same program
 (\code{triad.cpp}), which launches an empty kernel 2000 times, once with a
-synchronization after every launch and once with a single synchronization
-at the end. The cache sizes are from the device queries in
-Appendix~\ref{app:machines} (for all three devices; the shared memory is the
-limit without opt-in).
+synchronization after every launch and once with a single synchronization at
+the end. The cache sizes are taken from the device queries in
+Appendix~\ref{app:machines} (for all three devices; the shared memory figure is
+the limit without opt-in).
 
 \begin{table}[tbp]
 \centering\small
@@ -106,20 +107,21 @@ Shared memory per block                & 48\,kB  & 48\,kB  & 48\,kB \\
 \end{tabular}
 \end{table}
 
-Two things stand out. The \GB{} moves seven times more bytes per second
-than the \TX{}. And a synchronized launch on the \TX{} costs 135\,$\mu$s,
-27 times more than on the \GB{}, while a queued launch costs 14\,$\mu$s:
-on the Jetson, waiting for a kernel is ten times more expensive than
-starting one. Whatever the cause in that driver stack, the consequence for
-the programmer is clear: do not synchronize inside a loop of launches.
+Two things stand out in the table. First, the \GB{} moves seven times more
+bytes per second than the \TX{}. Second, a synchronized launch on the \TX{}
+costs 135\,$\mu$s, 27 times more than on the \GB{}, while a queued launch
+costs 14\,$\mu$s; thus on the Jetson waiting for a kernel is ten times more
+expensive than starting one. Whatever the cause may be in that driver stack,
+the consequence for the programmer is clear: do not synchronize inside a loop
+of launches.
 
 \section{Case study: three matrix products}
 
-Chapter~\ref{ch:math} multiplies two $1536\times1536$ single precision
-matrices with a naive kernel (one thread per element of the result), with
-a kernel that stages $16\times16$ tiles in shared memory, and with cuBLAS.
-Figure~\ref{ch15:fig:mm} puts the rates side by side, with the
-\GB{} at $n=8192$ as a fourth group.
+In Chapter~\ref{ch:math} we multiplied two $1536\times1536$ single precision
+matrices with a naive kernel (one thread per element of the result), with a
+kernel which stages $16\times16$ tiles in shared memory, and with cuBLAS.
+Figure~\ref{ch15:fig:mm} puts the rates side by side, with the \GB{} at
+$n=8192$ added as a fourth group.
 
 \begin{figure}[tbp]
 \centering
@@ -143,55 +145,56 @@ and cuBLAS \code{SGEMM}; $n=1536$ except for the last group.}
 \label{ch15:fig:mm}
 \end{figure}
 
-\paragraph{Step 1: tiling.} The textbook says that the naive kernel is
-bound by global memory traffic, $2n$ loads per thread (coalesced across a
+\paragraph{Step 1: tiling.} The textbooks tell us that the naive kernel is
+bound by global memory traffic, with $2n$ loads per thread (coalesced across a
 warp, Chapter~\ref{ch:math}), and that tiles in shared memory cut the global
-loads by the tile size. On the K600 and the \TX{} the measurement agrees:
-tiling gains a factor of $22.3/8.04 = 2.8$ and $57.6/19.0 = 3.0$. On the
-\GB{} it gains $2532/1914 = 1.32$, and at $n=8192$ only $1572/1279 = 1.23$.
+loads by the tile size. On the K600 and the \TX{} the measurement agrees, and
+tiling gains factors of $22.3/8.04 = 2.8$ and $57.6/19.0 = 3.0$ respectively.
+On the \GB{}, however, it gains only $2532/1914 = 1.32$, and at $n=8192$ only
+$1572/1279 = 1.23$.
 
-The same change is worth three times on one device and a third on another,
-so the bound of the naive kernel is not the same on both. The \GB{} has a
-24\,MB cache where the \TX{} has 512\,kB; at $n=1536$ the three matrices
-together take 28\,MB. On the \GB{} the cache already does for the naive
-kernel much of what shared memory does for the tiled one, and Nsight
-Compute shows that it is mainly the L1 of each SM, not the 24\,MB L2: L1/TEX
-hit rate 87.6\% and throughput 91.6\%, against an L2 throughput of
-29.2\%. On this device the hand-tiled kernel is therefore not worth its
-extra complexity over the naive one, and neither is close to what the
-hardware can do: 1914 and 2532\,GFLOP/s are 6.4\% and 8.5\% of the
-29.7\,TFLOP/s of Chapter~\ref{ch:intro}.
+Since the same change is worth a factor of three on one device and a third on
+another, the bound of the naive kernel cannot be the same on both. The \GB{}
+has a 24\,MB cache where the \TX{} has 512\,kB, and at $n=1536$ the three
+matrices together take 28\,MB. On the \GB{} the cache already does for the
+naive kernel much of what shared memory does for the tiled one, and Nsight
+Compute shows that it is mainly the L1 of each SM which does this, rather than
+the 24\,MB L2: the L1/TEX hit rate is 87.6\% and its throughput 91.6\%, against
+an L2 throughput of 29.2\%. On this device the hand-tiled kernel is therefore
+not worth its extra complexity over the naive one, and neither kernel is close
+to what the hardware can do, since 1914 and 2532\,GFLOP/s are 6.4\% and 8.5\%
+of the 29.7\,TFLOP/s of Chapter~\ref{ch:intro}.
 
 \paragraph{Step 2: the library.} cuBLAS reaches 162, 523 and
-16\,738\,GFLOP/s: a factor of 6.6 to 9.1 over the tiled kernel on every
-device, and 12.6 at $n=8192$ on the \GB{} (19\,825 against 1572). Relative
-to the naive kernel the library is 20, 28 and 8.7 times faster at $n=1536$
-and 15.5 times at $n=8192$. Step 4 of the loop for a matrix product is
-therefore ``call \code{cublasSgemm}'', and the more general rule is to check
+16\,738\,GFLOP/s, a factor of 6.6 to 9.1 over the tiled kernel on every
+device, and of 12.6 at $n=8192$ on the \GB{} (19\,825 against 1572). Relative
+to the naive kernel the library is 20, 28 and 8.7 times faster at $n=1536$,
+and 15.5 times faster at $n=8192$. Step 4 of the loop for a matrix product is
+therefore ``call \code{cublasSgemm}'', and the more general rule is to consult
 Chapter~\ref{ch:libraries} before optimizing a kernel by hand.
 
-\paragraph{What the tiled kernel leaves on the table.} Reading the kernel
-with the device in mind suggests where the remaining factor is. Each thread
+\paragraph{What the tiled kernel leaves on the table.} Reading the kernel with
+the device in mind suggests where the remaining factor lies. Each thread
 executes 16 multiply-adds between two \code{\_\_syncthreads()} barriers, so
-the barriers and the two loads that feed shared memory are a large part of
-the loop. Each product reads both operands from shared memory; a tuned
-kernel holds one of them in a register across several products and computes
-several elements of $C$ per thread. And $16\times16$ tiles use 2\,kB of the
-48\,kB of shared memory a block may have without opt-in. Nsight Compute
-supports the second point: the warps of the tiled kernel stall 23.7 cycles
-per instruction on the shared-memory pipe and 16.4 on other dependencies,
-with the L1/TEX throughput at 79.4\%. These are hypotheses to be tested
-one at a time with the loop of Figure~\ref{ch15:fig:loop}; we stopped at
-step 2 because the library was available.
+the barriers and the two loads which feed shared memory make up a large part
+of the loop. Each product reads both operands from shared memory, whereas a
+tuned kernel holds one of them in a register across several products, and
+computes several elements of $C$ per thread. Moreover, $16\times16$ tiles use
+only 2\,kB of the 48\,kB of shared memory which a block may have without
+opt-in. Nsight Compute supports the second point, since the warps of the tiled
+kernel stall 23.7 cycles per instruction on the shared-memory pipe and 16.4 on
+other dependencies, with the L1/TEX throughput at 79.4\%. These are hypotheses
+to be tested one at a time with the loop of Figure~\ref{ch15:fig:loop}; we
+stopped at step 2, because the library was available.
 
 \section{Launches}
 
-Two kernels of the suite are built as long sequences of launches. The
-bitonic sort of Chapter~\ref{ch:basic} launches one kernel per compare-and-swap
-pass, 253 of them for $2^{22}$ keys. The Floyd--Warshall kernel of
+Two kernels of the suite are built as long sequences of launches. The bitonic
+sort of Chapter~\ref{ch:basic} launches one kernel per compare-and-swap pass,
+253 of them for $2^{22}$ keys, and the Floyd--Warshall kernel of
 Chapter~\ref{ch:graphs} launches one per pivot, 2048 for our graph. Neither
-synchronizes between launches; the device executes them in order, and the
-final copy to the host waits for all of them.
+program synchronizes between launches; the device executes them in order, and
+the final copy to the host waits for all of them.
 
 \begin{table}[tbp]
 \centering\small
@@ -211,91 +214,89 @@ apsp, $n=4096$      & 67.1\,MB & 4096 & 1.20\,s  & 293\,$\mu$s & 0.7\,\% & 229\,
 \end{tabular}
 \end{table}
 
-Table~\ref{ch15:tab:launch} does the arithmetic of step 2 for the \GB{}.
-The launch cost is small in all four rows: at most 8\,\% for the
-shortest launches, the 24\,$\mu$s pivots of the small graph. Merging passes
-into fewer launches, the first idea one has for these kernels, would
+Table~\ref{ch15:tab:launch} does the arithmetic of step 2 for the \GB{}. The
+launch cost is small in all four rows, at most 8\,\% for the shortest
+launches, which are the 24\,$\mu$s pivots of the small graph. Merging passes
+into fewer launches, which is the first idea one has for these kernels, would
 therefore gain little on this device. On the \TX{}, with 14.3\,$\mu$s per
-queued launch, the 2048 pivots cost 29\,ms out of 2.41\,s, about 1\,\%. The
-picture would be very different with a synchronization after every launch
-on the Jetson: 2048 times 135\,$\mu$s is 0.28\,s.
+queued launch, the 2048 pivots cost 29\,ms out of 2.41\,s, or about 1\,\%. The
+picture would be very different with a synchronization after every launch on
+the Jetson, since 2048 times 135\,$\mu$s is 0.28\,s.
 
-Nsight Systems confirms the estimates. Between the kernels of the sort the
-device is idle for 531\,$\mu$s of 14.30\,ms per repetition (3.7\%), and
-in the graph kernel for 4.5 of 62.9\,ms (7.2\%). The queued launch cost of
-1.9\,$\mu$s holds only until the launch queue is full: in the graph kernel
-2823 of the 6144 \code{cudaLaunchKernel} calls take longer than
-20\,$\mu$s and the mean is 15.1\,$\mu$s, because the host blocks until
-the device has room. Here that costs nothing, since the device is the
-bound.
+Nsight Systems confirms these estimates. Between the kernels of the sort the
+device is idle for 531\,$\mu$s of 14.30\,ms per repetition (3.7\%), and in the
+graph kernel for 4.5 of 62.9\,ms (7.2\%). Note that the queued launch cost of
+1.9\,$\mu$s holds only until the launch queue is full; in the graph kernel 2823
+of the 6144 \code{cudaLaunchKernel} calls take longer than 20\,$\mu$s, and the
+mean is 15.1\,$\mu$s, because the host blocks until the device has room. Here
+this costs nothing, since the device is the bound.
 
-The last column is the interesting one. In the two small problems the data
-is 16.8\,MB and each launch reads all of it; the implied read rates of 263
-and 688\,GB/s exceed the 239\,GB/s that the triad measures for memory. That
-is possible only because the data never leaves the 24\,MB cache. The
-median kernels in the Nsight Systems timelines, 49.1\,$\mu$s for the sort
-and 27.4\,$\mu$s for the graph, give 342 and 612\,GB/s, also above the
-memory rate. In the two
-large problems the data no longer fits, and the read traffic drops to
-229\,GB/s for the graph kernel, 93\,\% of the triad rate measured at that
-scale (247\,GB/s), and to 124\,GB/s for the sort, which also writes back
-every pair it swaps.
+The last column of the table is the interesting one. In the two small problems
+the data occupy 16.8\,MB, and each launch reads all of it; the implied read
+rates of 263 and 688\,GB/s exceed the 239\,GB/s which the triad measures for
+memory. This is possible only because the data never leave the 24\,MB cache.
+The median kernels in the Nsight Systems timelines, 49.1\,$\mu$s for the sort
+and 27.4\,$\mu$s for the graph, give 342 and 612\,GB/s, which are also above
+the memory rate. In the two large problems the data no longer fit, and the
+read traffic drops to 229\,GB/s for the graph kernel, 93\,\% of the triad rate
+measured at that scale (247\,GB/s), and to 124\,GB/s for the sort, which also
+writes back every pair it swaps.
 
 The same effect is visible in the rates per unit of work. The graph kernel
 performs $172\times10^9$ updates per second at $n=2048$ and $57.3\times10^9$
 at $n=4096$, three times fewer. The sort handles $260\times10^6$ keys per
-second at $2^{22}$ and $88.2\times10^6$ at $2^{26}$; the larger network has
-351 passes instead of 253, which accounts for a factor of 1.39, and the
-remaining factor of 2.1 is the step from cache to memory.
+second at $2^{22}$ and $88.2\times10^6$ at $2^{26}$; the larger network has 351
+passes instead of 253, which accounts for a factor of 1.39, and the remaining
+factor of 2.1 is the step from cache to memory.
 
-So the bound for both kernels at scale is memory bandwidth, and the change
-that the bound points at is to touch the data fewer times: a blocked
-Floyd--Warshall that completes several pivots on a tile while it is in
-cache, and for the sort a different algorithm (a radix sort makes a small
-constant number of passes; at $2^{26}$ keys the 20 CPU threads with their
-sort-and-merge are already faster than our network, 688\,ms against 761\,ms).
-We implemented neither.
+Thus the bound for both kernels at scale is memory bandwidth, and the change
+to which the bound points is to touch the data fewer times. For
+Floyd--Warshall this would be a blocked version which completes several pivots
+on a tile while it is in cache, and for the sort a different algorithm (a
+radix sort makes a small, constant number of passes; at $2^{26}$ keys the 20
+CPU threads with their sort-and-merge are already faster than our network,
+688\,ms against 761\,ms). I implemented neither.
 
 \section{Shared memory and atomics: the histogram}
 
 The pair distribution kernel of Chapter~\ref{ch:pdf} increments one of 1024
-histogram bins for each of $n(n-1)/2$ pairs. Many threads incrementing
-shared counters need atomic updates, and the question is where the counters
+histogram bins for each of $n(n-1)/2$ pairs. Many threads incrementing shared
+counters need atomic updates, and the question is where the counters should
 live.
 
 \lstinputlisting[style=cuda, linerange={13-26}]{\benchsrc/pdf.cpp}
 
-The kernel keeps a private histogram per block in shared memory, 4\,kB of
-the 48\,kB a block has without opt-in, and \code{atomicAdd}s to that; contention is limited to
-the 128 threads of the block. Only at the end does each block add its 1024
-partial counts to the global histogram, with at most one atomic per bin and
-block. The inner loop thus never writes global memory. The alternative, an
-\code{atomicAdd} to the global histogram for every pair, makes all threads
-of the device compete for the same 4\,kB. We did not measure that variant,
-so we cannot quote a factor; what we measured is the kernel as shown,
-$164\times10^9$ pairs per second on the \GB{} at 32768 atoms and
-$384\times10^9$ at 262144 atoms. The gain is mostly the filling of the
-device: at the default size the launch is 256 blocks of 128 threads, 0.44
-of a wave, with an achieved occupancy of 25\% and the issue slots busy
-25\% of the time, and the triangular loop gives thread $i$ only $n-1-i$
-pairs; at 262144 atoms the grid is 3.6 waves. The final merge is not the
-issue: 256 blocks times 1024 global atomics against $5.4\times10^8$
-shared-memory atomics, 0.05\%. The line-of-sight
-kernel uses the same idea in a simpler form: one counter per block, in a
-global array indexed by block.
+The kernel keeps a private histogram per block in shared memory, 4\,kB of the
+48\,kB which a block has without opt-in, and performs its \code{atomicAdd}s on
+that, so that contention is limited to the 128 threads of the block. Only at
+the end does each block add its 1024 partial counts to the global histogram,
+with at most one atomic per bin and block, and thus the inner loop never
+writes global memory. The alternative, an \code{atomicAdd} to the global
+histogram for every pair, would make all threads of the device compete for the
+same 4\,kB. We did not measure that variant, so I cannot quote a factor; what
+we measured is the kernel as shown, at $164\times10^9$ pairs per second on the
+\GB{} with 32768 atoms and $384\times10^9$ with 262144 atoms. The gain at the
+larger size comes mostly from filling the device. At the default size the
+launch is 256 blocks of 128 threads, which is 0.44 of a wave, with an achieved
+occupancy of 25\% and the issue slots busy 25\% of the time, and the
+triangular loop gives thread $i$ only $n-1-i$ pairs; at 262144 atoms the grid
+is 3.6 waves. The final merge is not the issue, since 256 blocks times 1024
+global atomics, set against $5.4\times10^8$ shared-memory atomics, amount to
+0.05\%. The line-of-sight kernel uses the same idea in a simpler form, with
+one counter per block in a global array indexed by block.
 
 The CPU version has the corresponding structure, a private histogram per
-OpenMP thread merged in a critical section. Private accumulation followed
-by a merge is the pattern on both sides.
+OpenMP thread merged in a critical section. Private accumulation followed by a
+merge is thus the pattern on both sides.
 
 \section{Divergence and per-thread state}
 
-Figure~\ref{ch15:fig:ratio} orders nine kernels by how much faster the
-\GB{} GPU runs them than the 20 threads of its own CPU. (The sort and the
-graph kernel are left out, the first because CPU and GPU run different
-algorithms, the second because its 20-thread CPU time is anomalous, see
-Chapter~\ref{ch:graphs}. Line of sight, 27.5, and the radar filter, 28.1,
-are not drawn; they would sit with the green bars.
+Figure~\ref{ch15:fig:ratio} orders nine kernels by how much faster the \GB{}
+GPU runs them than the 20 threads of its own CPU. (The sort and the graph
+kernel are left out, the first because CPU and GPU run different algorithms,
+and the second because its 20-thread CPU time is anomalous, see
+Chapter~\ref{ch:graphs}. Line of sight, at 27.5, and the radar filter, at
+28.1, are not drawn, but they would sit with the green bars;
 Figure~\ref{fig:gb10speedup} has all thirteen.)
 
 \begin{figure}[tbp]
@@ -321,178 +322,179 @@ branches heavily). Green: the rest.}
 \label{ch15:fig:ratio}
 \end{figure}
 
-The ratios follow from the times in Table~\ref{tab:allms}; for example
-\code{fplan}: 80.7\,ms on 20 threads and 25.6\,ms on the GPU, a factor of
+The ratios follow from the times in Table~\ref{tab:allms}; for example,
+\code{fplan} takes 80.7\,ms on 20 threads and 25.6\,ms on the GPU, a factor of
 3.15, and at 131072 chains 5.62\,s against 1.92\,s, a factor of 2.9.
 
-The top of the figure is what one expects of a GPU. The merit factor search
-is straight-line integer code, a fixed number of shifts and population
-counts per sequence, and every thread of a warp does exactly the same
-thing: 49 times the 20 CPU threads. The Collatz kernel has a
-data-dependent loop length, between 0 and 704 iterations, so the threads of
-a warp finish at different times and the warp runs until its longest
-member is done; it still reaches a factor of 20. A loop whose \emph{length}
-varies wastes lanes but does not serialize them. The counters say exactly
-this: \code{merit} runs with 32.00 active lanes per warp and a branch
-efficiency of 100\%, \code{collatz} with 19.33 active lanes, a branch
-efficiency of 98.35\% and the issue slots busy 74\% of the time.
+The top of the figure shows what one expects of a GPU. The merit factor search
+is straight-line integer code, with a fixed number of shifts and population
+counts per sequence, and every thread of a warp does exactly the same thing;
+it runs 49 times faster than the 20 CPU threads. The Collatz kernel has a
+data-dependent loop length of between 0 and 704 iterations, so that the
+threads of a warp finish at different times and the warp runs until its
+longest member is done; even so, it reaches a factor of 20. A loop whose
+\emph{length} varies wastes lanes, but it does not serialize them. The
+counters say exactly this, since \code{merit} runs with 32.00 active lanes per
+warp and a branch efficiency of 100\%, and \code{collatz} with 19.33 active
+lanes, a branch efficiency of 98.35\%, and the issue slots busy 74\% of the
+time.
 
-The two red bars are different. The floorplanning kernel
+The two red bars tell a different story. The floorplanning kernel
 (Chapter~\ref{ch:floorplan}) runs one annealing chain per thread. Each move
-swaps entries of two permutations, evaluates the packing with a doubly
-nested loop whose inner branch depends on the permutation, and then accepts
-or undoes the move. Neighboring threads hold different permutations, so
-they disagree at the inner branch and at the accept/undo branch
-continually; and every thread carries its own arrays (two permutations,
-their inverse, two coordinate arrays of 20 integers), which the compiler
-has to place in per-thread local memory because they are indexed with
-run-time values. The power kernel (Chapter~\ref{ch:power}) has no divergent
-branches at all, but each thread owns a 64-word ring buffer that is read
-and written at computed positions for each of 16384 gates. Both kernels are
-what a CPU core is good at, a small working set in the first-level cache
-and a branch predictor, and the GPU's advantage shrinks to 3.2 and 6.5.
+swaps entries of two permutations, evaluates the packing with a doubly nested
+loop whose inner branch depends on the permutation, and then accepts or undoes
+the move. Since neighboring threads hold different permutations, they disagree
+continually at the inner branch and at the accept/undo branch; moreover, every
+thread carries its own arrays (two permutations, their inverse, and two
+coordinate arrays of 20 integers), which the compiler has to place in
+per-thread local memory because they are indexed with run-time values. The
+power kernel (Chapter~\ref{ch:power}) has no divergent branches at all, but
+each thread owns a 64-word ring buffer which is read and written at computed
+positions for each of 16384 gates. Both kernels do what a CPU core is good at,
+with a small working set in the first-level cache and a branch predictor to
+help, and the GPU's advantage shrinks to 3.2 and 6.5.
 
-The profiles change the order of the causes. For \code{fplan} the dominant
-fact at the default size is the launch: 32 blocks of 64 threads, 2048
-threads on 48 SMs, 0.03 of a wave, an achieved occupancy of 4.2\%, and 16
-SMs without work; Nsight Compute says the grid is too small to fill the
-device. Divergence is modest: of 31.87 active lanes per warp, 24.13 are not
-predicated off. The local arrays are real: 224 bytes of stack per thread,
-216 local loads and 138 local stores in the SASS, and 163 million 32-byte
-sector writes to the L2 (5.2\,GB) against 8\,kB of global stores. At 131072
-chains, 64 times the threads and a full device, the rate falls from 159.7
-to $136.9\times10^6$ moves per second, so at scale the local-memory
-traffic, not the occupancy, is the bound. (The full profile at 131072
-chains failed and should be repeated.) For \code{power} the ring buffer is
-in local memory as well (512 bytes of stack per thread), but at the default
-size the launch is again 32768 threads, 0.44 of a wave, 44\% achieved
-occupancy and an SM throughput of 11\%. At $2^{20}$ words the rate falls
-from 1853 to $1090\times10^9$ gate-patterns per second, when the 512\,MB of
-per-thread stacks no longer fit the 24\,MB L2, which is consistent with the
-local-array reading; its full profile failed too.
+The profiles, however, change the order of the causes. For \code{fplan} the
+dominant fact at the default size is the launch, 32 blocks of 64 threads, that
+is, 2048 threads on 48 SMs, 0.03 of a wave, with an achieved occupancy of 4.2\%
+and 16 SMs without any work; Nsight Compute says that the grid is too small to
+fill the device. The divergence is modest, since of 31.87 active lanes per
+warp 24.13 are not predicated off. The local arrays are real enough: 224 bytes
+of stack per thread, 216 local loads and 138 local stores in the SASS, and 163
+million 32-byte sector writes to the L2 (5.2\,GB) against 8\,kB of global
+stores. At 131072 chains, with 64 times the threads and a full device, the
+rate falls from 159.7 to $136.9\times10^6$ moves per second, so that at scale
+the bound is the local-memory traffic rather than the occupancy. (The full
+profile at 131072 chains failed, and should be repeated.) For \code{power} the
+ring buffer is in local memory as well (512 bytes of stack per thread), but at
+the default size the launch is again 32768 threads, 0.44 of a wave, with 44\%
+achieved occupancy and an SM throughput of 11\%. At $2^{20}$ words the rate
+falls from 1853 to $1090\times10^9$ gate-patterns per second, once the 512\,MB
+of per-thread stacks no longer fit in the 24\,MB L2, which is consistent with
+the local-array reading; its full profile failed as well.
 
-For kernels of this kind the options are, in order of effort: accept the
-factor (three times faster than 20 cores is still worth having, and
-Table~\ref{tab:fplan} shows that the \TX{} GPU beats its four CPU threads by
-a similar margin); reduce the per-thread state until it fits in registers;
-restructure so that the threads of a warp are in the same phase of the
-algorithm, for instance by sorting or batching work items by the branch
-they will take; or move the divergent part to the host and keep only the
-regular evaluation on the device.
+For kernels of this kind the options are, in order of increasing effort, the
+following. We may accept the factor (three times faster than 20 cores is
+still worth having, and Table~\ref{tab:fplan} shows that the \TX{} GPU beats
+its four CPU threads by a similar margin); we may reduce the per-thread state
+until it fits in registers; we may restructure the program so that the
+threads of a warp are in the same phase of the algorithm, for instance by
+sorting or batching work items by the branch they will take; or we may move
+the divergent part to the host and keep only the regular evaluation on the
+device.
 
-Profile-directed feedback, the original chapter's answer to branches,
-still applies unchanged to the host side of a program (g++ and clang accept
-\code{-fprofile-generate} and \code{-fprofile-use} on all four of our
-machines), where modern CPUs need it far less than the SPU did.
+Profile-directed feedback, which was the original chapter's answer to
+branches, still applies unchanged to the host side of a program (g++ and clang
+accept \code{-fprofile-generate} and \code{-fprofile-use} on all four of our
+machines), although modern CPUs need it far less than the SPU did.
 
 \section{Double precision}
 
-The $\pi$ kernel of Chapter~\ref{ch:math} is at the bottom of
-Figure~\ref{ch15:fig:ratio}: 37.1\,ms on the GPU, 44.2\,ms on 20 threads,
-and at $2^{34}$ points the CPU is ahead (920\,ms against 1.05\,s). It has
-no memory traffic, no branches and no shared state. Its inner loop is one
-double precision division and a dependent addition. The bound is the
-arithmetic itself: Nsight Compute shows the FP64 pipeline 72.5\% busy and
-the kernel at 56\% of the FP64 peak (Chapter~\ref{ch:math}). The launch
-fills only 0.44 of a wave, but the $2^{34}$ run with $2^{20}$ threads gains
-only 12\%, so no reorganization of the kernel will change much; the options
-are algorithmic (an integrand without a division,
-a rule of higher order with fewer points) or a change of precision where
-the problem allows it. Recognizing a hardware bound is the exit labeled
-``stop'' in Figure~\ref{ch15:fig:loop}.
+The $\pi$ kernel of Chapter~\ref{ch:math} sits at the bottom of
+Figure~\ref{ch15:fig:ratio}, with 37.1\,ms on the GPU against 44.2\,ms on 20
+threads, and at $2^{34}$ points the CPU is ahead (920\,ms against 1.05\,s).
+The kernel has no memory traffic, no branches and no shared state; its inner
+loop is one double precision division and a dependent addition. The bound is
+therefore the arithmetic itself, and Nsight Compute shows the FP64 pipeline
+72.5\% busy and the kernel at 56\% of the FP64 peak (Chapter~\ref{ch:math}).
+The launch fills only 0.44 of a wave, but the $2^{34}$ run with $2^{20}$
+threads gains only 12\%, so no reorganization of the kernel will change much.
+The remaining options are algorithmic (an integrand without a division, or a
+rule of higher order with fewer points), or a change of precision where the
+problem allows it. Recognizing a hardware bound is the exit labeled ``stop'' in
+Figure~\ref{ch15:fig:loop}.
 
-The memory-bound kernels on the same yellow bars have the same character.
-The triad runs at 239\,GB/s on the GPU and 113\,GB/s on 20 CPU threads; both
-figures are properties of the memory system that CPU and GPU share on this
-machine (Chapter~\ref{ch:memory}), and a kernel that does nothing but move
-data cannot beat the ratio of 2.1 between them. Nsight Compute agrees with
-the kernel's duration (231\,GB/s at 2.14\,GHz under the profiler), but its
-own ``Memory Throughput'' figure, 11.7\%, is not meaningful on the \GB{}:
-count the bytes and divide by the time.
+The memory-bound kernels among the same yellow bars have the same character.
+The triad runs at 239\,GB/s on the GPU and at 113\,GB/s on 20 CPU threads;
+both figures are properties of the memory system which CPU and GPU share on
+this machine (Chapter~\ref{ch:memory}), and a kernel which does nothing but
+move data cannot beat the ratio of 2.1 between them. Nsight Compute agrees
+with the kernel's duration (231\,GB/s at 2.14\,GHz under the profiler), but
+its own ``Memory Throughput'' figure of 11.7\% is not meaningful on the \GB{};
+one should count the bytes and divide by the time instead.
 
 \section{Block size and occupancy}
 
-Every launch chooses a block size, and the suite's choices were made by
-rule of thumb and not tuned: 256 threads for the streaming kernels (triad,
+Every launch chooses a block size, and the suite's choices were made by rule
+of thumb rather than by tuning: 256 threads for the streaming kernels (triad,
 lower case, Collatz, sort), 128 where a thread carries a longer loop (merit
 factor, $\pi$, pair distribution, SAR, power), 64 for the annealing chains,
-and $16\times16$ or $32\times8$ for the two-dimensional grids. The limits
-are in the device query: 1024 threads per block on all three devices, at most
-1536 resident threads per multiprocessor on the \GB{} and 2048 on the
-\TX{}, 65536 registers per block on the \GB{} and 32768 on the \TX{}. A
-kernel that needs many registers per thread, or much shared memory per
-block, lowers the number of blocks a multiprocessor can hold at once, and
-with it the device's ability to hide the latency of memory accesses.
+and $16\times16$ or $32\times8$ for the two-dimensional grids. The limits are
+given by the device query: 1024 threads per block on all three devices, at
+most 1536 resident threads per multiprocessor on the \GB{} and 2048 on the
+\TX{}, and 65536 registers per block on the \GB{} against 32768 on the \TX{}.
+A kernel which needs many registers per thread, or much shared memory per
+block, lowers the number of blocks that a multiprocessor can hold at once, and
+with it the ability of the device to hide the latency of memory accesses.
 
-A sweep over block sizes is a five-line loop, and it is the first
-experiment to run when a kernel is neither at a hardware bound nor covered
-by a library. For the merit-factor kernel (\code{src/compilers/blocksize.cpp},
-\code{data/raw/compilers.txt}) it gives on the \GB{} 0.0820\,s with one
-thread per block, 0.00280\,s from 32 to 128, and 0.00389\,s at 1024; on
-the \TX{} the time is flat at 0.089--0.096\,s from 32 threads up. Below
-one warp per block the device wastes lanes; above that the choice matters
-little for this kernel, except at the largest block on the \GB{}.
+A sweep over block sizes is a five-line loop, and it is the first experiment
+I would run when a kernel is neither at a hardware bound nor covered by a
+library. For the merit-factor kernel (\code{src/compilers/blocksize.cpp},
+\code{data/raw/compilers.txt}) it gives 0.0820\,s on the \GB{} with one thread
+per block, 0.00280\,s from 32 to 128, and 0.00389\,s at 1024, while on the
+\TX{} the time is flat at 0.089--0.096\,s from 32 threads upward. Below one
+warp per block the device wastes lanes; above that the choice matters little
+for this kernel, except for the largest block on the \GB{}.
 
 \section{Tools}
 
-The measurements in this book were made with a wall clock and a check
-value. The toolkits on our machines contain more. We used \code{nsys} and
-\code{ncu} to check the readings of this chapter
-(Chapter~\ref{ch:profiling}); the timings themselves do not come from
+The measurements in this book were made with a wall clock and a check value,
+although the toolkits on our machines contain a good deal more. We used
+\code{nsys} and \code{ncu} to check the readings of this chapter
+(Chapter~\ref{ch:profiling}), but the timings themselves do not come from
 them.
 
 \begin{description}\setlength{\itemsep}{1pt}
-\item[\code{gprof}, \code{perf}] for the host program, as in the original
-  chapter: compile with \code{-pg}, run, and read the flat profile
-  (\code{perf} has no access to the counters for an unprivileged user on
-  the \GB{}, Chapter~\ref{ch:cpu}). They
-  show whether the time is in the kernel calls at all or in data
-  preparation on the host.
+\item[\code{gprof}, \code{perf}] serve for the host program, as in the
+  original chapter: compile with \code{-pg}, run, and read the flat profile
+  (\code{perf} has no access to the counters for an unprivileged user on the
+  \GB{}, Chapter~\ref{ch:cpu}). They show whether the time is spent in the
+  kernel calls at all, or in data preparation on the host.
 \item[\code{nsys}] (Nsight Systems, in the HPC SDK on the \GB{}) records a
-  timeline of CUDA API calls, kernel executions and memory copies. It is
-  the tool for the questions of the launch section: how many launches, how
-  long each, where the host waits.
-\item[\code{ncu}] (Nsight Compute, also on the \GB{}) profiles one kernel
-  with hardware counters: achieved occupancy, memory throughput, cache hit
-  rates, divergent branches. Three cautions on the \GB{}: its ``Memory
-  Throughput'' percentage is not usable; it flushes the caches before each
-  replay of a kernel, which hides the cache residency that \code{nsys}
-  shows; and the full-set reports were taken at SM clocks between 249\,MHz
-  and 2.14\,GHz, so their durations are not comparable, and a few of their
+  timeline of CUDA API calls, kernel executions and memory copies. It is the
+  tool for the questions of the launch section, such as how many launches
+  there are, how long each one takes, and where the host waits.
+\item[\code{ncu}] (Nsight Compute, also on the \GB{}) profiles one kernel with
+  hardware counters, giving achieved occupancy, memory throughput, cache hit
+  rates and divergent branches. Three cautions apply on the \GB{}. Its
+  ``Memory Throughput'' percentage is not usable; it flushes the caches before
+  each replay of a kernel, which hides the cache residency that \code{nsys}
+  shows; and the full-set reports were taken at SM clocks between 249\,MHz and
+  2.14\,GHz, so their durations are not comparable, and a few of their
   percentages exceed 100.
 \item[\code{nvprof}] is what the CUDA~10.2 toolkit of the \TX{} and of the
   Xeon provides in place of both.
 \item[\code{cuobjdump}, \code{nvdisasm}] extract and disassemble the device
-  code of an executable, on all three toolkits. This is the counterpart of
-  the SPU assembly analysis: whether a small array ended up in registers or
-  in local memory, and whether a multiply-add was contracted, can be read
-  off the listing.
+  code of an executable, on all three toolkits. This is the counterpart of the
+  SPU assembly analysis, since whether a small array ended up in registers or
+  in local memory, and whether a multiply-add was contracted, can be read off
+  the listing.
 \item[\code{compute-sanitizer}] (\code{cuda-memcheck} on 10.2) checks device
-  memory accesses and data races on shared memory; it finds a missing
+  memory accesses and data races on shared memory; it will find a missing
   \code{\_\_syncthreads()} in a tiled kernel.
 \end{description}
 
 \section{Conclusion}
 
-The measurements of the suite assign each kernel a bound, and the bound
+The measurements of the suite assign a bound to each kernel, and the bound
 decides what is worth doing.
 \begin{itemize}\setlength{\itemsep}{1pt}
-\item \emph{Covered by a library}: use it. cuBLAS is 6.6 to 12.6 times
-  faster than our tiled matrix product on every device.
+\item \emph{Covered by a library}: use the library. cuBLAS is 6.6 to 12.6
+  times faster than our tiled matrix product on every device.
 \item \emph{Memory bandwidth}: touch the data fewer times. The sort and the
-  graph kernel lose a factor of two to three per unit of work when their
-  data outgrows the \GB{}'s 24\,MB cache.
-\item \emph{Launch count}: queue launches and synchronize once. Queued
-  launches cost 1.9\,$\mu$s on the \GB{} and were at most 8\,\% of any
-  kernel we ran.
-\item \emph{Shared counters}: accumulate privately per block, merge once.
-\item \emph{Divergence and per-thread arrays}: expect single-digit factors
-  over a multicore CPU unless the algorithm is restructured.
-\item \emph{Double precision division}: a hardware bound; change the
-  algorithm or accept parity with the CPU.
+  graph kernel lose a factor of two to three per unit of work when their data
+  outgrow the \GB{}'s 24\,MB cache.
+\item \emph{Launch count}: queue the launches and synchronize once. Queued
+  launches cost 1.9\,$\mu$s on the \GB{}, and were at most 8\,\% of any kernel
+  we ran.
+\item \emph{Shared counters}: accumulate privately per block, and merge once.
+\item \emph{Divergence and per-thread arrays}: expect single-digit factors over
+  a multicore CPU, unless the algorithm is restructured.
+\item \emph{Double precision division}: this is a hardware bound, so either
+  change the algorithm or accept parity with the CPU.
 \end{itemize}
 
-The classical advice, replace global loads by shared memory, was worth a
-factor of three on the 2017 Jetson and on the 2012 Quadro and a third on
-the \GB{}. Optimization rules age with the hardware they were derived on;
-the loop of Figure~\ref{ch15:fig:loop} does not.
+The classical advice to replace global loads by shared memory was worth a
+factor of three on the 2017 Jetson and on the 2012 Quadro, but only a third on
+the \GB{}. Rules of optimization age with the hardware from which they were
+derived; the loop of Figure~\ref{ch15:fig:loop}, I believe, does not.

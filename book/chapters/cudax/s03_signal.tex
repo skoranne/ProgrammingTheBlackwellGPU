@@ -1,0 +1,842 @@
+\section{Signal processing, images and compression}
+\label{cudax:sec:signal}
+
+In this section we leave linear algebra behind and turn to the libraries which
+process signals, images and byte streams. They form a less homogeneous family than
+the solvers of the previous sections: some of them compute (cuFFT, cuFFTDx,
+cuRAND), some filter and transform pixels (NPP, CV-CUDA, cuCIM), some encode and
+decode files (nvJPEG and its successor nvImageCodec, nvCOMP), and two of them,
+DALI and Holoscan, are frameworks which string the others together into
+pipelines. What they have in common is that their work is usually limited by
+memory bandwidth rather than by arithmetic, and on the \GB{}, where the CPU and
+the GPU share one memory, this makes for some instructive comparisons with the Arm
+cores. We begin with the fast Fourier transform, the oldest of these libraries and
+the one most programs need, and we use it to finish a piece of work which
+Chapter~\ref{ch:sar} deliberately left open, namely range compression of radar
+data by the FFT route. We then measure random-number generation, image
+primitives, JPEG codecs, a data-loading pipeline and, at the end, GPU compression.
+The sources of every program are in \code{src/cudax/signal/}, and the raw logs,
+including the list of other processes on the GPU at the time of each run, are in
+\code{artifacts/gb10/cudax/signal/}.
+
+\subsection{cuFFT and NVPL FFT}
+\label{cudax:sec:cufft}
+
+cuFFT computes discrete Fourier transforms of one, two and three dimensions, of
+complex data (C2C in single, Z2Z in double precision) and of real data (R2C and
+C2R, which store only the $N/2+1$ non-redundant outputs), for any length, and for
+many transforms of the same shape at once. Its programming model is that of
+FFTW, which it imitates closely, and it has one central object, the \emph{plan}.
+A plan is created once for a given shape, type and batch count; at that moment
+the library factors the length into radices, chooses kernels, precomputes the
+twiddle factors and sizes a work area in device memory. It is then executed as
+often as one likes, on any arrays of the right size, with
+\code{cufftExecC2C}, \code{cufftExecR2C} or \code{cufftExecZ2Z}, and the
+execution is asynchronous on the stream attached with \code{cufftSetStream}.
+Listing~\ref{cudax:lst:cufftplan} shows the essential lines of our benchmark,
+\code{fft\_bench.cu}. Two details deserve to be mentioned. First, the
+\code{cufftMakePlanMany} call (the ``advanced layout'' interface) takes the
+number of dimensions, the lengths, the strides and distances of the input and
+output (here \code{nullptr}, meaning tightly packed) and the batch count; the
+plan reports the size of its work area in \code{ws}, and a program that manages
+memory itself can supply that area with \code{cufftSetWorkArea}. Secondly, the
+inverse transform is not normalized, so a forward and an inverse FFT multiply
+the data by $N$; this is FFTW's convention, and it is easily forgotten.
+Extensions which go beyond FFTW (multiple GPUs, half precision, callbacks) live
+in \code{cufftXt.h}, and we shall use the callbacks below.
+
+\lstinputlisting[style=cuda, firstline=43, lastline=56,
+caption={Creating and executing a cuFFT plan (\code{src/cudax/signal/fft\_bench.cu}).
+Build: \code{nvcc -O3 -arch=sm\_121 fft\_bench.cu -lcufft}.},
+label={cudax:lst:cufftplan}]{../src/cudax/signal/fft_bench.cu}
+
+The CPU counterpart on the \GB{} is NVPL FFT, NVIDIA's FFT library for its own
+Arm processors, which exposes the FFTW3 interface itself (\code{nvpl\_fftw.h}),
+so that an FFTW program needs only a different header and the link option
+\code{-l:libnvpl\_fftw.so.0}. Threads are requested in the FFTW way, with
+\code{fftwf\_init\_threads} and \code{fftwf\_plan\_with\_nthreads}. It is
+interesting to observe that NVPL creates even a ``measured'' plan
+(\code{FFTW\_MEASURE}) in well under a millisecond, which suggests that it does
+not time candidate algorithms as FFTW does; I used the same transforms, sizes and
+timing method for both libraries (\code{fft\_nvpl.cpp} shares the list of cases
+with \code{fft\_bench.cu} through \code{fft\_common.h}). Note that the system
+toolkit carries cuFFT~12.0, while CuPy and nvmath-python load the cuFFT~12.5 of
+the pip wheels; the C programs of this section use the former.
+
+\subsubsection{Throughput of cuFFT against NVPL FFT}
+
+Consider first a single one-dimensional complex transform in single precision,
+of length $2^{10}$ to $2^{26}$. Figure~\ref{cudax:fig:fft1d} gives the rate in
+the conventional unit of $5N\log_2 N$ floating-point operations per second, for
+cuFFT and for NVPL FFT with one and with 20 threads
+(\code{fft\_cufft.log}, \code{cpu\_fft.log}). The GPU curve
+has the shape one learns to expect from a GPU library. A transform of 1024 points
+takes 4.1~$\mu$s, which is essentially the cost of launching a kernel, and one
+Arm core does it slightly faster (3.5~$\mu$s); from there the rate rises steeply
+with the length, up to 1636~GFLOP/s at $2^{18}$ points, and then drops to about
+500~GFLOP/s for the largest transforms. The peak and the drop are explained by
+the 24~MiB L2 cache of the \GB{}. A transform of $2^{18}$ points reads and writes
+2~MiB each, which stays in the L2 between the passes of the algorithm, and the
+effective bandwidth (one read and one write of the data, divided by the time)
+comes to 291~GB/s, more than the 239--247~GB/s of the triad
+(Table~\ref{tab:appA-gpus}). From $2^{22}$ points onwards the data no longer fit,
+cuFFT needs several passes through memory, and the effective bandwidth falls to
+64--94~GB/s, that is, three or four passes at the speed of the triad.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[xmode=log, ymode=log, log basis x=2, width=0.8\textwidth, height=6cm,
+  xlabel={transform length $N$ (one complex single-precision transform)},
+  ylabel={GFLOP/s ($5N\log_2N$)}, label style={font=\footnotesize},
+  tick label style={font=\footnotesize}, grid=major, grid style={gray!25},
+  legend style={font=\scriptsize}, legend pos=north west]
+\addplot[thick, mark=*, gpu] coordinates {(1024,12.5) (4096,54.7) (16384,111.8)
+  (65536,426.9) (262144,1636.0) (1048576,938.5) (4194304,649.3) (16777216,488.6) (67108864,520.6)};
+\addlegendentry{cuFFT 12.0}
+\addplot[thick, mark=square*, cpuall] coordinates {(1024,0.02) (4096,0.1) (16384,0.43)
+  (65536,85.4) (262144,4.5) (1048576,14.7) (4194304,24.0) (16777216,31.0) (67108864,34.7)};
+\addlegendentry{NVPL FFT, 20 threads}
+\addplot[thick, mark=triangle*, cpuone] coordinates {(1024,14.6) (4096,3.7) (16384,4.2)
+  (65536,6.5) (262144,4.4) (1048576,3.8) (4194304,2.9) (16777216,3.0) (67108864,2.7)};
+\addlegendentry{NVPL FFT, 1 thread}
+\end{axis}
+\end{tikzpicture}
+\caption{One complex single-precision FFT of length $N$ on the \GB{}: cuFFT on the
+GPU against NVPL FFT on the Arm cores (minimum of 7 rounds on the GPU, 3--5 on
+the CPU; the machine was shared). The 20-thread rate at $N=1024$ is
+0.02~GFLOP/s (2.49~ms per transform).}
+\label{cudax:fig:fft1d}
+\end{figure}
+
+The CPU curves need some explanation, and I must be candid about them. The machine
+was heavily loaded during these runs (a load average of 15 to 23 on 20 cores,
+recorded in the logs), and NVPL's threaded FFT suffers badly from that: its
+threads synchronize after every pass, and a transform which one core finishes in
+microseconds took 2.4 to 2.7~ms with 20 threads, since every barrier waits for the
+thread which the operating system has just descheduled. Only from about $2^{20}$
+points onwards does the 20-thread version beat the single thread, and even then
+it reaches only 15--35~GFLOP/s. The single thread is steady but slow, at 3 to
+15~GFLOP/s. Thus, for one large transform, the GPU was 16 times faster than 20
+loaded Arm cores at $2^{24}$ points (4.12 against 64.9~ms) and 165 times faster
+than one core (679~ms). I have no doubt that NVPL does better on an idle machine,
+but I report what I measured.
+
+Most applications do not compute one large FFT but many small ones, for instance
+one per range line of a radar, per row of an image or per channel of a filter
+bank. Table~\ref{cudax:tab:fftbatch} shows such batched transforms, always with
+$2^{24}$ points in total (128~MiB of complex input), and here the picture is very
+simple. For every length up to 16384 cuFFT takes 1.17--1.21~ms for a complex
+batch, which is 222--230~GB/s, practically the triad bandwidth of the chip: the
+whole batch is done in a single pass through memory, each transform being
+computed on chip, so the length hardly matters. Note that this includes the
+non-power-of-two lengths 1000 ($2^3 5^3$) and 6561 ($3^8$), for which cuFFT has
+radix-3 and radix-5 kernels. A prime length such as 4099, however, is computed
+with Bluestein's algorithm (as a convolution of a larger power-of-two length), at
+one twelfth of the speed and with a work area of 540~MB. The real-to-complex
+transforms move half the input data and take half the time, and the
+double-precision ones are the exception which proves the rule: from 256 points
+on they run at 150--270~GFLOP/s and are limited by the modest double-precision
+arithmetic of the \GB{}'s GPU rather than by memory. NVPL with 20 threads is 10 to 21 times
+slower for the complex single-precision batches, up to 52 times for real input,
+and only 5 to 18 times in double precision, where the GPU is no longer limited by
+memory.
+
+\begin{table}[tbp]\centering\small
+\caption{Batched 1D FFTs with $2^{24}$ points in total: time per batch in ms (minimum
+over 7 rounds for cuFFT, 5 for NVPL with 20 threads) and the effective bandwidth of
+cuFFT (input read once, output written once). From \code{fft\_cufft.log} and
+\code{cpu\_fft.log}.}
+\label{cudax:tab:fftbatch}
+\begin{tabular}{rr rrr rrr rr}
+\toprule
+& & \multicolumn{3}{c}{C2C (single)} & \multicolumn{3}{c}{R2C (single)} & \multicolumn{2}{c}{Z2Z (double)}\\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}\cmidrule(lr){9-10}
+$N$ & batch & cuFFT & GB/s & NVPL & cuFFT & GB/s & NVPL & cuFFT & NVPL \\
+\midrule
+64    & 262144 & 1.21 & 222 & 12.1 & 0.70 & 194 & 8.5  & 2.42 & 22.3 \\
+256   & 65536  & 1.18 & 227 & 11.6 & 0.59 & 227 & 8.9  & 4.46 & 22.0 \\
+1024  & 16384  & 1.18 & 228 & 14.7 & 0.59 & 228 & 9.8  & 3.12 & 27.6 \\
+4096  & 4096   & 1.18 & 227 & 20.6 & 0.60 & 224 & 27.7 & 3.98 & 32.3 \\
+16384 & 1024   & 1.21 & 223 & 25.1 & 0.60 & 223 & 31.5 & 5.52 & 51.9 \\
+65536 & 256    & 2.72 & 99  & 43.0 & 1.90 & 71  & 39.0 & 5.54 & 102.5 \\
+1000  & 16777  & 1.25 & 215 & 12.3 & 0.63 & 214 & 10.1 & 4.72 & 29.1 \\
+4099  & 4093   & 14.76 & 18 & 265.9 & 8.46 & 16 & 228.0 & 31.98 & 465.0 \\
+6561  & 2557   & 1.17 & 230 & 23.4 & 1.70 & 79  & 87.0 & 6.14 & 36.1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Two- and three-dimensional transforms (Table~\ref{cudax:tab:fft23d}) behave like
+the long 1D ones. As long as the data fit in the L2 cache the GPU is very fast (a
+1024$\times$1024 transform, 8~MiB, takes 42~$\mu$s, an effective 403~GB/s and
+2.5~TFLOP/s), and above that it settles at 520--570~GFLOP/s and 68--70~GB/s, the
+rate of an algorithm which passes through memory about three times. A 512$^3$
+transform, a gigabyte of data, takes 31.6~ms. The 20-thread CPU is 30 to 36 times
+slower on the large cases.
+
+\begin{table}[tbp]\centering\small
+\caption{2D and 3D complex single-precision FFTs: time in ms (minimum) and
+cuFFT's rate. From \code{fft\_cufft.log} and \code{cpu\_fft.log}.}
+\label{cudax:tab:fft23d}
+\begin{tabular}{l rrr r}
+\toprule
+shape & cuFFT (ms) & GFLOP/s & GB/s & NVPL, 20 thr.\ (ms) \\
+\midrule
+256$\times$256       & 0.0082 & 640  & 128 & 0.73 \\
+1024$\times$1024     & 0.042  & 2517 & 403 & 8.07 \\
+2048$\times$2048     & 0.714  & 646  & 94  & 30.0 \\
+4096$\times$4096     & 3.83   & 526  & 70  & 128.0 \\
+8192$\times$8192     & 15.35  & 569  & 70  & 487.5 \\
+64$^3$               & 0.018  & 1280 & 228 & 5.36 \\
+128$^3$              & 0.287  & 766  & 117 & 10.6 \\
+256$^3$              & 3.84   & 524  & 70  & 115.8 \\
+512$^3$              & 31.64  & 573  & 68  & 1130.6 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Two more properties of cuFFT matter in practice. Plans are not free: a C2C plan
+for a batch took 0.24--0.3~ms, but most R2C plans took 18--46~ms and one took
+149~ms, and the first plan of a process 11~ms, against well under a millisecond
+for NVPL. A program should therefore create its plans once, at start-up, and
+never in an inner loop. Accuracy, on the other hand, is as good as one can ask
+of single precision (\code{fft\_accuracy.log}). Against a double-precision
+reference, cuFFT's relative $L_2$ error is $1.5$ to $3.8\times10^{-7}$ for lengths
+from 1000 to $2^{24}$, including the primes 4099 and 1000003, and it grows only
+slowly with the length, as the $O(\sqrt{\log N})$ error growth of the FFT
+predicts; a forward and inverse round trip returns the input to within
+$2.4$ to $5.7\times10^{-7}$. (NumPy's single-precision result, also in the log,
+has an error of $3.4\times10^{-8}$ at every length, which is what one gets by
+rounding a double-precision result to single precision, so it is no test of a
+single-precision algorithm.) In double precision cuFFT agrees with NumPy to
+$3$ to $12\times10^{-16}$.
+
+\subsection{The FFT route to SAR range compression: callbacks and cuFFTDx}
+\label{cudax:sec:sarfft}
+
+In Chapter~\ref{ch:sar} we compressed radar range lines in the time domain,
+evaluating the correlation \eqref{ch19:eq:mf} directly with $M=256$ complex
+multiply-adds per output sample, and I remarked there that a production code
+would use the FFT route, a forward FFT of each line, a point-wise multiplication
+with the conjugate spectrum of the chirp and an inverse FFT, but that it had not
+been measured. With cuFFT at hand we can now measure it, and the problem turns
+out to be an excellent illustration of the three ways in which CUDA-X lets one
+combine an FFT with one's own arithmetic. The data are those of the SAR chapter:
+1024 (and 8192) lines of $N=4096$ complex samples and a chirp of $M=256$ taps;
+the lines contain three delayed, scaled copies of the chirp in noise
+(\code{sar\_fft.cu}). Since the correlation of a line with the chirp, computed
+circularly with a 4096-point FFT, is exact for the output samples
+$i=0,\dots,N-M$, the FFT route and the direct sum give the same answer there, and
+the program checks every variant against a double-precision direct evaluation.
+
+The obvious implementation calls three kernels: a batched forward cuFFT, a
+multiplication kernel of our own, and a batched inverse cuFFT. Each of them reads
+and writes the whole frame, so the frame passes through memory three times. The
+second implementation removes one pass with a \emph{callback}: cuFFT lets the
+programmer supply a small device function which is called for every element as the
+FFT loads its input or stores its output, and a store callback on the forward
+transform can multiply by the filter on the way out
+(Listing~\ref{cudax:lst:sarcb}). In the current versions of cuFFT such callbacks are compiled to
+LTO-IR, handed to the plan at run time with \code{cufftXtSetJITCallback}, and
+linked into cuFFT's own kernels by nvJitLink when the plan is made, so that
+neither the static cuFFT library nor relocatable device code is needed any more
+(the older, ``legacy'' callbacks required both).
+
+\lstinputlisting[style=cuda, firstline=11, lastline=19,
+caption={An LTO store callback for cuFFT (\code{src/cudax/signal/sar\_cb.cu}),
+compiled with \code{nvcc -gencode=arch=compute\_121,code=lto\_121 -dc -fatbin} and
+registered with \code{cufftXtSetJITCallback(plan, "sar\_store\_cb", fatbin, size,
+CUFFT\_CB\_ST\_COMPLEX, \&info)} before \code{cufftMakePlanMany}.},
+label={cudax:lst:sarcb}]{../src/cudax/signal/sar_cb.cu}
+
+Getting this to work on the \GB{} cost me more time than writing it, and the
+details may save the reader some
+(\code{lto\_callback\_probe.txt}). With the system's cuFFT~12.0 every attempt
+failed in \code{cufftMakePlanMany} with \code{CUFFT\_INTERNAL\_ERROR}, whatever
+LTO target I compiled the callback for (\code{lto\_121}, \code{lto\_120},
+\code{lto\_100}, \code{lto\_90}) and whichever \code{nvcc} (13.0, 13.1, 13.5) I
+used. With the cuFFT~12.5 and nvJitLink~13.5 of the pip wheels it worked, but
+only after I removed the \code{extern "C"} from the callback; with C linkage the
+plan fails with \code{CUFFT\_NVJITLINK\_FAILURE}. The program is therefore linked
+against the wheel's \code{libcufft.so.12} and run with the wheel's \code{lib}
+directory first in \code{LD\_LIBRARY\_PATH} (so that cuFFT also finds the
+matching nvJitLink, which it loads dynamically); all variants of
+Table~\ref{cudax:tab:sar} use that cuFFT.
+
+The third implementation goes all the way and computes the whole matched filter
+in one kernel of our own, using cuFFTDx, the device-side FFT of the MathDx
+collection. cuFFTDx is a header-only C++ library in which an FFT is a
+\emph{type}, assembled at compile time from operators: the size, the precision,
+the type, the direction, the execution scope (a single thread, or a thread
+block) and the target architecture, here \code{SM<1210>()}. The type knows its
+own launch configuration (\code{FFT::block\_dim}, \code{FFT::shared\_memory\_size})
+and how the elements of the transform are distributed over the registers of the
+threads (\code{elements\_per\_thread} values each, \code{stride} apart), and its
+\code{execute} method computes the FFT in registers and shared memory. Our kernel
+(Listing~\ref{cudax:lst:sardx}) therefore loads one range line per thread block,
+transforms it, multiplies by the filter, transforms it back and stores it, so
+the frame passes through memory exactly once. For 4096 points in single precision
+cuFFTDx chose 512 threads with 8 elements each and 32~KiB of shared memory. The
+headers come with the \code{nvidia-mathdx} wheel and need only
+\code{-I\$MDX/include -I\$MDX/external/cutlass/include}; unlike nvmath-python's
+device API (Section~\ref{cudax:sec:install}), the C++ headers accepted the
+\GB{}'s \code{SM<1210>} without complaint.
+
+\lstinputlisting[style=cuda, firstline=57, lastline=84,
+caption={Range compression in one kernel with cuFFTDx
+(\code{src/cudax/signal/sar\_fft.cu}).},
+label={cudax:lst:sardx}]{../src/cudax/signal/sar_fft.cu}
+
+\begin{table}[tbp]\centering\small
+\caption{SAR range compression of lines of 4096 samples with a 256-tap chirp:
+time in ms (minimum of 9 interleaved rounds of 20 runs; median in parentheses),
+the frame traffic that each variant moves through memory, and the relative $L_2$
+error against a double-precision direct evaluation. From \code{sar2.log} and
+\code{cpu\_sar.log}.}
+\label{cudax:tab:sar}
+\begin{tabular}{l rr rr c}
+\toprule
+& \multicolumn{2}{c}{1024 lines} & \multicolumn{2}{c}{8192 lines} & \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+variant & ms & GB/s & ms & GB/s & rel.\ error \\
+\midrule
+direct correlation (one kernel) & 1.098 (1.309) & -- & 10.34 (10.52) & -- & $2.9\times10^{-7}$ \\
+cuFFT, multiply kernel, cuFFT & 1.008 (1.037) & 200 & 8.38 (8.48) & 192 & $4.1\times10^{-7}$ \\
+cuFFT with LTO callback, cuFFT & 0.674 (0.719) & 199 & 5.54 (5.63) & 194 & $3.9\times10^{-7}$ \\
+cuFFTDx, one kernel & 0.334 (0.351) & 201 & 2.72 (2.78) & 197 & $3.7\times10^{-7}$ \\
+NVPL FFT route, 20 threads & 26.2 (34.6) & -- & 91.0 (119.6) & -- & $9.3\times10^{-7}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{cudax:tab:sar} gives the result, and it is as clean as an experiment
+ever gets. The three FFT variants move three, two and one round trips of the
+frame (a 1024-line frame is 32~MiB) through memory, and all three do so at
+192--201~GB/s; their times are therefore in the ratio 3:2:1, and the cuFFTDx
+kernel is three times faster than the textbook three-kernel version. The
+arithmetic of the FFT is essentially free on this GPU, and only the memory
+traffic counts. The direct correlation, with its 256 multiply-adds per sample,
+takes 1.10~ms here. (This kernel, which keeps the chirp in shared memory, is
+simpler than the one in Chapter~\ref{ch:sar}, which took 2.10~ms for the same
+frame.) Thus the FFT route as one would write it first, in three calls, gains
+almost nothing over the direct sum with a 256-tap chirp, the callback gains a
+factor of 1.6 and the fused cuFFTDx kernel a factor of 3.3, all at the same
+accuracy of a few times $10^{-7}$. The cuFFTDx kernel compresses 1024 lines in
+0.334~ms, a rate of 3.07~million lines per second, against the 488,000 lines per
+second of the time-domain kernel of Chapter~\ref{ch:sar}. On the Arm cores the
+same FFT route with NVPL and 20 threads took 26.2~ms for 1024 lines, 79 times
+longer than the cuFFTDx kernel.
+
+The lesson is a general one, and I think it is the most useful result of this
+section. For a bandwidth-bound library operation followed or preceded by a small
+amount of one's own arithmetic, the gain comes from not writing the intermediate
+result to memory, and CUDA-X offers a ladder of ways to achieve that: callbacks,
+which keep the library's kernels and add a little code to their loads and stores,
+and the device-side Dx libraries, which give up the library's kernels altogether
+and let us write our own fused kernel around a library routine. The callback is
+the easier step (and it would also fuse a window function or a type conversion
+on the load side); the device library is the bigger one, and is worth it when the
+transform fits into a thread block, as a range line does.
+
+\subsection{cuFFTMp: FFTs across many GPUs}
+\label{cudax:sec:cufftmp}
+
+cuFFTMp is the multi-process member of the family: it distributes a single
+two- or three-dimensional FFT over many GPUs, possibly in many nodes, using
+NVSHMEM for the all-to-all exchanges (the transposes) which every distributed FFT
+needs. The programmer creates the plan with an MPI communicator attached
+(\code{cufftMpAttachComm}), describes how the global array is split into slabs
+or pencils (\code{cufftXtSetDistribution} lets each process own an arbitrary box),
+allocates the data with \code{nvshmem\_malloc} so that other GPUs can address it,
+and then calls the usual \code{cufftXtExec} on a descriptor; the library does the
+local FFTs, packs, exchanges and unpacks. It is the library one uses for spectral
+solvers of turbulence or for very large 3D FFTs which do not fit into one GPU.
+The wheel (cuFFTMp~12.6.0.3) is installed on the \GB{}, but it needs NVSHMEM and
+an MPI launcher, and as reported in Section~\ref{cudax:sec:install} even a
+single-process NVSHMEM test failed on this machine; with one GPU there is in any
+case nothing to distribute, so I did not run it. A machine with a single \GB{}
+would use cuFFT, which, as the measurements above show, handles a 512$^3$
+transform in one piece.
+
+\subsection{cuRAND and NVPL RAND}
+\label{cudax:sec:curand}
+
+cuRAND produces pseudorandom and quasirandom numbers in two ways. The \emph{host
+API} (\code{curand.h}) looks like a classical library: one creates a generator
+of a given type with \code{curandCreateGenerator}, seeds it, and asks it to fill
+a device array with uniform, normal, log-normal or Poisson variates, in one call
+that launches kernels behind the scenes. The \emph{device API}
+(\code{curand\_kernel.h}) instead gives each thread of one's own kernel its own
+generator state, initialized with \code{curand\_init(seed, subsequence, offset,
+\&state)}, from which the thread draws numbers inline with
+\code{curand\_uniform} and friends; this is what a Monte Carlo kernel wants,
+since the random numbers never touch memory. The generators are the familiar
+ones: XORWOW (the default), MRG32k3a, the Mersenne Twister in two forms (MTGP32,
+designed for GPUs, and the classical MT19937), the counter-based
+Philox4\_32\_10, and Sobol sequences, plain and scrambled, for quasi-Monte
+Carlo. NVPL RAND, its CPU counterpart, deliberately copies this interface
+(\code{nvplRandCreateGenerator}, \code{nvplRandGenerateUniform}, the same
+generator names and default seeds, and an ordering option called
+\code{NVPL\_RAND\_ORDERING\_CURAND\_LEGACY}), so that a program can produce the
+same streams on either processor; its multi-threaded library
+(\code{-l:libnvpl\_rand\_mt.so.0}) adds \code{nvplRandMTCreateGenerator} with a
+thread count.
+
+\begin{table}[tbp]\centering\small
+\caption{Host-API generation of $2^{27}$ variates into memory: billions of samples per
+second (minimum time of 7 rounds on the GPU, 5 with 20 threads and 3 with one thread on
+the CPU), and the set-up time of the GPU generator (creation, seeding and the first call)
+in ms. From \code{rand.log} and \code{cpu\_rand.log}; ``--'' = not offered.}
+\label{cudax:tab:rand}
+\begin{tabular}{l rrr r rr rr}
+\toprule
+& \multicolumn{4}{c}{cuRAND} & \multicolumn{2}{c}{NVPL, 20 thr.} & \multicolumn{2}{c}{NVPL, 1 thr.} \\
+\cmidrule(lr){2-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}
+generator & uniform & normal & double & set-up & uniform & normal & uniform & normal \\
+\midrule
+XORWOW        & 45.4 & 44.7 & 22.4 & 40.6$^a$ & 3.05 & 0.41 & 1.74 & 0.36 \\
+MRG32k3a      & 43.4 & 44.4 & 22.3 & 21.9 & 0.51 & 0.52 & 0.30 & 0.24 \\
+MTGP32        & 44.4 & 44.2 & 22.2 & 4.9  & --   & --   & --   & -- \\
+MT19937       & 36.6 & 15.5 & 19.9 & 170.3 & \multicolumn{4}{c}{not offered by the threaded library} \\
+Philox4\_32\_10 & 44.4 & 44.8 & 22.5 & 3.8 & 1.00 & 0.35 & 0.59 & 0.29 \\
+PCG           & --   & --   & --   & --   & 1.12 & 0.40 & 1.17 & 0.37 \\
+Sobol32       & 45.1 & 44.5 & 22.3 & 15.7 & 2.81 & 0.26 & 1.48 & 0.19 \\
+scrambled Sobol32 & 44.6 & 44.3 & 21.9 & 27.4 & 4.50 & 0.47 & 1.48 & 0.19 \\
+\bottomrule
+\multicolumn{9}{l}{\footnotesize $^a$ the first generator of the process, which also
+pays for loading the library's kernels.}
+\end{tabular}
+\end{table}
+
+Table~\ref{cudax:tab:rand} compares the host APIs (\code{curand\_bench.cu},
+\code{rand\_nvpl.cpp}), filling an array of $2^{27}$ single-precision variates,
+512~MiB. Every cuRAND generator but one delivers 43 to 45 billion uniform or
+normal variates per second, and half as many doubles, which in every case is
+about 180~GB/s written to memory; in other words, the generators are so cheap on
+the GPU that the store of the result is the only cost, and the choice of
+generator can be made on statistical grounds alone. The exception is MT19937, the
+classical Mersenne Twister, whose long sequential state makes it awkward to
+parallelize; it is slower, and its normal variates (15.5 billion per second) cost
+three times as much as the others'. Set-up times are small except for MT19937
+(170~ms), and MTGP32 and Philox are the quickest to start. On the CPU the
+picture was spoiled by the load on the machine (a load average of 27 to 34 during
+these runs, more than one job per core), and the threaded NVPL library gained
+little over a single thread; the best uniform rate, 4.5 billion per second for
+scrambled Sobol, is a tenth of the GPU's, and for normal variates, where the CPU
+must evaluate a logarithm and a square root or an inverse error function per
+sample, the GPU was about a hundred times faster. NVPL offers PCG, which cuRAND's
+host API does not, and its threaded library refused MT19937
+(\code{NVPL\_RAND\_STATUS\_GENERATOR\_TYPE\_ERROR}).
+
+\begin{table}[tbp]\centering\small
+\caption{cuRAND device API: Monte Carlo estimate of $\pi$ with $2^{30}$ uniform
+variates per launch, the threads each drawing from their own state. Time of
+\code{curand\_init} for all states and of the drawing kernel in ms (minimum of 7
+rounds), and the draw rate. From \code{rand.log}.}
+\label{cudax:tab:randdev}
+\begin{tabular}{l r rrr r}
+\toprule
+state type & threads & init (ms) & draw (ms) & $10^9$ samples/s & $\pi$ estimate \\
+\midrule
+XORWOW         & 65536   & 0.58  & 1.24  & 865 & 3.1414301 \\
+Philox4\_32\_10 & 65536   & 0.018 & 3.24  & 332 & 3.1415423 \\
+MRG32k3a       & 65536   & 13.3  & 16.7  & 64  & 3.1416161 \\
+XORWOW         & 1048576 & 8.38  & 1.11  & 966 & 3.1415752 \\
+Philox4\_32\_10 & 1048576 & 0.39  & 2.72  & 395 & 3.1416405 \\
+MRG32k3a       & 1048576 & 206.2 & 14.9  & 72  & 3.1415617 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The device API is where cuRAND is fastest, because the numbers never leave the
+registers. Table~\ref{cudax:tab:randdev} shows the classical Monte Carlo
+estimate of $\pi$: each thread initializes its state with its own subsequence
+number and then draws pairs of uniform variates and counts those which fall into
+the unit circle. With XORWOW the GPU draws 0.87 to 0.97 \emph{trillion} variates
+per second, twenty times the rate of the host API, and Philox, which computes
+ten rounds of multiplication per block of four numbers, still reaches about two fifths of
+that. MRG32k3a, whose 64-bit modular arithmetic is expensive on the GPU, is
+thirteen times slower than XORWOW. The table also exposes the classical pitfall
+of the device API, namely the cost of \code{curand\_init}. Initializing a state at
+subsequence $k$ means jumping ahead by $k\times2^{67}$ numbers (for XORWOW) or
+$k\times2^{127}$ (for MRG32k3a), which is done with precomputed matrix powers and
+costs time proportional to the number of bits of $k$; for a million MRG32k3a states
+it took 206~ms, fourteen times as long as drawing a billion numbers from them.
+Philox, being counter-based, needs no jump at all: its state is just a key and a
+counter, and a million of them were initialized in 0.39~ms. Thus, for a kernel
+which creates its generators afresh at every launch, Philox is the right choice,
+and for one which keeps its states in memory across launches, XORWOW is the
+fastest. All six runs estimate $\pi$ to within three standard deviations of the
+statistical error, which is $7\times10^{-5}$ for $5.4\times10^8$ points.
+
+\subsection{Image primitives: NPP, CV-CUDA and cuCIM}
+\label{cudax:sec:npp}
+
+Three CUDA-X libraries offer image-processing primitives, and they differ more in
+their programming model than in what they compute. NPP, the NVIDIA Performance
+Primitives, is the oldest; it is a C library in the style of Intel's IPP, with
+several thousand functions whose names encode the operation, the pixel type, the
+channel count and the memory layout, so that \code{nppiFilterGauss\_8u\_C3R\_Ctx}
+filters an 8-bit, three-channel, region-of-interest image. Every function takes a
+pointer, a row pitch in bytes and a size, and, since CUDA~13, only the variants
+with the \code{\_Ctx} suffix remain; they take an \code{NppStreamContext} which
+the program must fill itself from \code{cudaGetDeviceProperties}
+(Listing~\ref{cudax:lst:npp}). The functions are spread over a dozen libraries
+(\code{nppc} for the core, \code{nppicc} for colour conversion, \code{nppif}
+for filters, \code{nppig} for geometry, \code{nppist} for statistics,
+\code{nppisu} for allocation and so on), and my first link failed simply because
+\code{nppiMalloc\_8u\_C3} lives in \code{nppisu}.
+
+\lstinputlisting[style=cuda, firstline=22, lastline=29,
+caption={Filling the NPP stream context
+(\code{src/cudax/signal/npp\_bench.cu}). Link:
+\code{-lnppc -lnppicc -lnppif -lnppig -lnppist -lnppisu}.},
+label={cudax:lst:npp}]{../src/cudax/signal/npp_bench.cu}
+
+CV-CUDA is the newer library, written for the pre- and post-processing of
+neural-network pipelines; it operates on batches of images (tensors in
+\code{NHWC} layout, or lists of images of different sizes), is called from
+Python or C++, and interoperates with CuPy and PyTorch through DLPack, so that
+\code{cvcuda.gaussian(cvcuda.as\_tensor(x, "NHWC"), (5, 5), (1.0, 1.0))} filters a
+CuPy array in place of OpenCV's \code{GaussianBlur}. cuCIM, from RAPIDS, takes yet
+another approach: it reimplements the API of scikit-image (\code{cucim.skimage})
+on CuPy arrays, for scientific and medical imaging, and therefore works in
+floating point where NPP and CV-CUDA work on bytes.
+
+To compare the three libraries I chose five primitives which every image library
+has, and applied them to a synthetic 3840$\times$2160 RGB image of 8-bit pixels
+(gradients, a disc and a pseudo-random texture): conversion to grey, a 5$\times$5
+Gaussian filter on the colour image, a bilinear resize to 1920$\times$1080, a
+3$\times$3 horizontal Sobel filter on the grey image and a 256-bin histogram
+(\code{npp\_bench.cu}, \code{image\_ops.py}). CV-CUDA has no Sobel filter, so
+for it I used its 3$\times$3 Laplacian, which has the same footprint; cuCIM's
+histogram is CuPy's \code{bincount}, which is what one would use with it. On the
+CPU I used OpenCV~5.1 (installed into the \code{cudax} environment for this
+purpose), with 20 threads and with one.
+
+\begin{table}[tbp]\centering\small
+\caption{Image primitives on a 3840$\times$2160 RGB image (8.3 megapixels): time per
+image in ms (minimum of 9 rounds on the GPU, 5 on the CPU). CV-CUDA was also run on a
+batch of 8 images (time per image). From \code{gpu2.log} and \code{cpu\_img.log}.}
+\label{cudax:tab:img}
+\begin{tabular}{l rrrrr rr}
+\toprule
+& \multicolumn{5}{c}{GPU} & \multicolumn{2}{c}{OpenCV (CPU)} \\
+\cmidrule(lr){2-6}\cmidrule(lr){7-8}
+operation & NPP & \multicolumn{2}{c}{CV-CUDA (1, 8)} & cuCIM & GB/s$^a$ & 20 thr. & 1 thr. \\
+\midrule
+RGB to grey        & 0.149 & 0.198 & 0.174 & 1.16 & 224 & 0.365 & 1.62 \\
+Gaussian 5$\times$5, RGB & 0.361 & 0.412 & 0.419 & 2.51 & 138 & 3.94 & 12.46 \\
+resize to half, bilinear & 0.136 & 0.170 & 0.144 & 1.15 & 228 & 0.345 & 1.48 \\
+Sobel 3$\times$3, grey   & 0.036 & 0.108$^b$ & 0.121$^b$ & 0.63 & 458 & 0.703 & 8.23 \\
+histogram, 256 bins     & 0.027 & 0.024 & 0.036 & 0.27 & 311 & 0.586 & 4.58 \\
+\bottomrule
+\multicolumn{8}{l}{\footnotesize $^a$ NPP: bytes read and written once, divided by the time. $^b$ Laplacian 3$\times$3.}
+\end{tabular}
+\end{table}
+
+Table~\ref{cudax:tab:img} shows two things. First, NPP and CV-CUDA are equally
+good: both run at the speed of memory, and the effective bandwidth of NPP's
+operations (224--228~GB/s for the colour conversion and the resize) is the triad
+bandwidth of the chip. The Sobel filter and the histogram appear even faster,
+at 311--458~GB/s, because the 8~MiB grey image stays in the L2 cache from one
+repetition to the next; in a real pipeline, where the grey image has just been
+produced, this is in fact what one would see. Batching eight images in CV-CUDA
+did not help at this size, since a single 4K image already fills the GPU. cuCIM,
+in contrast, is seven to eighteen times slower than NPP, and the reason is not its
+quality but its contract: it reproduces scikit-image, which converts to floating
+point (\code{rgb2gray} returns \code{float64}), so it moves up to eight times as many
+bytes per pixel. For scientific images which are floating point anyway, that is
+the right library; for 8-bit video it is not. Secondly, the GPU's advantage over
+20 Arm cores depends on the arithmetic per pixel: for the memory-bound colour
+conversion and resize it is only 2.5, since the CPU shares the same memory, but
+for the Gaussian filter, the Sobel filter and the histogram it is 11, 19 and 22.
+
+\subsection{JPEG codecs: nvJPEG and nvImageCodec}
+\label{cudax:sec:nvjpeg}
+
+nvJPEG is the toolkit's JPEG library. Decoding a JPEG file has an inherently
+serial part, the Huffman decoding of the entropy-coded bit stream, and a parallel
+part, the inverse DCT, the upsampling of the chroma planes and the colour
+conversion; nvJPEG accordingly offers a ``hybrid'' decoder, in which the CPU
+decodes the Huffman stream and the GPU does the rest, a GPU-only decoder which
+does Huffman decoding on the GPU as well (with parallel bit-stream tricks, and
+best for batches of large images), and on GPUs which have one, the hardware JPEG
+engine. Its C API is fairly low level (a handle, a JPEG state, buffers and up to
+three phases per image), so for new code NVIDIA now recommends nvImageCodec,
+which sits on top of nvJPEG, nvJPEG2000 and nvTIFF as well as CPU codecs
+(libjpeg-turbo, OpenJPEG, libtiff) and selects among them by \emph{backend}. In
+Python, a whole batch is decoded with
+\begin{lstlisting}[style=base, language=Python]
+dec = nvimgcodec.Decoder(backends=[nvimgcodec.Backend(nvimgcodec.GPU_ONLY)])
+images = dec.decode(list_of_jpeg_bytes)      # device images, usable as CuPy arrays
+\end{lstlisting}
+and the backend may be \code{GPU\_ONLY}, \code{HYBRID\_CPU\_GPU},
+\code{HW\_GPU\_ONLY} or \code{CPU\_ONLY}; an \code{Encoder} works the same way.
+I synthesized the test images rather than download a data set: each is the sum
+of three channels of $1/f$ noise (whose power spectrum resembles that of natural
+photographs) and a dozen flat discs with sharp edges, encoded by OpenCV at
+quality 90 with 4:2:0 chroma subsampling (\code{media\_bench.py make}). Such
+images are harder to compress than typical photographs (820~KB on average for
+1920$\times$1080 and 3124~KB for 3840$\times$2160), so they are, if anything, a
+conservative test of the Huffman stage.
+
+\begin{table}[tbp]\centering\small
+\caption{JPEG decoding and encoding of 64 synthetic 1920$\times$1080 images and 16
+3840$\times$2160 images (quality 90, 4:2:0): images per second for the whole set
+(minimum time of 7 rounds for nvImageCodec, 5 for nvJPEG and OpenCV, 3 for Pillow).
+From \code{gpu2.log}, \code{gpu3.log} and \code{probe\_gpuonly.out}.}
+\label{cudax:tab:jpeg}
+\begin{tabular}{l l rr r}
+\toprule
+& & \multicolumn{2}{c}{images/s} & megapixels/s \\
+\cmidrule(lr){3-4}
+library & backend / threads & 1080p & 4K & (1080p) \\
+\midrule
+\multicolumn{5}{l}{\emph{decoding}} \\
+nvImageCodec 0.9.0 & \code{HYBRID\_CPU\_GPU} & 785 & 202 & 1628 \\
+nvImageCodec 0.9.0 & \code{GPU\_ONLY} & \multicolumn{3}{l}{returns no image (every file)} \\
+nvImageCodec 0.9.0 & \code{HW\_GPU\_ONLY} & \multicolumn{3}{l}{no decoder (status 7)} \\
+nvImageCodec 0.9.0 & \code{CPU\_ONLY} (libjpeg-turbo) & 201 & 52 & 417 \\
+nvJPEG 13.0 (C) & GPU hybrid, batched & 369 & 37 & 766 \\
+nvJPEG 13.0 (C) & any backend, one image per call & 144--147 & 36--37 & 299--305 \\
+OpenCV 5.1 & 20 threads & 389 & 95 & 806 \\
+OpenCV 5.1 & 1 thread & 143 & 36 & 296 \\
+Pillow 13.0 & 1 thread & 101 & 25 & 209 \\
+\midrule
+\multicolumn{5}{l}{\emph{encoding}} \\
+nvImageCodec 0.9.0 & GPU & \multicolumn{3}{l}{returns no data} \\
+nvImageCodec 0.9.0 & CPU & 1388 & 198 & 2879 \\
+OpenCV 5.1 & 20 threads & 1273 & 220 & 2639 \\
+OpenCV 5.1 & 1 thread & 191 & 47 & 396 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The results (Table~\ref{cudax:tab:jpeg}) were not what I expected, and they are
+instructive for that reason. Only the hybrid path decodes on the GPU of the
+\GB{}. The \code{GPU\_ONLY} backend of nvImageCodec, which does the Huffman
+decoding on the GPU as well, returned no image for any file, whether it came from
+OpenCV, with 4:2:0 or 4:4:4 subsampling, or from nvImageCodec's own encoder, and
+nvImageCodec's GPU encoder likewise returned nothing; the default
+\code{Decoder()} silently falls back to the hybrid or CPU path, which is why the
+smoke test of the inventory passed. The hardware backend could not be created at
+all, from nvImageCodec or from the nvJPEG C API (status~7,
+\code{NVJPEG\_STATUS\_ARCH\_MISMATCH}), so the \GB{}, at least with this software,
+has no JPEG engine that the libraries can use. With these restrictions the hybrid
+decoder of nvImageCodec, which spreads the Huffman decoding of a batch over CPU
+threads and does the rest on the GPU, decoded 785 full-HD images per second
+(1.6~gigapixels per second), twice as fast as OpenCV on 20 threads and
+5.5 times one thread; its output agreed with libjpeg-turbo's to within 0.03 grey
+levels on average (at most 3). The nvJPEG C API of the toolkit is much slower when
+used one image at a time (145~images per second, whatever the backend), since a
+single host thread then does all the Huffman decoding; its batched GPU-hybrid
+mode reached 369 images per second at 1080p but gave no gain at 4K. Encoding is a
+CPU affair on this machine: nvImageCodec's CPU encoder and 20 OpenCV threads both
+encode about 1300 full-HD images per second. The moral is that on the \GB{} the
+GPU accelerates the parallel half of JPEG decoding and that the serial half,
+entropy decoding, remains on the Arm cores, so the decode rate is bounded by
+the CPU threads which the library can bring to bear.
+
+
+\subsection{Pipelines: DALI and Holoscan}
+\label{cudax:sec:dali}
+
+The libraries above are called one function at a time, and a program which reads
+files, decodes them, resizes, crops and normalizes them before handing them to a
+network must still overlap these steps itself, keep the GPU fed and avoid copies.
+DALI, the Data Loading Library, does this for the training and inference of
+neural networks. A DALI program describes a \emph{pipeline} as a graph of
+operators (readers, decoders, augmentations) inside a function decorated with
+\code{@pipeline\_def}; each operator runs on the CPU or on the GPU
+(\code{device="mixed"} means ``input on the host, output on the device'', which
+is what a JPEG decoder needs), and DALI schedules the graph over a pool of CPU
+threads and CUDA streams, with prefetching, so that batch $k+1$ is being prepared
+while batch $k$ is consumed. The essential lines of our pipeline are
+\lstinputlisting[style=base, language=Python, firstline=118, lastline=124,
+caption={A DALI image pipeline (\code{src/cudax/signal/media\_bench.py}).},
+label={cudax:lst:dali}]{../src/cudax/signal/media_bench.py}
+
+DALI uses the same decoding machinery but wraps it into a pipeline. Our pipeline
+(Listing~\ref{cudax:lst:dali}) reads the files, decodes them in \code{mixed}
+mode, resizes the shorter side to 256 pixels, crops a 224$\times$224 window, flips
+it at random and normalizes it into a \code{float} tensor in \code{CHW} layout,
+which is the classical input of an image classifier. On the GPU it delivered
+2583 full-HD images per second and 686 4K images per second
+(\code{gpu2.log}), against 426.6 and 127.8 for the same pipeline on the CPU with 20
+threads (\code{cpu\_dali.log}). The GPU rate is higher than the rate of decoding
+alone, and to understand it I ran the DALI decoder by itself
+(\code{dali\_check.py}, \code{gpu4.log}): it decoded 1074 full-HD and 422 4K
+images per second, faster than nvImageCodec's hybrid backend, but its output
+differed from libjpeg-turbo's by 4.3 grey levels on average and by up to 116 in
+single pixels, whereas nvImageCodec's matched within 0.03. DALI therefore takes a
+different decoding path (I suspect a faster and less exact chroma upsampling and
+inverse DCT, but I did not verify which), and I presume that the full pipeline is
+faster still because DALI is free to fuse the decoder with the subsequent resize;
+I could not confirm this from the outside, and I report the rates as measured. For
+training a network such differences are harmless, but they mean that a DALI
+pipeline and an OpenCV pipeline do not produce identical tensors.
+
+Holoscan is NVIDIA's SDK for streaming sensor pipelines (medical imaging,
+ultrasound, endoscopy, industrial cameras), in which data arrives continuously
+from a sensor and has to be processed with low and bounded latency. An
+application is a graph of \emph{operators} connected through ports, with
+conditions that decide when an operator may run, and with operators for video
+I/O, format conversion, inference (through TensorRT) and visualization. Version
+5.0, the one installed, replaced the former \code{Application}/\code{compose}
+interface with a \code{Graph} that is compiled into a plan and then run. On the
+\GB{} I could import the SDK and construct a \code{Graph}, but no more: the
+inference module was built against TensorRT~10 (\code{libnvinfer.so.10}), while
+the environment provides TensorRT~11, and without a camera or a recorded sensor
+stream there was no meaningful pipeline to measure. I therefore describe
+Holoscan without a measurement.
+
+\subsection{GPU compression: nvCOMP}
+\label{cudax:sec:nvcomp}
+
+nvCOMP compresses and decompresses data which is already in GPU memory. The
+reason it exists is that a GPU pipeline which must write its results to disk or
+send them over a network, or read compressed columns of a Parquet file, would
+otherwise have to copy the data to the CPU, compress it there and copy it back,
+and the CPU codec would then be the bottleneck. A single compressed stream is
+inherently sequential, so nvCOMP cuts the input into independent chunks (64~KiB
+by default) and compresses all chunks in parallel, one or a few warps per chunk;
+the price is a slightly lower ratio, since no match can reach across a chunk
+boundary. The library has a low-level \emph{batched} C API, in which the caller
+supplies arrays of chunk pointers and sizes and temporary space, and a high-level
+API (C++ \code{nvcompManager} classes, and in Python a \code{Codec} object) which
+does the chunking and writes a self-describing container. It offers two kinds of
+codec. The general-purpose ones are byte-oriented: LZ4 and Snappy (fast
+dictionary coders), Deflate and its GPU-friendly variant GDeflate, Zstandard,
+and ANS (an entropy coder only). The specialized ones understand typed data:
+Cascaded applies run-length coding, delta coding and bit packing to integer
+columns, and Bitcomp (with its ``sparse'' variant) is designed for numerical
+data such as floating-point arrays. In Python the whole round trip is
+\begin{lstlisting}[style=base, language=Python]
+codec = nvcomp.Codec(algorithm="Cascaded", data_type="<i4")
+packed = codec.encode(nvcomp.as_array(cupy_array))  # stays on the device
+back = cp.asarray(codec.decode(packed))
+\end{lstlisting}
+On the \GB{} I used both the Python package (nvCOMP~5.3.0, pinned there because
+cuDF requires the 5.x library; Section~\ref{cudax:sec:install}) and the C API of
+the 5.2 tarball, which gave the throughputs reported below.
+
+To measure ratios and speeds I built five synthetic data sets of 128~MiB each
+(\code{nvcomp\_bench.py}): \emph{text}, server log lines assembled from a small
+vocabulary with increasing time stamps, addresses and latencies; \emph{int32
+sorted}, a column of increasing 32-bit keys with random gaps between 0 and 15;
+\emph{float32 sensor}, a smooth sum of two sines plus noise, rounded to 12
+fractional bits as an analogue-to-digital converter would deliver it;
+\emph{float32 sparse}, an array in which 1\,\% of the entries are non-zero;
+and \emph{random}, uniformly random bytes, which no codec can compress. As the
+CPU baseline I used the standard Python bindings of zstd (levels 1, 3 and 9),
+LZ4, Snappy and zlib's Deflate (levels 1 and 6), each applied to 4~MiB chunks by
+20 threads (all of these codecs release Python's interpreter lock); this is how a
+careful program would use the 20 Arm cores. The GPU timings exclude every copy:
+the data were in device memory before and after.
+
+I measured nvCOMP twice, through the Python \code{Codec} and through the
+low-level batched C API of the 5.2 tarball (\code{nvcomp\_c.cu}, which generates
+one benchmark function per codec from a macro, since all codecs share the shape
+\code{nvcompBatched<Alg>CompressAsync(chunk pointers, sizes, ..., temp, output
+pointers, output sizes, opts, statuses, stream)}). The two agree on the ratios,
+as they must, but not on the speeds, and the difference is the first lesson. The
+Python interface allocates its output and computes the compressed sizes on every
+call, and for the fast codecs this overhead dominates: Bitcomp compressed the
+int32 column at 12.4~GB/s from Python and at 153~GB/s from C, and LZ4 decompressed
+the text at 11.6 against 28.1~GB/s (\code{gpu2.log}, \code{gpu5.log}). The
+numbers in Table~\ref{cudax:tab:nvcomp} are therefore those of the C API.
+
+\begin{table}[tbp]\centering\small
+\caption{Compression of five 128~MiB synthetic data sets: ratio (uncompressed / compressed
+size), and compression / decompression throughput in GB/s of uncompressed data for the text
+and the sensor data. GPU: nvCOMP 5.2 batched C API, 64~KiB chunks (minimum of 5 rounds).
+CPU: 20 threads on 4~MiB chunks (minimum of 3 rounds). Every codec reached a ratio between
+0.99 and 1.00 on the random bytes. From \code{gpu5.log} and \code{cpu\_nvcomp.log}.}
+\label{cudax:tab:nvcomp}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{l rrrr rr rr}
+\toprule
+& \multicolumn{4}{c}{ratio} & \multicolumn{2}{c}{text, GB/s} & \multicolumn{2}{c}{sensor, GB/s} \\
+\cmidrule(lr){2-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}
+codec & text & int32 & sensor & sparse & comp. & decomp. & comp. & decomp. \\
+\midrule
+\multicolumn{9}{l}{\emph{GPU, nvCOMP}} \\
+LZ4         & 2.37 & 1.05 & 1.39 & 23.0 & 4.9  & 28.1  & 4.3   & 21.2 \\
+Snappy      & 2.67 & 1.06 & 1.39 & 15.9 & 3.9  & 78.9  & 2.8   & 58.4 \\
+Deflate     & 3.03 & 1.49 & 1.91 & 25.3 & 4.0  & 11.7  & 3.0   & 6.9 \\
+GDeflate    & 3.00 & 1.48 & 1.90 & 21.3 & 4.1  & 21.6  & 3.1   & 21.3 \\
+GDeflate, level 4 & 4.92 & 2.81 & 2.35 & 29.2 & 0.19 & 20.8 & 0.18 & 18.4 \\
+Zstd        & 3.99 & 1.50 & 2.21 & 57.7 & 2.4  & 21.2  & 2.5   & 16.9 \\
+ANS         & 1.60 & 1.36 & 1.62 & 14.2 & 50.1 & 106.9 & 48.3  & 101.9 \\
+Bitcomp     & 1.21 & 3.38 & 3.72 & 7.5  & 110.7 & 79.4 & 159.8 & 145.3 \\
+Cascaded    & 1.00 & 4.27 & 1.24 & 27.3 & 9.1  & 40.2  & 45.2  & 73.0 \\
+\midrule
+\multicolumn{9}{l}{\emph{CPU, 20 Arm cores}} \\
+LZ4         & 2.63 & 1.00 & 1.55 & 41.7 & 2.7  & 3.5   & 5.4   & 5.6 \\
+Snappy      & 2.74 & 1.00 & 1.46 & 16.2 & 3.5  & 3.4   & 3.2   & 6.1 \\
+zstd, level 1 & 4.21 & 1.50 & 1.98 & 60.0 & 2.7 & 5.3   & 3.3   & 5.8 \\
+zstd, level 3 & 4.21 & 1.56 & 2.20 & 54.4 & 2.0 & 6.5   & 1.2   & 5.9 \\
+zstd, level 9 & 4.90 & 1.57 & 2.54 & 64.1 & 0.45 & 10.3 & 0.32  & 5.3 \\
+Deflate, level 1 & 3.61 & 2.84 & 2.34 & 42.6 & 1.7 & 2.7 & 0.83 & 1.9 \\
+Deflate, level 6 & 4.92 & 2.89 & 2.30 & 56.9 & 0.36 & 3.4 & 0.11 & 2.4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{cudax:tab:nvcomp} then tells a story with three parts. The first part
+concerns the general-purpose, dictionary-based codecs (LZ4, Snappy, Deflate,
+GDeflate, Zstd). Their GPU versions \emph{compress} at roughly the speed of 20 Arm
+cores, 2 to 5~GB/s, since finding matches is a sequential search within each
+chunk which suits a GPU poorly, but on text they \emph{decompress} 4 to 23 times faster than the CPU
+does with the same algorithm at a fast level (Snappy at 79~GB/s against 3.4). This asymmetry fits the common case
+of data that is written once and read many times, such as the columns of a
+Parquet file or a checkpoint, and it explains why GDeflate exists: it is a
+Deflate bit stream reorganized so that 32 lanes can decode it in parallel, and it
+decompressed the text at twice the speed of standard Deflate (21.6 against
+11.7~GB/s) at the same ratio. The second part concerns the ratios, which on the
+GPU are a little lower than on the CPU for the same algorithm (LZ4 2.37 against
+2.63 on text, 23 against 42 on the sparse array), because a 64~KiB chunk offers
+fewer matches and carries more headers than a 4~MiB one; the slow GDeflate level
+4 recovers the ratio of Deflate level 6 (4.92 on text), at only 0.19~GB/s.
+
+The third part, and the most interesting, is that the specialized codecs win on
+typed data in both respects. On the sorted integer column, Cascaded (delta coding,
+run lengths and bit packing) reached a ratio of 4.27, better than any CPU codec in
+the table (the best is Deflate level 6 at 2.89), and on the quantized sensor
+signal Bitcomp reached 3.72 (the best CPU codec, zstd level 9, 2.54); and both did
+so at 52 to 160~GB/s, a large fraction of the memory bandwidth, so that
+compressing such data costs little more than copying it. ANS, an entropy coder
+without a dictionary, is nearly as fast but compresses less. None of them is a
+general-purpose codec, as their ratios on text show (Cascaded 1.00 and Bitcomp
+1.21), and Zstd, finally, is the best choice for the very sparse array (57.7, close
+to the CPU's 60 at level 1). The practical advice that follows is to choose the
+codec by the type of the data: Bitcomp or Cascaded for numerical arrays and
+columns, Snappy or LZ4 where decompression speed matters most, and Zstd or
+GDeflate where the ratio matters. The CPU, I should add, held up better here than
+anywhere else in this section: it compressed with LZ4 and Snappy within a factor of two
+of the GPU's speed, and with zstd at level 1 it obtained a better ratio on text
+than the GPU's Zstd (4.21 against 3.99) at about the same speed.
+
+\subsection{Summary}
+\label{cudax:sec:signalsummary}
+
+In this section we have measured the signal, image and compression libraries of
+CUDA-X on the \GB{}, and a single theme runs through the results. Nearly every one
+of these operations is limited by memory bandwidth, so the GPU's advantage over
+the 20 Arm cores, which share the same memory, is largest where there is
+arithmetic per byte (normal random numbers, filters, histograms) and smallest
+for pure data movement (colour conversion, resize), while for serial work, the
+Huffman decoding of JPEG and dictionary-based compression, it shrinks to a small
+factor or vanishes. For the same
+reason the most effective optimization is to avoid passes through memory, and
+CUDA-X provides the means: batched plans, LTO callbacks and the device-side cuFFTDx,
+which together made the FFT route to SAR range compression three times faster than
+the textbook version and, for 1024 lines, 79 times faster than NVPL on the CPU. I also found more
+rough edges in this family than in any other (an LTO callback that works only with
+the wheel's cuFFT and without \code{extern "C"}, a GPU-only JPEG backend and a GPU
+encoder that return nothing, no hardware JPEG engine, a Python compression API
+that was up to twelve times slower than the C one), and my advice is therefore to
+measure each library on one's own data before building on it, which is, after
+all, what we have done throughout this book.
+

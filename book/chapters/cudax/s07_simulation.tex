@@ -1,0 +1,666 @@
+\section{Simulation and communication}
+\label{cudax:sec:simulation}
+% Sources: src/cudax/simulation/; raw logs: artifacts/gb10/cudax/simulation/.
+% Every number below comes from those logs.  The GPU was shared with other users' jobs;
+% each timed run went through ~/cudax_bench/gpurun.sh, which records the co-tenants.
+
+In this section we turn to the members of CUDA-X which serve the physical
+sciences, and to the machinery which moves their data. Warp, NVIDIA's Python
+framework for simulation kernels, comes first: we use it to rewrite the pair
+distribution function of Chapter~\ref{ch:pdf} and an all-pairs n-body step,
+and then to differentiate a small cloth simulation through its tape. We then
+look at cuEquivariance, a library of equivariant tensor products for
+machine-learned interatomic potentials, and measure its CUDA kernel against
+its own reference implementation. The last two topics concern data movement
+rather than arithmetic: NCCL and NVSHMEM, which exist to connect GPUs with
+each other, and GPUDirect Storage (cuFile), which connects a GPU with the
+disk. On a machine with a single GPU the first two have little to do, and I
+shall be careful to measure only what can be measured honestly. As
+everywhere in this chapter, the \GB{} was shared with other users' jobs
+while these experiments ran; every timed run went through the lock script
+\code{gpurun.sh}, which also records the co-tenants in the log, and I report
+the minimum of at least five repetitions unless stated otherwise.
+
+\subsection{Warp: simulation kernels written in Python}
+\label{cudax:sec:warp}
+
+Warp~1.20 is a Python package (\code{pip install warp-lang}) in which a
+kernel is an ordinary Python function carrying the decorator
+\code{@wp.kernel} and type annotations on its arguments. When the kernel is
+first launched, Warp translates the function into C++/CUDA source, compiles
+it with NVRTC for the GPU (or with an embedded Clang for the CPU), and stores
+the binary in a kernel cache under \code{\textasciitilde/.cache/warp/1.20.0};
+later runs of the same program load it from there. The language is a
+statically typed subset of Python: scalars, the vector, matrix and quaternion
+types which simulation code needs (\code{wp.vec3}, \code{wp.mat33},
+\code{wp.quat}, \ldots), arrays of up to four dimensions which live on one
+device, loops, branches and user functions (\code{@wp.func}), atomics, and a
+library of geometric queries (hash grids for neighbour search, BVHs, meshes,
+volumes). The main API objects are few: \code{wp.array} (a typed buffer on a
+\emph{device}, either \code{"cuda:0"} or \code{"cpu"}), \code{wp.launch}
+with a launch dimension (one thread per index, as in \code{wp.tid()}),
+\code{wp.launch\_tiled} for kernels that cooperate within a block through
+\emph{tiles}, and \code{wp.Tape}, which records launches so that their
+adjoints can be replayed in reverse. Since the same kernel source is compiled
+for both devices, Warp lets us compare a GPU with the CPU at no extra cost in
+code, and this is what we do first.
+
+\paragraph{The pair distribution function in Warp.}
+Listing~\ref{cudax:lst:warppdf} shows the histogram of all pair distances of
+Chapter~\ref{ch:pdf} written in Warp. The atoms are the same as there (the
+coordinates come from the same splitmix64 generator, ported to numpy), so
+are the 1024 bins and the scale factor, and the program reproduces the peak
+of that chapter at $r=67.41$ for 32{,}768 atoms. The first kernel is the
+literal translation of the inner loop, one thread per atom $i$ looping over
+$j>i$, with the histogram in global memory; a parameter \code{copies} gives
+every thread one of several private histograms, which a second small kernel
+adds up. The second kernel is the scheme which \code{pdf.cpp} uses, a
+histogram per thread block in shared memory: \code{wp.tile\_zeros(\ldots,
+storage="shared")} allocates it, \code{wp.tile\_scatter\_add} adds one count
+per thread, and \code{wp.tile\_atomic\_add} adds the block's histogram to the
+global one at the end. Since a tile operation is cooperative (every thread of
+the block must reach it), all threads of a block run over the same range of
+$j$ and those with $j\le i$ pass the flag \code{False}.
+
+\lstinputlisting[style=base, language=Python, firstline=29, lastline=63,
+caption={The pair distribution function in Warp
+(\code{src/cudax/simulation/warp\_pdf\_nbody.py}): global-memory histogram
+with \code{copies} private copies, and a block histogram in shared memory.},
+label={cudax:lst:warppdf}]{../src/cudax/simulation/warp_pdf_nbody.py}
+
+Table~\ref{cudax:tab:warppdf} and Fig.~\ref{cudax:fig:warppdf} give the
+measurements, from 4096 to 262{,}144 atoms, with the time including the
+clearing of the histogram and its copy back to the host, as in
+\code{pdf.cpp}. For comparison I rebuilt \code{pdf.cpp} of
+Chapter~\ref{ch:pdf} for \code{sm\_121} and ran it in the same session
+(\code{pdfref.log}). Several observations can be made.
+
+\begin{table}[tbp]
+\centering\small
+\caption{The pair distribution function in Warp on the \GB{}: time in
+milliseconds for $N$ atoms ($N(N-1)/2$ pairs, 1024 bins), minimum of 5 runs
+(3 above 65{,}536 atoms). \emph{c1}: one histogram in global memory;
+\emph{c64}: 64 private copies in global memory; \emph{tile}: one histogram
+per block in shared memory; \emph{CUDA}: \code{pdf.cpp} of
+Chapter~\ref{ch:pdf}. The CPU columns use one Arm thread (Warp's CPU device
+and numpy). Sources: \code{warp\_pdf.log}, \code{pdfref.log}.}
+\label{cudax:tab:warppdf}
+\begin{tabular}{@{}rrrrrrr@{}}
+\toprule
+$N$ & Warp c1 & Warp c64 & Warp tile & CUDA & Warp CPU & numpy \\
+\midrule
+4{,}096   & 2.52   & 0.983  & 0.628 & --- & 11.7 & 103 \\
+8{,}192   & 9.85   & 2.11   & 1.22  & --- & 46.6 & 382 \\
+16{,}384  & 39.5   & 6.71   & 2.45  & --- & 188  & --- \\
+32{,}768  & 157    & 22.3   & 5.08  & 3.33 & --- & --- \\
+65{,}536  & 631    & 81.6   & 11.0  & --- & --- & --- \\
+131{,}072 & 2{,}542 & 290   & 31.0  & --- & --- & --- \\
+262{,}144 & 9{,}858 & 1{,}190 & 142 & 99.2 & --- & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+\begin{loglogaxis}[width=0.6\textwidth, height=6cm, xlabel={atoms $N$},
+  ylabel={$10^9$ pairs per second}, log basis x=2, legend pos=outer north east,
+  legend style={font=\footnotesize}, grid=major, grid style={black!10}]
+\addplot[mark=square*, color=series1] coordinates {(4096,13.36) (8192,27.48)
+  (16384,54.81) (32768,105.6) (65536,195.9) (131072,277.2) (262144,242.2)};
+\addlegendentry{Warp tile}
+\addplot[mark=*, color=accent] coordinates {(4096,8.528) (8192,15.89)
+  (16384,20) (32768,24.11) (65536,26.31) (131072,29.57) (262144,28.87)};
+\addlegendentry{Warp c64}
+\addplot[mark=triangle*, color=black!60] coordinates {(4096,3.325) (8192,3.407)
+  (16384,3.402) (32768,3.419) (65536,3.404) (131072,3.379) (262144,3.486)};
+\addlegendentry{Warp c1}
+\addplot[only marks, mark=diamond*, mark size=3pt, color=gpudark] coordinates {(32768,161.2) (262144,346.2)};
+\addlegendentry{CUDA \code{pdf.cpp}}
+\addplot[mark=o, dashed, color=black] coordinates {(4096,0.7181) (8192,0.7192)
+  (16384,0.7125)};
+\addlegendentry{Warp CPU, 1 thread}
+\addplot[mark=x, dotted, color=black] coordinates {(4096,0.08121) (8192,0.08794)};
+\addlegendentry{numpy, 1 thread}
+\end{loglogaxis}
+\end{tikzpicture}
+\caption{Rate of the pair distribution function in Warp, against the CUDA
+C++ program of Chapter~\ref{ch:pdf} (data of
+Table~\ref{cudax:tab:warppdf}).}
+\label{cudax:fig:warppdf}
+\end{figure}
+
+\begin{measured}
+\begin{itemize}\setlength{\itemsep}{0pt}
+\item The literal translation (\emph{c1}) runs at $3.4\times10^9$ pairs per
+  second at every size from 4096 to 262{,}144 atoms; it is bound by the
+  atomic additions of all threads to the same 1024 words of global memory,
+  and the size of the problem does not matter to it.
+\item Spreading the counts over 64 private copies raises the rate to
+  $29.6\times10^9$ pairs per second at 131{,}072 atoms, and the shared-memory
+  tile histogram to $277\times10^9$, 82 times the literal version.
+\item At 32{,}768 atoms the tile kernel needs 5.08\,ms against 3.33\,ms for \code{pdf.cpp}, a factor of 1.53.
+  At 262{,}144 atoms it needs 142\,ms against 99.2\,ms, a factor of 1.43. On the same day the 20 Arm threads of
+  \code{pdf.cpp} needed 81.0\,ms and 3.94\,s for the two sizes, so that even
+  the Python version is 16 and 28 times faster than the whole CPU.
+\item Warp's CPU device runs the same kernel on one thread
+  (\code{warp\_cpu\_serial.txt}: 0.93\,s of user time in 0.78\,s of wall
+  time for the whole program) at $0.72\times10^9$ pairs per second, against $1.32\times10^9$
+  for the compiled \code{pdf.cpp} on one thread (0.408\,s at 32{,}768 atoms);
+  the vectorized numpy program reaches only $0.088\times10^9$, since it
+  materializes every block of distances in memory.
+\item All GPU variants give identical histograms, as the last column of
+  \code{warp\_pdf.log} records. The CPU histograms contain exactly the same
+  number of pairs but are not bit-identical: at 8192 atoms, 88 of the
+  33{,}550{,}336 pairs fall into a neighbouring bin on the CPU, and against a
+  float64 computation 149 pairs move for the GPU and 131 for the CPU
+  (\code{pdf\_diff.log}). Warp's CPU code and numpy differ from the GPU and
+  from float64 by exactly the same counts, so the difference lies in how the GPU compiler rounds the distance
+  (presumably by contracting multiplies and adds into fused operations), and
+  either result is as good as the other.
+\end{itemize}
+\end{measured}
+
+It is worth dwelling on the 82-fold difference between the first and the
+third kernel, since the two compute exactly the same thing and differ only
+in where the histogram lives. Warp makes the first version very easy to
+write (the atomic add is a one-liner, and it is correct), and in my
+experience this is the version most Python programmers will write first.
+The lesson of Chapter~\ref{ch:pdf} carries over unchanged: contention on a
+few global addresses serializes the machine, and privatization, first by
+copies and then by a block histogram in shared memory, is the cure. What
+Warp adds is that the shared-memory version is still only a dozen lines of
+Python, through the tile primitives; what it costs is that a cooperative
+tile operation forces all threads of a block to iterate over the same range,
+so that the threads of the triangular loop which would have finished early
+now run masked to the end. The gap which remains between the tile kernel and
+\code{pdf.cpp} comes, I believe, from this masking and from the per-call
+synchronization of \code{tile\_scatter\_add}; I have not profiled it further.
+
+\paragraph{An all-pairs n-body step.}
+The second Warp program computes one step of an n-body simulation with
+softened gravity: a kernel with one thread per body sums
+$m_j\,\mathbf{d}/(\lVert\mathbf{d}\rVert^2+\varepsilon^2)^{3/2}$ over all
+$j$, and a second kernel advances positions and velocities by a leapfrog step.
+This is the same all-pairs pattern as the distance histogram, but with a
+private accumulator per thread instead of a shared histogram, so that no
+atomics are needed at all.
+
+\lstinputlisting[style=base, language=Python, firstline=143, lastline=162,
+caption={The n-body kernels in Warp (\code{warp\_pdf\_nbody.py}).},
+label={cudax:lst:warpnbody}]{../src/cudax/simulation/warp_pdf_nbody.py}
+
+\begin{table}[tbp]
+\centering\small
+\caption{One all-pairs n-body step (acceleration kernel and leapfrog update)
+in Warp on the \GB{}: time per step, interactions per second ($N^2$ per
+step), and the largest relative error of the float32 accelerations against
+a float64 numpy computation. Warp CPU and numpy use one Arm thread. Source:
+\code{warp\_nbody.log}.}
+\label{cudax:tab:warpnbody}
+\begin{tabular}{@{}rrrrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{Warp GPU} & \multicolumn{2}{c}{Warp CPU} & numpy fp32 & \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+$N$ & ms/step & $10^9$/s & ms/step & $10^9$/s & ms/step & rel.\ error \\
+\midrule
+1{,}024   & 0.155 & 6.76  & 1.57 & 0.666 & 20.7  & $1.4\times10^{-6}$ \\
+4{,}096   & 0.645 & 26.0  & 25.5 & 0.658 & 333   & $3.4\times10^{-6}$ \\
+16{,}384  & 2.68  & 100.1 & 469  & 0.572 & 5{,}628 & $8.1\times10^{-6}$ \\
+65{,}536  & 23.9  & 179.9 & ---  & ---   & ---   & --- \\
+131{,}072 & 83.0  & 207.1 & ---  & ---   & ---   & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{cudax:tab:warpnbody} shows the result. At 131{,}072 bodies the
+GPU evaluates $207\times10^9$ interactions per second; with the customary
+count of 20 floating-point operations per interaction this is about
+4.1\,Tflop/s in float32, from a kernel of ten lines of Python. At
+16{,}384 bodies the GPU is 175 times faster than the same kernel on one Arm
+thread and 2100 times faster than numpy, whose broadcasting creates large
+temporaries. The float32 accelerations agree with float64 to a relative
+error of $8.1\times10^{-6}$ at 16{,}384 bodies, and the error grows with
+$N$ as the sums get longer, as one would expect; the three float32
+implementations agree with each other to the same order. For small $N$ the
+GPU is starved: 1024 threads occupy a fraction of the 48 SMs, and the rate
+is 30 times lower than at the largest size.
+
+\paragraph{The cost of the JIT.}
+Since Warp compiles at the first launch, the first call of a program is
+slower than the rest. With an empty kernel cache the first launch of the
+n-body kernel took 0.459\,s, of which Warp reports 457.68\,ms for building
+and loading the module (all the kernels of the Python file are compiled
+together); the second launch took 0.22\,ms. A new process which found the
+module in the cache needed 2.6\,ms for its first launch, 1.11\,ms of it to
+load the cached binary (\code{warp\_compile.log}). The cache is keyed by a
+hash of the module's source and options, so editing a kernel recompiles only
+its module, and since compilation is cheap for kernels of this size, the
+JIT is no reason to avoid Warp; one should merely keep the cache directory
+on a local disk and warm it before timing anything.
+
+\subsection{Differentiable simulation with Warp's tape}
+\label{cudax:sec:warptape}
+
+Warp generates, for every kernel, an adjoint kernel which propagates
+gradients backwards through it, and \code{wp.Tape} records the launches of a
+forward computation so that \code{tape.backward(loss)} can replay their
+adjoints in reverse order. Arrays created with \code{requires\_grad=True}
+then carry a \code{.grad} array of the same shape. In this way a whole
+simulation becomes a differentiable function of its parameters, which is
+what one needs to fit a model to observations, to optimize a design, or to
+train a controller through the physics. Thus Warp plays, for simulation
+code, the role that PyTorch or JAX play for neural networks, and it
+interoperates with both through DLPack.
+
+Consider a square cloth of $G\times G$ particles of total mass~1, joined by
+structural and shear springs with damping, which is thrown with an initial
+velocity $\mathbf{v}_0$ (the same for every particle) and integrated for $T$
+semi-implicit Euler steps of $1/600$\,s under gravity
+(\code{warp\_cloth\_tape.py}). The spring kernel computes a damped Hooke force
+per spring and scatters it to the two end points with \code{wp.atomic\_add}
+and \code{wp.atomic\_sub}; the integration kernel updates velocities and
+positions. Listing~\ref{cudax:lst:tape} shows how the tape wraps the forward
+pass. The one rule which the tape imposes is visible in the forward
+function: every time step writes \emph{new} arrays (\code{self.x[t+1]},
+\code{self.v[t+1]}, \code{self.f[t]}), since the adjoints need the forward
+values of every step and an array which is overwritten in place cannot be
+differentiated correctly. The memory of a differentiable simulation therefore
+grows with the number of steps; for long runs one checkpoints and recomputes,
+which Warp leaves to the programmer.
+
+\lstinputlisting[style=base, language=Python, firstline=104, lastline=113,
+caption={Gradient of the cloth simulation with
+\code{wp.Tape} (\code{warp\_cloth\_tape.py}).},
+label={cudax:lst:tape}]{../src/cudax/simulation/warp_cloth_tape.py}
+
+How do we know that the gradient is right? For the first loss, the squared
+distance of the centre of mass at step $T$ from a target, there is an exact
+answer: the spring forces are internal and cancel, so that the centre of mass
+moves ballistically, $\mathbf{c}_T = \mathbf{c}_0 + T\,\Delta t\,\mathbf{v}_0
++ \mathbf{g}\,\Delta t^2\,T(T+1)/2$, and $\partial L/\partial\mathbf{v}_0 =
+2(\mathbf{c}_T-\mathbf{t})\,T\Delta t$. For a $32\times32$ cloth (1024
+particles, 3906 springs) and $T=300$ the tape gradient agrees with this
+formula to a relative error of $8.3\times10^{-6}$, which is float32 rounding
+through 300 steps (\code{warp\_cloth\_check.log}). The second loss, the
+squared distance of one corner particle from the target, depends on the
+springs; here central differences with $h=0.1$ agree with the tape to
+$4.7\times10^{-5}$, and with $h=0.01$ to $6.3\times10^{-4}$, the smaller step
+being worse because the difference of two float32 losses then loses digits.
+Forty steps of plain gradient descent on $\mathbf{v}_0$ (learning rate 0.05)
+reduce the corner loss from 1.78 to 0.235.
+
+\begin{table}[tbp]
+\centering\small
+\caption{Cost of the differentiable cloth on the \GB{}: forward pass alone,
+and forward pass recorded on the tape plus the backward pass, in
+milliseconds (minimum of 5 runs on the GPU, 2 on the CPU). $T=300$ steps,
+except $T=100$ for $G=256$. Source: \code{warp\_cloth\_time.log}.}
+\label{cudax:tab:tape}
+\begin{tabular}{@{}rrrrrrrr@{}}
+\toprule
+ & & & \multicolumn{3}{c}{GPU} & \multicolumn{2}{c}{CPU (1 thread)} \\
+\cmidrule(lr){4-6}\cmidrule(lr){7-8}
+$G$ & particles & springs & forward & fwd+bwd & ratio & forward & fwd+bwd \\
+\midrule
+16  & 256       & 930       & 7.44 & 21.5 & 2.89 & 13.6 & 45.1 \\
+32  & 1{,}024   & 3{,}906   & 7.81 & 23.2 & 2.97 & 10.9 & 39.9 \\
+64  & 4{,}096   & 16{,}002  & 7.73 & 23.2 & 3.00 & 27.9 & 109 \\
+128 & 16{,}384  & 64{,}770  & 7.78 & 23.8 & 3.06 & ---  & --- \\
+256 & 65{,}536  & 260{,}610 & 7.92 & 21.7 & 2.74 & ---  & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{cudax:tab:tape} shows something which surprised me at first.
+On the GPU the time hardly depends on the size of the cloth: 300 steps take
+7.4--7.8\,ms whether the cloth has 256 or 16{,}384 particles, about
+26\,$\mu$s per step, and only the largest cloth (65{,}536 particles,
+79\,$\mu$s per step at $T=100$) makes the GPU's own work visible. Each step
+consists of a memset and two launches issued from Python, and what we are
+measuring is the cost of issuing them; for the smallest cloth one Arm
+thread (13.6\,ms) is not far behind. The backward pass costs about twice
+the forward pass (the ratio of the two columns is 2.7--3.1 on the GPU and
+3.3--3.9 on the CPU), which is the usual price of reverse-mode
+differentiation: the adjoint of the spring kernel does roughly twice the
+work of the kernel, and the tape adds its own launches.
+
+The remedy for launch overhead is the one we know from CUDA itself: record
+the whole sequence once in a CUDA graph and replay it. In Warp this is
+\code{with wp.ScopedCapture() as c:} around the forward pass (or around the
+tape and \code{tape.backward}, which can be captured as well), followed by
+\code{wp.capture\_launch(c.graph)} for every evaluation
+(\code{warp\_cloth\_graph.log}). For the $32\times32$ cloth the forward pass
+then takes 1.48\,ms instead of 7.81\,ms, 4.9\,$\mu$s per step, and forward
+plus backward 3.39\,ms instead of 23.2\,ms, a factor of 6.8; for 16{,}384
+particles the gain shrinks to 4.96 against 7.78\,ms (forward) and 14.6
+against 23.8\,ms (both passes), since the kernels themselves now take most of
+the time. The gradients from the replayed graph agree with those of the
+eager tape to the sixth digit; they are not bit-identical, because the
+spring forces are accumulated with atomics in no fixed order. Thus, for a
+differentiable simulation on the GPU, the first optimization is not in the
+kernels at all but in the way they are launched.
+
+\subsection{cuEquivariance: tensor products for equivariant networks}
+\label{cudax:sec:cueq}
+
+Machine-learned interatomic potentials such as NequIP, Allegro and MACE
+predict the energy of a configuration of atoms from a neural network whose
+features transform correctly under rotations and reflections of the
+molecule. A feature of such a network is not a vector of numbers but a list
+of \emph{irreducible representations} (irreps) of the group $O(3)$: $C$
+scalars ($0e$), $C$ vectors ($1o$), $C$ rank-two tensors ($2e$), and so on,
+where $C$ is the number of channels. A message from atom $j$ to atom $i$
+combines the features of $j$ with the spherical harmonics $Y_\ell$ of the
+vector $\mathbf{r}_{ij}$ in a \emph{tensor product}, a sum of products
+weighted by Clebsch--Gordan coefficients over all the allowed paths
+$(\ell_1,\ell_2)\to\ell_3$, with one learned weight per path and channel.
+The tensor product is evaluated once per edge of the neighbour graph, and in
+these models it dominates both the inference and the training time.
+
+cuEquivariance~0.14 describes such an operation as a \emph{segmented
+polynomial}: the operands are split into segments (one per irrep and
+multiplicity), and the operation is a list of paths, each a small dense
+product of segments with a coefficient tensor. The user rarely writes these
+by hand; the module \code{cue.descriptors} builds them
+(\code{channelwise\_tensor\_product}, \code{fully\_connected\_tensor\_product},
+\code{spherical\_harmonics}, \code{symmetric\_contraction} for MACE,
+\code{linear}), and the frontends for JAX (\code{cuequivariance\_jax}) and
+PyTorch execute them. The JAX function
+\code{cuex.equivariant\_polynomial} takes the descriptor, the operands as
+\code{RepArray}s (an array together with its irreps and memory layout) and a
+\code{method}: \code{"naive"} is a reference implementation in plain JAX
+operations which XLA compiles, and \code{"uniform\_1d"} calls the CUDA kernel
+of the package \code{cuequivariance-ops-jax-cu13}, which handles
+polynomials whose segments all share one uniform mode (here the channel
+index). Listing~\ref{cudax:lst:cueq} shows the whole program for the
+operation of a NequIP/MACE layer: features $C\times0e+C\times1o+C\times2e$
+times the harmonics $0e+1o+2e+3o$, outputs filtered to $\ell\le3$. For
+$C=32$ the descriptor has 215 paths, 288 input and 2272 output numbers per
+edge, and 544 weights. Since there was no PyTorch for CUDA~13 on aarch64 in
+the \code{cudax} environment, only the JAX frontend is used here; with JAX
+one must set \code{XLA\_PYTHON\_CLIENT\_PREALLOCATE=false}, or XLA claims most
+of the (shared) memory at start-up.
+
+\lstinputlisting[style=base, language=Python, firstline=14, lastline=31,
+caption={A channelwise tensor product with cuEquivariance and JAX, in the
+reference (\code{"naive"}) and CUDA (\code{"uniform\_1d"}) implementations
+(\code{src/cudax/simulation/cueq\_tp.py}).},
+label={cudax:lst:cueq}]{../src/cudax/simulation/cueq_tp.py}
+
+\begin{table}[tbp]
+\centering\small
+\caption{The channelwise tensor product of Listing~\ref{cudax:lst:cueq} with
+cuEquivariance~0.14 and JAX~0.12.1 in float32: milliseconds per call for $E$
+edges and $C$ channels (minimum of 7 interleaved calls after compilation),
+forward pass and forward plus backward (gradient of $\sum y^2$ with respect
+to weights, features and harmonics). CPU: the naive method on JAX's CPU
+backend (free to use the 20 cores). --- not run. Sources: \code{cueq\_tp.log}, \code{cueq\_tp2.log}.}
+\label{cudax:tab:cueq}
+\begin{tabular}{@{}rrrrrrrrr@{}}
+\toprule
+ & & \multicolumn{3}{c}{forward} & \multicolumn{3}{c}{forward + backward} & \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}
+$C$ & $E$ & naive & \code{uniform\_1d} & CPU & naive & \code{uniform\_1d} & CPU & speed-up \\
+\midrule
+32  & 4{,}096  & 0.529 & 0.465 & 25.4 & 4.35 & 1.41 & 90.5 & 3.1 \\
+32  & 16{,}384 & 3.14  & 1.64  & 80.7 & 60.4 & 3.75 & 378  & 16.1 \\
+32  & 65{,}536 & 5.81  & 4.30  & ---  & 167  & 13.5 & ---  & 12.4 \\
+64  & 4{,}096  & 1.63  & 0.976 & 48.0 & 8.99 & 2.45 & ---  & 3.7 \\
+64  & 16{,}384 & 4.84  & 2.31  & 178  & ---  & 6.87 & ---  & \\
+64  & 65{,}536 & 9.26  & 7.08  & ---  & ---  & 24.1 & ---  & \\
+128 & 4{,}096  & 2.58  & 1.50  & 105  & ---  & 3.43 & ---  & \\
+128 & 16{,}384 & 8.31  & 3.91  & 335  & ---  & 12.3 & ---  & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{cudax:tab:cueq} gives the measurements (the last column is the
+speed-up of \code{uniform\_1d} over naive for forward plus backward). Since
+JAX was configured with \code{jax\_enable\_x64}, I could compute the reference
+in float64 with the naive method and compare both float32 implementations
+with it: their largest error relative to the largest output is between
+$0.98\times10^{-7}$ and $1.34\times10^{-7}$ in every configuration, which is
+float32 rounding, and in most configurations the two give exactly the same
+error. Thus the CUDA kernel costs nothing in accuracy. In the forward pass
+it is 1.1 to 2.1 times faster than the reference; XLA fuses the plain JAX
+version well, and at these sizes both are limited by writing the output
+(2272 floats per edge for $C=32$, 9088 for $C=128$). The backward pass is
+another matter. Training an interatomic potential needs forces, the
+gradient of the energy with respect to positions, and therefore the
+backward pass of every tensor product; there the CUDA kernel is 3.1 to 16.1
+times faster, and the naive version runs into a second, more practical
+problem, its compilation. XLA needed 13.9--31.6\,s to compile the naive
+backward pass for $C=32$ (against at most 1.3\,s for \code{uniform\_1d}), and
+for $C=64$ and 16{,}384 edges the compilation did not finish: in the first
+run the process was terminated after some minutes (exit status 143 in
+\code{cueq\_tp\_run1\_killed.log}), and in the second I stopped it myself
+after more than seven minutes, when it had grown to 88\,GB of host memory on
+a machine shared with other users. The naive path is a reference for
+checking, not a way to train. The CPU column confirms that the GPU is the
+right place for this work: the naive method on the CPU backend of JAX is 49
+to 86 times slower than the CUDA kernel in the forward pass.
+
+Two remarks on what is not in the table. First, in a real message-passing
+layer the features are gathered from the sender atoms and the products
+scattered to the receivers; \code{uniform\_1d} takes index arrays for this
+(the \code{indices} argument of \code{equivariant\_polynomial}), so that the
+gather and scatter happen inside the kernel, and I measured only the dense
+case. Second, the PyTorch frontend has a further fused method
+(\code{fused\_tp}) which is not available from JAX.
+
+\subsection{NCCL and NVSHMEM: communication between GPUs}
+\label{cudax:sec:nccl}
+
+The two communication libraries of CUDA-X solve the problem which a single
+\GB{} does not have, namely moving data between the memories of several GPUs.
+NCCL (the NVIDIA Collective Communications Library, version 2.32.7 here)
+provides the collectives of MPI (AllReduce, Broadcast, Reduce, AllGather,
+ReduceScatter) and point-to-point send and receive, implemented as CUDA
+kernels which copy over NVLink, PCIe or the network and are ordered on a CUDA
+stream like any other kernel. Its main object is the communicator
+(\code{ncclComm\_t}), one per GPU and rank; the ranks of a job agree on a
+\code{ncclUniqueId}, which rank~0 creates and distributes by some
+out-of-band means (MPI, a file, a socket), and each rank then calls
+\code{ncclCommInitRank}. A process which drives several GPUs itself can
+instead call \code{ncclCommInitAll} for all of them at once. Every data
+parallel training framework uses NCCL to sum gradients, and that is what it
+is for. NVSHMEM (3.8.0 here) is the other model: a \emph{partitioned global
+address space} in which every GPU (a \emph{processing element}, PE)
+allocates the same objects in a symmetric heap with \code{nvshmem\_malloc},
+and a kernel may then read and write the copy of another PE directly
+(\code{nvshmem\_int\_p}, \code{nvshmem\_getmem}, \ldots) or synchronize with
+it (\code{nvshmem\_barrier\_all}, signals), without returning to the host.
+cuFFTMp, the multi-GPU FFT of Section~\ref{cudax:sec:signal}, is built on
+it. Both libraries are linked from the pip wheels with the flags of the
+inventory (for NCCL, \code{-l:libnccl.so.2}; for NVSHMEM, relocatable device
+code, \code{-rdc=true}, and \code{-lnvshmem\_device}).
+
+On a machine with one GPU an NCCL communicator has a single rank, and the
+collective has nothing to combine. I measured what such a communicator
+costs, since a program which is written for several GPUs will also be run on
+one, and the result is instructive (\code{nccl\_1rank.cu},
+Table~\ref{cudax:tab:nccl}). \code{ncclCommInitAll} for one device took
+0.75\,s in the first run and 0.48\,s in the second; with
+\code{NCCL\_DEBUG=INFO}, NCCL reports 0.27\,s for the initialization itself,
+of which 0.21\,s is spent loading its kernels, and it still sets up 64
+channels, a proxy thread and a socket-based network plugin (there is no
+InfiniBand device) for its single rank. An \emph{in-place} AllReduce on one
+rank is then a no-op: from 4 bytes to 1\,GiB it costs 0.04--0.15\,$\mu$s of
+stream time per call, which is the cost of enqueueing nothing. An
+\emph{out-of-place} AllReduce must still copy the input to the output, and
+NCCL does this at exactly the speed of \code{cudaMemcpyAsync} between two
+device buffers: about 2\,$\mu$s for small messages, 514\,GB/s for 4\,MiB
+(the source and destination still fit in the L2 cache), and 110\,GB/s from
+16\,MiB upwards, where every byte is read from and written to the LPDDR5X
+memory (so that about 220\,GB/s cross the memory interface).
+
+\begin{table}[tbp]
+\centering\small
+\caption{A single-rank NCCL communicator on the \GB{}: microseconds per call
+(stream time from CUDA events, minimum of 5 samples of 20 calls, 5 calls
+above 16\,MiB), and the bandwidth of the out-of-place call counted as bytes
+per second of the message. Source: \code{nccl\_1rank.log}.}
+\label{cudax:tab:nccl}
+\begin{tabular}{@{}rrrrr@{}}
+\toprule
+message & AllReduce in place & AllReduce out of place & \code{cudaMemcpyAsync} & GB/s \\
+\midrule
+4\,B     & 0.054 & 2.325 & 2.174 & 0.00 \\
+4\,KiB   & 0.091 & 2.266 & 2.280 & 1.81 \\
+256\,KiB & 0.040 & 2.395 & 2.226 & 109 \\
+4\,MiB   & 0.040 & 8.210 & 8.160 & 511 \\
+16\,MiB  & 0.053 & 148.6 & 149.1 & 113 \\
+1\,GiB   & 0.154 & 9{,}802 & 9{,}749 & 110 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+These numbers say nothing about NCCL's real work, of course; on a DGX with
+NVLink the interesting quantity is the bus bandwidth of an AllReduce across
+8 GPUs, and I have no such machine to measure. What they do say is that a
+program written for NCCL loses nothing measurable on one GPU once the
+communicator exists (an in-place AllReduce is free), and that the half
+second of initialization should be paid once per process, not per call.
+
+For several GPUs the usual pattern is one process per GPU, started by
+\code{mpirun} or \code{torchrun}: rank~0 calls \code{ncclGetUniqueId} and
+broadcasts it, every rank calls \code{ncclCommInitRank(\&comm, nranks, id,
+rank)} after \code{cudaSetDevice}, and the gradient buffers are then summed
+with \code{ncclAllReduce(buf, buf, n, ncclFloat, ncclSum, comm, stream)},
+grouped with \code{ncclGroupStart}/\code{ncclGroupEnd} when there are many of
+them so that they share one launch. Two DGX Sparks can be joined in this way
+through their ConnectX network ports, but I had only one.
+
+NVSHMEM did not run at all. The smoke test of the installation (one PE, a
+symmetric allocation of 32 integers, a kernel in which each thread writes one
+of them with \code{nvshmem\_int\_p} to its own PE, a barrier on the stream)
+fails inside \code{nvshmem\_init} with
+\begin{lstlisting}[style=text]
+init.cu:777 Cuda failure. Status = CUDA_ERROR_ILLEGAL_ADDRESS
+barrier_on_stream.cpp:78: non-zero status: 6 ... nvshmemi_check_state_and_init() failed
+\end{lstlisting}
+I ran it once more with \code{NVSHMEM\_DEBUG=INFO}
+(\code{nvshmem\_diag.log}), and the log is more telling than the error. The
+library (built against CUDA~13.3, running on the 13.0 driver through
+minor-version compatibility, its device code compiled for \code{sm\_120} and
+older) selects a symmetric heap of kind \code{DEVICE}, reports
+``\code{nvshmemi\_common\_init failed, continuing}'', retains the primary
+context, and only then fails, when the stream barrier launches the first
+kernel that touches NVSHMEM's device-side state. My reading is that the
+setup of the device symmetric heap, which NVSHMEM builds from the CUDA
+virtual memory management calls in order to map it for peers, does not
+succeed on the \GB{}'s unified memory with this driver, that the library
+continues regardless, and that the kernel then dereferences an unmapped
+address; I have not confirmed this in the source, and I did not try further
+configurations (an illegal-address fault ends the process's CUDA context,
+and the GPU was shared; it was healthy afterwards). NVSHMEM is also meant
+to be started by a launcher (\code{nvshmrun}, \code{mpirun} with PMI, or the
+unique-ID bootstrap), so a single-process run without one is the least
+tested path. On a multi-GPU node the program would be started as, for
+example, \code{mpirun -np 4 ./app} with one PE per GPU, each kernel would
+address its neighbours' copies of a symmetric array by PE number, and
+NVSHMEM would turn those accesses into NVLink loads and stores or network
+RDMA. On the \GB{} I can only describe this, and I report no numbers for
+it.
+
+\subsection{GPUDirect Storage and cuFile}
+\label{cudax:sec:gds}
+
+The last library of this section moves data from storage to the GPU.
+GPUDirect Storage (GDS) lets an NVMe drive (or a network file system with
+RDMA) transfer data by DMA directly into GPU memory, without a bounce buffer
+in host memory and without the CPU copying it; the user-space library is
+cuFile (\code{libcufile}, version 1.15 in CUDA~13.0, linked with
+\code{-lcufile}), and the kernel side is the \code{nvidia-fs} module, which
+mediates between the file system and the GPU driver. The programming model
+is that of POSIX \code{pread}/\code{pwrite} with a GPU pointer:
+\code{cuFileDriverOpen} once per process, a file descriptor opened (best
+with \code{O\_DIRECT}) and registered with \code{cuFileHandleRegister}, an
+optional registration of the GPU buffer with \code{cuFileBufRegister} (which
+pins it for DMA), and then \code{cuFileRead(handle, devptr, size,
+file\_offset, buf\_offset)}. There are batch and stream-ordered variants,
+and KvikIO (part of RAPIDS, Section~\ref{cudax:sec:datascience}) wraps the
+whole interface for Python; the smoke test of the installation writes and
+reads 4\,KiB through it.
+
+On the \GB{} the first thing to run is \code{gdscheck -p} from
+\code{/usr/local/cuda/gds/tools}, and its report is unambiguous
+(\code{gdscheck.txt}): every storage back end (NVMe, NVMe-oF, NFS, the
+parallel file systems) is \emph{Unsupported}, the configuration has
+\code{use\_compat\_mode : true}, and the GPU line says ``GPU index 0 NVIDIA
+GB10: Model Not Supported'', while the platform check itself succeeds
+(``Platform: NVIDIA\_DGX\_Spark''). The library's log adds ``no native GDS -
+compat mode only''. In \emph{compatibility mode}, cuFile implements every
+call with ordinary POSIX reads into internal pinned host buffers, followed
+by copies to the GPU, using a pool of I/O threads (4 by default). This makes
+sense for the \GB{}: its GPU has no memory of its own, CPU and GPU share
+the same LPDDR5X, and a DMA ``directly into GPU memory'' would land in the
+same DRAM that a \code{pread} already writes to. The question for a
+programmer is therefore only which way of reading is fastest, and to answer
+it I wrote \code{gds\_read.cu}, which reads the first 2\,GiB of a file five times in each of
+five ways, in 16\,MiB pieces, and checks every word on the GPU after the
+read.
+
+\begin{table}[tbp]
+\centering\small
+\caption{Reading a 2\,GiB file into memory which the GPU can use, on the
+\GB{} (cuFile in compatibility mode). 16\,MiB requests, minimum and median of
+5 interleaved rounds; every read was verified word by word on the GPU.
+Source: \code{gds\_read.log}.}
+\label{cudax:tab:gds}
+\begin{tabular}{@{}llrrr@{}}
+\toprule
+variant & destination & min (s) & GB/s & median (s) \\
+\midrule
+\code{cuFileRead}, \code{O\_DIRECT} & \code{cudaMalloc} (registered) & 0.266 & 8.08 & 0.280 \\
+\code{pread}, \code{O\_DIRECT}, 1 thread & \code{cudaMallocManaged} & 0.180 & 11.9 & 0.182 \\
+\code{pread}, \code{O\_DIRECT}, 4 threads & \code{cudaMallocManaged} & 0.168 & 12.8 & 0.180 \\
+\code{pread} 4 threads + \code{cudaMemcpy} & pinned host $\to$ \code{cudaMalloc} & 0.206 & 10.4 & 0.228 \\
+\code{pread}, page cache warm, 4 threads & \code{cudaMallocManaged} & 0.064 & 33.7 & 0.066 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{cudax:tab:gds} gives the result, and it is clear. On the \GB{}
+the fastest way to bring a file to the GPU is the plainest one: open it with
+\code{O\_DIRECT} and \code{pread} it straight into managed memory
+(\code{cudaMallocManaged}), which the GPU can then use without any copy;
+this reaches 11.9\,GB/s with one thread and 12.8\,GB/s with four, against
+8.08\,GB/s for \code{cuFileRead} into registered device memory. In
+compatibility mode cuFile reads into its own pinned buffers and copies from
+there, so it does the work of the fourth variant (POSIX read into pinned
+memory, then \code{cudaMemcpy}, 10.4\,GB/s) with more machinery around it.
+When the file is already in the page cache the read becomes a memory copy
+at 33.7\,GB/s, which says that for data that is read repeatedly the page
+cache, shared by CPU and GPU, is the fastest storage of all. The driver
+initialization (\code{cuFileDriverOpen}) took 0.448\,s, and registering the
+2\,GiB buffer 0.011\,s.
+
+The first attempt at this experiment, with a 4\,GiB file and three 4\,GiB
+buffers, did not even start: at that moment another user's job held 64\,GB of
+the shared memory, a cuFile worker thread could not retain the CUDA context
+(\code{cuDevicePrimaryCtxRetain failed with error 2}, that is, out of
+memory, in \code{cufile.log}) and the library stopped the process with a
+failed assertion in \code{cufile\_worker\_thread.h}
+(\code{gds\_read\_run1\_oom.log}). On a machine whose memory is shared by
+the CPU, the GPU and other users, the I/O path is one more client of that
+memory, and its failure modes are not always graceful.
+
+My recommendation for the \GB{} is therefore to write I/O code against the
+cuFile (or KvikIO) API if the same program must also run on a
+discrete-GPU server with real GPUDirect Storage, where it avoids the bounce
+through host memory, and to read with plain \code{pread} into managed
+memory when the program is written for the \GB{} alone.
+
+To sum up this section: Warp is the member of CUDA-X which I would
+recommend first to a reader of this book, since it turns the kernels we
+have been writing in CUDA C++ into a dozen lines of Python with little loss
+(a factor of 1.4--1.5 on the pair distribution function once the histogram
+is privatized), runs the same source on the CPU, and differentiates it.
+cuEquivariance does one thing, the tensor products of equivariant networks,
+and its CUDA kernel is what makes their training practical. NCCL, NVSHMEM
+and GPUDirect Storage, finally, are built for machines with many GPUs and
+discrete memories; on the \GB{}, with one GPU and one memory, NCCL costs
+nothing once initialized, NVSHMEM does not start, and the best path from the
+disk to the GPU is an ordinary \code{pread}.

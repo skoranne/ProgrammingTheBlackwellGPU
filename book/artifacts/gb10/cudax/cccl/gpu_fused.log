@@ -1,0 +1,12 @@
+### 2026-12-03T18:59:50-08:00 host=spark-bc08 cmd: bin/cccl_bench fused 7
+### co-tenants before:
+### load: 6.41 8.53 12.46 5/965 2253143
+# device NVIDIA GB10 sm_121 SMs=48 CCCL 3.0.1
+RESULT op=softmax impl=fused_block lg=26 n=67108864 min_ms=2.4530 med_ms=2.4702 rate=218.865 unit=GB/s ok=1 cols=1024 rows=65536 maxrelerr=6.74e-07
+RESULT op=softmax impl=device_4pass lg=26 n=67108864 min_ms=7.1814 med_ms=7.3245 rate=74.758 unit=GB/s ok=1 cols=1024 rows=65536 maxrelerr=7.16e-07
+RESULT op=softmax impl=device_3pass_iter lg=26 n=67108864 min_ms=5.2185 med_ms=5.2469 rate=102.878 unit=GB/s ok=1 cols=1024 rows=65536 maxrelerr=7.16e-07
+RESULT op=softmax impl=fused_block lg=26 n=67108864 min_ms=2.4553 med_ms=2.4918 rate=218.658 unit=GB/s ok=1 cols=4096 rows=16384 maxrelerr=6.97e-07
+RESULT op=softmax impl=device_4pass lg=26 n=67108864 min_ms=7.1817 med_ms=7.2333 rate=74.755 unit=GB/s ok=1 cols=4096 rows=16384 maxrelerr=7.08e-07
+RESULT op=softmax impl=device_3pass_iter lg=26 n=67108864 min_ms=4.7433 med_ms=4.9987 rate=113.186 unit=GB/s ok=1 cols=4096 rows=16384 maxrelerr=7.08e-07
+### co-tenants after:
+### exit 0

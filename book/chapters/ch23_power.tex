@@ -1,140 +1,146 @@
 \chapter{Power Estimation for VLSI}
 \label{ch:power}
 
-This chapter estimates the average switching activity of a gate netlist under
-random inputs, the quantity that determines its dynamic power. We review the
-probabilistic method of the original chapter, explain why correlated signals
-defeat simple probability propagation, and then estimate the activity by
-bit-parallel random simulation, with one GPU thread per word of 64 input
-patterns.
+In this chapter we estimate the average switching activity of a gate netlist
+under random inputs, which is the quantity that determines its dynamic power.
+We first review the probabilistic method of the original chapter and see why
+correlated signals defeat a simple propagation of probabilities; we then
+estimate the activity by bit-parallel random simulation, giving each GPU thread
+one word of 64 input patterns.
 
 \begin{cellnote}
-The original chapter computed signal probabilities symbolically: the
+In the original chapter I computed the signal probabilities symbolically. The
 Parker--McCluskey polynomials of each gate were stored as bit vectors and
-manipulated with a nested data-parallel program on the SPUs, and exhaustive
-simulation was the slow reference it was compared against. On the GPU the
-balance tips the other way. Symbolic polynomials grow and shrink
-unpredictably and need dynamic memory, which a GPU thread has only through
-a slow, serializing device-side \code{malloc};
-simulation is 64 patterns per bitwise instruction, with no memory allocation at
-all. So here simulation is the method, and the polynomial method is discussed
-but not implemented. The 128-bit SPU register that held a probability
-expression becomes a 64-bit word that holds 64 simulated patterns.
+manipulated by a nested data-parallel program on the SPUs, and exhaustive
+simulation served only as the slow reference against which the method was
+compared. On the GPU the balance tips the other way. Symbolic polynomials grow
+and shrink unpredictably and need dynamic memory, which a GPU thread can obtain
+only through a slow, serializing device-side \code{malloc}; simulation, on the
+other hand, evaluates 64 patterns per bitwise instruction and allocates no
+memory at all. Thus, in this chapter simulation is the method, and the
+polynomial method is discussed but not implemented. The 128-bit SPU register
+which held a probability expression has become a 64-bit word holding 64
+simulated patterns.
 \end{cellnote}
 
 \section{Introduction}
 
 A static CMOS gate draws current from the supply mainly when its output
-changes: the load capacitance $C$ is charged through the pull-up network on a
-rising transition and discharged on a falling one. Averaged over many clock
-cycles the dynamic power of a circuit is
+changes, since the load capacitance $C$ is charged through the pull-up network
+on a rising transition and discharged on a falling one. Averaged over many
+clock cycles, the dynamic power of a circuit is
 \[
   P_{\mathrm{dyn}} = \tfrac{1}{2}\, V_{dd}^2\, f \sum_{g} C_g\, \alpha_g ,
 \]
 where $f$ is the clock frequency and $\alpha_g$, the \emph{switching activity},
-is the expected number of output transitions of gate $g$ per cycle. Voltage,
-frequency and the capacitances are known from the technology and the layout.
-The unknown is $\alpha_g$, which depends on the logic and on the statistics of
-the inputs. The sum $\sum_g C_g \alpha_g$ is the \emph{switched capacitance}
-per cycle, and it is what our kernel computes.
+is the expected number of output transitions of gate $g$ per cycle. The
+voltage, the frequency and the capacitances are known from the technology and
+the layout; the unknown is $\alpha_g$, which depends both on the logic and on
+the statistics of the inputs. The sum $\sum_g C_g \alpha_g$ is called the
+\emph{switched capacitance} per cycle, and this is the quantity our kernel
+computes.
 
-Methods to obtain $\alpha$ fall into two classes. \emph{Dynamic} methods
-simulate the circuit for a stream of input vectors and count transitions. They
-are as accurate as the stream is representative, and their cost is the number
-of vectors times the number of gates. \emph{Static} methods propagate
-probabilities from the inputs through the gates without simulating. They are
-fast, but exact only when the signals entering a gate are independent, which
-in real circuits they are not.
+The methods for obtaining $\alpha$ fall into two classes. \emph{Dynamic}
+methods simulate the circuit for a stream of input vectors and count the
+transitions; they are only as accurate as the stream is representative, and
+their cost is the number of vectors times the number of gates. \emph{Static}
+methods propagate probabilities from the inputs through the gates without
+simulating at all. They are fast, but they are exact only when the signals
+entering a gate are independent, and in real circuits they are not.
 
 \section{Static probabilities}
 
-Let $p_x$ be the probability that signal $x$ is one in a given cycle, estimated
-over $N$ cycles as $p_x = \frac{1}{N}\sum_{k} x(k)$. For a gate whose inputs
-are independent, the output probability follows from the gate function: for an
-AND gate $p_z = p_a p_b$, for an inverter $p_z = 1 - p_a$, for a NAND gate
+Let $p_x$ denote the probability that signal $x$ is one in a given cycle,
+estimated over $N$ cycles as $p_x = \frac{1}{N}\sum_{k} x(k)$. For a gate whose
+inputs are independent, the output probability follows directly from the gate
+function; for an AND gate $p_z = p_a p_b$, for an inverter $p_z = 1 - p_a$,
+and for a NAND gate
 \begin{equation}
   p_z = 1 - p_a p_b . \label{eq:ch23nand}
 \end{equation}
-For a general function one writes a \emph{disjoint cover}, a sum of products in
-which no two products can be true together; the probability is then the sum of
-the products' probabilities. The function $z = (x \wedge c) \vee (c \wedge y)$
-is not in that form, because both terms are true when $x = c = y = 1$, and
-$p_x p_c + p_c p_y$ counts that case twice. Rewritten as $(x \wedge c) \vee
-(\neg x \wedge c \wedge y)$ it gives the correct $p_z = p_x p_c + (1 - p_x)
+For a general function we write a \emph{disjoint cover}, that is, a sum of
+products in which no two products can be true at the same time; the probability
+of the function is then the sum of the probabilities of the products. Consider
+the function $z = (x \wedge c) \vee (c \wedge y)$. It is not in disjoint form,
+since both terms are true when $x = c = y = 1$, and the sum $p_x p_c + p_c p_y$
+counts that case twice. Rewritten as $(x \wedge c) \vee
+(\neg x \wedge c \wedge y)$, it gives the correct $p_z = p_x p_c + (1 - p_x)
 p_c p_y$.
 
 \subsection{Transition probabilities}
 
 In static CMOS an output changes only when the function evaluates differently
-in two successive cycles. If the values in successive cycles are independent,
-which holds for our random patterns, the probability of a transition is
+in two successive cycles. If the values in successive cycles are independent
+(as they are for our random patterns), the probability of a transition is
 \begin{equation}
   \alpha_z = 2\, p_z (1 - p_z), \label{eq:ch23alpha}
 \end{equation}
-the probability of a zero followed by a one plus that of a one followed by a
-zero. In a sequential circuit the next state depends on the present one and
-this independence fails; one then needs the four transition probabilities
-$p^{00}, p^{01}, p^{10}, p^{11}$ of each signal instead of $p$ alone.
-Simulation needs no such bookkeeping: it applies the vectors in order and
-counts.
+which is the probability of a zero followed by a one plus that of a one
+followed by a zero. In a sequential circuit the next state depends on the
+present one, and this independence no longer holds; we then need the four
+transition probabilities $p^{00}, p^{01}, p^{10}, p^{11}$ of each signal
+instead of $p$ alone. Simulation needs none of this bookkeeping, since it simply
+applies the vectors in order and counts.
 
 \section{Spatial correlations}
 
 Equation~\eqref{eq:ch23nand} assumes that $a$ and $b$ are independent. When a
 signal fans out and its branches meet again at a later gate (reconvergent
-fanout), the inputs of that gate share a cause and are correlated. The smallest
-example is $z = \overline{a \wedge \overline{a}}$, which is always one; the
-formula gives $1 - p_a(1 - p_a)$, which is $0.75$ for $p_a = 0.5$. Errors of
-this kind accumulate with logic depth.
+fanout), the inputs of that gate share a common cause and are therefore
+correlated. The smallest example is $z = \overline{a \wedge \overline{a}}$,
+which is always one, whereas the formula gives $1 - p_a(1 - p_a)$, that is
+$0.75$ for $p_a = 0.5$. Errors of this kind accumulate with logic depth.
 
-Parker and McCluskey showed how to compute the exact probability
-symbolically. Each primary input gets a variable; the probability of every
-signal is a polynomial in these variables, built with the rules $P(\neg a) = 1
-- P(a)$ and $P(a \wedge b) = P(a)\,P(b)$, and after every multiplication all
-exponents are reduced to one ($x^k \to x$), because a Boolean variable ANDed
-with itself is itself. For the example above $P(a)\,(1 - P(a)) = x - x^2 \to x
-- x = 0$, and $z$ correctly gets probability one. The original chapter
-represented the monomials of these polynomials as bit vectors (one bit per
-input), so that the product of two monomials with exponent suppression is a
-bitwise OR, and limited the growth by truncating the polynomials.
+Parker and McCluskey showed how the exact probability can be computed
+symbolically. Each primary input is given a variable, and the probability of
+every signal is a polynomial in these variables, built with the rules $P(\neg a) = 1
+- P(a)$ and $P(a \wedge b) = P(a)\,P(b)$; after every multiplication all
+exponents are reduced to one ($x^k \to x$), since a Boolean variable ANDed with
+itself is itself. For the example above we get $P(a)\,(1 - P(a)) = x - x^2 \to x
+- x = 0$, and $z$ correctly receives probability one. In the original chapter
+I represented the monomials of these polynomials as bit vectors (one bit per
+input), so that the product of two monomials with exponent suppression becomes
+a bitwise OR, and I limited their growth by truncating the polynomials.
 
-The method is exact, but the number of monomials can grow exponentially with
-the number of inputs in the support of a signal, the polynomials have
-unpredictable sizes, and their arithmetic needs sorting and merging of
-variable-length lists. Chapter~\ref{ch:iso} explains why nested, irregular data
-of this kind is the hard case for a GPU. We did not implement it. Simulation
-handles every correlation by construction, because it never multiplies
-probabilities: the correlated signals simply carry correlated bits.
+The method is exact; however, the number of monomials can grow exponentially
+with the number of inputs in the support of a signal, the polynomials have
+unpredictable sizes, and their arithmetic requires sorting and merging
+variable-length lists. As we saw in Chapter~\ref{ch:iso}, nested and irregular
+data of this kind is the hard case for a GPU, and we have not implemented it
+here. Simulation, by contrast, handles every correlation by construction,
+because it never multiplies probabilities at all; correlated signals simply
+carry correlated bits.
 
 \section{Bit-parallel random simulation}
 
-A two-state logic value is one bit, and a bitwise instruction on a 64-bit word
-evaluates a gate for 64 input patterns at once. We let the bit position be
-time: bit $t$ of every word is the value of that signal in cycle $t$. Then the
-transitions of a signal $v$ within a word are the positions where $v$ differs
-from itself shifted by one,
+A two-state logic value occupies one bit, so a bitwise instruction on a 64-bit
+word evaluates a gate for 64 input patterns at once. We let the bit position
+stand for time, so that bit $t$ of every word is the value of that signal in
+cycle $t$. The transitions of a signal $v$ within a word are then the positions
+at which $v$ differs from itself shifted by one,
 \[
   \mathrm{toggles}(v) = \mathrm{popcount}\bigl((v \oplus (v \gg 1)) \wedge
   (2^{63} - 1)\bigr),
 \]
-63 cycle boundaries per word, and the number of ones is
-$\mathrm{popcount}(v)$. Figure~\ref{fig:ch23window} illustrates both. This is
-the technique of Chapter~\ref{ch:vlsi} with the lanes read along the time
-axis.
+which gives 63 cycle boundaries per word, while the number of ones is simply
+$\mathrm{popcount}(v)$. Both are illustrated in Figure~\ref{fig:ch23window}.
+This is the technique of Chapter~\ref{ch:vlsi}, with the lanes now read along
+the time axis.
 
 \subsection{The netlist}
 
-To keep the kernel free of device arrays we use a synthetic netlist that can be
-evaluated with a small sliding window. It has 16{,}384 two-input NAND gates.
-Gate $g$ reads two of the 64 nodes that precede it, at distances $o_1$ and
-$o_2$ between 1 and 64 chosen by a hash of $g$, and drives a load between 1 and
-8 units chosen by the same hash. The first 64 nodes are the primary inputs.
-Because no gate looks back farther than 64 nodes, a thread needs only the last
-64 values, a ring of 64 words (512 bytes of thread-private memory), and the
-netlist itself is recomputed from the hash instead of being stored. The
-structure is artificial but not trivial for our purpose: a node feeds on
-average two later gates within a short distance, so reconvergent fanout, the
-source of spatial correlation, is everywhere.
+In order to keep the kernel free of device arrays, I have used a synthetic
+netlist which can be evaluated with a small sliding window. It contains
+16{,}384 two-input NAND gates. Gate $g$ reads two of the 64 nodes preceding it,
+at distances $o_1$ and $o_2$ between 1 and 64 chosen by a hash of $g$, and
+drives a load of between 1 and 8 units chosen by the same hash; the first 64
+nodes are the primary inputs. Since no gate looks back farther than 64 nodes, a
+thread needs only the last 64 values, kept in a ring of 64 words (512 bytes of
+thread-private memory), and the netlist itself is recomputed from the hash
+rather than stored. The structure is artificial, but for our purpose it is not
+trivial: a node feeds on average two later gates within a short distance, so
+reconvergent fanout, which is the source of spatial correlation, occurs
+everywhere.
 
 \begin{figure}[tbp]
 \centering
@@ -170,143 +176,147 @@ source of spatial correlation, is everywhere.
     \draw[flow, black!50] (-0.9,-0.55) -- node[note, below] {bit position = clock cycle} (4.3,-0.55);
   \end{scope}
 \end{tikzpicture}
-\caption{The simulation kernel. Top: a gate reads two words from a ring that
-holds the 64 preceding nodes and overwrites the oldest entry. Bottom: the bits
-of a word are successive cycles (12 of the 64 shown); the exclusive OR of the
-word with its shift marks the cycle boundaries at which the signal toggles.}
+\caption{The simulation kernel. Top: a gate reads two words from a ring
+holding the 64 preceding nodes, and overwrites the oldest entry. Bottom: the
+bits of a word are successive cycles (12 of the 64 are shown); the exclusive OR
+of the word with its shifted copy marks the cycle boundaries at which the
+signal toggles.}
 \label{fig:ch23window}
 \end{figure}
 
 \subsection{The kernel}
 
-The function \code{sim\_word} simulates one word of patterns through all gates
-and returns its switched capacitance; the number of ones is returned through a
-pointer.
+The function \code{sim\_word} simulates one word of patterns through all the
+gates and returns its switched capacitance, while the number of ones is
+returned through a pointer.
 
 \lstinputlisting[style=cuda, linerange={16-34}]{\benchsrc/power.cpp}
 
-The inputs are 64 random words derived from the word index, so every word is an
-independent sample of 64 cycles, and different threads never touch the same
-data. The device kernel calls the function for its thread index, and the CPU
-program calls it in an OpenMP loop:
+The inputs are 64 random words derived from the word index; thus every word is
+an independent sample of 64 cycles, and no two threads ever touch the same
+data. The device kernel calls the function for its own thread index, and the
+CPU program calls it from an OpenMP loop:
 
 \lstinputlisting[style=cuda, linerange={36-41}]{\benchsrc/power.cpp}
 
-Each thread writes two 64-bit results. The host copies both arrays back and
-adds them; with exact integer counters the order of the additions does not
-matter, so the total is the same on every device. \code{\_\_popcll} is the
-device's population count; on the host, \code{\_\_builtin\_popcountll} becomes
-a single instruction on the x86 machines and a short vector sequence on the
-ARM cores.
+Each thread writes two 64-bit results, which the host copies back and adds.
+Since the counters are exact integers, the order of the additions does not
+matter, and the total is the same on every device. On the device
+\code{\_\_popcll} is the population count; on the host,
+\code{\_\_builtin\_popcountll} becomes a single instruction on the x86 machines
+and a short vector sequence on the ARM cores.
 
-The ring is indexed with run-time values and is therefore stored in the
-thread's local memory, as the arrays of the floorplanner were
-(Chapter~\ref{ch:floorplan}). The difference from that kernel is that here the
-control flow is the same in every thread: a fixed loop over the gates with no
-data-dependent branch. All threads of a warp stay together.
+The ring is indexed with run-time values, and it is therefore stored in the
+thread's local memory, just as the arrays of the floorplanner were
+(Chapter~\ref{ch:floorplan}). Unlike that kernel, however, the control flow
+here is the same in every thread, a fixed loop over the gates without any
+data-dependent branch, and so all the threads of a warp stay together.
 
 \section{Results}
 
-The standard run simulates 32{,}768 words, that is 2{,}097{,}152 input
-patterns, through 16{,}384 gates: $3.4 \times 10^{10}$ gate-pattern
-evaluations. All eleven device configurations return identical counters:
+In the standard run we simulate 32{,}768 words, that is 2{,}097{,}152 input
+patterns, through 16{,}384 gates, which amounts to $3.4 \times 10^{10}$
+gate-pattern evaluations. All eleven device configurations return identical
+counters:
 \begin{itemize}
-\item the mean signal probability over all gates is 0.6188;
-\item the switched capacitance is 21{,}219.97 load units per cycle (per pair
-  of consecutive patterns).
+\item the mean signal probability over all the gates is 0.6188;
+\item the switched capacitance is 21{,}219.97 load units per cycle (that is,
+  per pair of consecutive patterns).
 \end{itemize}
 
-The first number can be checked against the theory of this chapter. If the two
-inputs of a NAND gate were independent and both had probability $p$,
-Equation~\eqref{eq:ch23nand} would give the output $1 - p^2$, whose fixed
-point is $p = (\sqrt{5} - 1)/2 = 0.6180$. The simulated mean, 0.6188, is close
-to it, but the independence model does not explain this: the fixed point of
-$p \mapsto 1 - p^2$ is repelling (the slope there is $-2p = -1.24$), so a
-chain of NAND gates evaluated under that model would move away from 0.618
-towards the cycle between 0 and 1. In this network each gate reads two of the
-64 nodes before it at random distances, and we report the agreement as an
-observation about it, not as a consequence of the model. That the mean
-agrees does not make the independence assumption right gate by gate: the
-static estimate would assign every deep gate the same probability and, by
-Equation~\eqref{eq:ch23alpha}, the same activity, while the simulation sees the
-individual, correlated gates. With $N = 2.1$ million patterns the statistical
-error of an individual probability estimate is at most $\sqrt{0.25/N} = 3.5
+The first of these numbers can be checked against the theory of this chapter.
+If the two inputs of a NAND gate were independent and both had probability $p$,
+Equation~\eqref{eq:ch23nand} would give the output $1 - p^2$, whose fixed point
+is $p = (\sqrt{5} - 1)/2 = 0.6180$. The simulated mean, 0.6188, is close to
+it; however, the independence model does not explain the agreement, since the
+fixed point of $p \mapsto 1 - p^2$ is repelling (the slope there is $-2p = -1.24$), and a chain of NAND gates evaluated under that model would drift away
+from 0.618 towards the cycle between 0 and 1. In our network each gate reads
+two of the 64 nodes before it at random distances, and I report the agreement
+as an observation about this particular network rather than as a consequence
+of the model. Note also that agreement of the mean does not make the
+independence assumption right gate by gate. The static estimate would assign
+every deep gate the same probability and, by Equation~\eqref{eq:ch23alpha},
+the same activity, whereas the simulation sees the individual, correlated
+gates. With $N = 2.1$ million patterns, the statistical error of an individual
+probability estimate is at most $\sqrt{0.25/N} = 3.5
 \times 10^{-4}$.
 
-\benchfig{power}{Power estimation by bit-parallel simulation, 32{,}768 words
-through 16{,}384 gates: billions of gate-pattern evaluations per second.}
+\benchfig{power}{Power estimation by bit-parallel simulation of 32{,}768 words
+through 16{,}384 gates, in billions of gate-pattern evaluations per second.}
 
 \benchtab{power}{Power estimation: times for the standard run. The last column
-is the speed-up over one thread of the same machine (for a GPU, over one CPU
+gives the speed-up over one thread of the same machine (for a GPU, over one CPU
 thread of its host).}
 
-Figure~\ref{fig:power} and Table~\ref{tab:power} give the performance. The GPU
-of the \GB{} evaluates $1.85 \times 10^{12}$ gate-patterns per second and
-finishes in 18.5\,ms; its 20 CPU threads need 121\,ms, a factor of 6.5, and
-one A725 thread 2.03\,s, a factor of 109 (one X925 thread 0.958\,s, a factor
-of 52; Table~\ref{tab:appA-x925}). On the \TX{} the GPU takes 271\,ms against
-2.12\,s for four threads, a factor of 7.8. The Quadro K600 (519\,ms) is 5.5
-times faster than one thread of its Xeon host but four times slower than the
-host's 24 threads (135\,ms). The MacBook's entries were measured under heavy
-load from other jobs and are lower bounds.
+The performance is shown in Figure~\ref{fig:power} and Table~\ref{tab:power}.
+The GPU of the \GB{} evaluates $1.85 \times 10^{12}$ gate-patterns per second
+and finishes in 18.5\,ms. Its 20 CPU threads need 121\,ms, a factor of 6.5,
+and a single A725 thread needs 2.03\,s, a factor of 109 (one X925 thread takes
+0.958\,s, a factor of 52; see Table~\ref{tab:appA-x925}). On the \TX{} the GPU
+takes 271\,ms against 2.12\,s for four threads, a factor of 7.8. The Quadro
+K600 (519\,ms) is 5.5 times faster than one thread of its Xeon host, but four
+times slower than the host's 24 threads (135\,ms). The entries for the MacBook
+were measured while it was heavily loaded by other jobs, and they should be
+read as lower bounds.
 
 These factors lie between those of the floorplanner (about 3) and those of the
-register-only searches such as the merit factor (about 50 on the \GB). The
-kernel shares with the floorplanner its thread-private array, which costs a
-memory access per operand, and with the merit search its uniform control flow.
-It also shows how strong a CPU core is on this work: one A725 core of the
-\GB{} evaluates $1.7 \times 10^{10}$ gate-patterns per second, about 6 per
-clock cycle at its 2.86\,GHz, and one X925 core $3.6 \times 10^{10}$, about 9
-per cycle at 4.0\,GHz, because each bitwise instruction serves 64 patterns.
+searches which run entirely in registers, such as the merit factor (about 50 on
+the \GB). With the floorplanner the kernel shares its thread-private array,
+which costs a memory access per operand, and with the merit search it shares
+its uniform control flow. It is interesting to observe how strong a CPU core is
+on this kind of work: one A725 core of the \GB{} evaluates $1.7 \times 10^{10}$
+gate-patterns per second, about 6 per clock cycle at its 2.86\,GHz, and one
+X925 core evaluates $3.6 \times 10^{10}$, about 9 per cycle at 4.0\,GHz,
+because each bitwise instruction serves 64 patterns.
 
 \begin{measured}[Measured: a larger sample]
-With $2^{20}$ words (67 million patterns, $1.1 \times 10^{12}$ evaluations) the
-\GB{} GPU needs 1.01\,s and the 20 CPU threads 3.02\,s, a factor of 3.0. The
-GPU's rate is lower than in the standard run ($1.09 \times 10^{12}$ against
-$1.85 \times 10^{12}$ per second) while the CPU's is higher ($3.6 \times
-10^{11}$ against $2.8 \times 10^{11}$). We have not measured the cause of the
-drop on the device; the kernel and its launch configuration are the same in
-both runs. A candidate is the thread's 64-word ring, which the compiler
-places in local memory (512 bytes per thread,
-\code{artifacts/gb10/px02\_power\_sm121.ptx}, line 22): 32{,}768 threads
-need 16\,MB, which fits in the 24\,MB L2, and $2^{20}$ threads 512\,MB,
-which does not. A profile of the large run (L2 hit rate, DRAM traffic) would
-settle it.
+With $2^{20}$ words (67 million patterns, or $1.1 \times 10^{12}$
+evaluations) the \GB{} GPU needs 1.01\,s and the 20 CPU threads 3.02\,s, a
+factor of 3.0. The rate of the GPU is lower than in the standard run ($1.09 \times 10^{12}$ against $1.85 \times 10^{12}$ per second), while that of the
+CPU is higher ($3.6 \times
+10^{11}$ against $2.8 \times 10^{11}$). I have not
+measured the cause of the drop on the device, and the kernel and its launch
+configuration are the same in both runs. One candidate is the 64-word ring of
+each thread, which the compiler places in local memory (512 bytes per thread,
+\code{artifacts/gb10/px02\_power\_sm121.ptx}, line 22); 32{,}768 threads need
+16\,MB, which fits in the 24\,MB L2, whereas $2^{20}$ threads need 512\,MB,
+which does not. A profile of the large run (L2 hit rate and DRAM traffic)
+would settle the question.
 \end{measured}
 
 \section{Analysis and applications}
 
 \emph{Cost.} Simulation costs gates~$\times$~patterns bit operations, divided
-by 64 by the word and by the number of threads. Nothing in it depends on the
-logic function, the depth or the amount of reconvergence, which is what makes
-its run time predictable. The symbolic method has no such bound.
+by 64 for the word and by the number of threads. Nothing in this cost depends
+on the logic function, the depth or the amount of reconvergence, and that is
+why its run time is predictable; the symbolic method has no such bound.
 
 \emph{Accuracy.} The error falls as $1/\sqrt{N}$. Two million patterns give
-about three significant digits per gate; a rarely toggling net needs more
-patterns for the same relative accuracy, and a GPU that delivers $10^{12}$
+about three significant digits per gate. A net which rarely toggles needs more
+patterns for the same relative accuracy, and a GPU delivering $10^{12}$
 evaluations per second makes those affordable for netlists of this size.
 
-\emph{Real netlists.} A general netlist has no 64-node window. Its values must
-be kept in a device array, one row per node, and evaluated level by level as in
-Figure~\ref{fig:ch20levels} of Chapter~\ref{ch:vlsi}; the toggle count is then
-one more pass over each row. The GateSim measurements quoted there (604 billion
-node evaluations per second on a 516k-node design) are the relevant figure for
-that organization, and its activity counters use the same exclusive-OR and
-population count as our kernel.
+\emph{Real netlists.} A general netlist has no 64-node window, so its values
+must be kept in a device array, one row per node, and evaluated level by level
+as in Figure~\ref{fig:ch20levels} of Chapter~\ref{ch:vlsi}; the toggle count
+then costs one more pass over each row. The GateSim measurements quoted in that
+chapter (604 billion node evaluations per second on a 516k-node design) are the
+relevant figure for such an organization, and its activity counters use the
+same exclusive OR and population count as our kernel.
 
-\emph{Other uses.} The original chapter applied its probability machinery to
-crosstalk analysis (two neighboring wires switching in opposite directions in
-the same cycle) and to the testability of faults by random patterns. Both
-reduce to counting how often a Boolean condition on a few signals holds, and
-both fit the simulation kernel: the condition is evaluated with bitwise
-instructions on the words already computed and counted with a population
-count. We did not implement them.
+\emph{Other uses.} In the original chapter I applied the probability machinery
+to crosstalk analysis (two neighboring wires switching in opposite directions
+in the same cycle) and to the testability of faults by random patterns. Both
+problems reduce to counting how often a Boolean condition on a few signals
+holds, and both fit the simulation kernel well, since the condition can be
+evaluated with bitwise instructions on the words already computed and counted
+with a population count. We have not implemented them.
 
 \section{Conclusion}
 
 The original chapter avoided simulation because it was slow. With 64 patterns
-per word and one thread per word it is the cheapest method on a GPU, it is
-exact with respect to correlations, and it is the same thirty lines of code on
-the host and on the device. The symbolic method keeps its place where
-simulation cannot reach, in very small probabilities and in exact proofs, and
-it remains a CPU program.
+per word and one thread per word, simulation has become the cheapest method on
+a GPU; it is exact with respect to correlations, and it is the same thirty
+lines of code on the host and on the device. The symbolic method keeps its
+place where simulation cannot reach, namely in very small probabilities and in
+exact proofs, and it remains a CPU program.

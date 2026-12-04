@@ -1,39 +1,39 @@
 \chapter{Moving Data: Asynchronous Copies, TMA, mbarriers and Clusters}\label{ch:bwdata}
 
 A tensor core can consume operands far faster than ordinary load instructions
-can bring them from memory, and the last three NVIDIA generations have added
-hardware whose only purpose is to move tiles of data into shared memory
-without occupying the threads that compute on them. This chapter follows that
-hardware from the bottom up. It starts with the synchronous load that every
-CUDA programmer knows, continues with the asynchronous copy of Ampere
-(\code{cp.async}), and arrives at the Tensor Memory Accelerator (TMA) of
-Hopper and Blackwell: a copy engine in each streaming multiprocessor that
-takes a description of a multi-dimensional array, a tile coordinate and a
-barrier, and does the rest. Around the TMA we meet the transaction-counting
-barrier (\code{mbarrier}) that tells consumers when the bytes have arrived,
-the proxy fences that order the copy engine against ordinary loads and
-stores, shared-memory swizzling, multistage software pipelines with
-producer and consumer warps, thread block clusters with distributed shared
-memory and multicast, and finally the scheduling of tiles: persistent kernels
-and Blackwell's Cluster Launch Control. Each mechanism is tied to the
-generation that has it (Hopper \code{sm\_90a}, datacenter Blackwell
-\code{sm\_100a}/\code{sm\_103a}, consumer and edge Blackwell
-\code{sm\_120}/\code{sm\_121}) and, where the \GB{} has it, measured on the
-\GB{}. All programs are in \code{src/bw/bw02\_*}; every output quoted here is
-in \code{book/artifacts/gb10/bw/bw02\_*}.
+can bring them in from memory, and for that reason the last three NVIDIA
+generations have added hardware whose only purpose is to move tiles of data
+into shared memory without occupying the threads which compute on them. In
+this chapter we follow that hardware from the bottom up. We begin with the
+synchronous load which every CUDA programmer knows, continue with the
+asynchronous copy of Ampere (\code{cp.async}), and arrive at the Tensor Memory
+Accelerator (TMA) of Hopper and Blackwell, a copy engine in each streaming
+multiprocessor which is given a description of a multi-dimensional array, a
+tile coordinate and a barrier, and does the rest on its own. Around the TMA we
+shall meet the transaction-counting barrier (\code{mbarrier}) which tells the
+consumers when the bytes have arrived, the proxy fences which order the copy
+engine against ordinary loads and stores, shared-memory swizzling, multistage
+software pipelines with producer and consumer warps, and thread block clusters
+with distributed shared memory and multicast; we close with the scheduling of
+tiles by persistent kernels and by Blackwell's Cluster Launch Control. I have
+tied each mechanism to the generation which has it (Hopper \code{sm\_90a},
+datacenter Blackwell \code{sm\_100a}/\code{sm\_103a}, consumer and edge
+Blackwell \code{sm\_120}/\code{sm\_121}), and where the \GB{} has it, we
+measure it on the \GB{}. All the programs are in \code{src/bw/bw02\_*}, and
+every output quoted here can be found in \code{book/artifacts/gb10/bw/bw02\_*}.
 
 \begin{cellnote}
 The SPE of the \cbe{} computed only on its 256\,KB local store, and every
-byte came and went through its memory flow controller (MFC): a DMA engine
-next to the SPU that accepted \code{mfc\_get} and \code{mfc\_put} commands of
-up to 16\,KB, or a DMA \emph{list} of such pieces, each tagged with one of 32
-tag groups. The SPU continued computing; when it needed the data it waited
-on a tag mask (\code{mfc\_read\_tag\_status\_all}). The first edition of this
-book taught double buffering on top of this: two local-store buffers, a get
-into one while computing on the other, and a tag per buffer.
-Chapter~\ref{ch:transfer} mapped host-to-device copies onto these ideas. Inside
-the GPU the correspondence is closer than it ever was, because the TMA
-\emph{is} a per-SM DMA engine:
+byte came and went through its memory flow controller (MFC), a DMA engine next
+to the SPU which accepted \code{mfc\_get} and \code{mfc\_put} commands of up to
+16\,KB, or a DMA \emph{list} of such pieces, each tagged with one of 32 tag
+groups. The SPU went on computing, and when it needed the data it waited on a
+tag mask (\code{mfc\_read\_tag\_status\_all}). On top of this the first
+edition of this book taught double buffering, with two local-store buffers, a
+get into one while computing on the other, and a tag for each buffer. In
+Chapter~\ref{ch:transfer} we mapped host-to-device copies onto these ideas.
+Inside the GPU the correspondence is closer than it has ever been, since the
+TMA \emph{is} in effect a DMA engine per SM.
 \begin{center}\small
 \begin{tabular}{@{}p{0.42\linewidth}p{0.52\linewidth}@{}}
 \toprule
@@ -51,11 +51,11 @@ SPE-to-SPE DMA over the EIB & distributed shared memory, TMA multicast \\
 \bottomrule
 \end{tabular}
 \end{center}
-The main difference is who issues the copy. An SPE was a single thread that
-both issued its DMA and computed. An SM runs dozens of warps, so the usual
-arrangement is to dedicate one warp to issuing copies (the producer) and let
-the others compute (the consumers), with barriers in shared memory as the
-mailboxes between them.
+The main difference lies in who issues the copy. An SPE was a single thread
+which both issued its DMA and computed, whereas an SM runs dozens of warps;
+the usual arrangement is therefore to dedicate one warp to issuing copies (the
+producer) and to let the others compute (the consumers), with barriers in
+shared memory serving as the mailboxes between them.
 \end{cellnote}
 
 \section{From loads to asynchronous copies}
@@ -63,41 +63,43 @@ mailboxes between them.
 
 \subsection{The synchronous load}
 
-In every kernel of the earlier chapters data reached shared memory in two
-instructions per element: a global load (\code{LDG}) into a register, then a
-shared store (\code{STS}). The tiled matrix product of
+In every kernel of the earlier chapters the data reached shared memory in two
+instructions per element, a global load (\code{LDG}) into a register followed
+by a shared store (\code{STS}); the tiled matrix product of
 Chapter~\ref{ch:math} and the staged Gold kernel of Chapter~\ref{ch:gold} do
-exactly that. Three costs follow. Each element passes through the register
-file, so the staging needs registers that the computation could use. Each
-warp issues one load and one store instruction per element per thread, and
-address arithmetic for both. And the thread that issued the load must wait,
-at its first use, for the full memory latency; the only way to hide it is to
-have other warps ready (Chapter~\ref{ch:exec}) or to unroll so that several
-loads are in flight before the first use.
+exactly that. This approach has three costs. Since each element passes through
+the register file, the staging needs registers which the computation could
+otherwise use. Moreover, each warp issues one load and one store instruction
+per element per thread, together with the address arithmetic for both.
+Finally, the thread which issued the load must wait, at the first use, for the
+full memory latency; the only ways to hide it are to have other warps ready
+(Chapter~\ref{ch:exec}) or to unroll the loop so that several loads are in
+flight before the first use.
 
 \subsection{Ampere: \code{cp.async}}
 
 The NVIDIA Ampere architecture (compute capability 8.0) added a copy from
-global to shared memory that bypasses the registers: \code{cp.async} in PTX,
-\code{LDGSTS} in SASS. Each thread names a destination in shared memory, a
-source in global memory and a size of 4, 8 or 16 bytes; the copy proceeds in
-the background. Copies are grouped with \code{cp.async.commit\_group} and
-awaited with \code{cp.async.wait\_group N}, which blocks until at most $N$
-groups are still pending. A variant (\code{cp.async.mbarrier.arrive}) signals
-an mbarrier instead. Two limitations remain: every thread still issues one
-instruction per 16 bytes and computes its own addresses, and the
-completion mechanism is per thread, so a \code{\_\_syncthreads()} is needed
-before other threads may read the data. The CUTLASS 2.x kernels in
-NVIDIA's CUTLASS library are built on \code{cp.async} with 2 to 6 stages; the
-CUTLASS profiler runs recorded earlier on the \GB{}
+global to shared memory which bypasses the registers, called \code{cp.async}
+in PTX and \code{LDGSTS} in SASS. Each thread names a destination in shared
+memory, a source in global memory and a size of 4, 8 or 16 bytes, and the
+copy then proceeds in the background. Copies are grouped with
+\code{cp.async.commit\_group} and awaited with \code{cp.async.wait\_group N},
+which blocks until at most $N$ groups are still pending; a variant
+(\code{cp.async.mbarrier.arrive}) signals an mbarrier instead. Two
+limitations remain. Every thread still issues one instruction per 16 bytes and
+computes its own addresses, and since the completion mechanism is per thread,
+a \code{\_\_syncthreads()} is needed before other threads may read the data.
+The CUTLASS 2.x kernels in NVIDIA's CUTLASS library are built on
+\code{cp.async} with 2 to 6 stages; the CUTLASS profiler runs which we recorded
+earlier on the \GB{}
 (\code{\textasciitilde/SYSTEM\_INFORMATION/CUTLASS\_PROFILER.md} on
 spark-bc08) list 59 configurations with 2 stages, 418 with 3, 143 with 4, 28
 with 5 and 230 with 6.
 
-The multistage pattern on Ampere looks like this: each thread issues its
-copies for stage $k+S-1$, commits them as one group, and then waits until at
-most $S-1$ groups are outstanding, which guarantees that the group of stage
-$k$ has landed:
+On Ampere the multistage pattern is as follows. Each thread issues its copies
+for stage $k+S-1$, commits them as one group, and then waits until at most
+$S-1$ groups are outstanding, which guarantees that the group of stage $k$ has
+landed.
 \begin{lstlisting}
 for (int k = 0; k < S - 1; k++) { issue_cp_async(stage_buf(k), k); cp_async_commit(); }
 for (int k = 0; k < ntiles; k++) {
@@ -109,23 +111,24 @@ for (int k = 0; k < ntiles; k++) {
   __syncthreads();                                   // stage may be overwritten
 }
 \end{lstlisting}
-The structure is that of the TMA pipelines of \S\ref{sec:bw02-pipeline}, but
-every thread is both producer and consumer, the completion is tracked per
-thread (\code{LDGDEPBAR} and \code{DEPBAR.LE} in SASS), and two block-wide
-barriers per tile take the place of the full and empty mbarriers.
+The structure is that of the TMA pipelines of \S\ref{sec:bw02-pipeline},
+except that every thread is both producer and consumer, the completion is
+tracked per thread (\code{LDGDEPBAR} and \code{DEPBAR.LE} in SASS), and two
+block-wide barriers per tile take the place of the full and empty mbarriers.
 
 \subsection{Hopper and Blackwell: the Tensor Memory Accelerator}
 
-Hopper (compute capability 9.0) moved address generation out of the threads.
-The TMA takes a \emph{tensor map}, a 128-byte descriptor of an array in global
-memory prepared on the host, plus a tile coordinate, and copies a whole
-rectangular box between global and shared memory. One thread issues one
-instruction for up to tens of kilobytes. Completion is counted in bytes on an
-mbarrier in shared memory, so any number of threads can wait for it without a
-block-wide barrier. The same unit stores tiles back, performs element-wise
-reductions into global memory, copies between the shared memories of the
-CTAs of a cluster, and can deliver one load to several CTAs at once
-(multicast). Figure~\ref{fig:bw02-paths} contrasts the three paths.
+With Hopper (compute capability 9.0) address generation moved out of the
+threads altogether. The TMA takes a \emph{tensor map}, a 128-byte descriptor
+of an array in global memory which is prepared on the host, together with a
+tile coordinate, and copies a whole rectangular box between global and shared
+memory; a single thread thus issues one instruction for up to tens of
+kilobytes. Since completion is counted in bytes on an mbarrier in shared
+memory, any number of threads can wait for it without a block-wide barrier.
+The same unit also stores tiles back, performs element-wise reductions into
+global memory, copies between the shared memories of the CTAs of a cluster,
+and can deliver one load to several CTAs at once (multicast).
+Figure~\ref{fig:bw02-paths} contrasts the three paths.
 
 \begin{figure}[tbp]
 \centering
@@ -155,28 +158,29 @@ CTAs of a cluster, and can deliver one load to several CTAs at once
   \draw[flow, accent] (th) -- (t3); \draw[flow, accent] (tm) -- (t3);
   \node[note, text width=34mm] at (10.8,0.1) {one instruction per box; bytes counted on the mbarrier};
 \end{tikzpicture}
-\caption{Three ways to bring a tile into shared memory. Left: every thread
-loads into a register and stores to shared memory. Middle: Ampere's
-\code{cp.async} lets the load/store unit write shared memory directly, still
-one instruction per 16 bytes per thread. Right: the TMA copies a whole box
-described by a tensor map, issued by one thread, and reports completion as a
-byte count on an mbarrier.}
+\caption{Three ways to bring a tile into shared memory. On the left, every
+thread loads into a register and then stores to shared memory. In the middle,
+Ampere's \code{cp.async} lets the load/store unit write shared memory
+directly, though still with one instruction per 16 bytes per thread. On the
+right, the TMA copies a whole box described by a tensor map, issued by a
+single thread, and reports completion as a byte count on an mbarrier.}
 \label{fig:bw02-paths}
 \end{figure}
 
-Table~\ref{tab:bw02-gen} lists which data-movement features each generation
-has. The column for the \GB{} is ours: it comes from compiling probe kernels
-with \code{ptxas} of CUDA~13.0 for each target
+Table~\ref{tab:bw02-gen} lists the data-movement features of each
+generation. The column for the \GB{} is our own; it comes from compiling probe
+kernels with \code{ptxas} of CUDA~13.0 for each target
 (\code{bw02\_isa\_probe.txt}, \code{bw02\_clc\_probe.txt} and the feature
-probe of Chapter~\ref{ch:bwchip}) and, where marked, from running them. The
-\code{sm\_80} and \code{sm\_90a} entries are what the PTX ISA documents; the
-\code{sm\_90a} and \code{sm\_100a} entries were also compiled.
+probe of Chapter~\ref{ch:bwchip}) and, where so marked, from running them. The
+\code{sm\_80} and \code{sm\_90a} entries are taken from the PTX ISA
+documentation, and the \code{sm\_90a} and \code{sm\_100a} entries were
+compiled as well.
 
 \begin{table}[tbp]
 \centering\small
-\caption{Data-movement features by generation. ``ptxas'' means the
-instruction compiles for that target with CUDA~13.0; ``run'' means we also
-executed it on the \GB{} with correct results.}
+\caption{Data-movement features by generation. An entry ``ptxas'' means that
+the instruction compiles for that target with CUDA~13.0, and ``run'' that we
+also executed it on the \GB{} with correct results.}
 \label{tab:bw02-gen}
 \begin{tabular}{@{}lllll@{}}
 \toprule
@@ -198,16 +202,17 @@ CLC multicast response & -- & -- & ptxas & ptxas (\code{a} target only) \\
 \end{tabular}
 \end{table}
 
-The table already shows the shape of the Blackwell family. The data-movement
-machinery of Hopper is present in all Blackwell targets, and Cluster Launch
-Control is new in all of them. What separates datacenter Blackwell from the
-\GB{} is on the consumer side: the tensor memory and \code{tcgen05} MMA of
-\code{sm\_100a} (Chapter~\ref{ch:bwtensor}) do not exist on \code{sm\_121a},
-and Hopper's \code{wgmma} exists on neither. A second difference is hidden
-in the SASS and is the subject of \S\ref{sec:bw02-multicast}: on
-\code{sm\_120a}/\code{sm\_121a} the TMA writes in hardware only into the
-shared memory of the CTA that issues it, and every copy into another CTA of
-the cluster, multicast included, is emulated by the driver.
+The table already reveals the shape of the Blackwell family. The
+data-movement machinery of Hopper is present in all the Blackwell targets,
+and Cluster Launch Control is new in all of them. Datacenter Blackwell differs
+from the \GB{} on the consumer side, since the tensor memory and
+\code{tcgen05} MMA of \code{sm\_100a} (Chapter~\ref{ch:bwtensor}) do not exist
+on \code{sm\_121a}, and Hopper's \code{wgmma} exists on neither of them. A
+second difference is hidden in the SASS, and we take it up in
+\S\ref{sec:bw02-multicast}: on \code{sm\_120a}/\code{sm\_121a} the TMA writes
+in hardware only into the shared memory of the CTA which issues it, and every
+copy into another CTA of the cluster, multicast included, is emulated by the
+driver.
 
 \section{Tensor maps}
 \label{sec:bw02-tensormap}
@@ -215,13 +220,13 @@ the cluster, multicast included, is emulated by the driver.
 \subsection{What the descriptor holds}
 
 A tensor map (type \code{CUtensorMap}, 128 bytes, 64-byte aligned) is created
-on the host by the driver function \code{cuTensorMapEncodeTiled} and is
-opaque afterwards: the CUDA headers state that it should be accessed only
-through CUDA APIs and PTX. Its parameters describe the array in global memory
-and the box that one TMA operation moves. Figure~\ref{fig:bw02-tensormap}
-shows them for a two-dimensional row-major matrix, and
-Table~\ref{tab:bw02-mapparams} lists the rules that the CUDA~13.0 header
-\code{cuda.h} documents for each.
+on the host by the driver function \code{cuTensorMapEncodeTiled}, and from
+then on it is opaque; the CUDA headers state that it should be accessed only
+through the CUDA APIs and PTX. Its parameters describe the array in global
+memory and the box which one TMA operation moves. Figure~\ref{fig:bw02-tensormap}
+shows these parameters for a two-dimensional row-major matrix, and
+Table~\ref{tab:bw02-mapparams} lists the rules which the CUDA~13.0 header
+\code{cuda.h} documents for each of them.
 
 \begin{figure}[tbp]
 \centering
@@ -253,12 +258,12 @@ Table~\ref{tab:bw02-mapparams} lists the rules that the CUDA~13.0 header
   \draw[flow, gpudark] (10,5) .. controls (14,3.6) and (18,3.6) .. (22,5);
 \end{tikzpicture}
 \caption{Geometry of a two-dimensional tensor map. The array has
-\code{globalDim} elements in each dimension, dimension~0 contiguous; the
+\code{globalDim} elements in each dimension, with dimension~0 contiguous; the
 stride of each higher dimension is given in bytes and may include padding.
-A TMA load copies the box whose first element is at the given coordinate (in
-elements) into a dense box in shared memory. Coordinates are signed; elements
-of a box that fall outside the array are not read but filled with zero (or a
-NaN), so a kernel can load edge tiles without bounds checks.}
+A TMA load copies the box whose first element lies at the given coordinate
+(in elements) into a dense box in shared memory. Coordinates are signed, and
+elements of a box which fall outside the array are not read but filled with
+zero (or a NaN), so that a kernel can load edge tiles without bounds checks.}
 \label{fig:bw02-tensormap}
 \end{figure}
 
@@ -293,8 +298,8 @@ Parameter & Meaning and constraints \\
 \end{table}
 
 Our helper in \code{bw02\_common.h} builds a map for a row-major float matrix.
-Dimension~0 is the \emph{contiguous} one, so a matrix of
-\code{rows} $\times$ \code{cols} is described as \{\code{cols}, \code{rows}\}:
+Note that dimension~0 is the \emph{contiguous} one, so that a matrix of
+\code{rows} $\times$ \code{cols} is described as \{\code{cols}, \code{rows}\}.
 
 \begin{lstlisting}
 static inline CUtensorMap make_map_2d(const float *base, uint64_t rows,
@@ -313,50 +318,52 @@ static inline CUtensorMap make_map_2d(const float *base, uint64_t rows,
 
 \subsection{Getting the descriptor to the kernel}
 
-The TMA reads the descriptor from memory when the copy is issued, so the
-descriptor must be in a memory space it can address. The common way is to
-pass it by value as a kernel parameter declared
+Since the TMA reads the descriptor from memory when the copy is issued, the
+descriptor must reside in a memory space which the TMA can address. The common
+way is to pass it by value as a kernel parameter declared
 \code{const \_\_grid\_constant\_\_ CUtensorMap}; the qualifier tells the
-compiler that the parameter is never modified, so its address in the
-parameter space can be handed to the instruction. All our kernels do this. A
-descriptor can also live in global memory, and PTX has \code{tensormap.replace}
-to modify fields of such a descriptor on the device (for example the base
-address, when a grouped GEMM moves from one matrix to the next), followed by
-a \code{fence.proxy.tensormap} before use. It compiled for all four targets of
-our probe; we did not run it.
+compiler that the parameter is never modified, so that its address in the
+parameter space can be handed to the instruction, and all our kernels do
+this. A descriptor can also live in global memory, and PTX provides
+\code{tensormap.replace} to modify fields of such a descriptor on the device
+(for example the base address, when a grouped GEMM moves from one matrix to
+the next), followed by a \code{fence.proxy.tensormap} before use. This
+instruction compiled for all four targets of our probe, but we did not run it.
 
 \subsection{Interleave, L2 promotion and out-of-bounds fill}
 
-Three parameters concern the memory system rather than the box.
+The three remaining parameters concern the memory system rather than the box.
 \emph{Interleave} serves layouts in which a group of channels is stored
 contiguously (16 or 32 bytes) and the remaining dimensions are outer, as in
 the NC/8HWC8 layout of some convolution libraries. \emph{L2 promotion} sets
-the size of the request that L2 makes to DRAM on a miss; promoting to 128 or
-256 bytes fetches neighbouring sectors that the next box will probably need.
-\emph{Out-of-bounds fill} decides what the elements of a box outside the
-array become. With zero fill, a GEMM whose $K$ is not a multiple of the tile
-edge can load the last tile unconditionally: the missing elements are zero
-and contribute nothing to the dot products. This removes the boundary
-predicates that the hand-written tiled kernel of Chapter~\ref{ch:math} needs.
+the size of the request which L2 makes to DRAM on a miss; promoting to 128 or
+256 bytes fetches neighboring sectors which the next box will probably need.
+\emph{Out-of-bounds fill} decides what becomes of the elements of a box which
+lie outside the array. With zero fill, a GEMM whose $K$ is not a multiple of
+the tile edge can load the last tile unconditionally, since the missing
+elements are zero and contribute nothing to the dot products. This removes the
+boundary predicates which the hand-written tiled kernel of
+Chapter~\ref{ch:math} needs.
 
 \section{The bulk copy instructions}
 \label{sec:bw02-bulk}
 
 \subsection{Tile mode}
 
-The PTX instruction that the probe of Chapter~\ref{ch:bwchip} compiled, and
-that all TMA kernels of this chapter use, is
+The PTX instruction which the probe of Chapter~\ref{ch:bwchip} compiled, and
+which all the TMA kernels of this chapter use, is the following.
 \begin{lstlisting}[style=asm]
 cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes
         [dst_smem], [tensor_map, {x, y}], [mbar];
 \end{lstlisting}
-Read from left to right: an asynchronous bulk tensor copy of a
-two-dimensional box, destination in the shared-memory window of the cluster
-(a CTA's own shared memory is part of that window, \S\ref{sec:bw02-cluster}),
-source in global memory, completion reported to an mbarrier as a number of
-bytes. \code{\{x, y\}} is the coordinate of the box's first element,
-dimension~0 first. The store and the reduction go the other way and complete
-through a \emph{bulk group} instead of an mbarrier:
+Read from left to right, it says: an asynchronous bulk tensor copy of a
+two-dimensional box, with its destination in the shared-memory window of the
+cluster (a CTA's own shared memory is part of that window,
+\S\ref{sec:bw02-cluster}), its source in global memory, and its completion
+reported to an mbarrier as a number of bytes. Here \code{\{x, y\}} is the
+coordinate of the first element of the box, dimension~0 first. The store and
+the reduction go the other way, and they complete through a \emph{bulk group}
+instead of an mbarrier.
 \begin{lstlisting}[style=asm]
 cp.async.bulk.tensor.2d.global.shared::cta.bulk_group [tensor_map, {x, y}], [src_smem];
 cp.reduce.async.bulk.tensor.2d.global.shared::cta.add.tile.bulk_group
@@ -366,26 +373,26 @@ cp.async.bulk.wait_group.read 0;  // wait until all groups have finished READING
 \end{lstlisting}
 The reduction combines the box element-wise with what is in global memory
 (\code{.add}, \code{.min}, \code{.max}, \code{.inc}, \code{.dec}, \code{.and},
-\code{.or}, \code{.xor}, depending on the type); a split-$K$ GEMM can
-accumulate partial tiles this way without atomics in the kernel. Besides the
+\code{.or}, \code{.xor}, depending on the type), and in this way a split-$K$
+GEMM can accumulate partial tiles without atomics in the kernel. Besides the
 tensor forms there are one-dimensional bulk copies without a tensor map
-(\code{cp.async.bulk} with a byte count, 16-byte multiples), bulk reductions
-(\code{cp.reduce.async.bulk}), copies from one CTA's shared memory into
-another's (\S\ref{sec:bw02-dsmem}) and L2 prefetches
-(\code{cp.async.bulk.prefetch.tensor}). All of these compiled for
+(\code{cp.async.bulk} with a byte count, in 16-byte multiples), bulk
+reductions (\code{cp.reduce.async.bulk}), copies from the shared memory of one
+CTA into that of another (\S\ref{sec:bw02-dsmem}), and L2 prefetches
+(\code{cp.async.bulk.prefetch.tensor}), and all of these compiled for
 \code{sm\_121a}. In SASS the tile load is \code{UTMALDG}, the store
-\code{UTMASTG}, the reduction \code{UTMAREDG}; these instructions take
-uniform registers, which says that they are issued once per warp, not once
-per thread.
+\code{UTMASTG} and the reduction \code{UTMAREDG}. These instructions take
+uniform registers, which tells us that they are issued once per warp rather
+than once per thread.
 
 \subsection{What the instructions become}
 
-Table~\ref{tab:bw02-sass} collects the SASS that \code{ptxas} of CUDA~13.0
+Table~\ref{tab:bw02-sass} collects the SASS which \code{ptxas} of CUDA~13.0
 produced for the data-movement PTX of this chapter on \code{sm\_121a}
 (\code{bw02\_tma\_copy\_sm121a.sass}, \code{bw02\_clc\_kernel\_sm121a.sass},
-and \code{cuobjdump} of the other binaries). NVIDIA does not document SASS;
-the mnemonics are what the disassembler prints, and the descriptions are
-inferred from the PTX that produced them.
+and \code{cuobjdump} of the other binaries). Since NVIDIA does not document
+SASS, the mnemonics are simply what the disassembler prints, and the
+descriptions are inferred from the PTX which produced them.
 
 \begin{table}[tbp]
 \centering\small
@@ -416,26 +423,26 @@ PTX & SASS on \code{sm\_121a} \\
 \end{tabular}
 \end{table}
 
-Two patterns stand out. The TMA, bulk-copy, cluster-barrier and CLC
-instructions all take their operands in uniform registers (\code{UR}),
-registers shared by the warp: they are warp-level commands to a unit outside
-the thread datapath, issued once however many threads are active. And the
-barrier operations form one family (\code{SYNCS}) whose \code{TRANS64}
-variants carry the transaction count.
+It is interesting to observe two patterns in the table. The TMA, bulk-copy,
+cluster-barrier and CLC instructions all take their operands in uniform
+registers (\code{UR}), which are shared by the warp; they are thus warp-level
+commands to a unit outside the thread datapath, issued once however many
+threads are active. Moreover, the barrier operations form one family
+(\code{SYNCS}), whose \code{TRANS64} variants carry the transaction count.
 
 \subsection{im2col mode}
 
-A convolution can be computed as a matrix product if the input patches that
+A convolution can be computed as a matrix product if the input patches which
 each output pixel needs are laid out as the rows of a matrix (``image to
-column''). Materialising that matrix multiplies the input size by the filter
-area. The TMA's im2col mode performs the rearrangement on the fly: the tensor
-map (\code{cuTensorMapEncodeIm2col}) describes an NHWC activation tensor, a
-bounding box in the spatial dimensions and a number of pixels per load; the
-instruction takes the coordinate of the first output pixel and per-dimension
-filter offsets, and writes the gathered pixels as dense rows of channels into
-shared memory (Figure~\ref{fig:bw02-im2col}). Our probe of the
-four-dimensional form compiled to \code{UTMALDG.4D.IM2COL} for both
-\code{sm\_100a} and \code{sm\_121a}; we did not run it.
+column''), but materialising that matrix multiplies the input size by the
+filter area. The im2col mode of the TMA performs the rearrangement on the fly.
+The tensor map (\code{cuTensorMapEncodeIm2col}) describes an NHWC activation
+tensor, a bounding box in the spatial dimensions and a number of pixels per
+load; the instruction takes the coordinate of the first output pixel and the
+filter offsets in each dimension, and writes the gathered pixels as dense rows
+of channels into shared memory (Figure~\ref{fig:bw02-im2col}). Our probe of
+the four-dimensional form compiled to \code{UTMALDG.4D.IM2COL} for both
+\code{sm\_100a} and \code{sm\_121a}, though we did not run it.
 
 \begin{figure}[tbp]
 \centering
@@ -462,10 +469,10 @@ four-dimensional form compiled to \code{UTMALDG.4D.IM2COL} for both
   \draw[flow, accent] (6,2.4) .. controls (11,-0.6) and (17,-1.4) .. (20,1);
 \end{tikzpicture}
 \caption{TMA im2col mode. For each filter offset $(r,s)$ one instruction
-gathers the input pixels that a row of consecutive output pixels needs at that
-offset and writes them as dense rows of $C$ channels. A convolution then runs
-as $R\cdot S$ accumulating matrix products over the same shared-memory
-layout that a GEMM uses; the im2col matrix never exists in global memory.}
+gathers the input pixels which a row of consecutive output pixels needs at
+that offset, and writes them as dense rows of $C$ channels. A convolution then
+runs as $R\cdot S$ accumulating matrix products over the same shared-memory
+layout which a GEMM uses, and the im2col matrix never exists in global memory.}
 \label{fig:bw02-im2col}
 \end{figure}
 
@@ -474,32 +481,32 @@ layout that a GEMM uses; the im2col matrix never exists in global memory.}
 
 \subsection{The object}
 
-An mbarrier is a 64-bit object in shared memory that the hardware interprets.
-According to the PTX ISA it holds four things: the current \emph{phase}, the
+An mbarrier is a 64-bit object in shared memory which the hardware
+interprets. According to the PTX ISA it holds the current \emph{phase}, the
 number of arrivals still \emph{pending} in this phase, the \emph{expected}
-arrival count that the pending count is reset to when a phase completes, and
-a \emph{transaction count} (tx-count) of asynchronous work, measured in
-bytes for copies. A phase completes when the pending arrivals reach zero
-\emph{and} the tx-count is zero; then the phase number advances and the
+arrival count to which the pending count is reset when a phase completes, and
+a \emph{transaction count} (tx-count) of asynchronous work, which for copies
+is measured in bytes. A phase completes when the pending arrivals reach zero
+\emph{and} the tx-count is zero, whereupon the phase number advances and the
 pending count is reloaded. \code{mbarrier.init} sets the expected count,
-which the PTX ISA limits to the range 1 to $2^{20}-1$; the tx-count is limited
-to the same magnitude.
+which the PTX ISA limits to the range 1 to $2^{20}-1$, and the tx-count is
+limited to the same magnitude.
 
-Four operations act on it:
+The following four operations act on an mbarrier.
 \begin{itemize}
 \item \code{mbarrier.arrive} decrements the pending count by one (or by a given count);
 \item \code{mbarrier.expect\_tx} increments the tx-count by the number of bytes
-  that are about to arrive; \code{mbarrier.arrive.expect\_tx} does both in one
-  instruction, which is what a producer normally issues;
+  which are about to arrive, and \code{mbarrier.arrive.expect\_tx} does both
+  in one instruction; this is what a producer normally issues;
 \item \code{complete\_tx} decrements the tx-count; it is not issued by threads
-  but performed by the TMA as bytes land in shared memory, which is what the
-  suffix \code{.mbarrier::complete\_tx::bytes} of the copy requests;
+  but performed by the TMA as the bytes land in shared memory, and it is
+  requested by the suffix \code{.mbarrier::complete\_tx::bytes} of the copy;
 \item \code{mbarrier.try\_wait.parity P} returns true once the phase with parity
-  $P$ has completed. It may suspend the thread for a system-dependent time
-  before returning false, so a wait is a loop around it.
+  $P$ has completed. Since it may suspend the thread for a system-dependent
+  time before returning false, a wait is written as a loop around it.
 \end{itemize}
 Because only the parity is tested, a waiter needs no copy of the phase number,
-just one bit per barrier that it flips after each successful wait.
+only one bit per barrier, which it flips after each successful wait.
 Figure~\ref{fig:bw02-mbar-state} shows the states.
 
 \begin{figure}[tbp]
@@ -518,26 +525,26 @@ Figure~\ref{fig:bw02-mbar-state} shows the states.
      {consumer, local bit \code{ph} = 0:\\\code{while(!try\_wait\_parity(b,ph));}\\\code{ph \^{}= 1;}};
 \end{tikzpicture}
 \caption{The mbarrier as a state machine. A phase stays open until both its
-arrivals and its transaction bytes are accounted for. The producer's
-\code{arrive.expect\_tx} both arrives and announces the bytes; the TMA
-subtracts bytes as they land. A waiter tests the parity of the phase it
+arrivals and its transaction bytes have been accounted for. The producer's
+\code{arrive.expect\_tx} both arrives and announces the bytes, and the TMA
+subtracts bytes as they land. A waiter tests the parity of the phase which it
 expects to complete: \code{try\_wait.parity 0} succeeds once phase 0 has
-completed, \code{try\_wait.parity 1} once phase 1 has.}
+completed, and \code{try\_wait.parity 1} once phase 1 has.}
 \label{fig:bw02-mbar-state}
 \end{figure}
 
-The order of \code{expect\_tx} and \code{complete\_tx} within a phase does not
-matter: bytes that land before they were announced drive the tx-count
-negative, and the phase still cannot complete while the producer's arrival is
-pending. This is what makes multicast work (\S\ref{sec:bw02-multicast}),
-where bytes arrive from other CTAs whose timing the receiver does not
-control.
+Note that the order of \code{expect\_tx} and \code{complete\_tx} within a
+phase does not matter. Bytes which land before they were announced drive the
+tx-count negative, and the phase still cannot complete while the producer's
+arrival is pending. This property is what makes multicast work
+(\S\ref{sec:bw02-multicast}), since there the bytes arrive from other CTAs
+whose timing the receiver does not control.
 
 \subsection{One TMA load, step by step}
 
 The smallest complete TMA program is the probe kernel \code{tma.cu} of
-Chapter~\ref{ch:bwchip}; the essential lines, as used in our copy kernels
-(\code{bw02\_tma\_copy.cu}), are:
+Chapter~\ref{ch:bwchip}; its essential lines, as we use them in our copy
+kernels (\code{bw02\_tma\_copy.cu}), are the following.
 \begin{lstlisting}
 __shared__ alignas(1024) float s[BR * BC];
 __shared__ alignas(8) uint64_t bar;
@@ -551,8 +558,8 @@ __syncthreads();                      // nobody waits on an uninitialised barrie
 mbar_wait(&bar, 0);                   // phase 0 completes when all bytes are in s
 \end{lstlisting}
 Figure~\ref{fig:bw02-tx-timeline} follows the barrier through this sequence.
-In SASS (\code{bw02\_tma\_copy\_sm121a.sass}) the four PTX operations become
-\code{SYNCS.EXCH.64} (initialise), \code{SYNCS.ARRIVE.TRANS64} (arrive with
+In SASS (\code{bw02\_tma\_copy\_sm121a.sass}) the four PTX operations turn into
+\code{SYNCS.EXCH.64} (initialize), \code{SYNCS.ARRIVE.TRANS64} (arrive with
 transaction bytes), \code{UTMALDG.2D} (the copy) and
 \code{SYNCS.PHASECHK.TRANS64.TRYWAIT} (the parity test) in a loop.
 
@@ -577,36 +584,37 @@ transaction bytes), \code{UTMALDG.2D} (the copy) and
   \draw[accent, very thick] (9.0,-1.4) -- (9.0,4.2) node[above, accent]{phase 0 complete};
   \node[note] at (4.5,-1.9) {p = pending arrivals; a 32$\times$32 float box of 4096 bytes};
 \end{tikzpicture}
-\caption{Timeline of a single TMA load into a CTA. Thread 0 initialises the
+\caption{Timeline of a single TMA load into a CTA. Thread 0 initializes the
 barrier with one expected arrival, arrives while announcing 4096 bytes, and
 issues the copy. The TMA subtracts bytes as they land (the 1\,KB granules are
-illustrative; NVIDIA does not document the granularity). When the count
-reaches zero with no arrival pending, the phase completes and every waiting
-thread proceeds.}
+only illustrative, since NVIDIA does not document the granularity). When the
+count reaches zero with no arrival pending, the phase completes and every
+waiting thread proceeds.}
 \label{fig:bw02-tx-timeline}
 \end{figure}
 
 \subsection{Proxies and fences}
 
-The TMA does not access shared memory the way load and store instructions do.
-The PTX memory model describes this with \emph{proxies}: ordinary
-instructions act through the \emph{generic proxy}, the TMA and other bulk
-copies through the \emph{async proxy}, and the two are not ordered with each
-other unless a proxy fence says so. Three situations need attention:
+The TMA does not access shared memory in the way that load and store
+instructions do. The PTX memory model describes this with \emph{proxies}.
+Ordinary instructions act through the \emph{generic proxy}, whereas the TMA
+and the other bulk copies act through the \emph{async proxy}, and the two are
+not ordered with each other unless a proxy fence says so. There are three
+situations which need attention.
 \begin{enumerate}
-\item After initialising an mbarrier with ordinary instructions and before the
-  TMA signals it: \code{fence.mbarrier\_init.release.cluster} (needed when
+\item After initializing an mbarrier with ordinary instructions and before the
+  TMA signals it, we need \code{fence.mbarrier\_init.release.cluster} (when
   other CTAs of a cluster will signal it) and \code{fence.proxy.async.shared::cta}.
 \item After threads have written a tile into shared memory and before a TMA
-  store reads it: \code{fence.proxy.async.shared::cta} by the writing threads,
-  then a barrier, then the store (Figure~\ref{fig:bw02-proxies}).
-\item Before a buffer that the async proxy has read is overwritten by threads:
-  the store's \code{wait\_group.read} guarantees that the TMA has finished
-  reading.
+  store reads it, the writing threads issue \code{fence.proxy.async.shared::cta},
+  followed by a barrier and then the store (Figure~\ref{fig:bw02-proxies}).
+\item Before threads overwrite a buffer which the async proxy has read, the
+  store's \code{wait\_group.read} guarantees that the TMA has finished
+  reading it.
 \end{enumerate}
-Waiting on an mbarrier that a TMA load completed is itself sufficient to see
-the loaded data with ordinary loads; no extra fence is needed on the
-consumer side. In SASS the proxy fence is \code{FENCE.VIEW.ASYNC.S}.
+Waiting on an mbarrier which a TMA load has completed is by itself sufficient
+to see the loaded data with ordinary loads, so no extra fence is needed on the
+consumer side. In SASS the proxy fence appears as \code{FENCE.VIEW.ASYNC.S}.
 
 \begin{figure}[tbp]
 \centering
@@ -626,15 +634,15 @@ consumer side. In SASS the proxy fence is \code{FENCE.VIEW.ASYNC.S}.
   \end{scope}
 \end{tikzpicture}
 \caption{Ordering a TMA store after ordinary shared-memory writes. The proxy
-fence makes the generic-proxy writes visible to the async proxy; the barrier
-makes every thread's fence precede the store. \code{wait\_group.read} waits
-only until the TMA has read shared memory, which is enough to reuse the
-buffer; \code{wait\_group} without \code{.read} waits until the data is
-globally visible.}
+fence makes the generic-proxy writes visible to the async proxy, and the
+barrier makes every thread's fence precede the store. \code{wait\_group.read}
+waits only until the TMA has read shared memory, which is enough to reuse the
+buffer, whereas \code{wait\_group} without \code{.read} waits until the data
+is globally visible.}
 \label{fig:bw02-proxies}
 \end{figure}
 
-The transpose kernel of the next section uses exactly this sequence:
+The transpose kernel of the next section uses exactly this sequence.
 \begin{lstlisting}
 for (int j = threadIdx.y; j < T; j += 8)      // warp reads a row, writes a column
   sout[idx<SWZ>(threadIdx.x, j)] = sin_[idx<SWZ>(j, threadIdx.x)];
@@ -646,32 +654,33 @@ if (tid == 0) {
   bulk_wait_read0();          // shared memory must stay valid until read
 }
 \end{lstlisting}
-In SASS the store is \code{UTMASTG.2D} followed by \code{UTMACMDFLUSH}, the
-commit of the bulk group.
+In SASS the store is \code{UTMASTG.2D}, followed by \code{UTMACMDFLUSH}, which
+commits the bulk group.
 
 \section{Shared-memory banks and swizzling}
 \label{sec:bw02-swizzle}
 
 \subsection{Banks}
 
-Shared memory is divided into 32 banks of 4-byte words; word $w$ lives in bank
-$w \bmod 32$, so a 128-byte line covers each bank once. A warp's shared-memory
-instruction completes in one pass (one \emph{wavefront}) if its 32 threads
-touch 32 different banks, or the same word in a bank; if $k$ threads touch
-$k$ different words of one bank, the access is replayed and takes $k$
-wavefronts (a $k$-way bank conflict). Modular's Blackwell series gives the
-same arithmetic: 32 banks, 4 bytes wide, up to 128 bytes per cycle. On the
-\GB{} our local read test of \S\ref{sec:bw02-dsmem} reached 103 to 106 bytes
-per clock per SM, 80--83\,\% of that figure.
+Shared memory is divided into 32 banks of 4-byte words. Word $w$ lives in bank
+$w \bmod 32$, so that a 128-byte line covers each bank exactly once. A warp's
+shared-memory instruction completes in one pass (one \emph{wavefront}) if its
+32 threads touch 32 different banks, or the same word in a bank; if $k$
+threads touch $k$ different words of one bank, the access is replayed and
+takes $k$ wavefronts (a $k$-way bank conflict). Modular's Blackwell series
+gives the same arithmetic, with 32 banks, 4 bytes wide, and up to 128 bytes
+per cycle. On the \GB{} our local read test of \S\ref{sec:bw02-dsmem} reached
+103 to 106 bytes per clock per SM, which is 80--83\,\% of that figure.
 
-A transpose through shared memory is the textbook conflict. Threads of a warp
-read a row of the tile (32 consecutive words, 32 banks) and write a column
-(32 words with a stride of 32 words, all in the same bank).
-Figure~\ref{fig:bw02-banks} shows the bank histogram of the column write in
-three layouts. The classic remedy is padding: declare the tile as
-\code{float s[32][33]}, so that row $t$ starts in bank $t$ and column $j$ of
-row $t$ is in bank $(t+j) \bmod 32$. Padding is not available to the TMA,
-which writes a dense box. The TMA instead offers \emph{swizzling}.
+A transpose through shared memory is the textbook example of a conflict. The
+threads of a warp read a row of the tile (32 consecutive words in 32 banks)
+and write a column (32 words with a stride of 32 words, all in the same
+bank). Figure~\ref{fig:bw02-banks} shows the bank histogram of the column
+write in three layouts. The classic remedy is padding, in which we declare the
+tile as \code{float s[32][33]}, so that row $t$ starts in bank $t$ and column
+$j$ of row $t$ falls in bank $(t+j) \bmod 32$. However, padding is not
+available to the TMA, which writes a dense box; the TMA offers
+\emph{swizzling} in its place.
 
 \begin{figure}[tbp]
 \centering
@@ -692,10 +701,10 @@ which writes a dense box. The TMA instead offers \emph{swizzling}.
   \foreach \b in {0,...,31} { \fill[gpu!80] (\b,-110) rectangle (\b+0.92,-109); }
   \node[anchor=west, font=\tiny] at (32.5,-1) {bank};
 \end{tikzpicture}
-\caption{Bank histogram of one warp instruction that writes column $j=0$ of a
-$32\times32$ float tile (thread $t$ writes row $t$). Bar height is the number
-of threads that hit the bank. The swizzled layout spreads the column over 8
-banks, the padded layout over all 32.}
+\caption{Bank histogram of one warp instruction which writes column $j=0$ of a
+$32\times32$ float tile (thread $t$ writes row $t$). The height of a bar is the
+number of threads which hit that bank. The swizzled layout spreads the column
+over 8 banks, and the padded layout over all 32.}
 \label{fig:bw02-banks}
 \end{figure}
 
@@ -704,16 +713,17 @@ banks, the padded layout over all 32.}
 A swizzle permutes the 16-byte chunks within each 128-byte line of shared
 memory as a function of the line number, so that what is a column in the
 logical tile lands in different banks in different lines. The TMA modes are
-defined on shared-memory \emph{addresses}: with the 128-byte mode, address bits
-4--6 (the chunk within a line) are XORed with bits 7--9 (the line number modulo
-8); the 64-byte mode XORs bits 4--5 with bits 7--8, the 32-byte mode bit 4
-with bit 7. CuTe writes these as \code{Swizzle<3,4,3>}, \code{Swizzle<2,4,3>}
-and \code{Swizzle<1,4,3>} (Chapter~\ref{ch:cute}), and Modular's series uses the
-same notation for the 128-byte mode. Because the pattern is a function of the
-address, the box must start at an address aligned to the pattern's repeat
-(1024 bytes for the 128-byte mode) for the pattern seen by the kernel to begin
-at line 0; our kernels align their buffers to 1024 bytes.
-Figure~\ref{fig:bw02-swizzle} draws the three permutations.
+defined on shared-memory \emph{addresses}. With the 128-byte mode, address
+bits 4--6 (the chunk within a line) are XORed with bits 7--9 (the line number
+modulo 8); the 64-byte mode XORs bits 4--5 with bits 7--8, and the 32-byte
+mode bit 4 with bit 7. CuTe writes these as \code{Swizzle<3,4,3>},
+\code{Swizzle<2,4,3>} and \code{Swizzle<1,4,3>} (Chapter~\ref{ch:cute}), and
+Modular's series uses the same notation for the 128-byte mode. Since the
+pattern is a function of the address, the box must start at an address
+aligned to the repeat of the pattern (1024 bytes for the 128-byte mode) if the
+pattern seen by the kernel is to begin at line 0, and for this reason our
+kernels align their buffers to 1024 bytes. Figure~\ref{fig:bw02-swizzle}
+draws the three permutations.
 
 \begin{figure}[tbp]
 \centering
@@ -739,11 +749,11 @@ Figure~\ref{fig:bw02-swizzle} draws the three permutations.
   }
 \end{tikzpicture}
 \caption{The three TMA swizzle modes. Each row is a 128-byte line of shared
-memory, each column a 16-byte chunk (four banks); the number in a cell is the
-logical chunk stored there. In the 128-byte mode any logical chunk index
-appears once in every column over eight lines, so eight lines' worth of one
-logical column cover all 32 banks. The 32- and 64-byte modes repeat after 2
-and 4 lines and serve boxes whose inner edge is 32 or 64 bytes.}
+memory and each column a 16-byte chunk (four banks); the number in a cell is
+the logical chunk stored there. In the 128-byte mode any logical chunk index
+appears once in every column over eight lines, so that eight lines' worth of
+one logical column cover all 32 banks. The 32- and 64-byte modes repeat after
+2 and 4 lines, and serve boxes whose inner edge is 32 or 64 bytes.}
 \label{fig:bw02-swizzle}
 \end{figure}
 
@@ -751,22 +761,22 @@ For a $32\times32$ float tile with the 128-byte swizzle, element $(r,c)$ is at
 word $32r + 4\,((c \gg 2) \oplus (r \bmod 8)) + (c \bmod 4)$, which is the
 function \code{idx<true>} in \code{bw02\_tma\_copy.cu}. A column write by 32
 threads ($r = 0\ldots31$, $c$ fixed) then hits bank
-$4\,((c\gg 2)\oplus (r \bmod 8)) + c \bmod 4$: eight different banks, four
-threads each. For 4-byte elements the 128-byte swizzle therefore reduces a
-32-way conflict to a 4-way one, not to none; it was designed for the
-16-byte rows of the $8\times8$ core matrices that tensor-core instructions
-read (\code{ldmatrix} and the MMA descriptors of Chapter~\ref{ch:bwtensor}),
-for which it is conflict-free. The 128-byte variants added for Blackwell
-(\code{SWIZZLE\_128B\_ATOM\_32B}, \code{\_ATOM\_64B}) permute 32- or 64-byte
-atoms instead of 16-byte chunks; the CUDA header lists them, and we did not
-test them.
+$4\,((c\gg 2)\oplus (r \bmod 8)) + c \bmod 4$, that is, eight different banks
+with four threads each. For 4-byte elements the 128-byte swizzle thus reduces
+a 32-way conflict to a 4-way one, but it does not remove the conflict
+altogether. It was designed for the 16-byte rows of the $8\times8$ core
+matrices which tensor-core instructions read (\code{ldmatrix} and the MMA
+descriptors of Chapter~\ref{ch:bwtensor}), and for those it is conflict-free.
+The 128-byte variants added for Blackwell (\code{SWIZZLE\_128B\_ATOM\_32B},
+\code{\_ATOM\_64B}) permute 32- or 64-byte atoms instead of 16-byte chunks;
+the CUDA header lists them, but we did not test them.
 
 \subsection{Measuring the conflicts}
 
 Nsight Compute counts bank conflicts directly
 (\nolinkurl{l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st}). For the
 TMA transpose of a $4096\times4096$ matrix, with 524{,}288 shared-store warp
-instructions in each variant, the counts were:
+instructions in each variant, we obtained the following counts.
 
 \begin{center}\small
 \begin{tabular}{@{}lrr@{}}
@@ -782,38 +792,40 @@ padded \code{[32][33]} (plain loads, no TMA) & 0 & 0 \\
 
 The predicted extra wavefronts are 31 and 3 per instruction. The
 Speed-of-Light section of the same profile shows the cost in the shared-memory
-pipeline: L1/shared throughput 27.8\,\% of peak for the dense layout,
-6.9\,\% for the swizzled one, with the same bytes moved. The run time did not
-change (\S\ref{sec:bw02-exp1}): at this size the transpose is limited by DRAM,
-and the conflicts only consume shared-memory bandwidth that nothing else
-wanted. In a GEMM, where the same shared memory feeds the tensor cores, they
-would not be free; Modular reports that removing them roughly doubled the
-throughput of its TMA kernel on a B200 (from 155 to 288 TFLOP/s).
+pipeline, with an L1/shared throughput of 27.8\,\% of peak for the dense
+layout and 6.9\,\% for the swizzled one, for the same bytes moved. The run
+time, however, did not change (\S\ref{sec:bw02-exp1}); at this size the
+transpose is limited by DRAM, and the conflicts consume only shared-memory
+bandwidth which nothing else wanted. In a GEMM, where the same shared memory
+feeds the tensor cores, they would not come for free, and Modular reports that
+removing them roughly doubled the throughput of its TMA kernel on a B200 (from
+155 to 288 TFLOP/s).
 
 \section{Experiment: TMA, \code{cp.async} and plain loads on the \GB{}}
 \label{sec:bw02-exp1}
 
-\code{bw02\_tma\_copy.cu} copies and transposes an $N\times N$ float matrix
-($N = 8192$, 256\,MiB per matrix) with the three mechanisms of
-Figure~\ref{fig:bw02-paths}. The copy kernels are: a grid-stride
-\code{float4} copy as a reference; one $32\times32$ tile per block with plain
-loads and stores; the same with one 16-byte \code{cp.async} per thread into
-shared memory followed by a \code{float4} store; and TMA load plus TMA store
-of boxes of $32\times32$, $32\times128$ and $64\times64$ floats, issued by one
-thread of a 32-thread block. The transposes are the padded plain-load kernel,
-its \code{cp.async} counterpart (4-byte copies into the padded tile), and the
-TMA kernel of \S\ref{sec:bw02-mbarrier} with and without the 128-byte swizzle.
-Every kernel's result was compared with the host's element by element, and
-every kernel ran first at $N = 256$ under \code{compute-sanitizer --tool memcheck}
-without errors.
+The program \code{bw02\_tma\_copy.cu} copies and transposes an $N\times N$
+float matrix ($N = 8192$, 256\,MiB per matrix) with each of the three
+mechanisms of Figure~\ref{fig:bw02-paths}. Among the copy kernels we have a
+grid-stride \code{float4} copy as a reference, a kernel with one $32\times32$
+tile per block using plain loads and stores, the same kernel with one 16-byte
+\code{cp.async} per thread into shared memory followed by a \code{float4}
+store, and finally a TMA load plus TMA store of boxes of $32\times32$,
+$32\times128$ and $64\times64$ floats, issued by one thread of a 32-thread
+block. The transposes are the padded plain-load kernel, its \code{cp.async}
+counterpart (4-byte copies into the padded tile), and the TMA kernel of
+\S\ref{sec:bw02-mbarrier} with and without the 128-byte swizzle. We compared
+the result of every kernel with that of the host element by element, and every
+kernel was first run at $N = 256$ under
+\code{compute-sanitizer --tool memcheck} without errors.
 
 \begin{table}[tbp]
 \centering\small
 \caption{Copy and transpose of an $8192\times8192$ float matrix on the \GB{}
 (bytes read plus written, 512\,MiB per kernel). Fastest of 6 program runs
-$\times$ 20 repetitions, CUDA~13.0, \code{-arch=sm\_121a}; the GPU was shared
-with a \code{vx-cpp} process (40\,GB) and a Python job (3.8\,GB), utilisation
-before the runs 54--93\,\% (\code{bw02\_tma\_copy\_runs.txt}).}
+$\times$ 20 repetitions, CUDA~13.0, \code{-arch=sm\_121a}. The GPU was shared
+with a \code{vx-cpp} process (40\,GB) and a Python job (3.8\,GB), and its
+utilization before the runs was 54--93\,\% (\code{bw02\_tma\_copy\_runs.txt}).}
 \label{tab:bw02-exp1}
 \begin{tabular}{@{}lrr@{}}
 \toprule
@@ -834,23 +846,23 @@ transpose, TMA, 128\,B swizzle & 2.654 & 202.3 \\
 \end{tabular}
 \end{table}
 
-Table~\ref{tab:bw02-exp1} has the bandwidths. All ten kernels land between
-201 and 224~GB/s, 74--82\,\% of the 273~GB/s that the LPDDR5X interface of
-the \GB{} can deliver (Chapter~\ref{ch:memory}). On a memory-bound copy the
-mechanism does not change the bandwidth: the DRAM is the bottleneck, and each
-mechanism keeps enough bytes in flight to saturate it. The spread between
-runs on the shared machine was larger than the differences between kernels
-(the slowest repetitions of the same kernels took twice as long), which is
-why we report the fastest. What the mechanism does change is the work
-the SM does to move the bytes, and that is what Nsight Compute shows
-(Table~\ref{tab:bw02-ncu1}, $N = 4096$).
+Table~\ref{tab:bw02-exp1} gives the bandwidths. All ten kernels land between
+201 and 224~GB/s, which is 74--82\,\% of the 273~GB/s that the LPDDR5X
+interface of the \GB{} can deliver (Chapter~\ref{ch:memory}). On a
+memory-bound copy the choice of mechanism does not change the bandwidth, since
+the DRAM is the bottleneck and each mechanism keeps enough bytes in flight to
+saturate it. On the shared machine the spread between runs was larger than
+the differences between kernels (the slowest repetitions of the same kernels
+took twice as long), and for this reason we report the fastest. The mechanism
+does, however, change the work which the SM does to move the bytes, and this
+is what Nsight Compute shows us (Table~\ref{tab:bw02-ncu1}, $N = 4096$).
 
 \begin{table}[tbp]
 \centering\small
 \caption{Nsight Compute counters for the copy and transpose kernels at
 $N=4096$ on the \GB{} (warp-level instruction counts;
 \code{bw02\_ncu\_tma\_copy\_table.txt}). Every kernel read and wrote the
-2.10~million 32-byte L2 sectors of one matrix, the minimum.}
+2.10~million 32-byte L2 sectors of one matrix, which is the minimum.}
 \label{tab:bw02-ncu1}
 \begin{tabular}{@{}lrrrrr@{}}
 \toprule
@@ -868,49 +880,50 @@ transpose, TMA swizzled & 0 & 0 & 0 & 49{,}152 & 46.88\,M \\
 \end{tabular}
 \end{table}
 
-Three observations. First, the TMA kernels issue no global load or store
-instructions at all: three TMA-pipe instructions per tile (49{,}152 for the
-16{,}384 tiles of $32\times32$, 12{,}288 for the 4{,}096 tiles of
+We can make three observations. First, the TMA kernels issue no global load
+or store instructions at all; three TMA-pipe instructions per tile (49{,}152
+for the 16{,}384 tiles of $32\times32$, and 12{,}288 for the 4{,}096 tiles of
 $64\times64$) replace 64 \code{LDG} and \code{STG} warp instructions per
 $32\times32$ tile. Second, the \emph{total} instruction count of the TMA
 kernels is not smaller, because the waiting threads spin in the
-\code{try\_wait} loop; in the transposes all 256 threads poll the barrier.
-A real kernel gives the waiting warps other work, or lets the hardware
+\code{try\_wait} loop, and in the transposes all 256 threads poll the barrier.
+A real kernel would give the waiting warps other work, or let the hardware
 suspend them (the time hint of \code{try\_wait}). Third, \code{cp.async}
-halves the instruction count of the plain copy (16-byte copies instead of
-4-byte loads), but in the transpose, where it must copy 4 bytes at a time to
-keep the padded layout, it gains nothing. Under the profiler, which fixes
-the SM clock at 2.14~GHz, durations were 642--745~\textmu s for all kernels;
-the GB10's Nsight Compute reports no DRAM counters (\code{n/a}), so the
-memory sections show L2 throughput only.
+halves the instruction count of the plain copy (with 16-byte copies in place
+of 4-byte loads), but in the transpose, where it must copy 4 bytes at a time
+to keep the padded layout, it gains nothing. Under the profiler, which fixes
+the SM clock at 2.14~GHz, the durations were 642--745~\textmu s for all
+kernels; since Nsight Compute on the GB10 reports no DRAM counters
+(\code{n/a}), the memory sections show only the L2 throughput.
 
 \section{Multistage pipelines}
 \label{sec:bw02-pipeline}
 
 \subsection{Why stages}
 
-A consumer that waits for each tile before requesting the next exposes the
+A consumer which waits for each tile before requesting the next exposes the
 whole memory latency once per tile. With $S$ buffers (stages) in shared
 memory, the producer can have up to $S$ tiles in flight while the consumer
 works on an older one. Little's law states the requirement: to sustain a
-bandwidth $B$ against a round-trip time $t$, $B\cdot t$ bytes must be in flight.
-The stages of a CTA, times the CTAs resident in the machine, must provide
-them. This is the Cell's double buffering with more than two buffers and
-with barriers in place of tag groups.
+bandwidth $B$ against a round-trip time $t$, we must have $B\cdot t$ bytes in
+flight, and these must be provided by the stages of a CTA times the number of
+CTAs resident in the machine. This is nothing other than the Cell's double
+buffering, with more than two buffers and with barriers in place of tag
+groups.
 
 \subsection{Circular buffer with full and empty barriers}
 
-Figure~\ref{fig:bw02-ring} shows the standard organisation, used by
-CUTLASS's \code{PipelineTmaAsync}, by Modular's kernels and by our
-\code{bw02\_pipeline.cu}. Each stage $s$ has a buffer and two mbarriers.
-\code{full[s]} is initialised with an arrival count of 1: the producer arrives
-on it with \code{expect\_tx} and the TMA completes it. \code{empty[s]} is
-initialised with the number of consumer warps: each consumer warp arrives once
-when it has finished reading the buffer. Both sides walk the ring in the same
-order; iteration $i$ uses stage $i \bmod S$ and phase parity
-$\lfloor i/S \rfloor \bmod 2$. The producer of iteration $i \ge S$ waits for
-the \emph{previous} phase of \code{empty[s]}, parity
-$(\lfloor i/S \rfloor - 1) \bmod 2$.
+Figure~\ref{fig:bw02-ring} shows the standard organization, which is used by
+CUTLASS's \code{PipelineTmaAsync}, by Modular's kernels and by our own
+\code{bw02\_pipeline.cu}. Each stage $s$ has a buffer and two mbarriers. The
+barrier \code{full[s]} is initialized with an arrival count of 1; the producer
+arrives on it with \code{expect\_tx}, and the TMA completes it. The barrier
+\code{empty[s]} is initialized with the number of consumer warps, and each
+consumer warp arrives on it once when it has finished reading the buffer.
+Both sides walk the ring in the same order, so that iteration $i$ uses stage
+$i \bmod S$ and phase parity $\lfloor i/S \rfloor \bmod 2$. The producer of
+iteration $i \ge S$ waits for the \emph{previous} phase of \code{empty[s]},
+with parity $(\lfloor i/S \rfloor - 1) \bmod 2$.
 
 \begin{figure}[tbp]
 \centering
@@ -938,14 +951,14 @@ $(\lfloor i/S \rfloor - 1) \bmod 2$.
     iteration $i$: stage $i \bmod S$, parity $\lfloor i/S\rfloor \bmod 2$};
 \end{tikzpicture}
 \caption{A four-stage circular buffer. The producer refills a stage only
-after all consumer warps have released it (\code{empty}); a consumer reads a
-stage only after the TMA has delivered all of its bytes (\code{full}). Each
-barrier completes once per trip around the ring, so its phase parity
+after all the consumer warps have released it (\code{empty}), and a consumer
+reads a stage only after the TMA has delivered all of its bytes (\code{full}).
+Each barrier completes once per trip around the ring, so that its phase parity
 identifies the trip.}
 \label{fig:bw02-ring}
 \end{figure}
 
-The two loops of our row-sum kernel are short enough to show in full:
+The two loops of our row-sum kernel are short enough to show in full.
 \begin{lstlisting}
 if (warp == 0) {                                   // ---- producer
   if (lane == 0)
@@ -968,12 +981,12 @@ if (warp == 0) {                                   // ---- producer
 }
 \end{lstlisting}
 
-Figure~\ref{fig:bw02-timeline} shows what the stages buy. With one stage the
-producer cannot request tile $i+1$ until the consumers have released tile $i$,
-so every tile costs a full memory round trip plus the computation. With four
-stages, four requests are in flight from the start; after the first round
-trip the consumers find each tile ready, and the memory latency disappears
-from the steady state.
+Figure~\ref{fig:bw02-timeline} shows what the stages buy us. With one stage
+the producer cannot request tile $i+1$ until the consumers have released tile
+$i$, so that every tile costs a full memory round trip plus the computation.
+With four stages, four requests are in flight from the start; after the first
+round trip the consumers find each tile ready, and the memory latency
+disappears from the steady state.
 
 \begin{figure}[tbp]
 \centering
@@ -1014,21 +1027,21 @@ from the steady state.
 \caption{Schematic timelines of the same consumer with one and with four
 stages (latency four times the computation per tile). With one stage the
 consumers wait a full round trip for every tile. With four, the producer keeps
-four loads outstanding and the consumers run back to back after the first
-tile.}
+four loads outstanding, and after the first tile the consumers run back to
+back.}
 \label{fig:bw02-timeline}
 \end{figure}
 
 \subsection{Experiment: a TMA-fed row sum with 1 to 16 stages}
 
-\code{bw02\_pipeline.cu} sums the rows of a $16384\times8192$ float matrix
-(512\,MiB) on a persistent grid of one CTA per SM (48 CTAs of 160 threads).
-CTA $b$ handles the row bands $b, b+48, \ldots$; each band of 16 rows is
-streamed through the ring in boxes of $16\times32$ (2\,KB), $16\times64$
-(4\,KB) or $16\times256$ (16\,KB) floats. The data are small integers, so the
-sums are exact and every run was checked against a host reference; the
-kernel also passed \code{memcheck} and \code{racecheck} at small sizes.
-Figure~\ref{fig:bw02-stages} plots the fastest of five runs for each
+The program \code{bw02\_pipeline.cu} sums the rows of a $16384\times8192$
+float matrix (512\,MiB) on a persistent grid of one CTA per SM (48 CTAs of 160
+threads). CTA $b$ handles the row bands $b, b+48, \ldots$, and each band of 16
+rows is streamed through the ring in boxes of $16\times32$ (2\,KB),
+$16\times64$ (4\,KB) or $16\times256$ (16\,KB) floats. Since the data are small
+integers, the sums are exact, and we checked every run against a host
+reference; the kernel also passed \code{memcheck} and \code{racecheck} at small
+sizes. Figure~\ref{fig:bw02-stages} plots the fastest of five runs for each
 configuration.
 
 \begin{figure}[tbp]
@@ -1050,64 +1063,67 @@ configuration.
 \caption{Bandwidth of the TMA-fed row sum on the \GB{} against the number of
 pipeline stages, one CTA per SM (\code{bw02\_pipeline\_best.txt}; fastest of
 five runs, GPU shared with a \code{vx-cpp} process and a Python job). With
-2\,KB boxes a single stage reaches 115~GB/s; three or four stages are needed to
-approach the 210--225~GB/s that the plain-load kernel and larger boxes reach.}
+2\,KB boxes a single stage reaches 115~GB/s, and three or four stages are
+needed to approach the 210--225~GB/s which the plain-load kernel and the
+larger boxes reach.}
 \label{fig:bw02-stages}
 \end{figure}
 
 \begin{measured}[Measured: latency hiding by stages on the \GB{}]
 With 2\,KB boxes and one stage, at most $48 \times 2\,\text{KB} = 96$\,KB are in
-flight in the whole GPU. At 115~GB/s Little's law gives an effective round
-trip of $98{,}304\,\text{B} / 115\,\text{GB/s} \approx 0.85$\,\textmu s per tile, about
-2{,}100 SM clocks at 2.5~GHz; this includes the DRAM latency, the TMA issue,
-the summation and the barrier hand-offs. Sustaining 210~GB/s with that round
-trip needs about 180\,KB in flight, i.e.\ at least two 2\,KB stages per SM;
+flight in the whole GPU. At 115~GB/s, Little's law gives an effective round
+trip of $98{,}304\,\text{B} / 115\,\text{GB/s} \approx 0.85$\,\textmu s per tile, or about
+2{,}100 SM clocks at 2.5~GHz, which includes the DRAM latency, the TMA issue,
+the summation and the barrier hand-offs. To sustain 210~GB/s with that round
+trip we need about 180\,KB in flight, i.e.\ at least two 2\,KB stages per SM;
 the measured curve needs three to four, because the round trip itself grows
-as the memory system fills. With 4\,KB boxes two stages suffice, and 16\,KB
-boxes reach 208~GB/s with a single stage, because one box already holds
-768\,KB in flight across the GPU. The best configuration (16\,KB, $S=3$, 225~GB/s)
-is 9\,\% faster than the plain-load kernel, which keeps its loads in flight
-by unrolling. Stages are a means to bytes in flight; whether 2 or 6 are
-needed depends on the box size and on the number of resident CTAs.
+as the memory system fills up. With 4\,KB boxes two stages suffice, and 16\,KB
+boxes reach 208~GB/s with a single stage, since one box already holds
+768\,KB in flight across the GPU. The best configuration (16\,KB, $S=3$,
+225~GB/s) is 9\,\% faster than the plain-load kernel, which keeps its loads in
+flight by unrolling. Thus stages are a means of putting bytes in flight, and
+whether 2 or 6 are needed depends on the box size and on the number of
+resident CTAs.
 \end{measured}
 
-The occupancy alternative was also measured: a non-persistent plain-load
-kernel with one CTA per row band (1{,}024 CTAs, several resident per SM)
-reached 192~GB/s, hiding latency with warps instead of stages. Pipelined
-kernels exist because a GEMM's CTA needs most of the shared memory for its
-own tiles and cannot count on other CTAs being resident.
+We also measured the alternative of relying on occupancy. A non-persistent
+plain-load kernel with one CTA per row band (1{,}024 CTAs, several resident
+per SM) reached 192~GB/s, hiding latency with warps rather than with stages.
+Pipelined kernels exist because the CTA of a GEMM needs most of the shared
+memory for its own tiles, and so cannot count on other CTAs being resident.
 
 \subsection{Warp specialization and register reallocation}
 
 In our row sum, warp 0 does nothing but issue TMA loads, and warps 1--4 do
-nothing but compute. This division is called \emph{warp specialization}: warps
-of one CTA run different code paths and communicate only through the
-barriers. It replaces the earlier style in which every warp both loaded and
-computed, with \code{\_\_syncthreads()} between the phases. Hopper added a
-complement: \code{setmaxnreg}, which lets the warps of a warpgroup
-(four warps) give up registers (\code{.dec}) or claim them (\code{.inc}) at run
-time, so that a producer warpgroup that needs few registers can hand them to the
-consumer warpgroups that hold accumulators. Our probe
-\code{bw02\_setmaxnreg\_probe.cu} compiled it to
+nothing but compute. This division of labor is called \emph{warp
+specialization}; the warps of one CTA run different code paths and
+communicate only through the barriers. It replaces the earlier style in which
+every warp both loaded and computed, with \code{\_\_syncthreads()} between the
+phases. Hopper added a complement to it, \code{setmaxnreg}, which lets the
+warps of a warpgroup (four warps) give up registers (\code{.dec}) or claim
+them (\code{.inc}) at run time, so that a producer warpgroup which needs few
+registers can hand them over to the consumer warpgroups which hold the
+accumulators. Our probe \code{bw02\_setmaxnreg\_probe.cu} compiled it to
 \code{USETMAXREG.DEALLOC.CTAPOOL} and \code{USETMAXREG.TRY\_ALLOC.CTAPOOL} for
-\code{sm\_90a}, \code{sm\_100a}, \code{sm\_120a} and \code{sm\_121a}; for the
+\code{sm\_90a}, \code{sm\_100a}, \code{sm\_120a} and \code{sm\_121a}. For the
 family-portable \code{sm\_121} target \code{ptxas} rejects it, and when the
-kernel's register count at entry is not fixed (with \code{\_\_maxnreg\_\_}),
-\code{ptxas} ignores the instruction with a warning. We did not measure its
-effect.
+register count of the kernel at entry is not fixed (with
+\code{\_\_maxnreg\_\_}), \code{ptxas} ignores the instruction with a warning.
+We did not measure its effect.
 
 Figure~\ref{fig:bw02-warpspec} compares our two-role CTA with the warp roles
-of the CUTLASS Blackwell dense GEMM kernel for \code{sm\_100a}, as the CUTLASS
-documentation on Cluster Launch Control lists them: an MMA warp, a scheduler
-warp, a mainloop load warp, an epilogue load warp and four epilogue warps.
-Each arrow between roles is a pipeline of the kind in
-Figure~\ref{fig:bw02-ring}, with its own stages and full/empty barriers:
-operand tiles in shared memory (load $\to$ MMA), accumulators in tensor memory
-(MMA $\to$ epilogue; Modular's fourth part double-buffers them in two halves of
-tensor memory), and tile coordinates (scheduler $\to$ everyone, depth 3 in
-CUTLASS). The tensor-memory pipeline exists only on datacenter Blackwell; the
-\code{sm\_120} kernels of CUTLASS (\code{sm120\_gemm\_tma\_warpspecialized\_*})
-keep accumulators in registers.
+of the CUTLASS Blackwell dense GEMM kernel for \code{sm\_100a}, as they are
+listed in the CUTLASS documentation on Cluster Launch Control: an MMA warp, a
+scheduler warp, a mainloop load warp, an epilogue load warp and four epilogue
+warps. Each arrow between roles is a pipeline of the kind shown in
+Figure~\ref{fig:bw02-ring}, with its own stages and full/empty barriers. The
+pipelines carry operand tiles in shared memory (load $\to$ MMA),
+accumulators in tensor memory (MMA $\to$ epilogue; Modular's fourth part
+double-buffers them in two halves of tensor memory), and tile coordinates
+(scheduler $\to$ everyone, depth 3 in CUTLASS). The tensor-memory pipeline
+exists only on datacenter Blackwell, and the \code{sm\_120} kernels of
+CUTLASS (\code{sm120\_gemm\_tma\_warpspecialized\_*}) keep their accumulators
+in registers.
 
 \begin{figure}[tbp]
 \centering
@@ -1135,24 +1151,25 @@ keep accumulators in registers.
   \draw[flow, accent, dashed] (t0 -| eld.north) -- (eld.north);
   \node[accent, above, font=\scriptsize] at (t0 -| ld.north) {tile coordinates (CLC pipeline, depth 3)};
 \end{tikzpicture}
-\caption{Warp specialization. Left: the two roles of our row-sum kernel.
-Right: the roles of CUTLASS's warp-specialized Blackwell GEMM for
-\code{sm\_100a} according to the CUTLASS documentation; every arrow is an
-asynchronous producer-consumer pipeline. The tensor-memory stage does not
-exist on the \GB{}.}
+\caption{Warp specialization. On the left, the two roles of our row-sum
+kernel; on the right, the roles of CUTLASS's warp-specialized Blackwell GEMM
+for \code{sm\_100a} according to the CUTLASS documentation, where every arrow
+is an asynchronous producer-consumer pipeline. The tensor-memory stage does
+not exist on the \GB{}.}
 \label{fig:bw02-warpspec}
 \end{figure}
 
-Which thread of a producer warp issues the copies matters little, but it must
-be exactly one. Hopper added \code{elect.sync}, which picks one active lane of
-a warp and returns a predicate that is true only in it; CUTLASS uses it
-instead of \code{lane == 0} so that the choice is valid even if lane 0 has
-exited or diverged. It compiled for all four targets of our probe. Our kernels
-use \code{threadIdx.x == 0}, which is equivalent when the whole warp is active.
+It matters little which thread of a producer warp issues the copies, but there
+must be exactly one. Hopper added \code{elect.sync}, which picks one active
+lane of a warp and returns a predicate which is true only in that lane;
+CUTLASS uses it in place of \code{lane == 0}, so that the choice remains valid
+even if lane 0 has exited or diverged. It compiled for all four targets of our
+probe. Our kernels use \code{threadIdx.x == 0}, which is equivalent as long as
+the whole warp is active.
 
 CUTLASS wraps the ring in classes whose methods name the four barrier
-operations, which makes kernels written with it easy to read against
-Figure~\ref{fig:bw02-ring}:
+operations, and this makes kernels written with it easy to read against
+Figure~\ref{fig:bw02-ring}.
 
 \begin{center}\small
 \begin{tabular}{@{}ll@{}}
@@ -1174,27 +1191,27 @@ CUTLASS \code{PipelineTmaAsync} & our \code{bw02\_pipeline.cu} \\
 
 \subsection{The cluster}
 
-Hopper added a level to the thread hierarchy between the block and the
-grid: a \emph{cluster} of CTAs that the hardware guarantees to run at the same
-time, on SMs of the same GPU processing cluster (GPC). The cluster's size is
-fixed at compile time (\code{\_\_cluster\_dims\_\_}) or at launch
-(\code{cudaLaunchKernelEx} with the attribute
-\code{cudaLaunchAttributeClusterDimension}); the grid must be a multiple of it.
-The Blackwell tuning guide gives 8 as the largest portable cluster size and
-says that the B200 allows 16 with the function attribute
-\code{cudaFuncAttributeNonPortableClusterSizeAllowed}. Within a cluster, CTAs
-can
+Hopper added a level to the thread hierarchy between the block and the grid,
+namely a \emph{cluster} of CTAs which the hardware guarantees to run at the
+same time, on SMs of the same GPU processing cluster (GPC). The size of the
+cluster is fixed either at compile time (\code{\_\_cluster\_dims\_\_}) or at
+launch (\code{cudaLaunchKernelEx} with the attribute
+\code{cudaLaunchAttributeClusterDimension}), and the grid must be a multiple
+of it. The Blackwell tuning guide gives 8 as the largest portable cluster
+size, and states that the B200 allows 16 with the function attribute
+\code{cudaFuncAttributeNonPortableClusterSizeAllowed}. Within a cluster, the
+CTAs can
 \begin{itemize}
-\item synchronise with a cluster-wide barrier: \code{cluster.sync()} in
+\item synchronize with a cluster-wide barrier (\code{cluster.sync()} in
   cooperative groups, \code{barrier.cluster.arrive} and \code{.wait} in PTX,
-  \code{UCGABAR\_ARV} and \code{UCGABAR\_WAIT} in SASS;
+  \code{UCGABAR\_ARV} and \code{UCGABAR\_WAIT} in SASS);
 \item read, write and perform atomics on each other's shared memory
   (distributed shared memory, DSMEM);
 \item arrive on each other's mbarriers and be the destination of each other's
   bulk copies and TMA multicasts.
 \end{itemize}
 
-The launch in \code{bw02\_cluster.cu} looks like this:
+The launch in \code{bw02\_cluster.cu} is written as follows.
 \begin{lstlisting}
 cudaLaunchConfig_t cfg = {};
 cfg.gridDim = dim3(grid); cfg.blockDim = dim3(block); cfg.dynamicSmemBytes = smem;
@@ -1208,14 +1225,15 @@ CK(cudaLaunchKernelEx(&cfg, kern, args...));
 \subsection{Distributed shared memory}
 \label{sec:bw02-dsmem}
 
-Every CTA's shared memory appears in a \emph{shared::cluster} window, and an
-address in that window names both a CTA rank and an offset. PTX's \code{mapa}
-instruction converts a local shared-memory address into the address of the
-same variable in the CTA of a given rank; \code{ld.shared::cluster},
-\code{st.shared::cluster}, \code{atom.shared::cluster} and the bulk copies then
-access it. Cooperative groups wraps this as \code{cluster.map\_shared\_rank(ptr,
-rank)}, which returns a generic pointer. Figure~\ref{fig:bw02-cluster} shows the
-arrangement for a cluster of four.
+The shared memory of every CTA appears in a \emph{shared::cluster} window,
+and an address in that window names both a CTA rank and an offset. The
+\code{mapa} instruction of PTX converts a local shared-memory address into the
+address of the same variable in the CTA of a given rank, which
+\code{ld.shared::cluster}, \code{st.shared::cluster},
+\code{atom.shared::cluster} and the bulk copies can then access. Cooperative
+groups wraps this as \code{cluster.map\_shared\_rank(ptr, rank)}, which returns
+a generic pointer. Figure~\ref{fig:bw02-cluster} shows the arrangement for a
+cluster of four.
 
 \begin{figure}[tbp]
 \centering
@@ -1238,15 +1256,15 @@ arrangement for a cluster of four.
   \draw[flow, gpudark, very thick] (sh2.east) to[bend left=25] node[above, gpudark, font=\footnotesize\bfseries]{2} (sh3.west);
   \node[note, text width=124mm, align=left] at (6.2,-3.1) {\textcolor{accent}{1}: rank 0 reads rank 1's \code{buf} with \code{mapa(\&buf, 1)} and \code{ld.shared::cluster}. \textcolor{gpudark}{2}: rank 2 bulk-copies into rank 3 and signals rank 3's mbarrier. All CTAs are co-scheduled; \code{cluster.sync()} before the first remote access (the target must have started) and before exit (no CTA may leave while others use its memory).};
 \end{tikzpicture}
-\caption{A cluster of four CTAs on four SMs of one GPC. Each CTA's shared
-memory is part of a cluster-wide window addressed by (rank, offset); \code{mapa}
-translates a local address to a peer's, and ordinary loads, stores and
-atomics with the \code{shared::cluster} state space, as well as bulk copies,
-reach it over the network between the SMs.}
+\caption{A cluster of four CTAs on four SMs of one GPC. The shared memory of
+each CTA is part of a cluster-wide window addressed by (rank, offset).
+\code{mapa} translates a local address into that of a peer, and ordinary
+loads, stores and atomics with the \code{shared::cluster} state space, as well
+as bulk copies, reach it over the network between the SMs.}
 \label{fig:bw02-cluster}
 \end{figure}
 
-The core of our DSMEM read test (\code{bw02\_dsmem.cu}) is
+The core of our DSMEM read test (\code{bw02\_dsmem.cu}) is the following.
 \begin{lstlisting}
 cl.sync();                                       // all buffers written, all CTAs resident
 uint32_t r = cl.block_rank(), nb = cl.num_blocks(), base = sa(buf);
@@ -1261,28 +1279,28 @@ cl.sync();                                       // keep my buffer alive for my 
 \end{lstlisting}
 
 The SASS of this kernel shows how the window is addressed on \code{sm\_121a}.
-A shared-memory address computed for the cluster carries the CTA's rank in its
-top byte (\code{LEA} of \code{SR\_CgaCtaId} shifted left by 24), \code{mapa}
-compiles to a byte permute (\code{PRMT}) that replaces that byte with the
-target rank, and the remote access itself is a generic 64-bit load
+A shared-memory address computed for the cluster carries the rank of the CTA
+in its top byte (\code{LEA} of \code{SR\_CgaCtaId} shifted left by 24), and
+\code{mapa} compiles to a byte permute (\code{PRMT}) which replaces that byte
+with the target rank. The remote access itself is a generic 64-bit load
 (\code{LD.E.128}) on an address completed with the shared-window base
-(\code{SR\_SWINHI}); local accesses remain \code{LDS}. We read this from the
-disassembly, not from documentation.
+(\code{SR\_SWINHI}), whereas local accesses remain \code{LDS}. I should add
+that we read all of this from the disassembly, and not from any documentation.
 
 \subsection{Experiment: clusters on the \GB{}}
 
-\code{bw02\_cluster.cu} asks the runtime for the cluster limits and launches
-cluster kernels of every size; \code{bw02\_dsmem.cu} measures DSMEM latency
-and bandwidth. Results are in \code{bw02\_cluster\_runs.txt} and
-\code{bw02\_dsmem\_runs.txt}.
+The program \code{bw02\_cluster.cu} asks the runtime for the cluster limits
+and launches cluster kernels of every size, while \code{bw02\_dsmem.cu}
+measures the latency and bandwidth of DSMEM. The results are in
+\code{bw02\_cluster\_runs.txt} and \code{bw02\_dsmem\_runs.txt}.
 
 \begin{table}[tbp]
 \centering\small
 \caption{Cluster limits on the \GB{} as reported by the CUDA~13.0 runtime for
 a kernel with 256 threads and 32\,KB of static shared memory
 (\code{cudaOccupancyMaxPotentialClusterSize},
-\code{cudaOccupancyMaxActiveClusters}). The device reports cluster launch
-support, 100\,KB (102{,}400 bytes) of shared memory per SM and at most 99\,KB
+\code{cudaOccupancyMaxActiveClusters}). The device reports support for cluster
+launch, 100\,KB (102{,}400 bytes) of shared memory per SM, and at most 99\,KB
 (101{,}376 bytes) per block.}
 \label{tab:bw02-clusterlimits}
 \begin{tabular}{@{}lccccccc@{}}
@@ -1300,32 +1318,33 @@ non-portable, 64 or 96\,KB/CTA & 12 & 48 & 24 & 12 & 4 & 4 & 1 \\
 \end{table}
 
 \begin{measured}[Measured: cluster size and placement on the \GB{}]
-The \GB{} runs cluster launches. The largest portable cluster is 8 CTAs; with
-\code{cudaFuncAttributeNonPortableClusterSizeAllowed} the runtime reports 12
-(not 16 as on the B200), a launch with 12 succeeds, and a launch with 16 fails
-with \code{cudaErrorInvalidClusterSize} (Table~\ref{tab:bw02-clusterlimits}).
-With one CTA per SM only 4 clusters of 8 can be active, which uses 32 of the
-48 SMs, and 4 clusters of 12 use all 48. Recording \code{\%smid} of every CTA
-shows how clusters are placed: a cluster of 8 ran on SMs
-\{0, 1, 8, 9, 16, 17, 24, 25\}, a cluster of 12 on
-\{0, 1, 8, 9, 16, 17, 24, 25, 32, 33, 40, 41\}, the next on
+The \GB{} runs cluster launches. The largest portable cluster has 8 CTAs;
+with \code{cudaFuncAttributeNonPortableClusterSizeAllowed} the runtime reports
+12 (rather than 16, as on the B200), and a launch with 12 succeeds, whereas a
+launch with 16 fails with \code{cudaErrorInvalidClusterSize}
+(Table~\ref{tab:bw02-clusterlimits}). With one CTA per SM only 4 clusters of 8
+can be active, which uses 32 of the 48 SMs, while 4 clusters of 12 use all 48.
+By recording the \code{\%smid} of every CTA we can see how the clusters are
+placed: a cluster of 8 ran on SMs \{0, 1, 8, 9, 16, 17, 24, 25\}, a cluster of
+12 on \{0, 1, 8, 9, 16, 17, 24, 25, 32, 33, 40, 41\}, and the next one on
 \{2, 3, 10, 11, \ldots, 43\}. Both observations are consistent with four groups
-of 12 SMs, each group being the SMs whose number modulo 8 is $\{2g, 2g+1\}$
-(Figure~\ref{fig:bw02-placement}). NVIDIA does not document the GPC structure of
-the \GB{}; this is our inference from the measurements, not a vendor statement.
+of 12 SMs, each group consisting of the SMs whose number modulo 8 is
+$\{2g, 2g+1\}$ (Figure~\ref{fig:bw02-placement}). Since NVIDIA does not
+document the GPC structure of the \GB{}, this is our own inference from the
+measurements and not a statement by the vendor.
 \end{measured}
 
-Two published figures need care when compared with these. The Blackwell
+Two published figures need some care when compared with ours. The Blackwell
 tuning guide lists 128\,KB of shared memory per SM and 99\,KB per block for
 compute capability 12.0; the \GB{} (12.1) reports 100\,KB per SM and 99\,KB per
-block, so the 128\,KB figure appears to count the whole L1/shared array. Yadav,
-Zhao and Kumar, evaluating CUDA Tile on an H100, a B200 and an RTX PRO 6000
-(\code{sm\_120}), give 48\,KB of shared memory per block for the RTX PRO 6000;
-that is the default without the dynamic-shared-memory opt-in, not the
-hardware limit. They also report that the best CTA cluster size differs between
-\code{sm\_100} and \code{sm\_120} and that a wrong choice cost up to a factor of
-four, which is consistent with clusters of different reach on the two
-families.
+block, so the 128\,KB figure appears to count the whole L1/shared array.
+Yadav, Zhao and Kumar, in their evaluation of CUDA Tile on an H100, a B200 and
+an RTX PRO 6000 (\code{sm\_120}), give 48\,KB of shared memory per block for
+the RTX PRO 6000; that is, however, the default without the
+dynamic-shared-memory opt-in, and not the hardware limit. They also report
+that the best CTA cluster size differs between \code{sm\_100} and
+\code{sm\_120}, and that a wrong choice cost up to a factor of four, which is
+consistent with clusters of different reach on the two families.
 
 \begin{figure}[tbp]
 \centering
@@ -1345,8 +1364,8 @@ families.
 \end{tikzpicture}
 \caption{Placement of cluster CTAs on the 48 SMs of the \GB{}, from the
 \code{\%smid} values recorded by \code{bw02\_cluster.cu}. Clusters of 2, 4, 8
-and 12 CTAs always stayed within one colour; the maximum non-portable cluster
-size of 12 equals the size of a group.}
+and 12 CTAs always stayed within one color, and the maximum non-portable
+cluster size of 12 equals the size of a group.}
 \label{fig:bw02-placement}
 \end{figure}
 
@@ -1372,54 +1391,55 @@ bulk copy \code{shared::cta} $\to$ neighbour, 16\,KB & -- & 0.3--0.5 \\
 
 \begin{measured}[Measured: DSMEM latency and bandwidth on the \GB{}]
 A dependent chain of loads (one thread, a ring with a stride of 33 words)
-took 36 clocks per load in local shared memory and 215 through
-\code{ld.shared::cluster} to the neighbouring CTA. Bandwidth to the neighbour
-was far below local bandwidth: 0.5 to 1.9 bytes per clock per SM, against
-103--106 locally, independent of the cluster size (2, 4 or 8), of the access
-width (4- or 16-byte loads), of the number of threads (128 to 1024) and of
-whether the addresses came from \code{mapa} or from cooperative groups' generic
-pointers. Pushing data with the bulk copy engine
-(\code{cp.async.bulk.shared::cluster.shared::cta}, 16\,KB per copy, completion
-on the receiver's mbarrier, contents verified) was not faster. Loads through the
-cluster window to the CTA's \emph{own} rank ran at 85--87 B/clk, and Nsight
-Compute shows why: they generate no traffic on the SM-to-SM network, while
-the neighbour loads moved 251.7\,MB over it
+took 36 clocks per load in local shared memory, and 215 through
+\code{ld.shared::cluster} to the neighboring CTA. The bandwidth to the
+neighbor was far below the local bandwidth, at 0.5 to 1.9 bytes per clock
+per SM against 103--106 locally, and it did not depend on the cluster size (2,
+4 or 8), on the access width (4- or 16-byte loads), on the number of threads
+(128 to 1024), or on whether the addresses came from \code{mapa} or from the
+generic pointers of cooperative groups. Pushing the data with the bulk copy
+engine (\code{cp.async.bulk.shared::cluster.shared::cta}, 16\,KB per copy,
+completion on the receiver's mbarrier, contents verified) was no faster.
+Loads through the cluster window to the CTA's \emph{own} rank ran at 85--87
+B/clk, and Nsight Compute shows us why: they generate no traffic on the
+SM-to-SM network, whereas the neighbor loads moved 251.7\,MB over it
 (\nolinkurl{l1tex__m_l1tex2xbar_write_bytes_mem_dshared_op_ld}, 16 sectors per
-\code{v4} request) at 47\,\% of the peak throughput that the profiler assigns to
-that path (\code{bw02\_ncu\_dsmem.txt}). We cannot tell from the outside what
-limits it; the run-to-run spread suggests that the path is shared with other
-memory traffic of the busy GPU. NVIDIA publishes no DSMEM bandwidth for any
-Blackwell part, so we have nothing to compare with. On the \GB{}, DSMEM is a
-synchronisation and small-exchange mechanism, not a substitute for L2.
+\code{v4} request) at 47\,\% of the peak throughput which the profiler assigns
+to that path (\code{bw02\_ncu\_dsmem.txt}). We cannot tell from the outside
+what limits it, although the spread from run to run suggests that the path is
+shared with other memory traffic of the busy GPU. NVIDIA publishes no DSMEM
+bandwidth for any Blackwell part, so we have nothing to compare with. On the
+\GB{}, therefore, DSMEM is a mechanism for synchronization and small
+exchanges, and not a substitute for L2.
 \end{measured}
 
 The Blackwell tuning guide recommends coalesced, 32-byte-aligned DSMEM
-accesses and suggests DSMEM as a tier between shared memory and L2 whose
-bandwidth can add to that of L2; our access patterns were coalesced and
-aligned, and on the \GB{} the measured rates do not support that use. The
-next section shows that TMA multicast, the other cluster-level data path, is
-not even implemented in hardware on \code{sm\_121a}.
+accesses, and suggests DSMEM as a tier between shared memory and L2 whose
+bandwidth can add to that of L2. Our access patterns were coalesced and
+aligned, yet on the \GB{} the measured rates do not support such a use. In the
+next section we shall see that TMA multicast, the other cluster-level data
+path, is not even implemented in hardware on \code{sm\_121a}.
 
 \section{TMA multicast}
 \label{sec:bw02-multicast}
 
-When the CTAs of a cluster need the same tile (in a GEMM, the CTAs in one row
-of the cluster share the $A$ tile, those in one column the $B$ tile), each
-loading it separately reads it from L2 several times. With multicast, one
-TMA load delivers the box to the same shared-memory offset in every CTA named
-by a 16-bit mask, and performs \code{complete\_tx} on the mbarrier at the same
-offset in each of them:
+When the CTAs of a cluster need the same tile (in a GEMM the CTAs in one row
+of the cluster share the $A$ tile, and those in one column the $B$ tile),
+loading it separately in each CTA reads it from L2 several times. With
+multicast, a single TMA load delivers the box to the same shared-memory
+offset in every CTA named by a 16-bit mask, and performs \code{complete\_tx}
+on the mbarrier at the same offset in each of them.
 \begin{lstlisting}[style=asm]
 cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes.multicast::cluster
         [dst_smem], [tensor_map, {x, y}], [mbar], ctaMask;
 \end{lstlisting}
-The usual arrangement splits the work: in a cluster of $C$ CTAs, CTA $k$
-loads slice $k$ of the shared tile and multicasts it to all, so each CTA
-issues $1/C$ of the loads and still receives the whole tile
-(Figure~\ref{fig:bw02-multicast}). Each receiver expects the full tile's
-bytes on its barrier and gets them from $C$ sources. Modular's kernel 5
-uses this pattern on a B200, together with the two-SM MMA of datacenter
-Blackwell (Chapter~\ref{ch:bwgemm}).
+The usual arrangement splits the work among the CTAs. In a cluster of $C$
+CTAs, CTA $k$ loads slice $k$ of the shared tile and multicasts it to all the
+others, so that each CTA issues $1/C$ of the loads and still receives the
+whole tile (Figure~\ref{fig:bw02-multicast}). Each receiver expects the bytes
+of the full tile on its barrier, and gets them from $C$ sources. Modular's
+kernel 5 uses this pattern on a B200, together with the two-SM MMA of
+datacenter Blackwell (Chapter~\ref{ch:bwgemm}).
 
 \begin{figure}[tbp]
 \centering
@@ -1446,32 +1466,34 @@ Blackwell (Chapter~\ref{ch:bwgemm}).
   \node[note, text width=118mm] at (5.0,-2.05) {CTA $k$ issues one multicast load of slice $k$ (bold outline) with \code{ctaMask = 0b1111}: the slice lands at the same offset in all four CTAs, and each barrier receives $4 \times 1.5$\,KB from four sources. L2 is read once per slice, not four times.};
 \end{tikzpicture}
 \caption{TMA multicast in a cluster of four. Each CTA issues the load of one
-slice (bold outline); the TMA delivers every slice, over one ``bus'' per
-slice in the drawing, to all CTAs in the mask, so each CTA ends with the whole
-tile.}
+slice (bold outline), and the TMA delivers every slice, over one ``bus'' per
+slice in the drawing, to all the CTAs in the mask, so that each CTA ends up
+with the whole tile.}
 \label{fig:bw02-multicast}
 \end{figure}
 
 \begin{measured}[Measured: multicast on the \GB{} is emulated]
-\code{bw02\_cluster.cu} implements Figure~\ref{fig:bw02-multicast} for clusters
-of 2, 4, 8 and 12 CTAs over 96 tiles of $48\times32$ floats. In every case each
-CTA received the complete 6\,KB tile, assembled from 2 to 12 sources, with no
-wrong word: multicast is functionally correct. \code{ptxas} prints an
-advisory for \code{sm\_121a}: the \code{.multicast::cluster} modifier ``should be
-used on'' \code{sm\_90a}, \code{sm\_100a}, \code{sm\_100f}, \code{sm\_103a},
-\code{sm\_103f}, \code{sm\_110a} or \code{sm\_110f} instead, because it ``is
-expected to have substantially reduced performance on some future
-architectures''.
+The program \code{bw02\_cluster.cu} implements Figure~\ref{fig:bw02-multicast}
+for clusters of 2, 4, 8 and 12 CTAs over 96 tiles of $48\times32$ floats. In
+every case each CTA received the complete 6\,KB tile, assembled from 2 to 12
+sources, without a single wrong word, so multicast is functionally correct.
+However, \code{ptxas} prints an advisory for \code{sm\_121a}, saying that the
+\code{.multicast::cluster} modifier ``should be used on'' \code{sm\_90a},
+\code{sm\_100a}, \code{sm\_100f}, \code{sm\_103a}, \code{sm\_103f},
+\code{sm\_110a} or \code{sm\_110f} instead, because it ``is expected to have
+substantially reduced performance on some future architectures''.
 
-The SASS explains the advisory. Compiled for \code{sm\_90a} and \code{sm\_100a},
-the multicast load of \code{bw02\_multicast.cu} becomes
-\code{UTMALDG.2D.MULTICAST}. Compiled for \code{sm\_120a} and \code{sm\_121a}
-there is no such instruction: \code{ptxas} emits \code{CALL.ABS.NOINC} to an
-external routine \code{\_\_cuda\_syscall\_cp\_async\_bulk\_tensor\_2d\_tile\_multicast},
-which the driver supplies (\code{bw02\_multicast\_runs.txt}). The multicast is
-emulated in software. \code{bw02\_multicast.cu} measures what that costs:
-every CTA of a cluster needs the same tiles of 16\,KB, delivered either by
-each CTA loading every tile itself or by multicast slices:
+The SASS explains the advisory. Compiled for \code{sm\_90a} and
+\code{sm\_100a}, the multicast load of \code{bw02\_multicast.cu} becomes
+\code{UTMALDG.2D.MULTICAST}. Compiled for \code{sm\_120a} and \code{sm\_121a},
+there is no such instruction; instead \code{ptxas} emits \code{CALL.ABS.NOINC}
+to an external routine
+\code{\_\_cuda\_syscall\_cp\_async\_bulk\_tensor\_2d\_tile\_multicast}, which
+the driver supplies (\code{bw02\_multicast\_runs.txt}). In other words, the
+multicast is emulated in software. The program \code{bw02\_multicast.cu}
+measures what this costs. Every CTA of a cluster needs the same tiles of
+16\,KB, which are delivered either by each CTA loading every tile itself or by
+multicast slices.
 
 \begin{center}\small
 \begin{tabular}{@{}lrrr@{}}
@@ -1485,27 +1507,29 @@ Cluster & each CTA loads (GB/s) & multicast slices (GB/s) & ratio \\
 \end{tabular}
 \end{center}
 
-(Bytes delivered into shared memory per second; the unicast rates exceed the
-DRAM bandwidth because the CTAs of a cluster read the same tiles, which L2
-then serves.) Nsight Compute on the multicast kernel shows zero TMA-pipe
-instructions and zero bytes received by the TMA, but 129 million L2 read
-sectors (4.1\,GB) to deliver 6\,MB, and 422 million SM cycles for a kernel
-that takes 59{,}000 cycles in its unicast form (\code{bw02\_ncu\_multicast.txt}).
-The same mechanism appears in every TMA load we compiled for
-\code{sm\_121a}, because the destination operand is a \code{shared::cluster}
-address that could name another CTA. The SASS of \code{copy\_tile\_tma}
-compares the CTA field of the destination address (its top byte) with the
-CTA's own \code{SR\_CgaCtaId}; if they match it issues \code{UTMALDG}, if not it
-calls \code{\_\_cuda\_syscall\_cp\_async\_bulk\_tensor\_2d\_tile\_unicast}. The
+(The rates are bytes delivered into shared memory per second; the unicast
+rates exceed the DRAM bandwidth because the CTAs of a cluster read the same
+tiles, which L2 then serves.) On the multicast kernel Nsight Compute shows no
+TMA-pipe instructions and no bytes received by the TMA at all, but 129
+million L2 read sectors (4.1\,GB) to deliver 6\,MB, and 422 million SM cycles
+for a kernel which takes 59{,}000 cycles in its unicast form
+(\code{bw02\_ncu\_multicast.txt}). The same mechanism appears in every TMA
+load we compiled for \code{sm\_121a}, because the destination operand is a
+\code{shared::cluster} address which could name another CTA. The SASS of
+\code{copy\_tile\_tma} compares the CTA field of the destination address (its
+top byte) with the CTA's own \code{SR\_CgaCtaId}; if they match it issues
+\code{UTMALDG}, and if not it calls
+\code{\_\_cuda\_syscall\_cp\_async\_bulk\_tensor\_2d\_tile\_unicast}. The
 im2col load and the one-dimensional bulk copy carry the same check and
 fallback (\code{\_\_cuda\_syscall\_cp\_async\_bulk\_tensor\_4d\_im2col\_unicast},
-\code{\_\_cuda\_syscall\_cp\_async\_bulk\_unicast}); for \code{sm\_100a} none of
-them does (\code{bw02\_syscall\_probe.txt}). The shared-to-shared bulk copy
-(\code{UBLKCP.S.S}) and \code{st.async} have no fallback; they are the
-hardware paths into a peer's shared memory, with the bandwidth of
-Table~\ref{tab:bw02-dsmem}. On the \GB{}, TMA multicast must not be used for performance; a kernel written
-for Hopper or datacenter Blackwell that relies on it runs correctly but some
-four orders of magnitude slower in that part.
+\code{\_\_cuda\_syscall\_cp\_async\_bulk\_unicast}), whereas for
+\code{sm\_100a} none of them does (\code{bw02\_syscall\_probe.txt}). The
+shared-to-shared bulk copy (\code{UBLKCP.S.S}) and \code{st.async} have no
+fallback, since they are the hardware paths into the shared memory of a peer,
+with the bandwidth of Table~\ref{tab:bw02-dsmem}. On the \GB{}, therefore, TMA
+multicast must not be used for performance; a kernel written for Hopper or
+datacenter Blackwell which relies on it runs correctly, but some four orders
+of magnitude slower in that part.
 \end{measured}
 
 \section{Scheduling tiles: persistent kernels and Cluster Launch Control}
@@ -1514,31 +1538,33 @@ four orders of magnitude slower in that part.
 \subsection{Three ways to assign tiles to SMs}
 
 A GEMM or a stencil decomposes its output into tiles. The simplest kernel
-launches one CTA per tile and lets the hardware block scheduler place CTAs
-on SMs as resources free up. This balances load and lets a higher-priority
-kernel take SMs between CTAs, but each CTA repeats its prologue (barrier
-initialisation, descriptor prefetch, loading constants) and its epilogue,
-and none of them can overlap the next tile's loads with the current tile's
-epilogue. A \emph{persistent} kernel launches as many CTAs as can be resident
-and lets each loop over tiles chosen by a software tile scheduler, typically
-a static stride. This amortises the prologue and allows cross-tile pipelining,
-which is how Modular's B200 kernel reached cuBLAS speed, but the assignment
-is fixed when the kernel starts: if some SMs are occupied by another kernel,
+launches one CTA per tile and lets the hardware block scheduler place the CTAs
+on SMs as resources become free. This balances the load and lets a
+higher-priority kernel take SMs between CTAs, but each CTA repeats its
+prologue (barrier initialization, descriptor prefetch, loading constants) and
+its epilogue, and none of them can overlap the loads of the next tile with the
+epilogue of the current one. A \emph{persistent} kernel, on the other hand,
+launches as many CTAs as can be resident and lets each of them loop over tiles
+chosen by a software tile scheduler, typically with a static stride. This
+amortises the prologue and allows pipelining across tiles, which is how
+Modular's B200 kernel reached the speed of cuBLAS; however, the assignment is
+fixed when the kernel starts, and if some SMs are occupied by another kernel,
 or some tiles take longer, the static assignment leaves a tail. The CUTLASS
 documentation on Cluster Launch Control illustrates this with a $20\times20$
 tile GEMM on 100 SMs of which 20 are busy.
 
-Blackwell's \emph{Cluster Launch Control} (CLC) combines the two. The kernel is
-launched with one CTA (or cluster) per tile, as in the simple scheme. Each CTA
-that is running can ask the hardware to \emph{cancel} the launch of a CTA that has
-not started yet; if the request succeeds, the hardware returns the cancelled
-CTA's coordinates and the running CTA processes that tile itself. Tiles are
-thus handed to whichever CTAs are running, as in a dynamic work queue, but the
-queue is the hardware's own list of unlaunched CTAs, so no atomic counter in
-global memory is needed, and a CTA whose request fails simply exits, which
-returns its SM to the block scheduler. The CUDA programming guide's section on
-work stealing with CLC compares the three approaches in exactly these terms;
-Figure~\ref{fig:bw02-sched} draws them.
+Blackwell's \emph{Cluster Launch Control} (CLC) combines the two schemes. The
+kernel is launched with one CTA (or cluster) per tile, as in the simple
+scheme, but each running CTA can ask the hardware to \emph{cancel} the launch
+of a CTA which has not started yet; if the request succeeds, the hardware
+returns the coordinates of the canceled CTA, and the running CTA processes
+that tile itself. Tiles are thus handed to whichever CTAs are running, as in a
+dynamic work queue, but since the queue is the hardware's own list of
+unlaunched CTAs, no atomic counter in global memory is needed, and a CTA whose
+request fails simply exits, returning its SM to the block scheduler. The
+section of the CUDA programming guide on work stealing with CLC compares the
+three approaches in exactly these terms, and Figure~\ref{fig:bw02-sched} draws
+them.
 
 \begin{figure}[tbp]
 \centering
@@ -1576,20 +1602,20 @@ Figure~\ref{fig:bw02-sched} draws them.
   \draw[->, thick] (0,-22.6) -- (12,-22.6) node[right]{time};
 \end{tikzpicture}
 \caption{Assigning 18 tiles to 6 SMs while another kernel occupies SMs 4 and
-5 for the first 4 time units. (a) One CTA per tile balances the load but pays
+5 for the first 4 time units. (a) One CTA per tile balances the load, but pays
 a prologue per tile. (b) A static persistent kernel pays the prologue once per
-SM but gives SMs 4 and 5 their three tiles late. (c) With Cluster Launch
-Control the persistent CTAs on SMs 0--3 steal tiles that would have waited,
-and the kernel ends earlier. Schematic, after the example in the CUTLASS
-documentation.}
+SM, but gives SMs 4 and 5 their three tiles late. (c) With Cluster Launch
+Control the persistent CTAs on SMs 0--3 steal tiles which would have waited,
+and the kernel ends earlier. The drawing is schematic, after the example in the
+CUTLASS documentation.}
 \label{fig:bw02-sched}
 \end{figure}
 
 \subsection{The instructions}
 
 CLC consists of one asynchronous request and three decoding instructions,
-documented in the PTX ISA (version 8.6 and later) and wrapped by libcu++ as
-\nolinkurl{cuda::ptx::clusterlaunchcontrol_*}:
+which are documented in the PTX ISA (version 8.6 and later) and wrapped by
+libcu++ as \nolinkurl{cuda::ptx::clusterlaunchcontrol_*}.
 \begin{lstlisting}[style=asm]
 clusterlaunchcontrol.try_cancel.async.shared::cta.mbarrier::complete_tx::bytes.b128
         [resp], [mbar];                              // 16-byte response, async
@@ -1598,22 +1624,23 @@ clusterlaunchcontrol.try_cancel.async.shared::cta.mbarrier::complete_tx::bytes
 clusterlaunchcontrol.query_cancel.is_canceled.pred.b128      p, resp;
 clusterlaunchcontrol.query_cancel.get_first_ctaid::x.b32.b128 x, resp;   // also ::y, ::z, .v4
 \end{lstlisting}
-\code{try\_cancel} asks the hardware to cancel one not-yet-launched cluster of
-the current grid (a single CTA when the grid has no clusters). The hardware
-writes an opaque 16-byte response to \code{resp} in shared memory and performs
-\code{complete\_tx} of 16 bytes on \code{mbar}; the issuing thread must have
-announced those 16 bytes with \code{expect\_tx}. After the barrier phase
-completes, \code{query\_cancel.is\_canceled} tells whether a cluster was
-cancelled, and \code{get\_first\_ctaid} returns the coordinates of its first
-CTA; in the multicast form every CTA of the requesting cluster receives the
-response and adds its own rank within the cluster. The CUDA programming guide
-states the rules: a request can fail because no unlaunched CTA is left or
-because a higher-priority kernel is waiting; after a failed response another
-request is undefined behaviour, and so is decoding coordinates from a failed
-response; requests from several threads at once are not recommended. The
-response is written by the async proxy, so a proxy fence must order the
-threads' reads of one response before the next request overwrites it.
-Figure~\ref{fig:bw02-clc} shows the resulting loop.
+The instruction \code{try\_cancel} asks the hardware to cancel one
+not-yet-launched cluster of the current grid (a single CTA when the grid has
+no clusters). The hardware writes an opaque 16-byte response to \code{resp} in
+shared memory and performs \code{complete\_tx} of 16 bytes on \code{mbar}, so
+the issuing thread must have announced those 16 bytes with \code{expect\_tx}.
+Once the barrier phase has completed, \code{query\_cancel.is\_canceled} tells
+us whether a cluster was canceled, and \code{get\_first\_ctaid} returns the
+coordinates of its first CTA; in the multicast form every CTA of the
+requesting cluster receives the response and adds its own rank within the
+cluster. The CUDA programming guide lays down the rules. A request can fail
+because no unlaunched CTA is left, or because a higher-priority kernel is
+waiting; after a failed response, another request is undefined behavior, and
+so is decoding coordinates from a failed response; and requests from several
+threads at once are not recommended. Since the response is written by the
+async proxy, a proxy fence must order the threads' reads of one response
+before the next request overwrites it. Figure~\ref{fig:bw02-clc} shows the
+resulting loop.
 
 \begin{figure}[tbp]
 \centering
@@ -1635,10 +1662,10 @@ Figure~\ref{fig:bw02-clc} shows the resulting loop.
   \draw[flow, accent, thick] (resp.west) -- (wait.east);
   \draw[flow, black!50, dashed] (hw.north) -- ++(0,0.5) node[above, black!70, align=center]{launches the remaining CTAs\\on SMs that become free};
 \end{tikzpicture}
-\caption{The Cluster Launch Control loop of \code{bw02\_clc.cu}. The request for
-the next tile overlaps the work on the current one; a declined request ends the
-CTA. Every tile index of the grid is processed exactly once, either by a CTA
-launched for it or by a running CTA that cancelled that launch.}
+\caption{The Cluster Launch Control loop of \code{bw02\_clc.cu}. The request
+for the next tile overlaps the work on the current one, and a declined request
+ends the CTA. Every tile index of the grid is processed exactly once, either
+by a CTA launched for it or by a running CTA which canceled that launch.}
 \label{fig:bw02-clc}
 \end{figure}
 
@@ -1646,26 +1673,27 @@ launched for it or by a running CTA that cancelled that launch.}
 
 The CUDA programming guide introduces CLC as a feature of the Blackwell
 architecture with compute capability 10.0, and the libcu++ documentation lists
-the unicast forms for \code{SM\_100} and later and the multicast form for the
+the unicast forms for \code{SM\_100} and later, and the multicast form for the
 \code{a} and \code{f} targets \code{sm\_100}, \code{sm\_103}, \code{sm\_107},
 \code{sm\_110}, \code{sm\_120} and \code{sm\_121}. Our probe
-(\code{bw02\_clc\_probe.cu}, \code{bw02\_clc\_probe.txt}) agrees: \code{ptxas}
-rejects \code{try\_cancel} for \code{sm\_90a} (``requires .target sm\_100 or
-higher'') and accepts both forms for \code{sm\_100a}, \code{sm\_103a},
-\code{sm\_110a}, \code{sm\_120a} and \code{sm\_121a}; for the family-portable
-\code{sm\_120} and \code{sm\_121} targets it accepts the unicast form and
-rejects the multicast one. In SASS both compile to one instruction,
-\code{UGETNEXTWORKID.SELFCAST} or \code{UGETNEXTWORKID.BROADCAST}, the same
-on \code{sm\_100a} and \code{sm\_121a}. CLC is thus a Blackwell-wide feature,
-present on the \GB{}, unlike the tensor-memory pipeline that it is usually
-shown with.
+(\code{bw02\_clc\_probe.cu}, \code{bw02\_clc\_probe.txt}) agrees with this.
+\code{ptxas} rejects \code{try\_cancel} for \code{sm\_90a} (``requires .target
+sm\_100 or higher'') and accepts both forms for \code{sm\_100a},
+\code{sm\_103a}, \code{sm\_110a}, \code{sm\_120a} and \code{sm\_121a}, while
+for the family-portable \code{sm\_120} and \code{sm\_121} targets it accepts
+the unicast form and rejects the multicast one. In SASS both forms compile to
+a single instruction, \code{UGETNEXTWORKID.SELFCAST} or
+\code{UGETNEXTWORKID.BROADCAST}, the same on \code{sm\_100a} and
+\code{sm\_121a}. CLC is thus a feature of the whole Blackwell family, present
+on the \GB{}, unlike the tensor-memory pipeline with which it is usually
+shown.
 
 \subsection{Experiment: work stealing on the \GB{}}
 
-\code{bw02\_clc.cu} launches a grid of 12{,}288 CTAs of 256 threads, one per
-work item of 4{,}096 floats (192\,MiB in all), and runs the loop of
-Figure~\ref{fig:bw02-clc}. Each CTA counts the items it processed, every item
-increments its own counter, and each CTA records its SM:
+The program \code{bw02\_clc.cu} launches a grid of 12{,}288 CTAs of 256
+threads, one per work item of 4{,}096 floats (192\,MiB in all), and runs the
+loop of Figure~\ref{fig:bw02-clc}. Each CTA counts the items it processed,
+every item increments its own counter, and each CTA records its SM.
 \begin{lstlisting}
 int item = blockIdx.x, n = 0; uint32_t phase = 0;
 while (true) {
@@ -1685,83 +1713,87 @@ while (true) {
 \end{lstlisting}
 
 \begin{measured}[Measured: Cluster Launch Control on the \GB{}]
-In five runs of 12{,}288 items (\code{bw02\_clc\_runs.txt}), every item was
-processed exactly once, by only 288 CTAs that actually started: $48 \times 6$,
-the number of 256-thread CTAs that fit on the 48 SMs at once (the tuning guide gives 48 resident
-warps per SM for compute capability 12.0, i.e.\ six CTAs of eight warps). The other 12{,}000 launches
-were cancelled and their items taken over. Each started CTA processed 42.7
-items on average (at most 45), and the items per SM ranged from 251 to 261,
-so the dynamic assignment balanced the SMs to within 4\,\%. With 4{,}800
-items, 288 CTAs again started and processed 16.7 items each (at most 18). The
-time was the same as for a plain one-CTA-per-item kernel on the same data
-(1.86--1.88\,ms against 1.86--1.88\,ms after the first run; the kernel is
-bandwidth-bound at 216~GB/s): on the \GB{} the CLC request costs nothing that
-this workload can see, while removing 98\,\% of the CTA launches. We could not
-create the situation CLC is designed for, another kernel holding some SMs,
-in a controlled way on the shared machine.
+In five runs of 12{,}288 items (\code{bw02\_clc\_runs.txt}) every item was
+processed exactly once, by only the 288 CTAs which actually started; this is
+$48 \times 6$, the number of 256-thread CTAs which fit on the 48 SMs at once
+(the tuning guide gives 48 resident warps per SM for compute capability 12.0,
+i.e.\ six CTAs of eight warps). The other 12{,}000 launches were canceled and
+their items taken over. Each CTA which started processed 42.7 items on average
+(at most 45), and the items per SM ranged from 251 to 261, so that the dynamic
+assignment balanced the SMs to within 4\,\%. With 4{,}800 items, 288 CTAs
+again started and processed 16.7 items each (at most 18). The time was the
+same as for a plain kernel with one CTA per item on the same data
+(1.86--1.88\,ms against 1.86--1.88\,ms after the first run, the kernel being
+bandwidth-bound at 216~GB/s). Thus on the \GB{} the CLC request costs nothing
+which this workload can see, while it removes 98\,\% of the CTA launches. We
+could not create, in a controlled way on the shared machine, the situation
+for which CLC is designed, namely another kernel holding some of the SMs.
 \end{measured}
 
 \subsection{CLC in CUTLASS and in Modular's kernels}
 
-In CUTLASS's Blackwell GEMM the CLC requests are issued by the scheduler warp
-of the first CTA of each cluster, the multicast response goes to all CTAs of
-the cluster, and the responses travel through a three-stage pipeline of
-16-byte slots with full and empty barriers (\code{PipelineCLCFetchAsync}), so
-that the next tile's coordinates are fetched while the current tile is still
-in its main loop. The scheduler warp is also a consumer of its own pipeline,
-because it must see the failure response to stop. Modular's fourth part
-describes the same structure in its Mojo \code{TileScheduler} with a two-stage
-response pipeline, and adds a swizzled tile order: since CLC hands out tiles
-in launch order, the order in which the grid's CTA indices map to output
-tiles decides which tiles run concurrently and therefore how well $A$ and $B$
-tiles are reused in L2. NVIDIA does not document how the TMA unit itself
-orders the requests it holds; what kernels schedule is tiles, through the tile
-scheduler and, on Blackwell, through CLC.
+In the Blackwell GEMM of CUTLASS the CLC requests are issued by the scheduler
+warp of the first CTA of each cluster, the multicast response goes to all the
+CTAs of the cluster, and the responses travel through a three-stage pipeline
+of 16-byte slots with full and empty barriers (\code{PipelineCLCFetchAsync}),
+so that the coordinates of the next tile are fetched while the current tile is
+still in its main loop. The scheduler warp is also a consumer of its own
+pipeline, because it must see the failure response in order to stop. Modular's
+fourth part describes the same structure in its Mojo \code{TileScheduler},
+with a two-stage response pipeline, and adds a swizzled tile order. Since CLC
+hands out tiles in launch order, the order in which the CTA indices of the
+grid map to output tiles decides which tiles run concurrently, and therefore
+how well the $A$ and $B$ tiles are reused in L2. NVIDIA does not document how
+the TMA unit itself orders the requests it holds; what kernels schedule are
+tiles, through the tile scheduler and, on Blackwell, through CLC.
 
 \section{Summary}
 \label{sec:bw02-summary}
 
+In this chapter we have seen the following.
 \begin{enumerate}
-\item Data movement into shared memory has gone from per-thread loads through
-  registers (all GPUs), to per-thread asynchronous copies that bypass the
-  registers (\code{cp.async}, Ampere), to a per-SM copy engine driven by a
-  descriptor (TMA, Hopper and all Blackwell targets, including the \GB{}).
+\item Data movement into shared memory has evolved from per-thread loads
+  through registers (on all GPUs), to per-thread asynchronous copies which
+  bypass the registers (\code{cp.async}, Ampere), and finally to a copy engine
+  per SM driven by a descriptor (TMA, on Hopper and all Blackwell targets,
+  including the \GB{}).
 \item A tensor map describes an array of up to five dimensions, its strides,
-  the box one operation moves, the traversal stride, the swizzle, the L2
+  the box which one operation moves, the traversal stride, the swizzle, the L2
   promotion and the out-of-bounds fill. One thread issues one instruction per
-  box; SASS shows \code{UTMALDG}, \code{UTMASTG}, \code{UTMAREDG}.
-\item Loads complete on an mbarrier by transaction count: the producer
-  announces bytes with \code{expect\_tx}, the TMA subtracts them, and waiters
-  test the parity of the phase. Stores complete by bulk group. Proxy fences
-  order the TMA against ordinary shared-memory accesses.
+  box, which appears in SASS as \code{UTMALDG}, \code{UTMASTG} or
+  \code{UTMAREDG}.
+\item Loads complete on an mbarrier by transaction count; the producer
+  announces the bytes with \code{expect\_tx}, the TMA subtracts them, and the
+  waiters test the parity of the phase. Stores complete by bulk group, and
+  proxy fences order the TMA against ordinary shared-memory accesses.
 \item Swizzling permutes 16-byte chunks within 128-byte lines. For a
   $32\times32$ float transpose the 128-byte mode cut the store bank conflicts
-  from 31.4 to 3.3 per instruction on the \GB{}; padding, which the TMA cannot
-  produce, removes them entirely.
-\item On a memory-bound copy all mechanisms reached 201--224~GB/s on the
-  \GB{}; the TMA's advantage is that it replaces 64 load/store instructions per
-  $32\times32$ tile by three TMA instructions.
+  on the \GB{} from 31.4 to 3.3 per instruction, whereas padding, which the
+  TMA cannot produce, removes them entirely.
+\item On a memory-bound copy all the mechanisms reached 201--224~GB/s on the
+  \GB{}; the advantage of the TMA is that it replaces 64 load/store
+  instructions per $32\times32$ tile by three TMA instructions.
 \item Multistage pipelines with full/empty barriers keep $S$ boxes in flight.
-  With 2\,KB boxes on one CTA per SM, bandwidth rose from 115~GB/s with one
-  stage to 206~GB/s with four; with 16\,KB boxes one stage was enough. Little's
-  law predicts the required depth from the round-trip time (about
-  0.85\,\textmu s per tile here).
-\item Warp specialization assigns producer, consumer, scheduler and epilogue
-  roles to different warps; \code{setmaxnreg} (compiled for \code{sm\_90a},
-  \code{sm\_100a}, \code{sm\_120a}, \code{sm\_121a}) rebalances registers
-  between them.
-\item The \GB{} runs clusters of up to 8 CTAs portably and 12 with the
+  With 2\,KB boxes on one CTA per SM, the bandwidth rose from 115~GB/s with one
+  stage to 206~GB/s with four, while with 16\,KB boxes a single stage was
+  enough. Little's law predicts the required depth from the round-trip time
+  (here about 0.85\,\textmu s per tile).
+\item Warp specialization assigns the producer, consumer, scheduler and
+  epilogue roles to different warps, and \code{setmaxnreg} (compiled for
+  \code{sm\_90a}, \code{sm\_100a}, \code{sm\_120a}, \code{sm\_121a})
+  rebalances registers between them.
+\item The \GB{} runs clusters of up to 8 CTAs portably and of 12 with the
   non-portable attribute (B200: 16), placed within groups of 12 SMs. DSMEM
-  works but measured 215 clocks of latency and only 0.5--1.9 bytes per clock
-  per SM to a neighbour. TMA multicast works but is emulated in software on
-  \code{sm\_120a}/\code{sm\_121a} (a driver ``syscall'' instead of
-  \code{UTMALDG.MULTICAST}), about 10{,}000 times slower than unicast loads;
-  in general the TMA of these targets writes in hardware only into its own
-  CTA's shared memory.
-\item Cluster Launch Control exists on all Blackwell targets, including the
-  \GB{}: a running CTA cancels an unlaunched one and takes its tile. In our
-  test 288 resident CTAs processed all 12{,}288 tiles, balanced to 4\,\%,
-  at the speed of the plain kernel.
+  works, but we measured 215 clocks of latency and only 0.5--1.9 bytes per
+  clock per SM to a neighbor. TMA multicast works too, but it is emulated in
+  software on \code{sm\_120a}/\code{sm\_121a} (a driver ``syscall'' in place of
+  \code{UTMALDG.MULTICAST}) and is about 10{,}000 times slower than unicast
+  loads; in general, the TMA of these targets writes in hardware only into the
+  shared memory of its own CTA.
+\item Cluster Launch Control exists on all Blackwell targets, the \GB{}
+  included; a running CTA cancels an unlaunched one and takes over its tile.
+  In our test 288 resident CTAs processed all 12{,}288 tiles, balanced to
+  within 4\,\%, at the speed of the plain kernel.
 \end{enumerate}
 
 \section{Exercises}
@@ -1770,35 +1802,36 @@ scheduler and, on Blackwell, through CLC.
 \begin{enumerate}
 \item In \code{bw02\_tma\_copy.cu}, change the TMA transpose so that a warp
   reads a \emph{column} of the input box and writes a \emph{row} of the output
-  box. Predict the bank conflicts for the dense and the 128-byte swizzled
-  layouts and check them with
+  box. Predict the bank conflicts for the dense and for the 128-byte swizzled
+  layouts, and then check your prediction with
   \code{ncu --metrics} \nolinkurl{l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum}.
 \item Add the 64-byte swizzle to the transpose with boxes of $32\times16$
   floats (64-byte inner edge). Derive the index function from
-  Figure~\ref{fig:bw02-swizzle} and measure the conflicts.
-\item Use \code{CU\_TENSOR\_MAP\_FLOAT\_OOB\_FILL\_NAN\_REQUEST\_ZERO\_FMA} and
-  the default zero fill on a matrix whose size is not a multiple of the box,
-  and write a kernel that loads the boxes that overhang the edge. Verify which
-  values arrive in shared memory.
+  Figure~\ref{fig:bw02-swizzle}, and measure the conflicts.
+\item Use \code{CU\_TENSOR\_MAP\_FLOAT\_OOB\_FILL\_NAN\_REQUEST\_ZERO\_FMA} as
+  well as the default zero fill on a matrix whose size is not a multiple of the
+  box, and write a kernel which loads the boxes overhanging the edge. Verify
+  which values arrive in shared memory.
 \item Rewrite the producer of \code{bw02\_pipeline.cu} with CUTLASS's
   \code{PipelineTmaAsync} (CUTLASS~4.4 is in \code{\textasciitilde/OSS\_DOWNLOADS/cutlass}
-  on spark-bc08) and check that the bandwidths of Figure~\ref{fig:bw02-stages}
-  are unchanged.
-\item Run \code{bw02\_pipeline} with two CTAs per SM (fourth argument 2) and
-  explain, with Little's law, why the one-stage results change. How much
-  shared memory does each configuration use, and when does the second CTA no
-  longer fit?
+  on spark-bc08), and check that the bandwidths of Figure~\ref{fig:bw02-stages}
+  remain unchanged.
+\item Run \code{bw02\_pipeline} with two CTAs per SM (fourth argument 2), and
+  explain with the help of Little's law why the one-stage results change. How
+  much shared memory does each configuration use, and at what point does the
+  second CTA no longer fit?
 \item Replace the \code{ld.shared::cluster} loop of \code{bw02\_dsmem.cu} by
-  \code{st.async} remote stores with mbarrier completion (it compiled for
-  \code{sm\_121a}, Table~\ref{tab:bw02-gen}) and compare the bandwidth with
-  Table~\ref{tab:bw02-dsmem}.
+  \code{st.async} remote stores with mbarrier completion (this compiled for
+  \code{sm\_121a}, Table~\ref{tab:bw02-gen}), and compare the bandwidth with
+  that of Table~\ref{tab:bw02-dsmem}.
 \item Make the work per item of \code{bw02\_clc.cu} depend on the item index
-  (for example proportional to \code{item \% 7}) and compare the spread of
-  items per SM, and the run time, between the CLC kernel and a static
+  (for example in proportion to \code{item \% 7}), and compare the spread of
+  items per SM, as well as the run time, between the CLC kernel and a static
   persistent kernel with 288 CTAs and a stride loop.
-\item Convert \code{src/bench/matmul.cpp}'s tiled kernel (Chapter~\ref{ch:math})
-  to load its $A$ and $B$ tiles with TMA through a two-stage ring, and report
-  the change in instructions executed and in time on the \GB{}.
+\item Convert the tiled kernel of \code{src/bench/matmul.cpp}
+  (Chapter~\ref{ch:math}) so that it loads its $A$ and $B$ tiles with TMA
+  through a two-stage ring, and report the change in instructions executed and
+  in time on the \GB{}.
 \end{enumerate}
 
 \section*{Sources}
@@ -1836,9 +1869,10 @@ scheduler and, on Blackwell, through CLC.
 \item D.\,K.\ Yadav, T.\ Zhao, D.\ Kumar, \emph{Evaluating CUDA Tile for AI
   Workloads on Hopper and Blackwell GPUs} (on the differences between
   \code{sm\_100} and \code{sm\_120}, CTA clustering sensitivity). Note that
-  the paper's figure of 48\,KB shared memory per block for the RTX PRO 6000 is
-  the default without opt-in; the tuning guide gives 99\,KB per block for
-  compute capability 12.0, and the \GB{} reports 99\,KB.
+  the figure of 48\,KB of shared memory per block which the paper gives for the
+  RTX PRO 6000 is the default without the opt-in, whereas the tuning guide
+  gives 99\,KB per block for compute capability 12.0, and the \GB{} reports
+  99\,KB.
 \item Our measurements: \code{book/artifacts/gb10/bw/bw02\_*} (run logs with
   \code{nvidia-smi} process lists, Nsight Compute outputs, \code{ptxas} probe
   results, SASS), produced by \code{src/bw/bw02\_*.cu} on spark-bc08 (also

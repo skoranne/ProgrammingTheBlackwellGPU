@@ -1,31 +1,31 @@
 \chapter{Synthetic Aperture Radar}
 \label{ch:sar}
 
-This chapter builds the central step of synthetic aperture radar (SAR)
-image formation on the GPU. We review how a SAR works and what its
-processing chain contains, and then implement and measure \emph{range
-compression}: the correlation of every received echo line with the
-transmitted chirp. The kernel \code{sar.cpp} does this in the time domain,
-about $10^9$ complex multiply-adds for the standard problem.
+In this chapter we build the central step of synthetic aperture radar (SAR)
+image formation on the GPU. We first review how a SAR works and what its
+processing chain contains, and we then implement and measure \emph{range
+compression}, which is the correlation of every received echo line with the
+transmitted chirp. Our kernel \code{sar.cpp} performs it in the time domain,
+with about $10^9$ complex multiply-adds for the standard problem.
 
 \begin{cellnote}
-The original chapter built a quick-look processor as a chain of SPEs: the
-PPE read packets from a file, a first SPE decoded the block adaptive
-quantization and applied antenna gain correction, passed the line to a
-second SPE by SPE-to-SPE DMA, which ran FFT, a point-wise multiply with the
-chirp spectrum and an inverse FFT from the SDK's FFT library; a corner
-turn and azimuth processing followed.
+In the original chapter I built a quick-look processor as a chain of SPEs.
+The PPE read packets from a file, and a first SPE decoded the block adaptive
+quantization, applied the antenna gain correction and passed the line by
+SPE-to-SPE DMA to a second SPE, which ran a forward FFT, a point-wise multiply
+with the chirp spectrum and an inverse FFT from the SDK's FFT library; a
+corner turn and azimuth processing followed.
 \begin{itemize}\setlength{\itemsep}{0pt}
 \item \emph{A pipeline of SPEs, one line at a time} becomes \emph{one
-  kernel over the whole frame}: all lines are in device memory and every
-  output sample has its own thread.
-\item \emph{SPE-to-SPE DMA between stages} becomes \emph{nothing}: stages
-  are successive kernels that read and write device arrays.
+  kernel over the whole frame}, since all the lines are in device memory and
+  every output sample has a thread of its own.
+\item \emph{SPE-to-SPE DMA between stages} becomes \emph{nothing at all};
+  the stages are successive kernels which read and write device arrays.
 \item \emph{The 4-way SIMD complex multiply} becomes \emph{scalar code in a
-  thread}; the data parallelism is across threads.
+  thread}, and the data parallelism now lies across the threads.
 \item \emph{The SDK FFT library on a 1024-point line} corresponds to
   \emph{cuFFT with a batched plan} (Chapter~\ref{ch:libraries}). We use a
-  time-domain filter instead, to keep the suite free of library
+  time-domain filter instead, so as to keep the suite free of library
   dependencies and identical on CPU and GPU; the FFT route was not
   measured.
 \end{itemize}
@@ -33,26 +33,26 @@ turn and azimuth processing followed.
 
 \section{Introduction}
 
-A SAR is an imaging radar carried on an aircraft or satellite. It brings
-its own illumination, so it works at night, and at microwave wavelengths
-clouds are transparent, so it works in any weather. These two properties
-have made it the standard instrument for remote sensing where optical
-images cannot be relied on, for instance flood mapping during a monsoon.
-For disaster response the time from downlink to a first usable image
-matters; a \emph{quick-look} processor trades some image quality for
-speed. The original chapter built one on a PlayStation~3 and reported
-1.2~seconds for a frame of $1024\times3072$ samples.
+A SAR is an imaging radar carried on an aircraft or a satellite. Since it
+brings its own illumination it works at night, and since clouds are
+transparent at microwave wavelengths it works in any weather. These two
+properties have made it the standard instrument for remote sensing wherever
+optical images cannot be relied upon, for instance in flood mapping during a
+monsoon. In disaster response the time from downlink to a first usable image
+matters a great deal, and a \emph{quick-look} processor trades some image
+quality for speed. In the original chapter I built one on a PlayStation~3,
+and it took 1.2~seconds for a frame of $1024\times3072$ samples.
 
 \section{The principle of synthetic aperture radar}
 
-The platform flies along a straight track, the \emph{azimuth} direction,
-and the antenna looks sideways and down, across the track, in the
-\emph{range} direction (Figure~\ref{ch19:fig:geom}). The beam lights an
-elliptical footprint that sweeps a \emph{swath} along the ground. At a
-fixed rate, the pulse repetition frequency, the radar transmits a pulse and
-records the echo. One recorded echo is a \emph{range line}; the lines of
+The platform flies along a straight track, called the \emph{azimuth}
+direction, and the antenna looks sideways and down, across the track, in the
+\emph{range} direction (Figure~\ref{ch19:fig:geom}). The beam illuminates an
+elliptical footprint which sweeps a \emph{swath} along the ground. At a fixed
+rate, the pulse repetition frequency, the radar transmits a pulse and records
+its echo. One recorded echo is called a \emph{range line}, and the lines of
 successive pulses stack into a two-dimensional array of complex samples,
-the raw data.
+which we call the raw data.
 
 \begin{figure}[tbp]
 \centering
@@ -79,42 +79,43 @@ the raw data.
   \draw[flow, accent] (8.0,0.1) -- (9.3,1.5) node[note, text=accent, anchor=south] {range};
 \end{tikzpicture}
 \caption{Side-looking SAR geometry. Range is measured across the track by
-echo delay; azimuth is along the track and is resolved by processing many
-pulses together.}
+the echo delay; azimuth lies along the track and is resolved by processing
+many pulses together.}
 \label{ch19:fig:geom}
 \end{figure}
 
-The two image coordinates are resolved by two different mechanisms, and
-both end in the same computation.
+The two coordinates of the image are resolved by two different mechanisms,
+yet both of them end in the same computation.
 
-\emph{Range.} Echo delay gives distance. A short pulse would give fine
-resolution but carries little energy. The radar therefore sends a long
-pulse whose frequency rises linearly with time, a \emph{chirp},
+\emph{Range.} The delay of the echo gives the distance. A short pulse would
+give fine resolution, but it carries little energy, and so the radar sends a
+long pulse whose frequency rises linearly with time, called a \emph{chirp},
 \begin{equation}
   f(t) = e^{\,i2\pi\left(f_0 t + \frac{1}{2}a t^2\right)},\qquad 0\le t\le T,
   \label{ch19:eq:chirp}
 \end{equation}
-and the receiver compresses it afterward: correlating the echo with a copy
+and the receiver compresses it afterward. Correlating the echo with a copy
 of the chirp turns each reflected chirp of duration $T$ into a narrow peak
 of width about $1/B$, where $B=aT$ is the swept bandwidth
-(Figure~\ref{ch19:fig:chirp}). The correlation is called the \emph{matched
-filter}. Echoes of neighboring scatterers overlap in the raw data and
-separate after compression.
+(Figure~\ref{ch19:fig:chirp}); this correlation is known as the
+\emph{matched filter}. The echoes of neighboring scatterers overlap in the
+raw data, and they separate after compression.
 
 \emph{Azimuth.} A real antenna resolves along the track only as finely as
-its beam is narrow, which would need an antenna hundreds of meters long.
-A SAR instead uses the motion of the platform: a point on the ground stays
-in the beam for many pulses, and its distance to the radar first falls and
-then rises, so the phase of its echo from pulse to pulse is again
-approximately quadratic, a chirp in the azimuth direction. Correlating
-along azimuth with that phase history synthesizes the long antenna.
+its beam is narrow, and this would require an antenna hundreds of meters
+long. A SAR uses the motion of the platform instead. A point on the ground
+stays in the beam for many pulses, and its distance to the radar first falls
+and then rises; thus the phase of its echo from pulse to pulse is again
+approximately quadratic, in effect a chirp in the azimuth direction.
+Correlating along azimuth with that phase history synthesizes the long
+antenna.
 
-The original chapter's operating point was a C-band (5.3\,GHz) satellite
-radar with a 20\,$\mu$s pulse, 18.75\,MHz chirp bandwidth, 20.83\,MHz
-sampling, a pulse repetition frequency near 3000\,Hz and 6-bit block
-adaptive quantization. The pulse is then about 417 samples long with a
-time--bandwidth product of 375. Our benchmark uses a chirp of 256 samples
-that sweeps half the sampling rate, a time--bandwidth product of 128.
+The operating point of the original chapter was a C-band (5.3\,GHz)
+satellite radar with a 20\,$\mu$s pulse, a chirp bandwidth of 18.75\,MHz,
+sampling at 20.83\,MHz, a pulse repetition frequency near 3000\,Hz and 6-bit
+block adaptive quantization. The pulse is then about 417 samples long, with
+a time--bandwidth product of 375. Our benchmark uses a chirp of 256 samples
+which sweeps half the sampling rate, giving a time--bandwidth product of 128.
 
 \begin{figure}[tbp]
 \centering
@@ -133,18 +134,18 @@ that sweeps half the sampling rate, a time--bandwidth product of 128.
   {abs(x) < 0.01 ? 256 : abs(sin(deg(pi*(0.5/256)*x*(256-abs(x))))/(pi*(0.5/256)*x))};
 \end{axis}
 \end{tikzpicture}
-\caption{Left: real part of the benchmark's reference chirp, 256 samples
-with phase $\frac{\pi}{2}(t-128)^2/256$. Right: magnitude of its
+\caption{Left: the real part of the reference chirp of the benchmark, 256
+samples with phase $\frac{\pi}{2}(t-128)^2/256$. Right: the magnitude of its
 autocorrelation from the continuous-time formula
-$|\sin(\pi a\tau(T-|\tau|))/(\pi a\tau)|$ with $T=256$, $a=1/512$: the
-256-sample pulse is compressed to a main lobe about two samples wide.}
+$|\sin(\pi a\tau(T-|\tau|))/(\pi a\tau)|$ with $T=256$, $a=1/512$; the
+256-sample pulse is compressed into a main lobe about two samples wide.}
 \label{ch19:fig:chirp}
 \end{figure}
 
 \section{Problem statement: the processing chain}
 
-A range--Doppler processor turns raw data into an image in the stages of
-Figure~\ref{ch19:fig:chain}.
+A range--Doppler processor turns the raw data into an image in the stages
+shown in Figure~\ref{ch19:fig:chain}.
 
 \begin{figure}[tbp]
 \centering
@@ -166,9 +167,9 @@ Figure~\ref{ch19:fig:chain}.
   \draw[flow] (rcmc) -- (img);
   \node[note, text=gpudark, anchor=west] at ([xshift=1mm]rc.east) {measured};
 \end{tikzpicture}
-\caption{Stages of a range--Doppler SAR processor. This chapter implements
-and measures the highlighted stage; the others are described but were not
-implemented.}
+\caption{The stages of a range--Doppler SAR processor. In this chapter we
+implement and measure the highlighted stage; the others are described, but
+they were not implemented.}
 \label{ch19:fig:chain}
 \end{figure}
 
@@ -176,44 +177,44 @@ implemented.}
 \item \emph{Decoding.} Unpack the quantized samples and restore their
   amplitude (Section~\ref{ch19:sec:baq}).
 \item \emph{Gain correction.} Multiply each sample by a calibration factor
-  for the antenna pattern and receiver gain.
+  for the antenna pattern and the receiver gain.
 \item \emph{Range compression.} Correlate each range line with the chirp.
-\item \emph{Corner turn.} Transpose the array so that azimuth lines become
-  contiguous in memory.
+\item \emph{Corner turn.} Transpose the array, so that the azimuth lines
+  become contiguous in memory.
 \item \emph{Azimuth compression.} Correlate each azimuth line with the
   phase history expected at its range.
-\item \emph{Range cell migration correction.} A scatterer's range changes
-  while it crosses the beam, so its energy follows a curve through the
-  array; the curve is straightened by interpolation before or during
-  azimuth compression.
-\item \emph{Detection.} Take magnitudes, reduce the dynamic range and write
-  the image.
+\item \emph{Range cell migration correction.} The range of a scatterer
+  changes while it crosses the beam, and its energy therefore follows a curve
+  through the array; this curve is straightened by interpolation before or
+  during azimuth compression.
+\item \emph{Detection.} Take the magnitudes, reduce the dynamic range and
+  write the image.
 \end{enumerate}
 
-Stages 3 and 5 dominate the arithmetic, and both are a correlation of
-every line of a two-dimensional array with a reference function of a few
-hundred to a few thousand samples.
+Stages 3 and 5 dominate the arithmetic, and each of them is a correlation of
+every line of a two-dimensional array with a reference function of between a
+few hundred and a few thousand samples.
 
 \section{Block adaptive quantization}
 \label{ch19:sec:baq}
 
-A satellite cannot downlink 8 or more bits per sample at the data rates a
-SAR produces, so the raw data is requantized on board to a few bits per
-sample (six in the original's format) with thresholds that adapt to the
-signal statistics of each block of samples. The block's reconstruction
-levels travel with it. In the original format a 640-byte packet carried two
-tables of 64 floating-point levels, one for the in-phase and one for the
-quadrature component, the antenna parameters, and the packed 6-bit codes.
-Decoding extracts four 6-bit codes from every three bytes and replaces each
-code by its table entry.
+A satellite cannot downlink 8 or more bits per sample at the data rates
+which a SAR produces, and so the raw data is requantized on board to a few
+bits per sample (six in the format of the original), with thresholds which
+adapt to the signal statistics of each block of samples. The reconstruction
+levels of a block travel with it. In the original format a 640-byte packet
+carried two tables of 64 floating-point levels, one for the in-phase and one
+for the quadrature component, together with the antenna parameters and the
+packed 6-bit codes. Decoding extracts four 6-bit codes from every three bytes
+and replaces each code by its entry in the table.
 
-On the GPU this stage would be a kernel with one thread per output sample:
-compute the byte offset of the code from the sample index, extract six
-bits with shifts and masks, read the level from the block's table. There
-is no dependence between samples. Gain correction is a multiplication that
-the same thread can apply before storing the result. We did not implement
-the decoder, because its format is specific to one instrument, and our
-benchmark starts from floating-point samples.
+On the GPU this stage would be a kernel with one thread per output sample,
+which computes the byte offset of the code from the sample index, extracts
+six bits with shifts and masks, and reads the level from the table of the
+block. There is no dependence between samples, and the gain correction is a
+multiplication which the same thread can apply before storing its result. I
+did not implement the decoder, since its format is specific to one
+instrument; our benchmark starts from floating-point samples.
 
 \section{Signal processing functions}
 
@@ -226,146 +227,151 @@ $t=0,\dots,M-1$, the sampled chirp. The compressed line is
   i = 0,\dots,N-M ,
   \label{ch19:eq:mf}
 \end{equation}
-where the bar is complex conjugation. One term of the sum is a complex
-multiply-add (CMAC): four real multiplications and four real additions.
+where the bar denotes complex conjugation. One term of the sum is a complex
+multiply-add (CMAC), that is, four real multiplications and four real
+additions.
 
-Equation~\eqref{ch19:eq:mf} can be evaluated in two ways. Directly, it
-costs $M$ CMACs per output sample. Through the convolution theorem, it
-costs a forward FFT of the line, a point-wise multiplication with the
-precomputed conjugate spectrum of the chirp, and an inverse FFT, which is
-of the order of $\log_2 N$ butterflies per sample (forward and inverse
-together): for $N=4096$ about 12, of some ten floating-point operations
-each, against $M=256$ CMACs. The original used the FFT route with the Cell SDK's
-library, and a production GPU code would use cuFFT with a batched plan (one
-plan, all lines in one call). Our benchmark evaluates
-\eqref{ch19:eq:mf} directly. The direct form needs no library on any of the
-seven devices, runs the same source on CPU and GPU, and is a clean measure
-of single-precision multiply-add throughput on a real signal-processing
-task. The FFT route was not measured, so we make no claim about the factor
-it would gain.
+Equation~\eqref{ch19:eq:mf} can be evaluated in two ways. Evaluated
+directly, it costs $M$ CMACs per output sample. Through the convolution
+theorem, it costs a forward FFT of the line, a point-wise multiplication
+with the precomputed conjugate spectrum of the chirp, and an inverse FFT;
+this is of the order of $\log_2 N$ butterflies per sample (forward and
+inverse together), about 12 for $N=4096$, of some ten floating-point
+operations each, against $M=256$ CMACs. In the original I used the FFT route
+with the library of the Cell SDK, and a production GPU code would use cuFFT
+with a batched plan (one plan, with all the lines in one call). Our
+benchmark, however, evaluates \eqref{ch19:eq:mf} directly. The direct form
+needs no library on any of the seven devices, runs the same source on CPU
+and GPU, and gives a clean measure of single-precision multiply-add
+throughput on a real signal-processing task. Since the FFT route was not
+measured, we make no claim about the factor it would gain.
 
 \subsection{The kernel}
 
-Samples are stored interleaved, real part then imaginary part. One output
-sample is computed by a function shared by the CPU and GPU builds:
+The samples are stored interleaved, the real part followed by the imaginary
+part. One output sample is computed by a function which the CPU and GPU
+builds share:
 
 \lstinputlisting[style=cuda, linerange={6-17}]{\benchsrc/sar.cpp}
 
-The GPU kernel gives every output sample a thread. The grid is
-two-dimensional: the $y$ index of a block is the range line, and blocks of
-128 threads tile the line in $x$.
+The GPU kernel gives every output sample a thread of its own. The grid is
+two-dimensional; the $y$ index of a block selects the range line, and blocks
+of 128 threads tile the line in $x$.
 
 \lstinputlisting[style=cuda, linerange={20-28}]{\benchsrc/sar.cpp}
 
-All threads read the same 256 chirp samples (2\,KB), and neighboring
-threads read windows of the input line that overlap in all but one sample,
-so a block of 128 threads touches only $128+255$ input samples in total.
-The kernel uses no shared memory and no synchronization; the loop length
-is fixed, so all threads of a warp stay in step.
+All the threads read the same 256 chirp samples (2\,KB), and neighboring
+threads read windows of the input line which overlap in all but one sample,
+so that a block of 128 threads touches only $128+255$ input samples in total.
+The kernel uses neither shared memory nor synchronization, and since the loop
+length is fixed, all the threads of a warp stay in step.
 
-The CPU program distributes range lines over threads and calls the same
-function:
+The CPU program distributes the range lines over its threads and calls the
+same function:
 
 \lstinputlisting[style=cuda, linerange={60-67}]{\benchsrc/sar.cpp}
 
 \subsection{Corner turn and azimuth compression}
 
 After range compression the array is transposed. On the Cell the corner
-turn was a problem of its own, because a frame did not fit in a local
-store and had to be transposed in pieces. On a GPU with the frame in device
-memory it is a kernel with one thread per element, or it can be avoided by
-letting the azimuth kernel index the array with a stride of one line
-length. Azimuth compression is then equation~\eqref{ch19:eq:mf} again, with
-a reference function that depends on the range bin, since the phase history
-of a scatterer depends on its distance. Range cell migration correction is
-a per-sample interpolation along range. None of these stages was
-implemented or measured here.
+turn was a problem in its own right, because a frame did not fit in a local
+store and had to be transposed in pieces. On a GPU, with the frame in device
+memory, it is simply a kernel with one thread per element, or it can be
+side-stepped altogether by letting the azimuth kernel index the array with a
+stride of one line length. Azimuth compression is then
+equation~\eqref{ch19:eq:mf} once more, with a reference function which
+depends on the range bin, since the phase history of a scatterer depends on
+its distance. Range cell migration correction is a per-sample interpolation
+along range. None of these stages was implemented or measured here.
 
 \section{Implementation details}
 
 The benchmark frame has 1024 range lines of $N=4096$ complex samples and a
-chirp of $M=256$ samples, so each line yields $4096-256+1=3841$ outputs and
-the frame needs $1024\times3841\times256 = 1.007\times10^9$ CMACs. The
-input is 32\,MiB, the output 30\,MiB. The input samples are pseudo-random
-numbers in $[-1,1)$ from the suite's integer mixer, not simulated echoes of
-a scene: the cost of the filter does not depend on the data, and we wanted
-no data files. The output is consequently not an image, and we show none.
+chirp of $M=256$ samples; thus each line yields $4096-256+1=3841$ outputs,
+and the frame needs $1024\times3841\times256 = 1.007\times10^9$ CMACs. The
+input occupies 32\,MiB and the output 30\,MiB. The input samples are
+pseudo-random numbers in $[-1,1)$ from the integer mixer of the suite, rather
+than simulated echoes of a scene, because the cost of the filter does not
+depend on the data and I wanted no data files. Consequently the output is not
+an image, and we show none.
 
-The chirp is computed on the host in double precision with the C library's
-\code{cos} and \code{sin} and rounded to \code{float}. This is the one
-place in the kernel where machines may differ in the last bit, and the
-filter's sums may also be contracted into fused multiply-adds differently
-by each compiler. The check value, the energy of a subsample of the output,
-agrees across all eleven configurations to a relative spread of
-$4.2\times10^{-10}$.
+The chirp is computed on the host in double precision with the \code{cos}
+and \code{sin} of the C library, and rounded to \code{float}. This is the
+one place in the kernel where the machines may differ in the last bit;
+moreover, each compiler may contract the sums of the filter into fused
+multiply-adds in its own way. The check value, which is the energy of a
+subsample of the output, agrees across all eleven configurations to a
+relative spread of $4.2\times10^{-10}$.
 
-GPU times are the best of three launches after one warm-up launch, with
-input already on the device, and exclude the copy of the result to the
-host.
+The GPU times are the best of three launches after one warm-up launch, with
+the input already on the device, and they exclude the copy of the result
+back to the host.
 
 \section{Experimental results}
 
-\benchfig{sar}{SAR range compression, 1024 lines of 4096 samples, 256-tap
-chirp: rate in $10^9$ complex multiply-adds per second.}
+\benchfig{sar}{SAR range compression of 1024 lines of 4096 samples with a
+256-tap chirp; the rate is given in $10^9$ complex multiply-adds per second.}
 
 \benchtab{sar}{SAR range compression, $1.007\times10^9$ complex
-multiply-adds. The last column is the speed-up over one thread of the same
-machine; for a GPU, over one thread of its host.}
+multiply-adds. The last column gives the speed-up over one thread of the same
+machine (for a GPU, over one thread of its host).}
 
 \begin{measured}
 \begin{itemize}\setlength{\itemsep}{0pt}
-\item The \GB\ GPU compresses the frame in 2.10\,ms, $480\times10^9$ CMACs
-  per second. With eight floating-point operations per CMAC this is
-  3.8\,TFLOP/s in single precision from a kernel with no tuning.
-\item That is 504 times one A725 thread of the same chip (1.06\,s), 224
+\item The \GB\ GPU compresses the frame in 2.10\,ms, or $480\times10^9$
+  CMACs per second. With eight floating-point operations per CMAC this
+  amounts to 3.8\,TFLOP/s in single precision, from a kernel without any
+  tuning.
+\item This is 504 times one A725 thread of the same chip (1.06\,s), 224
   times one X925 thread (471\,ms, Table~\ref{tab:appA-x925}) and 28
   times its 20 threads (59.0\,ms).
-\item With 8192 lines ($8.06\times10^9$ CMACs, a 268\,MB input;
+\item With 8192 lines ($8.06\times10^9$ CMACs and a 268\,MB input;
   Table~\ref{tab:scale}) the \GB\ GPU takes 17.1\,ms against 398\,ms for
   20 CPU threads, a factor of 23.3, at $472\times10^9$ CMACs per second.
-\item The \TX\ GPU takes 277\,ms: 9.2 times one Cortex-A57 thread
-  (2.54\,s) and 3.0 times four threads (824\,ms). The \GB\ GPU is 132 times
-  faster than the \TX\ GPU on this kernel, its largest margin over the
+\item The \TX\ GPU takes 277\,ms, which is 9.2 times one Cortex-A57 thread
+  (2.54\,s) and 3.0 times four threads (824\,ms). On this kernel the \GB\
+  GPU is 132 times faster than the \TX\ GPU, its largest margin over the
   older device among the case studies of Part~IV.
-\item The Quadro~K600 (703\,ms) is slower than the 24 threads of its Xeon
-  host (82.9\,ms).
-\item The MacBook was loaded by other jobs during its runs; its numbers
-  are lower bounds on its performance.
+\item The Quadro~K600 (703\,ms) is slower than the 24 threads of its own
+  Xeon host (82.9\,ms).
+\item The MacBook was loaded by other jobs during its runs, and its numbers
+  are therefore lower bounds on its performance.
 \end{itemize}
 \end{measured}
 
-To put the first number in terms of the instrument: at the original's
-pulse repetition frequency of 3000\,Hz the radar produces 3000 range lines
-per second. The \GB\ GPU range-compresses 1024 lines of 4096 samples in
-2.10\,ms, a rate of 488{,}000 such lines per second, in the time domain.
-Range compression alone is therefore far from being the bottleneck of a
-real-time chain on this device. We cannot say the same of the whole chain,
-because we measured one stage of it; azimuth compression has longer
-reference functions and less favorable memory access.
+It is useful to put the first number in terms of the instrument. At the
+pulse repetition frequency of the original, 3000\,Hz, the radar produces 3000
+range lines per second, whereas the \GB\ GPU range-compresses 1024 lines of
+4096 samples in 2.10\,ms, a rate of 488{,}000 such lines per second, in the
+time domain. Range compression alone is thus far from being the bottleneck of
+a real-time chain on this device. We cannot say the same of the whole chain,
+since we have measured only one stage of it, and azimuth compression has
+longer reference functions and less favorable memory access.
 
-A comparison with the original's 1.2 seconds per frame would not be
-meaningful. That figure covered file input, decoding, both compressions
-and image output, for a frame of different size, with an FFT-based filter.
+A comparison with the 1.2 seconds per frame of the original would not be
+meaningful, because that figure covered file input, decoding, both
+compressions and image output, for a frame of a different size and with an
+FFT-based filter.
 
-The rate at 8192 lines is within 2\,\% of the rate at 1024 lines. That
-alone does not say what limits the kernel; the arithmetic does. The
-3.8\,TFLOP/s are an eighth of the 29.7\,TFLOP/s that cores times clock
-times two give (Table~\ref{tab:appA-gpus}), and the 62\,MiB of input and
-output in 2.10\,ms are about 30\,GB/s, an eighth of the 239\,GB/s of the
-triad: neither unit is near its limit. Each thread reads 4\,KB of input
-and chirp to produce 8 bytes of output, and the inputs of neighboring
-threads overlap, so the reads are served on chip: Nsight Compute reports
-the L1 at 94\,\% of its throughput and the L2 at 9\,\%
+The rate at 8192 lines is within 2\,\% of the rate at 1024 lines. That fact
+alone does not tell us what limits the kernel, but the arithmetic does. The
+3.8\,TFLOP/s are an eighth of the 29.7\,TFLOP/s given by cores times clock
+times two (Table~\ref{tab:appA-gpus}), and the 62\,MiB of input and output
+in 2.10\,ms correspond to about 30\,GB/s, an eighth of the 239\,GB/s of the
+triad; thus neither unit is near its limit. Each thread reads 4\,KB of input
+and chirp in order to produce 8 bytes of output, and since the inputs of
+neighboring threads overlap, the reads are served on chip. Nsight Compute
+reports the L1 at 94\,\% of its throughput and the L2 at 9\,\%
 (\code{artifacts/gb10/px12\_ncufull\_sar.txt}, Chapter~\ref{ch:profiling}).
 
 \section{Conclusions}
 
-Range compression shows the GPU on its home ground: a fixed-length inner
-product per output sample, no branches, overlapping reads. Twelve lines of
+Range compression shows the GPU on its home ground, with a fixed-length inner
+product per output sample, no branches and overlapping reads. Twelve lines of
 shared code and a nine-line kernel reach $4.8\times10^{11}$ complex
-multiply-adds per second on the \GB. The Cell version reached its speed by
-careful staging of data through local stores and by a library FFT; here
-the frame is simply in memory and the staging is gone. What remains to be
-done for a complete quick-look processor is stated above without
-measurements: the BAQ decoder, a cuFFT-based filter for long reference
-functions, azimuth compression and migration correction.
+multiply-adds per second on the \GB. The Cell version obtained its speed by
+careful staging of the data through the local stores and by a library FFT;
+here the frame simply sits in memory, and the staging has gone away. What
+remains to be done for a complete quick-look processor has been described
+above, without measurements: the BAQ decoder, a cuFFT-based filter for long
+reference functions, azimuth compression and migration correction.

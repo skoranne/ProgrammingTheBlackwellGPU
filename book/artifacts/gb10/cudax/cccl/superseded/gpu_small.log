@@ -1,0 +1,33 @@
+### 2026-12-03T18:54:23-08:00 host=spark-bc08 cmd: bin/cccl_bench small 7
+### co-tenants before:
+### load: 8.85 11.34 14.69 7/972 2248126
+# device NVIDIA GB10 sm_121 SMs=48 CCCL 3.0.1
+RESULT op=small impl=red_thrust_sync lg=10 n=1024 calls=2000 min_us=12.618 med_us=12.641 ok=1
+RESULT op=small impl=red_cub_prealloc lg=10 n=1024 calls=2000 min_us=3.956 med_us=4.008 ok=1
+RESULT op=small impl=red_cub_malloc lg=10 n=1024 calls=2000 min_us=6.914 med_us=6.943 ok=1
+RESULT op=small impl=red_cub_mallocasync lg=10 n=1024 calls=2000 min_us=5.039 med_us=5.060 ok=1
+RESULT op=small impl=scan_thrust_par lg=10 n=1024 calls=2000 min_us=9.947 med_us=9.979 ok=1
+RESULT op=small impl=scan_thrust_nosync lg=10 n=1024 calls=2000 min_us=7.047 med_us=7.109 ok=1
+RESULT op=small impl=scan_thrust_nosync_pool lg=10 n=1024 calls=2000 min_us=6.148 med_us=6.148 ok=1
+RESULT op=small impl=scan_cub_prealloc lg=10 n=1024 calls=2000 min_us=6.149 med_us=6.153 ok=1
+RESULT op=small impl=scan_cub_graph lg=10 n=1024 calls=2000 min_us=2.785 med_us=2.787 ok=1
+RESULT op=small impl=red_thrust_sync lg=14 n=16384 calls=2000 min_us=15.673 med_us=16.585 ok=1
+RESULT op=small impl=red_cub_prealloc lg=14 n=16384 calls=2000 min_us=4.476 med_us=6.128 ok=1
+RESULT op=small impl=red_cub_malloc lg=14 n=16384 calls=2000 min_us=9.672 med_us=10.230 ok=1
+RESULT op=small impl=red_cub_mallocasync lg=14 n=16384 calls=2000 min_us=6.457 med_us=7.150 ok=1
+RESULT op=small impl=scan_thrust_par lg=14 n=16384 calls=2000 min_us=11.283 med_us=11.327 ok=1
+RESULT op=small impl=scan_thrust_nosync lg=14 n=16384 calls=2000 min_us=9.165 med_us=9.173 ok=1
+RESULT op=small impl=scan_thrust_nosync_pool lg=14 n=16384 calls=2000 min_us=8.193 med_us=8.200 ok=1
+RESULT op=small impl=scan_cub_prealloc lg=14 n=16384 calls=2000 min_us=8.197 med_us=8.201 ok=1
+RESULT op=small impl=scan_cub_graph lg=14 n=16384 calls=2000 min_us=4.679 med_us=4.707 ok=1
+RESULT op=small impl=red_thrust_sync lg=18 n=262144 calls=2000 min_us=16.859 med_us=16.960 ok=1
+RESULT op=small impl=red_cub_prealloc lg=18 n=262144 calls=2000 min_us=6.157 med_us=6.161 ok=1
+RESULT op=small impl=red_cub_malloc lg=18 n=262144 calls=2000 min_us=10.280 med_us=10.290 ok=1
+RESULT op=small impl=red_cub_mallocasync lg=18 n=262144 calls=2000 min_us=7.120 med_us=7.147 ok=1
+RESULT op=small impl=scan_thrust_par lg=18 n=262144 calls=2000 min_us=12.051 med_us=12.140 ok=1
+RESULT op=small impl=scan_thrust_nosync lg=18 n=262144 calls=2000 min_us=9.162 med_us=9.173 ok=1
+RESULT op=small impl=scan_thrust_nosync_pool lg=18 n=262144 calls=2000 min_us=8.200 med_us=8.205 ok=1
+RESULT op=small impl=scan_cub_prealloc lg=18 n=262144 calls=2000 min_us=8.198 med_us=8.201 ok=1
+RESULT op=small impl=scan_cub_graph lg=18 n=262144 calls=2000 min_us=5.161 med_us=5.166 ok=1
+### co-tenants after:
+### exit 0

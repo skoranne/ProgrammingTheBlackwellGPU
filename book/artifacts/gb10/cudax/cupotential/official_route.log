@@ -1,0 +1,19 @@
+### official sample route: nvcc -dlto with the shipped object (aarch64 host)
++ /home/skoranne/miniconda3/envs/cudax/lib/python3.12/site-packages/nvidia/cu13/bin/nvcc -std=c++17 -dlto -O3 -gencode arch=compute_121,code=sm_121 x/kern_std.o /home/skoranne/OSS_DOWNLOADS/cuPotential/build/ltoir/standard/cupo_math.cu.o -o x/official_try
+nvlink fatal   : elfLink linker library load error
++ /usr/local/cuda-13.1/bin/nvcc -std=c++17 -dlto -O3 -gencode arch=compute_121,code=sm_121 x/kern_std.o x/cupo_math_standard.fatbin -o x/try131
+nvcc fatal   : .fatbin input files are only allowed with '--device-link (-dlink)', '--cubin (-cubin) --device-link (-dlink)', or '--fatbin (-fatbin) --device-link (-dlink)'
++ file /home/skoranne/OSS_DOWNLOADS/cuPotential/build/libcupo.so.0.3.5
+/home/skoranne/OSS_DOWNLOADS/cuPotential/build/libcupo.so.0.3.5: ELF 64-bit LSB shared object, x86-64, version 1 (GNU/Linux), dynamically linked, BuildID[sha1]=d2cf931c2fff388e3a42bd0e822fe94cb8468a96, stripped
++ set +x
+### nvJitLink from the CUDA 13.1 toolkit
+ltolink.cpp:5:10: fatal error: nvJitLink.h: No such file or directory
+    5 | #include <nvJitLink.h>
+      |          ^~~~~~~~~~~~~
+compilation terminated.
+exit 1
+### nvJitLink 13.0 (toolkit /usr/local/cuda-13.0), our kernels compiled by nvcc 13.0
+nvJitLinkAddData(h, fat ? NVJITLINK_INPUT_FATBIN : NVJITLINK_INPUT_ANY, buf.data(), buf.size(), argv[a]) failed: 14
+ERROR 4 in nvvmAddNVVMContainerToProgram, may need newer version of nvJitLink library
+
+exit 1

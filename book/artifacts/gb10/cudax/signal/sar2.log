@@ -1,0 +1,26 @@
+### 2026-12-03T16:16:58-08:00 host=spark-bc08 cmd: timeout 600 env LD_LIBRARY_PATH=~/miniconda3/envs/cudax/lib/python3.12/site-packages/nvidia/cu13/lib:~/opt/cudss-0.8/lib:~/opt/nvcomp-5.2/lib:~/opt/amgx/lib:~/opt/cunls/lib:~/miniconda3/envs/cudax/lib/python3.12/site-packages/nvpl/lib:~/miniconda3/envs/cudax/lib/python3.12/site-packages/libcuopt_mathopt/lib64: ./sar_fft 1024 9
+### co-tenants before:
+1457276, /scratch1/skoranne/gpuwork/lowmem/n6/src/MAGPARSER.exe, 28200 MiB
+### load: 15.03 16.59 19.66 25/1135 1483554
+# cuFFTDx 10500: N=4096 ept=8 ffts_per_block=1 block=(512,1) smem=32768 B; cuFFT 12000
+variant,lines,N,M,min_ms,med_ms,rel_err
+direct,1024,4096,256,1.0984,1.3089,2.89e-07
+cufft3,1024,4096,256,1.0075,1.0370,4.08e-07
+cufftcb,1024,4096,256,0.6744,0.7189,3.87e-07
+dx,1024,4096,256,0.3339,0.3506,3.69e-07
+### co-tenants after:
+1457276, /scratch1/skoranne/gpuwork/lowmem/n6/src/MAGPARSER.exe, 28200 MiB
+### exit 0
+### 2026-12-03T16:26:04-08:00 host=spark-bc08 cmd: timeout 600 env LD_LIBRARY_PATH=~/miniconda3/envs/cudax/lib/python3.12/site-packages/nvidia/cu13/lib:~/opt/cudss-0.8/lib:~/opt/nvcomp-5.2/lib:~/opt/amgx/lib:~/opt/cunls/lib:~/miniconda3/envs/cudax/lib/python3.12/site-packages/nvpl/lib:~/miniconda3/envs/cudax/lib/python3.12/site-packages/libcuopt_mathopt/lib64: ./sar_fft 8192 9
+### co-tenants before:
+1503521, ~/.julia/juliaup/julia-1.13.4+0.aarch64.linux.gnu/bin/julia, 8320 MiB
+### load: 18.48 19.51 19.74 22/1173 1534484
+# cuFFTDx 10500: N=4096 ept=8 ffts_per_block=1 block=(512,1) smem=32768 B; cuFFT 12000
+variant,lines,N,M,min_ms,med_ms,rel_err
+direct,8192,4096,256,10.3354,10.5179,2.89e-07
+cufft3,8192,4096,256,8.3768,8.4829,4.08e-07
+cufftcb,8192,4096,256,5.5357,5.6295,3.87e-07
+dx,8192,4096,256,2.7209,2.7785,3.69e-07
+### co-tenants after:
+1503521, ~/.julia/juliaup/julia-1.13.4+0.aarch64.linux.gnu/bin/julia, 8320 MiB
+### exit 0

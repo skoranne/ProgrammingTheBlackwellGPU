@@ -1,31 +1,33 @@
 \chapter{Unified Memory and the Memory System}\label{ch:memory}
 
-This chapter is about the path that joins the processors of the machine to
-their data. On the \GB{} that path is a single memory system shared by the
-host cores and the GPU. We describe it, derive its nominal capacity from the
-device query, and measure what the GPU and the hosts actually obtain from it
-with the triad kernel.
+In this chapter we discuss the path which joins the processors of the machine
+to their data. On the \GB{} that path is a single memory system, shared by the
+host cores and the GPU alike. We shall describe it, derive its nominal capacity
+from the device query, and then measure, using the triad kernel, how much of it
+the GPU and the host cores actually obtain.
 
 \begin{cellnote}
-The Element Interconnect Bus joined the PPE, the eight SPEs, the memory
-controller and the I/O controller of the Cell: four rings, 16-byte data
-beats, a central arbiter. Programs never addressed it directly; its capacity
-simply bounded what DMA could deliver to a local store. The memory system of
-a GPU plays the same part. A kernel does not name it, yet every kernel that
-streams through arrays larger than the caches runs at the speed it allows.
-The first edition quoted the capacity of the EIB from the literature; here we
-can measure the corresponding number directly.
+On the Cell the Element Interconnect Bus joined the PPE, the eight SPEs, the
+memory controller and the I/O controller together, using four rings with
+16-byte data beats and a central arbiter. Programs never addressed it
+directly, but its capacity bounded what DMA could deliver to a local store.
+The memory system of a GPU plays much the same part: a kernel never names it,
+and yet every kernel which streams through arrays larger than the caches runs
+at the speed it allows. In the first edition I quoted the capacity of the EIB
+from the literature; in this edition we can measure the corresponding number
+ourselves.
 \end{cellnote}
 
 \section{Discrete and integrated devices}
 
-The three GPUs of this book reach their data in two different ways
-(Figure~\ref{fig:memory-kinds}). The Quadro~K600 is a \emph{discrete} device:
-it has 979~MB of memory of its own on the card, and anything the host wants
-it to see must cross a PCI Express link. The \TX{} and the \GB{} are
-\emph{integrated}: the device query answers ``Integrated GPU sharing Host
-Memory: Yes'', and the 7850~MB and 122570~MB that it reports as global memory
-of the device are the main memory of the system.
+The three GPUs used in this book reach their data in two different ways, as
+shown in Figure~\ref{fig:memory-kinds}. The Quadro~K600 is a \emph{discrete}
+device; it has 979~MB of memory of its own on the card, and anything which the
+host wants it to see must first cross a PCI Express link. The \TX{} and the
+\GB{}, on the other hand, are \emph{integrated} devices. Their device query
+answers ``Integrated GPU sharing Host Memory: Yes'', and the 7850~MB and
+122570~MB which it reports as the global memory of the device are in fact the
+main memory of the system.
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}
@@ -48,142 +50,142 @@ of the device are the main memory of the system.
   \draw[bus] (g2.south) -- (g2.south |- m2.north);
   \end{scope}
 \end{tikzpicture}
-\caption{Two ways for a GPU to reach its data. On an integrated device a host
-allocation and a device allocation are two regions of the same
+\caption{The two ways in which a GPU reaches its data. On an integrated device
+a host allocation and a device allocation are simply two regions of the same
 memory.}\label{fig:memory-kinds}
 \end{figure}
 
 The \GB{} goes one step further than the \TX. Its OpenACC device report
 (\code{nvaccelinfo}, Appendix~\ref{app:machines}) lists ``Unified Memory:
-ATS'' and three memory models for compiled programs, \code{separate},
-\code{managed} and \code{unified}. In the last of these the GPU uses the page
-tables of the host process, so any host pointer is valid inside a kernel.
-The CUDA programs of this book do not rely on that: they use separate host
-and device allocations with explicit copies, which works on all three
-devices. Chapter~\ref{ch:transfer} measures the copies, and
-Chapter~\ref{ch:iso} uses the unified model through the standard-language
-compilers.
+ATS'' together with three memory models for compiled programs, namely
+\code{separate}, \code{managed} and \code{unified}. In the last of these the
+GPU walks the page tables of the host process, so that any host pointer is
+valid inside a kernel. The CUDA programs in this book do not rely on this;
+they use separate host and device allocations with explicit copies, since that
+works on all three devices. We measure the copies in
+Chapter~\ref{ch:transfer}, and in Chapter~\ref{ch:iso} we use the unified
+model through the standard-language compilers.
 
 \section{Nominal capacity}
 
-Two lines of the device query describe the memory interface of the \GB:
-a bus width of 256 bits and a ``memory clock rate'' of 8533~MHz. If the
-second is read as the transfer rate per data line in megabits per second,
-which is the usual way to quote this class of memory, the interface can
-carry
+Two lines of the device query describe the memory interface of the \GB, a
+bus width of 256 bits and a ``memory clock rate'' of 8533~MHz. If we read the
+second as the transfer rate per data line in megabits per second (which is the
+usual way of quoting this class of memory), then the interface can carry
 \[
   256\ \text{bit} \times 8533\times10^{6}\ \text{s}^{-1} \,/\, 8
   = 273\ \text{GB/s}.
 \]
-The same arithmetic on the lines of the older devices gives
-$128 \times 1300\times10^6/8 = 20.8$~GB/s for the \TX{} and
-$128 \times 891\times10^6/8 = 14.3$~GB/s for the Quadro~K600, and both are
-below what we measure on those devices (33.5 and 25.7~GB/s). For them the
-reported number must therefore be a clock with two transfers per cycle,
-which would give 41.6 and 28.5~GB/s. The query does not say which meaning
-applies, so we use these figures only as plausibility bounds for the
-measurements that follow.
+Applying the same arithmetic to the corresponding lines of the older devices
+gives $128 \times 1300\times10^6/8 = 20.8$~GB/s for the \TX{} and
+$128 \times 891\times10^6/8 = 14.3$~GB/s for the Quadro~K600; however, both
+are below what we actually measure on those devices (33.5 and 25.7~GB/s). For
+them the reported number must therefore be a clock with two transfers per
+cycle, which would give 41.6 and 28.5~GB/s. Since the query does not say which
+meaning applies, I use these figures only as plausibility bounds for the
+measurements which follow.
 
 \section{Measured bandwidth}
 
-The triad $a_i = b_i + s\,c_i$ on arrays of doubles reads 16 bytes and writes
-8 for each element, and does almost no arithmetic. Its rate in bytes per
-second is the standard estimate of sustainable memory bandwidth. The GPU
-version is one thread per element:
+Consider the triad $a_i = b_i + s\,c_i$ on arrays of doubles. For each
+element it reads 16 bytes and writes 8, and it does almost no arithmetic at
+all; thus its rate in bytes per second is the standard estimate of sustainable
+memory bandwidth. Our GPU version simply uses one thread per element:
 
 \lstinputlisting[style=cuda, linerange={6-10}]{\benchsrc/triad.cpp}
 
-The arrays hold $2^{25}$ elements each, 768~MB in total, much more than any
-cache in the table of Chapter~\ref{ch:gpu}. Figure~\ref{fig:triad} and
-Table~\ref{tab:triad} give the results on all devices.
+The arrays hold $2^{25}$ elements each, 768~MB in total, which is much more
+than any cache listed in the table of Chapter~\ref{ch:gpu}. The results on
+all devices are given in Figure~\ref{fig:triad} and Table~\ref{tab:triad}.
 
 \benchfig{triad}{Memory bandwidth measured with the triad on $2^{25}$
-doubles ($2^{24}$ on the Quadro~K600). Twenty-four bytes are counted per
+doubles ($2^{24}$ on the Quadro~K600), counting twenty-four bytes per
 element.}
 
-\benchtab{triad}{The triad on all devices. The last column is relative to
-one thread of the same machine.}
+\benchtab{triad}{The triad on all devices; the last column is relative to
+a single thread of the same machine.}
 
 \begin{measured}
 \begin{itemize}
-\item The GPU of the \GB{} moves 239~GB/s at the default size and 247~GB/s on
-  arrays of $2^{28}$ elements (6.4~GB; Table~\ref{tab:scale}). That is 88\%
-  and 90\% of the 273~GB/s derived above.
+\item The GPU of the \GB{} moves 239~GB/s at the default size, and 247~GB/s
+  on arrays of $2^{28}$ elements (6.4~GB; Table~\ref{tab:scale}); these are
+  88\% and 90\% of the 273~GB/s we derived above.
 \item The twenty host cores of the same machine obtain 113~GB/s from the
-  same memory, and one thread about 43~GB/s (43.0 on a Cortex-A725 core, 42.5 on a
-  Cortex-X925 core)
-  (Chapter~\ref{ch:cpu}). The GPU is thus the best consumer of the memory
-  system by a factor of 2.1 over all host threads.
-\item The \TX{} GPU reaches 33.5~GB/s, 3.8 times what its four host threads
-  obtain (8.72~GB/s) and 80\% of the double-data-rate bound.
+  same memory, and a single thread about 43~GB/s (43.0 on a Cortex-A725 core,
+  42.5 on a Cortex-X925 core; see Chapter~\ref{ch:cpu}). Thus the GPU is the
+  best consumer of the memory system, by a factor of 2.1 over all the host
+  threads together.
+\item The \TX{} GPU reaches 33.5~GB/s, which is 3.8 times what its four host
+  threads obtain (8.72~GB/s) and 80\% of the double-data-rate bound.
 \item The Quadro~K600 reaches 25.7~GB/s on its own card memory, 90\% of the
-  double-data-rate bound, and less than the 38.2~GB/s of the 24 Xeon
-  cores of its host.
+  double-data-rate bound; this is less than the 38.2~GB/s which the 24 Xeon
+  cores of its host obtain.
 \end{itemize}
 \end{measured}
 
-The lower-case converter of Chapter~\ref{ch:hello} confirms the figure for
-the \GB{} from a different kernel. It reads and writes every byte of a
-128~MB buffer once and is reported at 119~GB/s counting each byte once,
-which is 238~GB/s of memory traffic. Nsight Compute agrees on the triad
-itself: the kernel takes 3.48~ms under the profiler at 2.14~GHz (231~GB/s),
-and the L2 fills 16.96 million 32-byte sectors from system memory, 543~MB,
-the 537~MB of \code{b} and \code{c} read once. The profiler's own ``Memory
-Throughput'' line (11.7\%) is not usable on the \GB{}; counting bytes and
-dividing by the time, as we do here, is the reliable method.
+It is reassuring that a different kernel, the lower-case converter of
+Chapter~\ref{ch:hello}, confirms the figure for the \GB. It reads and writes
+every byte of a 128~MB buffer once, and is reported at 119~GB/s when each byte
+is counted once, which amounts to 238~GB/s of memory traffic. Nsight Compute
+also agrees on the triad itself: under the profiler the kernel takes 3.48~ms
+at 2.14~GHz (231~GB/s), and the L2 fills 16.96 million 32-byte sectors from
+system memory, 543~MB, which is the 537~MB of \code{b} and \code{c} read once.
+Note, however, that the profiler's own ``Memory Throughput'' line (11.7\%) is
+not usable on the \GB{}; in my experience counting bytes and dividing by the
+time, as we do here, is the reliable method.
 
 \section{What the bandwidth means for kernels}
 
-The ratio of seven between the \GB{} and the \TX{} on this kernel is the
-smallest among the ratios of the two GPUs in the book; the other kernels
-differ by factors of 15 to 132, and the product of cores and clock grows by
-44.6 (Chapter~\ref{ch:gpu}). The memory
-system has grown less than the arithmetic capacity, as it did between the
-generations of every processor family. Two consequences follow for the
-design of kernels.
+On this kernel the \GB{} is faster than the \TX{} by a ratio of seven, which
+is the smallest ratio between the two GPUs anywhere in the book; the other
+kernels differ by factors of 15 to 132, and the product of cores and clock
+grows by 44.6 (Chapter~\ref{ch:gpu}). The memory system has thus grown less
+than the arithmetic capacity, as it has between the generations of every
+processor family I know of. Two consequences follow for the design of
+kernels.
 
-First, a kernel whose arithmetic per byte is small will run at the speed of
-the triad, and for such a kernel the GPU of the \GB{} can be at most about
-twice as fast as its own host. The measured ratio at $2^{28}$ elements is
-2.15 (Table~\ref{tab:scale}).
+First, a kernel which does little arithmetic per byte will run at the speed
+of the triad, and for such a kernel the GPU of the \GB{} can be at most about
+twice as fast as its own host; the measured ratio at $2^{28}$ elements is 2.15
+(Table~\ref{tab:scale}).
 
-Second, passes over the data are what cost. Floyd--Warshall
+Second, it is the passes over the data which cost time. Floyd--Warshall
 (Chapter~\ref{ch:graphs}) sweeps its whole matrix once per vertex; for 4096
-vertices that is 4096 sweeps of a 64~MB matrix, which no longer fits the
+vertices this means 4096 sweeps of a 64~MB matrix, which no longer fits in the
 24~MiB L2 cache of the device, and the rate drops from 172 to 57 billion
 updates per second between 2048 and 4096 vertices. The tiled matrix product
-of Chapter~\ref{ch:math} exists to reduce such traffic. On the Cell the same
-reasoning was applied to the number of DMA transfers through the EIB.
+of Chapter~\ref{ch:math} exists precisely to reduce such traffic. On the Cell
+we applied the same reasoning to the number of DMA transfers through the EIB.
 
 \section{Things to remember about the memory system}
 
 \begin{enumerate}
-\item On an integrated device, host and GPU compete for the same bandwidth.
-  A host thread that copies or initializes a large array while a kernel runs
-  slows the kernel down. Our measurements run one or the other, but the
-  machine was not idle: a resident language-model server was loaded, and
-  during the profiling runs \code{nvidia-smi} showed the GPU 96\% busy at
-  2528~MHz.
+\item On an integrated device the host and the GPU compete for the same
+  bandwidth, so a host thread which copies or initializes a large array while
+  a kernel runs will slow that kernel down. Our measurements run one or the
+  other, but the machine was not idle: a resident language-model server was
+  loaded, and during the profiling runs \code{nvidia-smi} showed the GPU 96\%
+  busy at 2528~MHz.
 \item ``Device memory'' on the \GB{} is system memory. The query reports
-  122570~MB, but other processes use it too: while the suite ran, a
+  122570~MB, but other processes use it as well; while the suite ran, a
   language-model server held 23~GB of it (Appendix~\ref{app:machines}). On
   the Quadro~K600 the display server held 156~MiB of the 979~MiB.
 \item The L2 cache of the device (24~MiB on the \GB, 512~KiB on the \TX,
-  256~KiB on the Quadro) is shared by all multiprocessors. Working sets
+  256~KiB on the Quadro) is shared by all the multiprocessors, and working sets
   below that size behave differently from those above it.
-\item A streaming kernel should touch each byte once. Fusing two passes into
-  one kernel halves the traffic; splitting one kernel into two for clarity
-  doubles it.
-\item Bandwidth measurements need large arrays and repeated runs. The first
-  touch of a new allocation includes page faults; all our numbers are the
-  best of several repetitions on memory that has been touched before.
+\item A streaming kernel should touch each byte only once. Fusing two passes
+  into one kernel halves the traffic, whereas splitting one kernel into two
+  for the sake of clarity doubles it.
+\item Bandwidth measurements need large arrays and repeated runs, since the
+  first touch of a new allocation includes page faults; all our numbers are
+  the best of several repetitions on memory which has been touched before.
 \end{enumerate}
 
 \section{Conclusions}
 
 The memory system of the \GB{} delivers about 240~GB/s to the GPU, about
-113~GB/s to twenty host threads and 43~GB/s to one. These three numbers bound
-every streaming kernel in the book. The interface is the same for host and
-device, which removes the bus between them that a discrete card has, but not
-the need to decide where data lives; that is the subject of the next
-chapter.
+113~GB/s to twenty host threads, and 43~GB/s to a single one, and these three
+numbers bound every streaming kernel in this book. Since the interface is the
+same for host and device, the bus which a discrete card places between them is
+gone; we still have to decide where the data should live, however, and that is
+the subject of the next chapter.

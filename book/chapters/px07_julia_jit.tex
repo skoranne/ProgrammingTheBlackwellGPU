@@ -1,32 +1,32 @@
 \chapter{Just-in-Time Compilation: Julia on the GPU}\label{ch:juliajit}
 
-The CUDA C++ programs of this book are compiled before they run:
+All the CUDA C++ programs of this book are compiled before they run;
 \code{nvcc} turns every kernel into PTX and machine code, and the executable
-carries the result (Chapter~\ref{ch:nvcc}). A Julia program contains no
-compiled kernel at all. The kernel is an ordinary Julia function, and it is
-compiled for the GPU at the moment the program first launches it, with the
-types of the actual arguments in hand. This chapter follows one function, the
-triad kernel of Chapter~\ref{ch:iso}, through every stage of that
-compilation, shows the intermediate forms as the compiler printed them on the
-\GB{}, measures what each stage costs on the \GB{} and on the \TX{}, and
-then asks what the programmer gains and loses when the compiler is part of
-the running program.
+carries the result with it (Chapter~\ref{ch:nvcc}). A Julia program, on the
+other hand, contains no compiled kernel at all. The kernel is an ordinary
+Julia function, and it is compiled for the GPU at the moment the program
+first launches it, with the types of the actual arguments in hand. In this
+chapter we follow one function, the triad kernel of Chapter~\ref{ch:iso},
+through every stage of that compilation. We show the intermediate forms as
+the compiler printed them on the \GB{}, measure what each stage costs on the
+\GB{} and on the \TX{}, and then ask what the programmer gains, and what he
+or she loses, when the compiler becomes part of the running program.
 
 \begin{cellnote}
 Nothing on the Cell was compiled while the program ran. An SPU program was
 built ahead of time with a compiler of its own (\code{spu-gcc} or
-\code{spuxlc}, with a back end for the SPU instruction set), linked into an
-ELF image, and that image was embedded in the PPE executable by
-\code{ppu-embedspu} or loaded from a file; \code{spe\_program\_load} copied
-it into the 256\,kB local store. Specializing an SPU routine for a data type
-or for a constant meant writing the variant by hand, or generating C with a
-script and running the tool chain again. The pipeline of this chapter has the
-same stations (front end, target-specific back end, an image that is loaded
-into the accelerator), but all of them are reached from inside the running
-program, and the image is cached in memory instead of being embedded in the
-executable. What the Cell programmer did with a Makefile, the Julia
-programmer gets from the first call, and pays for with the latency of that
-first call.
+\code{spuxlc}, each with a back end for the SPU instruction set) and linked
+into an ELF image; that image was then embedded in the PPE executable by
+\code{ppu-embedspu}, or loaded from a file, and \code{spe\_program\_load}
+copied it into the 256\,kB local store. Specializing an SPU routine for a
+data type or for a constant meant writing the variant by hand, or generating
+C with a script and running the tool chain again. The pipeline of this
+chapter has the same stations (a front end, a target-specific back end, and
+an image which is loaded into the accelerator), but all of them are reached
+from inside the running program, and the image is cached in memory instead
+of being embedded in the executable. What the Cell programmer did with a
+Makefile, the Julia programmer gets from the first call, and pays for with
+the latency of that first call.
 \end{cellnote}
 
 \providecommand{\us}{\,$\mu$s}
@@ -34,64 +34,68 @@ first call.
 \section{Ahead of time and just in time}
 
 An \emph{ahead-of-time} compiler translates the whole program before it
-runs. It sees the source text and nothing else: the sizes of the arrays, the
-values of the arguments and often even their types (behind a pointer or a
-template that is not instantiated) are unknown. A \emph{just-in-time} (JIT)
-compiler runs inside the program and translates a function when it is first
-called. It can therefore use everything the running program knows at that
-moment, above all the concrete types of the arguments, and it produces a
-version of the function that is specialized for them. The price is that the
-first call waits for the compiler.
+runs. It sees the source text and nothing else; the sizes of the arrays, the
+values of the arguments, and often even their types (hidden behind a pointer,
+or a template which is not instantiated) are unknown to it. A
+\emph{just-in-time} (JIT) compiler, on the other hand, runs inside the
+program and translates a function when it is first called. It can therefore
+use everything which the running program knows at that moment, above all
+the concrete types of the arguments, and it produces a version of the
+function which is specialized for them. The price we pay is that the first
+call has to wait for the compiler.
 
 Julia is compiled just in time, one function at a time, through LLVM
-(Chapter~\ref{ch:llvm}). There is no interpreter underneath in normal
-operation: a function that has run has been compiled to machine code. The
-unit of compilation needs three terms, which we use throughout the chapter.
+(Chapter~\ref{ch:llvm}). In normal operation there is no interpreter
+underneath; a function which has run has been compiled to machine code. To
+describe the unit of compilation we need three terms, which we shall use
+throughout the chapter.
 
 \begin{description}
 \item[Function.] A name, such as \code{triad\_kernel!} or \code{+}.
-\item[Method.] One definition of a function for a pattern of argument types.
-\code{+} has several hundred methods; \code{triad\_kernel!} has one, which
-accepts arguments of any type because we declared none.
+\item[Method.] One definition of a function for a pattern of argument
+types. Thus \code{+} has several hundred methods, while
+\code{triad\_kernel!} has only one, which accepts arguments of any type
+since we declared none.
 \item[Method instance.] One method together with one tuple of concrete
 argument types, for example \code{triad\_kernel!} applied to three vectors
-of \code{Float64} and one \code{Float64}. This is what the compiler
-compiles, and what the caches of this chapter are keyed by. The compiled
-form of a method instance is called a \emph{specialization}.
+of \code{Float64} and one \code{Float64}. It is the method instance which
+the compiler compiles, and by which the caches of this chapter are keyed.
+The compiled form of a method instance is called a
+\emph{specialization}.
 \end{description}
 
 \subsection{The stages of the host compiler}
 
-Figure~\ref{fig:px07-pipeline} shows what happens when a Julia function is
-called for the first time with arguments of some types, on the host and
-without any GPU involved.
+Consider what happens when a Julia function is called for the first time
+with arguments of some types, on the host and without any GPU involved; the
+stages are shown in Figure~\ref{fig:px07-pipeline}.
 
 \begin{enumerate}
 \item \emph{Parsing.} When the file is loaded, the text of every definition
 is parsed into an expression tree (an \code{Expr}), and macros such as
-\code{@inbounds} are expanded; a macro is a function from expression trees
-to expression trees that runs at this point.
-\item \emph{Lowering.} The tree is rewritten into a linear sequence of simple
-statements with explicit jumps, the \emph{lowered form}
-(\code{CodeInfo}). Lowering removes syntax (loops, \code{if}, indexing
-brackets, dot calls) but knows nothing about types. Parsing and lowering
-happen once per method.
+\code{@inbounds} are expanded. A macro is simply a function from expression
+trees to expression trees, which runs at this point.
+\item \emph{Lowering.} The tree is rewritten into a linear sequence of
+simple statements with explicit jumps, called the \emph{lowered form}
+(\code{CodeInfo}). Lowering removes the syntax (loops, \code{if}, indexing
+brackets, dot calls), but it knows nothing about types. Parsing and
+lowering happen once per method.
 \item \emph{Type inference.} On the first call with a new tuple of argument
 types the compiler creates the method instance and runs an abstract
-interpretation of the lowered code: starting from the argument types it
+interpretation of the lowered code. Starting from the argument types it
 computes the type of every intermediate value, finds for every call the one
-method that will be executed, and recursively infers that method too. The
-result is the \emph{typed form}.
+method which will be executed, and recursively infers that method as well.
+The result is called the \emph{typed form}.
 \item \emph{Optimization of the typed form.} Calls to small methods are
-inlined, structures that never leave the function are replaced by their
-fields, dead code is removed. After this stage a well-written numerical
+inlined, structures which never leave the function are replaced by their
+fields, and dead code is removed. After this stage a well-written numerical
 function contains only arithmetic intrinsics, memory accesses and jumps.
 \item \emph{LLVM.} The typed form is translated to LLVM IR, LLVM's own
-optimization passes run over it, and LLVM's back end for the host processor
-emits machine code into the memory of the process.
+optimization passes are run over it, and LLVM's back end for the host
+processor emits machine code into the memory of the process.
 \item \emph{Execution and caching.} The machine code is entered, and a
-pointer to it is stored with the method instance. Every later call with the
-same argument types finds it there.
+pointer to it is stored with the method instance, where every later call
+with the same argument types will find it.
 \end{enumerate}
 
 \begin{figure}[tbp]\centering
@@ -131,41 +135,43 @@ same argument types finds it there.
   \draw[decorate, decoration={brace, amplitude=4pt, mirror}] ([yshift=-3mm]ptxas.south west) -- ([yshift=-3mm]grun.south east)
      node[midway, below=4pt, note] {NVIDIA tool and driver};
 \end{tikzpicture}}
-\caption{The Julia compiler on the host (upper row) and the path that
+\caption{The Julia compiler on the host (upper row), and the path which
 \code{@cuda} takes (lower row). Both rows share the parser and the lowered
-form; from type inference on, the lower row uses a different table of
+form; from type inference onwards, the lower row uses a different table of
 methods and a different LLVM target.}
 \label{fig:px07-pipeline}
 \end{figure}
 
-The two machines of this chapter run this pipeline in two generations. On
-the \GB{} it is Julia 1.13.4 with LLVM 20.1.8; on the \TX{} it is Julia
-1.8.5 with LLVM 13.0.1 (both version numbers as printed by the
-installations). Sections~\ref{sec:px07-lowered} and~\ref{sec:px07-typed}
-show the first two intermediate forms of our kernel on the \GB{};
-Section~\ref{sec:px07-gap} sets the older ones beside them.
+The two machines of this chapter run this pipeline in two different
+generations. On the \GB{} it is Julia 1.13.4 with LLVM 20.1.8, and on the
+\TX{} it is Julia 1.8.5 with LLVM 13.0.1 (both version numbers as printed by
+the installations). In Sections~\ref{sec:px07-lowered}
+and~\ref{sec:px07-typed} we show the first two intermediate forms of our
+kernel on the \GB{}, and in Section~\ref{sec:px07-gap} we set the older ones
+beside them.
 
 \subsection{The kernel}
 
-The function we follow is the STREAM triad of Chapter~\ref{ch:memory}, in
-the Julia form of Chapter~\ref{ch:iso}, written as a kernel in \code{julia\_pipeline.jl}:
+The function which we follow is the STREAM triad of
+Chapter~\ref{ch:memory}, in the Julia form of Chapter~\ref{ch:iso}, written
+as a kernel in \code{julia\_pipeline.jl}:
 
 \lstinputlisting[style=julia, linerange={5-11}]{\compsrc/julia_pipeline.jl}
 
 \noindent The first line computes the global thread number as in
-Chapter~\ref{ch:hello}, with two differences that come from Julia:
-\code{blockIdx()}, \code{blockDim()} and \code{threadIdx()} are functions
-that return a tuple with fields \code{x}, \code{y}, \code{z}, and the block
-and thread indices start at 1, because Julia arrays do. The guard
-\code{i <= length(a)} plays the role of \code{if (i < n)}. \code{@inbounds}
-removes the index checks of the three array accesses. The function ends with
-\code{return nothing}: a kernel returns no value. No argument has a declared
-type. The same text is a valid host function; called with three ordinary
-\code{Vector}s it would fail only because \code{blockIdx()} has no meaning
-on the CPU.
+Chapter~\ref{ch:hello}, with two differences which come from Julia. The
+functions \code{blockIdx()}, \code{blockDim()} and \code{threadIdx()}
+return a tuple with fields \code{x}, \code{y}, \code{z}, and the block and
+thread indices start at 1, because Julia arrays do. The guard
+\code{i <= length(a)} plays the role of \code{if (i < n)}, and
+\code{@inbounds} removes the index checks of the three array accesses. The
+function ends with \code{return nothing}, since a kernel returns no value.
+Note that no argument has a declared type. The same text is also a valid
+host function; called with three ordinary \code{Vector}s it would fail only
+because \code{blockIdx()} has no meaning on the CPU.
 
-The program creates three device arrays of $2^{24}$ doubles and launches the
-kernel twice, timing both calls:
+The program creates three device arrays of $2^{24}$ doubles, and launches
+the kernel twice, timing both calls:
 
 \lstinputlisting[style=julia, linerange={13-14}]{\compsrc/julia_pipeline.jl}
 \lstinputlisting[style=julia, linerange={18-19}]{\compsrc/julia_pipeline.jl}
@@ -176,151 +182,158 @@ The first \code{@cuda} call of \code{triad\_kernel!} took 0.331\,s on the
 types, took 9.7\,ms and 58\,ms (\code{data/raw/compilers.txt}). In the
 steady state the kernel runs in 1.76\,ms on the \GB{} and 9.31\,ms on the
 \TX{} (\code{jl\_triad\_kernel}, best of five, \code{data/raw/languages.txt}).
-The first call is therefore 188 times the kernel's running time on the \GB{}
-and 344 times on the \TX{}. The rest of the chapter explains where that time
-goes and why it is paid only once.
+The first call is therefore 188 times the kernel's running time on the
+\GB{}, and 344 times on the \TX{}. In the rest of the chapter we explain
+where that time goes, and why it is paid only once.
 \end{measured}
 
 \subsection{The lowered form}\label{sec:px07-lowered}
 
-\code{@code\_lowered} prints the lowered form of the method that a call
-would reach. The program writes it to a file; the listing below is that
-file with the box-drawing characters of Julia's printer replaced by ASCII
-(\code{sed}, file \code{px07\_triad\_lowered\_ascii.txt}).
+The macro \code{@code\_lowered} prints the lowered form of the method which
+a call would reach. Our program writes it to a file, and the listing below
+is that file, with the box-drawing characters of Julia's printer replaced by
+ASCII (\code{sed}, file \code{px07\_triad\_lowered\_ascii.txt}).
 
 \lstinputlisting[style=text, basicstyle=\ttfamily\scriptsize]{\artgb/px07_triad_lowered_ascii.txt}
 
-\noindent The code is a list of numbered statements grouped in three basic
-blocks (the numbers 1, 2, 3 at the left margin). \code{\%n} is the value of
-statement $n$; each is assigned once. Named variables of the source
-(\code{i}, \code{a}, \code{b}, \code{c}, \code{s}) survive as \emph{slots}.
+\noindent The code is a list of numbered statements, grouped into three
+basic blocks (the numbers 1, 2, 3 at the left margin). Here \code{\%n} is
+the value of statement $n$, and each such value is assigned only once. The
+named variables of the source (\code{i}, \code{a}, \code{b}, \code{c},
+\code{s}) survive as \emph{slots}.
 
 \begin{itemize}
-\item \code{\%2}--\code{\%5}, \code{\%9}, \code{\%13}: every function that
-the source mentions is fetched as a global of the module \code{Main}:
-\code{+}, \code{*}, \code{-}, \code{blockIdx}, \code{blockDim},
+\item \code{\%2}--\code{\%5}, \code{\%9}, \code{\%13}: every function which
+the source mentions is fetched as a global of the module \code{Main}, namely
+\code{+}, \code{*}, \code{-}, \code{blockIdx}, \code{blockDim} and
 \code{threadIdx}. At this level \code{+} is a name like any other.
 \item \code{\%6}--\code{\%8}: \code{blockIdx()} is called, its field
 \code{x} is read with \code{getproperty}, and 1 is subtracted. The word
 \code{dynamic} in front of every call is the printer's way of saying that
-the call has not been resolved to a method: before type inference each call
-is a run-time lookup in the method table of the function.
+the call has not yet been resolved to a method; before type inference each
+call is a run-time lookup in the method table of the function.
 \item \code{\%10}--\code{\%15} and the assignment to \code{i}: the product
-with \code{blockDim().x} and the sum with \code{threadIdx().x}.
+with \code{blockDim().x}, and the sum with \code{threadIdx().x}.
 \item \code{\%17}--\code{\%21} and the \code{goto \#3 if not \%21}: the
 \code{if} of the source has become a conditional jump over block~2.
-\item Block 2: the brackets are gone. \code{b[i]} is
-\code{Base.getindex(b, i)}, the assignment \code{a[i] = ...} is
+\item Block 2: the brackets have gone. Thus \code{b[i]} is now
+\code{Base.getindex(b, i)}, and the assignment \code{a[i] = ...} is
 \code{Base.setindex!(a, value, i)}. \code{@inbounds} has left no visible
-trace here; it sets a flag on the statements that inference will consult.
+trace here; it sets a flag on the statements, which inference will consult
+later.
 \item Block 3: \code{return nothing}.
 \end{itemize}
 
-Nothing in this form refers to the GPU, to \code{Float64}, or to the type of
-\code{a}. If the kernel were executed from this form, each of the fifteen
-calls would be a search through a method table at run time: this is the
-dynamic language. Type inference removes all of it.
+Nothing in this form refers to the GPU, to \code{Float64}, or to the type
+of \code{a}. If the kernel were executed from this form, each of the
+fifteen calls would be a search through a method table at run time, which
+is the dynamic language at work; type inference removes all of it.
 
 \subsection{The typed form}\label{sec:px07-typed}
 
-The typed form depends on the argument types, so we must say which ones.
-\code{@cuda} does not pass the three \code{CuArray} objects to the kernel
-but a converted form of each, of type \code{CuDeviceVector\{Float64, 1\}}
-(Section~\ref{sec:px07-cuda}). The macro \code{@device\_code\_typed} runs the
-compiler for the kernel exactly as a launch would and returns the typed and
-optimized form. The file has 80 lines, several of them several hundred
-characters long (the longest 588) because they contain LLVM IR as string constants; the
-listing below is a selection of lines from a copy cut to 112 columns
+Since the typed form depends on the argument types, we must first say which
+types these are. \code{@cuda} does not pass the three \code{CuArray} objects
+to the kernel, but rather a converted form of each, of type
+\code{CuDeviceVector\{Float64, 1\}} (Section~\ref{sec:px07-cuda}). The macro
+\code{@device\_code\_typed} runs the compiler for the kernel exactly as a
+launch would, and returns the typed and optimized form. The resulting file
+has 80 lines, several of them several hundred characters long (the longest
+is 588), because they contain LLVM IR as string constants. The listing
+below is a selection of lines from a copy cut to 112 columns
 (\code{cut -c1-112}, file \code{px07\_triad\_typed\_cut.txt}).
 
 \lstinputlisting[style=text, basicstyle=\ttfamily\scriptsize,
   linerange={2-5,10-13,18-22,27-33}]{\artgb/px07_triad_typed_cut.txt}
 
-\noindent The header names the object that was compiled: a \emph{PTX
+\noindent The header names the object which was compiled, a \emph{PTX
 compiler job} for the method instance of \code{triad\_kernel!} with three
 \code{CuDeviceVector\{Float64, 1\}} and one \code{Float64}, for the target
 \code{sm\_121a} (the cut listing ends before the last argument and the
-target; the full header is line~1 of \code{jl\_triad\_ptx.txt}). Every statement now carries a type after \code{::}, and
-every call has been replaced.
+target; the full header is line~1 of \code{jl\_triad\_ptx.txt}). Every
+statement now carries a type after \code{::}, and every call has been
+replaced.
 
 \begin{itemize}
 \item \code{\%1}, \code{\%2}: \code{blockIdx()} has been inlined down to its
 implementation, which is a piece of LLVM IR in a string, executed through
 the intrinsic \code{llvmcall}. The string calls
-\code{@llvm.nvvm.read.ptx.sreg.ctaid.x}, the LLVM name of the PTX special
-register \code{\%ctaid.x} (Chapter~\ref{ch:ptx}). The result is an
-\code{Int32}.
-\item \code{\%3}: \code{add\_int(\%2, 1)} is the conversion from the
-zero-based index of the device to the one-based index of Julia. The file
-contains the same pattern for the \code{y} and \code{z} registers (lines
-6--9 of the file, not shown): \code{blockIdx()} returns all three, we use
-one, and the two unused reads are left for LLVM to delete.
-\item \code{\%8}, \code{\%9}: \code{sext\_int} widens to \code{Int64}, then
-the subtraction of the source, \code{blockIdx().x - 1}. The $+1$ and $-1$
-will cancel in LLVM.
-\item \code{\%10}--\code{\%17}: \code{\%ntid.x}, the block size, widened and
-multiplied.
+\code{@llvm.nvvm.read.ptx.sreg.ctaid.x}, which is the LLVM name of the PTX
+special register \code{\%ctaid.x} (Chapter~\ref{ch:ptx}), and the result is
+an \code{Int32}.
+\item \code{\%3}: \code{add\_int(\%2, 1)} converts the zero-based index of
+the device to the one-based index of Julia. The file contains the same
+pattern for the \code{y} and \code{z} registers (lines 6--9 of the file,
+not shown), since \code{blockIdx()} returns all three; we use only one, and
+the two unused reads are left for LLVM to delete.
+\item \code{\%8}, \code{\%9}: \code{sext\_int} widens the value to
+\code{Int64}, and then comes the subtraction of the source,
+\code{blockIdx().x - 1}. The $+1$ and $-1$ will cancel in LLVM.
+\item \code{\%10}--\code{\%17}: \code{\%ntid.x}, the block size, is widened
+and multiplied.
 \item \code{\%18}--\code{\%20}: \code{\%tid.x} plus one.
-\item \code{\%25}, \code{\%26}: the sum; \code{\%26} is \code{i}, an
+\item \code{\%25}, \code{\%26}: the sum, where \code{\%26} is \code{i}, an
 \code{Int64}.
 \item \code{\%27}, \code{\%28}: \code{length(a)} has become
-\code{getfield(a, :len)}: the length is a field of the device array
-structure, and \code{sle\_int} is a signed comparison. The \code{goto \#18}
-skips the body.
+\code{getfield(a, :len)}, because the length is a field of the device array
+structure, and \code{sle\_int} is a signed comparison. The
+\code{goto \#18} skips the body.
 \item \code{\%30}: \code{Expr(:boundscheck, false)} is what \code{@inbounds}
-left behind. The blocks 3--5 that follow (not shown) hold the index check
-and a call of \code{throw\_boundserror}; they are guarded by a constant
-\code{false} and disappear in the next stage.
+has left behind. The blocks 3--5 which follow (not shown) hold the index
+check and a call of \code{throw\_boundserror}; they are guarded by a
+constant \code{false}, and disappear in the next stage.
 \end{itemize}
 
-\noindent The body of the \code{if}, from the same file:
+\noindent The body of the \code{if}, taken from the same file, reads:
 
 \lstinputlisting[style=text, basicstyle=\ttfamily\scriptsize,
   linerange={42-46,57-63,74-81}]{\artgb/px07_triad_typed_cut.txt}
 
-\noindent \code{\%40} reads the field \code{ptr} of \code{b}; its type
+\noindent Here \code{\%40} reads the field \code{ptr} of \code{b}; its type
 \code{LLVMPtr\{Float64, 1\}} is a pointer to \code{Float64} in LLVM address
-space~1, which the NVPTX back end uses for global memory. \code{\%41}
-subtracts one from \code{i} (back to a zero-based offset), and \code{\%43}
-is a load, again written as LLVM IR: a \code{getelementptr} on
-\code{ptr addrspace(1)} followed by a \code{load}. \code{\%55}--\code{\%58}
-do the same for \code{c}. \code{\%60} and \code{\%61} are the arithmetic of
-the kernel, \code{mul\_float} and \code{add\_float} on \code{Float64}: the
-generic \code{*} and \code{+} of the lowered form have been resolved to
-the methods for two \code{Float64} values, and those methods have been
-inlined to one intrinsic each. \code{\%72}--\code{\%74} and the
-\code{llvmcall} that follows store the result through the pointer of
-\code{a}. The function returns \code{nothing}, and
-the last line of the file states the inferred return type, \code{Nothing}.
+space~1, which the NVPTX back end uses for global memory. Then \code{\%41}
+subtracts one from \code{i} (going back to a zero-based offset), and
+\code{\%43} is a load, again written as LLVM IR, namely a
+\code{getelementptr} on \code{ptr addrspace(1)} followed by a \code{load}.
+Statements \code{\%55}--\code{\%58} do the same for \code{c}. \code{\%60}
+and \code{\%61} are the arithmetic of the kernel, \code{mul\_float} and
+\code{add\_float} on \code{Float64}; the generic \code{*} and \code{+} of
+the lowered form have been resolved to the methods for two \code{Float64}
+values, and those methods have in turn been inlined to one intrinsic each.
+Finally \code{\%72}--\code{\%74}, and the \code{llvmcall} which follows,
+store the result through the pointer of \code{a}. The function returns
+\code{nothing}, and the last line of the file states the inferred return
+type, \code{Nothing}.
 
-Between the two listings the function has changed character. The lowered
-form had fifteen dynamic calls; the typed form has none. What remains are
-integer and floating-point intrinsics, field reads, three memory accesses and
-two jumps, which is what a C compiler would have after parsing the
-equivalent C. This is the property that makes Julia usable on a GPU at all:
-after inference and inlining, a function whose types are all inferred needs
-nothing from the language's run-time system.
+It is interesting to observe how the function has changed character between
+the two listings. The lowered form had fifteen dynamic calls, and the typed
+form has none. What remains are integer and floating-point intrinsics, field
+reads, three memory accesses and two jumps, which is just what a C compiler
+would have after parsing the equivalent C. This is the property which makes
+Julia usable on a GPU at all, since after inference and inlining a function
+whose types are all inferred needs nothing from the language's run-time
+system.
 
 \section{What \texttt{@cuda} does}\label{sec:px07-cuda}
 
-CUDA.jl is a Julia package; it is not part of the language and adds nothing
-to the compiler binary. (On the \GB{} its core package reports itself as
-\code{CUDACore} 6.5.1, and we write CUDA.jl 6.5 for it.) It obtains GPU code by calling the stages of
-Figure~\ref{fig:px07-pipeline} itself, with different settings. The entry
-point is the macro \code{@cuda}. The \GB{} printed this expansion of our
-launch (\code{@macroexpand}, with line-number nodes removed; program
+CUDA.jl is a Julia package; it is not part of the language, and it adds
+nothing to the compiler binary. (On the \GB{} its core package reports
+itself as \code{CUDACore} 6.5.1, and we write CUDA.jl 6.5 for it.) It
+obtains GPU code by calling the stages of Figure~\ref{fig:px07-pipeline}
+itself, with different settings, and its entry point is the macro
+\code{@cuda}. The \GB{} printed the following expansion of our launch
+(\code{@macroexpand}, with line-number nodes removed; program
 \code{px07\_convert.jl}, output \code{px07\_convert.txt}):
 
 \lstinputlisting[style=text, basicstyle=\ttfamily\scriptsize,
   linerange={5-8,17-19}]{\artgb/px07_convert.txt}
 
 \noindent The four arguments are evaluated once into temporary variables
-(the names with \code{\#\#} are generated), and everything else is one call
-of \code{compile\_and\_launch} with the function, the tuple of arguments and
-the launch options \code{threads} and \code{blocks}. In the CUDA.jl 3.13 of
-the \TX{} the same macro expands into the three calls directly (that
-expansion was not saved); in both
-versions the work is the same three steps (Fig.~\ref{fig:px07-steps}):
+(the names with \code{\#\#} are generated), and everything else is a single
+call of \code{compile\_and\_launch} with the function, the tuple of
+arguments, and the launch options \code{threads} and \code{blocks}. In the
+CUDA.jl 3.13 of the \TX{} the same macro expands into the three calls
+directly (that expansion was not saved); in both versions, however, the
+work consists of the same three steps (Fig.~\ref{fig:px07-steps}):
 
 \begin{lstlisting}[style=julia]
 kernel_args = map(cudaconvert, (a, b, c, 3.0))     # 1. convert the arguments
@@ -351,37 +364,40 @@ kernel(kernel_args...; threads=256, blocks=cld(m, 256))   # 3. launch
   \node[note, anchor=west] at ([xshift=2mm]gpu.east) {asynchronous: the host continues};
 \end{tikzpicture}
 \caption{The three steps of \code{@cuda}. The right-hand branch is taken
-only when the method instance has not been compiled in this session.}
+only when the method instance has not yet been compiled in this session.}
 \label{fig:px07-steps}
 \end{figure}
 
 \subsection{Step 1: converting the arguments}
 
-A \code{CuArray} cannot be handed to the device. It is a host object that the
-garbage collector manages: it holds a reference to a reference-counted block
-of device memory, and the object itself lives in the Julia heap. A kernel
-parameter, on the other hand, is a sequence of bytes that the driver copies
-into the parameter area of the launch (Chapter~\ref{ch:exec}). Julia has a
-name for types whose values are such self-contained byte sequences:
-\emph{bits types} (\code{isbitstype}), which are immutable and contain no
-reference to a heap object. \code{cudaconvert} maps every argument to a bits
-type. A number is already one and is passed unchanged. A \code{CuArray}
-becomes a \code{CuDeviceArray}. The \GB{} reports (same output file):
+A \code{CuArray} cannot be handed to the device as it is. It is a host
+object managed by the garbage collector; it holds a reference to a
+reference-counted block of device memory, and the object itself lives in the
+Julia heap. A kernel parameter, on the other hand, is a sequence of bytes
+which the driver copies into the parameter area of the launch
+(Chapter~\ref{ch:exec}). Julia has a name for types whose values are such
+self-contained byte sequences, \emph{bits types} (\code{isbitstype}); these
+are immutable, and contain no reference to a heap object. The function
+\code{cudaconvert} maps every argument to a bits type. A number is already
+one, and is passed unchanged, whereas a \code{CuArray} becomes a
+\code{CuDeviceArray}. The \GB{} reports the following (in the same output
+file):
 
 \lstinputlisting[style=text, basicstyle=\ttfamily\scriptsize,
   linerange={25-32}]{\artgb/px07_convert.txt}
 
 \noindent The device array is a structure of four fields in 32 bytes
-(Fig.~\ref{fig:px07-layout}): the device pointer, the size of the data in
-bytes, the dimensions (one \code{Int64} for a vector) and the number of
-elements. It is the counterpart of the pair \code{(double *a, long n)} that
-a CUDA C++ kernel receives as two parameters, packed into one value so that
-\code{a[i]} and \code{length(a)} work inside the kernel with the usual
-syntax. The conversion is recursive and extensible (it is built on the
-package Adapt.jl): a structure whose fields are \code{CuArray}s is converted
-field by field, a broadcast expression is converted node by node, as
-Section~\ref{sec:px07-broadcast} will show. Passing an array is cheap: no
-element is copied, only 32 bytes of description.
+(Fig.~\ref{fig:px07-layout}), holding the device pointer, the size of the
+data in bytes, the dimensions (one \code{Int64} for a vector) and the
+number of elements. It is the counterpart of the pair
+\code{(double *a, long n)} which a CUDA C++ kernel receives as two
+parameters, packed into one value so that \code{a[i]} and \code{length(a)}
+work inside the kernel with the usual syntax. The conversion is recursive
+and extensible (it is built on the package Adapt.jl); a structure whose
+fields are \code{CuArray}s is converted field by field, and a broadcast
+expression node by node, as we shall see in
+Section~\ref{sec:px07-broadcast}. Passing an array is therefore cheap, since
+no element is copied, only 32 bytes of description.
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}[font=\scriptsize]
@@ -411,26 +427,26 @@ element is copied, only 32 bytes of description.
       \node[note, anchor=north] at (\p.south) {\code{\l}};
   \end{scope}
 \end{tikzpicture}
-\caption{A \code{CuArray} and the \code{CuDeviceArray} that the kernel
+\caption{A \code{CuArray} and the \code{CuDeviceArray} which the kernel
 receives (field offsets and values as printed on the \GB{} for the array
-\code{a}), and the five parameters of the compiled triad kernel as they
-appear in its PTX (Listing in Section~\ref{sec:px07-ptx}).}
+\code{a}), together with the five parameters of the compiled triad kernel
+as they appear in its PTX (Listing in Section~\ref{sec:px07-ptx}).}
 \label{fig:px07-layout}
 \end{figure}
 
 \subsection{Step 2: \texttt{cufunction}}
 
-\code{cufunction(f, tt)} returns a \emph{kernel object} for the function
-\code{f} and the tuple type \code{tt} of the converted arguments. On the
-\GB{} its type is printed as
-\code{HostKernel\{typeof(triad\_kernel!), Tuple\{CuDeviceVector\{Float64, 1\},
-\ldots, Float64\}\}}: the function and the argument types are parameters of
-the object's type. Inside, it holds the handle of a loaded device function
-(\code{CuFunction}, the \code{CUfunction} of the driver interface). If the
-method instance has been compiled before in this session, \code{cufunction}
-finds the result in a cache; if not, it runs the compiler
+The call \code{cufunction(f, tt)} returns a \emph{kernel object} for the
+function \code{f} and the tuple type \code{tt} of the converted arguments.
+On the \GB{} the type of this kernel object is printed
+as \code{HostKernel\{typeof(triad\_kernel!), Tuple\{CuDeviceVector\{Float64, 1\},
+\ldots, Float64\}\}}, so the function and the argument types are parameters
+of the object's type. Inside, the object holds the handle of a loaded device
+function (\code{CuFunction}, the \code{CUfunction} of the driver interface).
+If the method instance has already been compiled in this session,
+\code{cufunction} finds the result in a cache; if not, it runs the compiler
 (Sections~\ref{sec:px07-gpucompiler}--\ref{sec:px07-ptx}). The option
-\code{launch=false} of \code{@cuda} stops after this step and returns the
+\code{launch=false} of \code{@cuda} stops after this step, and returns the
 kernel object:
 
 \lstinputlisting[style=julia, linerange={24-25}]{\compsrc/julia_pipeline.jl}
@@ -438,42 +454,42 @@ kernel object:
 \subsection{Step 3: the launch}
 
 Calling the kernel object packs the converted arguments, preceded by a
-16-byte \emph{kernel state} that CUDA.jl adds to every kernel (a pointer to
-a block for reporting exceptions and a seed for random numbers), and calls
-\code{cuLaunchKernel} with the grid and block dimensions. Like a launch in
-CUDA C++, the call returns as soon as the launch is queued
+16-byte \emph{kernel state} which CUDA.jl adds to every kernel (a pointer to
+a block for reporting exceptions, and a seed for random numbers), and then
+calls \code{cuLaunchKernel} with the grid and block dimensions. As with a
+launch in CUDA C++, the call returns as soon as the launch has been queued
 (Chapter~\ref{ch:hello}). The defaults are \code{threads=1} and
-\code{blocks=1}; forgetting the two options gives a kernel that runs one
-thread.
+\code{blocks=1}, so if you forget the two options you get a kernel which
+runs a single thread.
 
 \section{GPUCompiler.jl: the same compiler with another target}
 \label{sec:px07-gpucompiler}
 
 The compilation behind \code{cufunction} is done by the package
 GPUCompiler.jl (version 2.22.2 on the \GB{}), which CUDA.jl shares with the
-Julia packages for AMD, Intel and Apple GPUs. It does not contain a
-compiler. It drives Julia's own type inference, optimizer and LLVM code
-generator through their programming interfaces, and changes four things on
-the way.
+Julia packages for AMD, Intel and Apple GPUs. GPUCompiler.jl does not
+contain a compiler of its own. Instead, it drives Julia's own type
+inference, optimizer and LLVM code generator through their programming
+interfaces, and changes four things on the way.
 
 \begin{enumerate}
 \item \emph{A different table of methods.} Inference normally looks up
-every call in the global method table. GPUCompiler supplies a second table
-that is consulted first (Fig.~\ref{fig:px07-overlay}). A package can put
-\emph{device overrides} into it: methods that replace a host method when,
-and only when, code is compiled for the device.
+every call in the global method table, but GPUCompiler supplies a second
+table which is consulted first (Fig.~\ref{fig:px07-overlay}). A package can
+put \emph{device overrides} into it, that is, methods which replace a host
+method when, and only when, code is compiled for the device.
 \item \emph{A different interpreter and cache.} The abstract interpreter
-that runs inference is a GPUCompiler object with its own inference
+which runs inference is a GPUCompiler object, with its own inference
 parameters and its own cache of results, so that a method inferred for the
 device (with overrides) is never confused with the same method inferred for
 the host.
 \item \emph{A different LLVM target.} The LLVM module is created for
-NVIDIA's 64-bit PTX target (the triple is \code{nvptx64-nvidia-cuda}), extra
-passes rewrite what is specific to Julia, and the NVPTX back end emits PTX
-instead of AArch64 code.
+NVIDIA's 64-bit PTX target (the triple is \code{nvptx64-nvidia-cuda}),
+extra passes rewrite whatever is specific to Julia, and the NVPTX back end
+emits PTX instead of AArch64 code.
 \item \emph{A check.} Before the back end runs, the IR is searched for
-anything that cannot work on the device, and compilation stops with an error
-that names the Julia source line.
+anything which cannot work on the device, and if such a thing is found,
+compilation stops with an error which names the Julia source line.
 \end{enumerate}
 
 \begin{figure}[tbp]\centering
@@ -492,60 +508,61 @@ that names the Julia source line.
   \draw[flow] (call.west) -- ++(-16mm,0) |- node[pos=0.25, left, note, align=right] {host\\compilation} (gl.west);
 \end{tikzpicture}
 \caption{Method lookup during inference. For the device, the overlay table
-of CUDA.jl is searched before the global table; the host compiler never
+of CUDA.jl is searched before the global table, and the host compiler never
 sees it. The two override bodies are abridged from the CUDA.jl sources
 (\code{device/intrinsics/math.jl}, \code{device/quirks.jl}).}
 \label{fig:px07-overlay}
 \end{figure}
 
-The overlay table is how one source text can mean two things. In the
-CUDA.jl sources of the \GB{} installation, \code{math.jl} contains 123
-override definitions (a count that was not saved in the artifacts) of mathematical functions; \code{sin} for a \code{Float64} becomes a
-call of \code{\_\_nv\_sin}, the routine of NVIDIA's device math library
-\code{libdevice}, whose LLVM bitcode GPUCompiler links into the module.
-\code{quirks.jl} overrides the functions that throw exceptions. Functions
-without an override are compiled from their ordinary Julia source: the
-\code{+} and \code{*} of our kernel, the indexing arithmetic, the comparison
-are the methods of Julia's standard library, inferred and inlined as on the
-host. Most of the language reaches the GPU this way, without anyone having
-written a GPU version.
+The overlay table is the mechanism by which one source text can mean two
+things. In the CUDA.jl sources of the \GB{} installation, \code{math.jl}
+contains 123 override definitions of mathematical functions (a count which
+was not saved in the artifacts). Thus \code{sin} for a \code{Float64}
+becomes a call of \code{\_\_nv\_sin}, the routine of NVIDIA's device math
+library \code{libdevice}, whose LLVM bitcode GPUCompiler links into the
+module, and \code{quirks.jl} overrides the functions which throw exceptions.
+Functions without an override are compiled from their ordinary Julia
+source; the \code{+} and \code{*} of our kernel, the indexing arithmetic
+and the comparison are the methods of Julia's standard library, inferred
+and inlined just as on the host. Most of the language reaches the GPU in
+this way, without anyone having written a GPU version of it.
 
 \subsection{What a kernel may not do}
 
 A device thread has a program counter, registers and a small stack
 (Chapter~\ref{ch:exec}). It has no garbage collector, no method tables, no
-heap of Julia objects and no way to call into the Julia run-time library,
-which is AArch64 code in the host process. From this follow the rules for
-kernel code.
+heap of Julia objects, and no way to call into the Julia run-time library,
+which is AArch64 code in the host process. From this the rules for kernel
+code follow.
 
 \begin{itemize}
-\item \emph{It returns nothing.} A launch has no return value.
-\item \emph{Its arguments are bits types.} They are copied into the
+\item \emph{It returns nothing}, since a launch has no return value.
+\item \emph{Its arguments are bits types}, because they are copied into the
 parameter area.
 \item \emph{Every call must be resolved at compile time.} A call whose
-target depends on a type that inference could not determine would need a
+target depends on a type which inference could not determine would need a
 method lookup at run time, and there is no method table on the device. Code
 in which inference fails to find concrete types is called \emph{type
 unstable}.
 \item \emph{No allocation on the Julia heap.} Arrays, strings, boxed values
-and closures that escape are created by the run-time library. A structure or
-tuple that the optimizer can keep in registers is not an allocation and is
-allowed.
+and closures which escape are created by the run-time library. A structure
+or tuple which the optimizer can keep in registers, however, is not an
+allocation, and is allowed.
 \item \emph{No exceptions that unwind.} A \code{throw} cannot transfer
-control to a handler on the host. CUDA.jl compiles a \code{throw} into code
-that records the kind of exception in the kernel state and ends the thread;
-the host raises an error at the next synchronization.
-\item \emph{No input or output, no tasks, no locks} of the host kind.
-CUDA.jl supplies device versions of a few (\code{@cuprintln},
-\code{CUDA.@atomic}, \code{sync\_threads()}).
+control to a handler on the host. Instead, CUDA.jl compiles a \code{throw}
+into code which records the kind of exception in the kernel state and ends
+the thread, and the host raises an error at the next synchronization.
+\item \emph{No input or output, no tasks, no locks} of the host kind,
+although CUDA.jl supplies device versions of a few of them
+(\code{@cuprintln}, \code{CUDA.@atomic}, \code{sync\_threads()}).
 \end{itemize}
 
 \subsection{Five errors, as the \GB{} printed them}
 
-The program \code{px07\_errors.jl} tries to launch kernels that break these
-rules and prints the first lines of each error. The listings below come from
-its output on the \GB{} (file \code{px07\_errors\_ascii.txt}: non-ASCII
-characters replaced, lines cut to 125 columns).
+The program \code{px07\_errors.jl} tries to launch kernels which break these
+rules, and prints the first lines of each error. The listings below are
+taken from its output on the \GB{} (file \code{px07\_errors\_ascii.txt},
+with non-ASCII characters replaced and lines cut to 125 columns).
 
 \paragraph{A kernel that returns a value.}
 
@@ -554,9 +571,9 @@ characters replaced, lines cut to 125 columns).
   linerange={10-13}]{\artgb/px07_errors_ascii.txt}
 
 \noindent The last expression of a Julia function is its value, so a kernel
-whose last line is an assignment returns the assigned value; this is the
-most common first error. The check is made on the inferred return type of
-the method instance, before any code is generated.
+whose last line is an assignment returns the assigned value; in my
+experience this is the most common first error. The check is made on the
+inferred return type of the method instance, before any code is generated.
 
 \paragraph{A host array as argument.}
 
@@ -565,9 +582,9 @@ the method instance, before any code is generated.
 \lstinputlisting[style=text, basicstyle=\ttfamily\scriptsize,
   linerange={17-18}]{\artgb/px07_errors_ascii.txt}
 
-\noindent \code{cudaconvert} has no bits-type form for a \code{Vector}, and
-this version of CUDA.jl catches the case before compilation with a message
-of its own.
+\noindent Since \code{cudaconvert} has no bits-type form for a
+\code{Vector}, this version of CUDA.jl catches the case before compilation,
+with a message of its own.
 
 \paragraph{Type instability: a global variable.}
 
@@ -575,28 +592,29 @@ of its own.
 \lstinputlisting[style=text, basicstyle=\ttfamily\scriptsize,
   linerange={21-30}]{\artgb/px07_errors_ascii.txt}
 
-\noindent \code{scale} is a global variable that is not declared
+\noindent Here \code{scale} is a global variable which is not declared
 \code{const}, so its value and its type may change at any time, and
 inference must assume the type \code{Any}. The error has two layers. The
-first reason names the cause: an unsupported use of a non-constant global.
-The others are consequences: \code{scale * c[i]} is a call of \code{*} with
-an \code{Any} and a \code{Float64}, which cannot be resolved, and so its
-result is \code{Any} and the \code{+} cannot be resolved either. Each reason
-carries the source line (line 45 of the file). On the host the same function
-runs, slowly, with a method lookup per element; on the device it does not
-compile. The cures are \code{const scale = 3.0}, or passing the value as an
-argument as \code{triad\_kernel!} does. The typed form shows the problem
-before any launch; \code{@device\_code\_warntype} prints it with the
-uninferred types in capitals (and in red on a terminal). From the \GB{}
-(file \code{px07\_warntype\_ascii.txt}, written by \code{px07\_tools.jl},
-whose kernel \code{k\_global} is the same as that of
+first reason names the cause, an unsupported use of a non-constant global,
+and the others are its consequences: \code{scale * c[i]} is a call of
+\code{*} with an \code{Any} and a \code{Float64}, which cannot be resolved,
+so its result is \code{Any}, and the \code{+} cannot be resolved either.
+Each reason carries the source line (line 45 of the file). On the host the
+same function runs, slowly, with a method lookup per element, but on the
+device it does not compile at all. The cures are either
+\code{const scale = 3.0}, or passing the value as an argument, as
+\code{triad\_kernel!} does. The typed form shows the problem before any
+launch, and \code{@device\_code\_warntype} prints it with the uninferred
+types in capitals (and in red on a terminal). On the \GB{} we obtained the
+following (file \code{px07\_warntype\_ascii.txt}, written by
+\code{px07\_tools.jl}, whose kernel \code{k\_global} is the same as that of
 \code{px07\_errors.jl}):
 
 \lstinputlisting[style=text, basicstyle=\ttfamily\scriptsize,
   linerange={10-13,21-26}]{\artgb/px07_warntype_ascii.txt}
 
-\noindent \code{\%9 = Main.scale::ANY} is the origin, and \code{ANY}
-spreads to \code{\%12}, \code{\%13} and the local \code{val}.
+\noindent The origin is \code{\%9 = Main.scale::ANY}, and from there
+\code{ANY} spreads to \code{\%12}, \code{\%13} and the local \code{val}.
 
 \paragraph{An array allocated in the kernel.}
 
@@ -604,32 +622,33 @@ spreads to \code{\%12}, \code{\%13} and the local \code{val}.
 \lstinputlisting[style=text, basicstyle=\ttfamily\scriptsize,
   linerange={41-46,57-58}]{\artgb/px07_errors_ascii.txt}
 
-\noindent \code{zeros(Float64, i)} needs \code{i} elements of heap memory.
-The typed form is fine (every type is inferred), so this error is found
-later, in the LLVM IR: it contains a call of
+\noindent The call \code{zeros(Float64, i)} needs \code{i} elements of heap
+memory. Since the typed form is fine (every type is inferred), this error is
+found later, in the LLVM IR, which contains a call of
 \code{jl\_alloc\_genericmemory\_unchecked}, a function of the Julia run-time
 library, and a call of \code{julia.get\_pgcstack}, which fetches the
-per-task state of the garbage collector. Neither exists on the device. The
+per-task state of the garbage collector; neither exists on the device. The
 stack trace is the chain of inlined functions from \code{zeros} down to the
 constructor of the memory block, ending at line 66 of our file.
 
-The rule is about what remains after optimization, not about the source
-text. The same program contains a kernel that builds a two-element array:
+Note that the rule concerns what remains after optimization, and not the
+source text. The same program contains a kernel which builds a two-element
+array:
 
 \lstinputlisting[style=julia, linerange={53-58}]{\compsrc/px07_errors.jl}
 
-\noindent It compiled and ran without error on the \GB{}. Its optimized LLVM
-IR contains no allocation (file \code{px07\_alloc\_llvm.txt}): the
-optimizer of Julia 1.13 proved that the array \code{t} never leaves the
-function and replaced it by its two elements. The lines that compute the
-result are
+\noindent This kernel compiled and ran without error on the \GB{}. Its
+optimized LLVM IR contains no allocation (file \code{px07\_alloc\_llvm.txt}),
+because the optimizer of Julia 1.13 proved that the array \code{t} never
+leaves the function, and replaced it by its two elements. The lines which
+compute the result are
 
 \lstinputlisting[style=llvm, linerange={28-37}]{\artgb/px07_alloc_llvm.txt}
 
-\noindent two loads, a multiplication by the constant \code{3.0}, an
-addition and a store. We do not recommend relying on this: whether an
-allocation is removed depends on the version of the compiler, and a tuple
-\code{(b[i], c[i])} says the same thing with a guarantee.
+\noindent namely two loads, a multiplication by the constant \code{3.0}, an
+addition and a store. I would not recommend relying on this, however, since
+whether an allocation is removed depends on the version of the compiler,
+whereas a tuple \code{(b[i], c[i])} says the same thing with a guarantee.
 
 \paragraph{An exception while the kernel runs.}
 
@@ -639,77 +658,80 @@ allocation is removed depends on the version of the compiler, and a tuple
 \lstinputlisting[style=text, basicstyle=\ttfamily\scriptsize,
   linerange={76-76}]{\artgb/px07_errors_ascii.txt}
 
-\noindent Without \code{@inbounds} the store is checked. The kernel compiles,
-because the check and the override of \code{throw\_boundserror} are
-legitimate device code. With 256 threads and an array of 1024 elements,
+\noindent Without \code{@inbounds} the store is checked. The kernel
+compiles, because the check and the override of \code{throw\_boundserror}
+are legitimate device code. With 256 threads and an array of 1024 elements,
 \code{i + 2000} is out of bounds for every thread; one of them (thread 65
 of block 1 in this run) wrote the name and reason of the exception into the
-shared exception block and all threads that reached the check ended. The
-host learned of it when \code{CUDA.@sync} waited for the kernel: the first
+shared exception block, and all threads which reached the check ended. The
+host learned of it when \code{CUDA.@sync} waited for the kernel. The first
 three lines were printed by the device-side reporting code, and the
 \code{KernelException} was raised in the host task. No stack trace is
-available at the default debug level; the message says how to get one. A
-kernel that is launched and never synchronized reports nothing, a second
-reason (besides timing) not to forget the synchronization.
+available at the default debug level, but the message says how to obtain
+one. Note that a kernel which is launched and never synchronized reports
+nothing, which is a second reason (besides timing) not to forget the
+synchronization.
 
 \section{From typed Julia IR to machine code}\label{sec:px07-ptx}
 
 \subsection{LLVM IR, before and after optimization}
 
-Julia's code generator translates the typed form to LLVM IR statement by
-statement. Chapter~\ref{ch:llvm} explains the IR itself; here we only look
-at what is specific to Julia. The unoptimized module of our kernel
-(\code{jl\_triad\_llvm\_unopt.txt}, 99 lines) begins like this (lines 5--6
-and 14--18; the names of the globals are long because they contain the
+Julia's code generator translates the typed form to LLVM IR, statement by
+statement. The IR itself is explained in Chapter~\ref{ch:llvm}, so here we
+only look at what is specific to Julia. The unoptimized module of our kernel
+(\code{jl\_triad\_llvm\_unopt.txt}, 99 lines) begins as follows (lines
+5--6 and 14--18; the names of the globals are long because they contain the
 mangled kernel name):
 
 \lstinputlisting[style=llvm, linerange={5-6,14-18}]{\artgb/jl_triad_llvm_unopt.txt}
 
 \noindent Each array argument, a 32-byte structure passed by value, is
 copied to a stack slot (\code{alloca}, \code{store}). Then come two things
-that have no place on a GPU: a call of \code{@julia.get\_pgcstack}, which
-every Julia function emits to find the state of its task and of the garbage
-collector, and loads of \code{jl\_global} pointers, which are references to
-Julia objects in the host heap (here the function objects \code{blockIdx}
-and friends, never used after inlining). The special-register reads appear
-as calls of \code{@llvm.nvvm.read.ptx.sreg.ctaid.x}.
+which have no place on a GPU: a call of \code{@julia.get\_pgcstack}, which
+every Julia function emits in order to find the state of its task and of
+the garbage collector, and loads of \code{jl\_global} pointers, which are
+references to Julia objects in the host heap (here the function objects
+\code{blockIdx} and friends, which are never used after inlining). The
+special-register reads appear as calls of
+\code{@llvm.nvvm.read.ptx.sreg.ctaid.x}.
 
-GPUCompiler then runs Julia's LLVM passes and LLVM's own, plus passes of its
-own that remove the unused task-state call and the dead object references,
-replace exception throwing by the reporting code, add the kernel-state
-parameter, and mark the function as a kernel. The result
+GPUCompiler then runs Julia's LLVM passes and LLVM's own, together with
+passes of its own which remove the unused task-state call and the dead
+object references, replace exception throwing by the reporting code, add
+the kernel-state parameter, and mark the function as a kernel. The result
 (\code{jl\_triad\_llvm.txt}, 35 lines) is the whole kernel:
 
 \lstinputlisting[style=llvm, linerange={4-35}]{\artgb/jl_triad_llvm.txt}
 
-\noindent Line by line: the length of \code{a} is extracted from the fourth
-field of its structure (\code{extractvalue ..., 3}). The block index is
-read and zero-extended; the $+1$ and $-1$ of the typed form have cancelled,
-and the \code{y} and \code{z} reads are gone. \code{mul nuw nsw} multiplies
-by the block size (\code{nuw} and \code{nsw} record that the product cannot
-overflow, which LLVM derived from the known ranges of the special
-registers). The thread index plus one is added, giving the one-based
-\code{i} in \code{\%8}; \code{icmp sgt} compares with the length and
-branches to the exit. In block \code{L40} the three data pointers are
-extracted (field 0), \code{\%9} is \code{i - 1}, and the body is two
-\code{load}s from address space 1, \code{fmul}, \code{fadd} and a
-\code{store}. Compared with the IR that \code{clang} or \code{nvcc}
-produces for the C++ triad (Chapter~\ref{ch:llvm}) there are two visible
-differences: the array arrives as a structure, so pointer and length come
-out of \code{extractvalue} instead of being separate parameters, and the
-index arithmetic is 64 bits wide and one-based until the final $-1$. The
+\noindent Let us go through it line by line. The length of \code{a} is
+extracted from the fourth field of its structure
+(\code{extractvalue ..., 3}). The block index is read and zero-extended; the
+$+1$ and $-1$ of the typed form have canceled, and the \code{y} and
+\code{z} reads have gone. \code{mul nuw nsw} multiplies by the block size
+(\code{nuw} and \code{nsw} record that the product cannot overflow, which
+LLVM derived from the known ranges of the special registers). The thread
+index plus one is added, giving the one-based \code{i} in \code{\%8}, and
+\code{icmp sgt} compares it with the length and branches to the exit. In
+block \code{L40} the three data pointers are extracted (field 0),
+\code{\%9} is \code{i - 1}, and the body consists of two \code{load}s from
+address space 1, an \code{fmul}, an \code{fadd} and a \code{store}. Compared
+with the IR which \code{clang} or \code{nvcc} produces for the C++ triad
+(Chapter~\ref{ch:llvm}) there are two visible differences. The array
+arrives as a structure, so the pointer and the length come out of
+\code{extractvalue} instead of being separate parameters, and the index
+arithmetic is 64 bits wide and one-based until the final $-1$. The
 arithmetic of the loop body is the same.
 
 The definition line of the function, which the listing omits because it is
 339 characters long, starts with
-\code{define ptx\_kernel void @\_Z13triad\_kernel\_...(\{ ptr, i32 \} \%state, ...)}:
-the calling convention \code{ptx\_kernel} tells the back end to emit an
-\code{.entry}, and the first parameter is the 16-byte kernel state that the
-unoptimized form did not have.
+\code{define ptx\_kernel void @\_Z13triad\_kernel\_...(\{ ptr, i32 \} \%state, ...)}.
+The calling convention \code{ptx\_kernel} tells the back end to emit an
+\code{.entry}, and the first parameter is the 16-byte kernel state, which
+the unoptimized form did not have.
 
 \subsection{The PTX}
 
-LLVM's NVPTX back end turns the module into PTX text.
+LLVM's NVPTX back end turns the module into PTX text, and
 \code{@device\_code\_ptx} printed the following on the \GB{}
 (\code{jl\_triad\_ptx.txt}, lines 7--53; the mangled name
 \code{\_Z13triad\_kernel\_13CuDeviceArrayI7Float64Li1ELi1EES1\_S1\_S0\_}
@@ -717,140 +739,147 @@ encodes the function and its argument types in the style of C++ mangling):
 
 \lstinputlisting[style=asm, basicstyle=\ttfamily\tiny, firstline=7, lastline=53]{\artgb/jl_triad_ptx.txt}
 
-\noindent Chapter~\ref{ch:ptx} teaches how to read PTX; we walk through
-this listing once to connect it with what came before.
+\noindent How to read PTX is taught in Chapter~\ref{ch:ptx}; here we walk
+through this listing once, in order to connect it with what came before.
 
 \begin{itemize}
 \item \code{.version 9.4}, \code{.target sm\_121a}: Julia compiles for the
-device it finds. CUDA.jl reports on this machine that it ``compiles to
+device it finds. On this machine CUDA.jl reports that it ``compiles to
 sm\_121a / PTX 9.4 (LLVM: sm\_121a / PTX 9.2)''. There is no generic
-\code{sm\_75} code as in an \code{nvcc} binary (Chapter~\ref{ch:nvcc}),
-because the compiler runs on the machine that has the GPU.
+\code{sm\_75} code as there is in an \code{nvcc} binary
+(Chapter~\ref{ch:nvcc}), since the compiler runs on the machine which has
+the GPU.
 \item The five parameters are those of Fig.~\ref{fig:px07-layout}:
-\code{param\_0} is 16 bytes of kernel state, \code{param\_1} to
-\code{param\_3} are the three 32-byte array structures, \code{param\_4} is
-the \code{f64} scalar.
+\code{param\_0} is the 16 bytes of kernel state, \code{param\_1} to
+\code{param\_3} are the three 32-byte array structures, and
+\code{param\_4} is the \code{f64} scalar.
 \item \code{ld.param.b64 \%rd3, [...param\_1+24]} loads the field at offset
-24 of \code{a}: its length.
+24 of \code{a}, which is its length.
 \item \code{mov.u32} from \code{\%ctaid.x} and \code{\%ntid.x}, and
-\code{mul.wide.u32}, a $32\times32\to64$-bit multiplication: this is the
-\code{zext}, \code{zext}, \code{mul} of the IR in one instruction.
-\item \code{\%tid.x} plus one, converted to 64 bits and added: \code{\%rd1}
-is \code{i}.
-\item \code{setp.gt.s64} and the conditional branch \code{@\%p1 bra}: the
-guard.
+\code{mul.wide.u32}, a $32\times32\to64$-bit multiplication, together
+perform the \code{zext}, \code{zext}, \code{mul} of the IR in one
+instruction.
+\item \code{\%tid.x} plus one is converted to 64 bits and added, so that
+\code{\%rd1} is \code{i}.
+\item \code{setp.gt.s64} and the conditional branch \code{@\%p1 bra} form
+the guard.
 \item In the body, the three pointers (offset 0 of each structure) and the
 scalar are loaded from the parameter area. The address arithmetic is
 \code{shl.b64 ..., 3} (times eight), \code{add.s64 ..., -16}, and then
-\code{+8} inside each memory operand: $8i-16+8 = 8(i-1)$, the one-based
-index turned into a byte offset.
-\item \code{ld.global.b64} twice, then \code{fma.rn.f64 \%rd15, \%rd6,
-\%rd14, \%rd12}: $s\cdot c_i + b_i$ as one fused multiply-add. The IR had a
-separate \code{fmul} and \code{fadd} without any fast-math flag; the fusion
-was done by the NVPTX back end, which contracts a multiplication and an
-addition by default. \code{nvcc} makes the same choice for the C++ triad
-(Chapter~\ref{ch:ptx}), so the two languages compute the same bits here.
-\item \code{st.global.b64} stores the result; \code{ret} ends the thread.
+\code{+8} inside each memory operand, so that $8i-16+8 = 8(i-1)$; this is
+the one-based index turned into a byte offset.
+\item \code{ld.global.b64} appears twice, followed by
+\code{fma.rn.f64 \%rd15, \%rd6, \%rd14, \%rd12}, which computes
+$s\cdot c_i + b_i$ as one fused multiply-add. The IR had a separate
+\code{fmul} and \code{fadd} without any fast-math flag; the fusion was done
+by the NVPTX back end, which contracts a multiplication and an addition by
+default. Since \code{nvcc} makes the same choice for the C++ triad
+(Chapter~\ref{ch:ptx}), the two languages compute the same bits here.
+\item \code{st.global.b64} stores the result, and \code{ret} ends the
+thread.
 \end{itemize}
 
 \noindent Apart from the parameter passing, this is the PTX of the C++
-triad. Nothing of Julia is left in it.
+triad, and nothing of Julia is left in it.
 
-The listing is not exactly what the next stage receives. With the default
-settings the compiler keeps line-number information, and the PTX text that
-the internal function \code{emit\_ptx} returned for the same kernel in our
-breakdown experiment (\code{px07\_triad\_full.ptx}) has 1,077 lines and
-41,118 bytes: the same instructions, interleaved with 52 \code{.loc}
-directives that name the Julia source lines (including those of the inlined
-library functions), followed by the DWARF debug sections: 952 lines from
-\code{.section .debug\_abbrev} (line 126) to the end, 805 of them lines of
-\code{.b8} bytes. This is the information that lets an error message name the
-thread's source line when the debug level is raised.
+The listing is not exactly what the next stage receives, however. With the
+default settings the compiler keeps line-number information, and the PTX
+text which the internal function \code{emit\_ptx} returned for the same
+kernel in our breakdown experiment (\code{px07\_triad\_full.ptx}) has 1,077
+lines and 41,118 bytes. It holds the same instructions, interleaved with 52
+\code{.loc} directives which name the Julia source lines (including those
+of the inlined library functions), followed by the DWARF debug sections:
+952 lines from \code{.section .debug\_abbrev} (line 126) to the end, 805 of
+them lines of \code{.b8} bytes. It is this information which allows an
+error message to name the thread's source line when the debug level is
+raised.
 
 \subsection{The assembler and the module load}
 
-PTX is not executable. Chapter~\ref{ch:nvcc} showed two ways from PTX to
-machine code in CUDA C++: \code{nvcc} runs \code{ptxas} at build time, or the
-driver compiles embedded PTX when the module is loaded (23\,ms for an
-\code{sm\_75} binary on the \GB{}). One might expect a JIT to use the
-driver's compiler. CUDA.jl does not, in neither of our two versions. It
-writes the PTX to a temporary file and runs \code{ptxas} as a separate
-process; the sources of both installations
+PTX is not executable. In Chapter~\ref{ch:nvcc} we saw two ways from PTX
+to machine code in CUDA C++: either \code{nvcc} runs \code{ptxas} at build
+time, or the driver compiles embedded PTX when the module is loaded (23\,ms
+for an \code{sm\_75} binary on the \GB{}). One might expect a JIT to use the
+driver's compiler, but CUDA.jl does not do so in either of our two versions.
+Instead it writes the PTX to a temporary file and runs \code{ptxas} as a
+separate process. The sources of both installations
 (\code{src/compiler/compilation.jl} on the \GB{},
 \code{src/compiler/execution.jl} of CUDA.jl 3.13.1 on the \TX{}) carry the
-same comment explaining the choice: fixes arrive with the toolkit instead of
-with the driver, and the version of the compiler is known. On the \GB{} the
-\code{ptxas} is version 13.5 from a Julia artifact package
+same comment explaining the choice: fixes arrive with the toolkit rather
+than with the driver, and the version of the compiler is known. On the
+\GB{} the \code{ptxas} is version 13.5, from a Julia artifact package
 (\code{CUDA\_Compiler\_jll}; the version output was not saved, and
 \code{data/raw/languages.txt} names a CUDA 13.4 runtime for the same
-installation); on the \TX{} it is the \code{ptxas} of the
-system's CUDA 10.2. If the kernel calls functions of the device run-time
-library, \code{nvlink} links them in. The result is a \emph{cubin}, an ELF
-file with the machine code (Chapter~\ref{ch:sass}); for our kernel it has
-12,862 bytes. The cubin is handed to the driver with
-\code{cuModuleLoadData}, and \code{cuModuleGetFunction} returns the handle
-that the kernel object keeps. The driver only loads; it compiles nothing.
+installation), while on the \TX{} it is the \code{ptxas} of the system's
+CUDA 10.2. If the kernel calls functions of the device run-time library,
+\code{nvlink} links them in. The result is a \emph{cubin}, an ELF file with
+the machine code (Chapter~\ref{ch:sass}), which for our kernel has 12,862
+bytes. The cubin is handed to the driver with \code{cuModuleLoadData}, and
+\code{cuModuleGetFunction} returns the handle which the kernel object
+keeps. The driver only loads the code; it compiles nothing.
 
-\code{@device\_code\_sass}, the macro that should show the machine code,
+The macro which should show the machine code, \code{@device\_code\_sass},
 wrote an empty file on this installation (0 bytes, also in our second
 attempt in \code{px07\_tools.jl}). To see the machine code anyway, the
 program \code{px07\_tools.jl} calls the internal functions \code{emit\_ptx}
-and \code{assemble} and writes the cubin to a file, which
-\code{cuobjdump -sass} of the CUDA 13.0 toolkit disassembles. The listing
-is that output with the lines of instruction encodings removed
+and \code{assemble}, and writes the cubin to a file, which
+\code{cuobjdump -sass} of the CUDA 13.0 toolkit then disassembles. The
+listing is that output, with the lines of instruction encodings removed
 (\code{px07\_triad\_cubin\_clean.sass}):
 
 \lstinputlisting[style=asm, firstline=7, lastline=32]{\artgb/px07_triad_cubin_clean.sass}
 
-\noindent Twenty-six instructions. Chapter~\ref{ch:sass} explains the
-notation; the correspondence with the PTX is direct. \code{S2R} and
-\code{S2UR} read the thread and block index, \code{IMAD.WIDE.U32} computes
-block index times block size plus (thread index plus one) in one
-instruction, \code{ISETP.GT.S64} and the predicated \code{EXIT} are the
-guard. The \code{c[0x0][...]} operands are the parameter area: the length
-of \code{a} at \code{0x3a8}, the pointers of \code{a}, \code{b}, \code{c}
-at \code{0x390}, \code{0x3b0}, \code{0x3d0}, the scalar at \code{0x3f0},
-which is the layout of Fig.~\ref{fig:px07-layout} starting at \code{0x380}.
-Two \code{LDG.E.64} load the operands, \code{DFMA} is the double-precision
-fused multiply-add, \code{STG.E.64} stores. The memory operands carry the
-displacement \code{-0x8}: the one-based index of Julia has ended as a
-constant in the addressing mode and costs no instruction.
+\noindent The kernel has twenty-six instructions. The notation is explained
+in Chapter~\ref{ch:sass}, and the correspondence with the PTX is direct.
+\code{S2R} and \code{S2UR} read the thread and block index,
+\code{IMAD.WIDE.U32} computes block index times block size plus (thread
+index plus one) in one instruction, and \code{ISETP.GT.S64} with the
+predicated \code{EXIT} forms the guard. The \code{c[0x0][...]} operands
+refer to the parameter area: the length of \code{a} at \code{0x3a8}, the
+pointers of \code{a}, \code{b}, \code{c} at \code{0x390}, \code{0x3b0},
+\code{0x3d0}, and the scalar at \code{0x3f0}, which is the layout of
+Fig.~\ref{fig:px07-layout} starting at \code{0x380}. Two \code{LDG.E.64}
+load the operands, \code{DFMA} is the double-precision fused multiply-add,
+and \code{STG.E.64} stores the result. The memory operands carry the
+displacement \code{-0x8}; thus the one-based index of Julia has ended up as
+a constant in the addressing mode, and costs no instruction at all.
 
 \section{The cache, and what compilation costs}\label{sec:px07-cache}
 
 \subsection{One compilation per method instance}
 
-The result of all this is stored under the key that
-Section~\ref{sec:px07-cuda} introduced: the method instance (function and
+The result of all this work is stored under the key which we introduced in
+Section~\ref{sec:px07-cuda}, namely the method instance (function and
 converted argument types) together with the compiler settings (target,
 debug level and the like). On the \GB{}, CUDA.jl 6.5 keeps the cubin and
-the loaded function with the method instance in Julia's own code cache; on
-the \TX{}, CUDA.jl 3.13 keeps a dictionary of its own. The consequences are
-the same.
+the loaded function with the method instance in Julia's own code cache,
+whereas on the \TX{} CUDA.jl 3.13 keeps a dictionary of its own. The
+consequences, however, are the same.
 
 \begin{itemize}
 \item A second call with the same argument types compiles nothing.
-\item A call with other argument types is a different method instance and
-is compiled separately. The program launches the same kernel on
+\item A call with other argument types is a different method instance, and
+is compiled separately. Our program launches the same kernel on
 \code{Float32} arrays:
 
 \lstinputlisting[style=julia, linerange={42-43}]{\compsrc/julia_pipeline.jl}
 
 \noindent After that call the one method of \code{triad\_kernel!} has two
-specializations, and the two kernel objects differ; the \GB{} printed
+specializations, and the two kernel objects differ, as the \GB{} printed
 (\code{px07\_convert.txt}):
 
 \lstinputlisting[style=text, basicstyle=\ttfamily\tiny,
   linerange={35-38}]{\artgb/px07_convert.txt}
 
-\item Redefining the kernel function, or any function it calls, makes the
-cached code invalid (Julia tracks this with a counter called the \emph{world
-age}), and the next launch compiles again. This is what makes interactive
-development work: edit a function, launch, and the new code runs.
-\item The cache lives in the memory of the process. A kernel defined in a
-script is compiled again every time the script is started; our three runs
-of the same script below each paid the full price. According to the
-comments in the CUDA.jl 6.5 sources, a kernel that is compiled while a
+\item Redefining the kernel function, or any function which it calls,
+makes the cached code invalid (Julia tracks this with a counter called the
+\emph{world age}), and the next launch compiles again. This is what makes
+interactive development work: you edit a function, launch it, and the new
+code runs.
+\item The cache lives in the memory of the process, so a kernel defined in
+a script is compiled again every time the script is started; each of our
+three runs of the same script below paid the full price. According to the
+comments in the CUDA.jl 6.5 sources, a kernel which is compiled while a
 \emph{package} is precompiled is stored in the package's cache file on
 Julia 1.11 and later; we did not test this.
 \end{itemize}
@@ -867,18 +896,18 @@ Julia 1.11 and later; we did not test this.
   \draw[flow] (mi1) -- node[above, note] {0.331\,s} (c1);
   \draw[flow] (mi2) -- node[above, note] {0.060\,s} (c2);
 \end{tikzpicture}
-\caption{One method, two specializations, two compiled kernels. The times
-are the first calls on the \GB{}; the second is cheaper because the compiler
-itself has been warmed up by the first. (That the single-precision cubin
-uses the single-precision fused multiply-add is our expectation from the
-\code{Float64} case; we did not disassemble it.)}
+\caption{One method with two specializations, and hence two compiled
+kernels. The times are those of the first calls on the \GB{}; the second is
+cheaper because the compiler itself has been warmed up by the first. (That
+the single-precision cubin uses the single-precision fused multiply-add is
+our expectation from the \code{Float64} case; we did not disassemble it.)}
 \label{fig:px07-instances}
 \end{figure}
 
 \begin{table}[tbp]\centering\small
 \caption{The script \code{julia\_pipeline.jl} on the two machines
-(\code{data/raw/compilers.txt}); seconds unless noted. The last column is
-the ratio \TX{} to \GB{}.}
+(\code{data/raw/compilers.txt}), in seconds unless noted otherwise. The last
+column gives the ratio of \TX{} to \GB{}.}
 \label{tab:px07-pipeline}
 \begin{tabular}{lrrr}
 \toprule
@@ -896,42 +925,43 @@ Launch through \code{@cuda} (cache hit)      & 2.1\us  & 29.9\us & 14 \\
 \end{tabular}
 \end{table}
 
-Table~\ref{tab:px07-pipeline} has the measurements. On the \GB{} the
-\code{Float32} variant costs 0.060\,s, less than a fifth of the first call,
-although the whole pipeline runs again for it. On the \TX{} it costs
-2.72\,s, hardly less than the first call. To see why, we took the first
-call apart.
+The measurements are collected in Table~\ref{tab:px07-pipeline}. On the
+\GB{} the \code{Float32} variant costs 0.060\,s, less than a fifth of the
+first call, although the whole pipeline runs again for it. On the \TX{}, on
+the other hand, it costs 2.72\,s, hardly less than the first call. To see
+why, we took the first call apart.
 
 \subsection{A breakdown on the \GB{}}
 
 The program \code{px07\_jit\_breakdown.jl} defines the triad kernel ten
 times under ten names (\code{k1} to \code{k10}), so that every measurement
-meets a kernel that has not been compiled in this process:
+meets a kernel which has not yet been compiled in this process:
 
 \lstinputlisting[style=julia, linerange={16-24}]{\compsrc/px07_jit_breakdown.jl}
 
 \noindent It then times (a) \code{@cuda launch=false} for three fresh
-kernels in sequence, (b) the internal stages of CUDA.jl 6.5 separately on
-fresh kernels: \code{emit\_ptx} (inference, LLVM IR, optimization, NVPTX),
-\code{assemble} (\code{ptxas}) and \code{link\_kernel} (module load),
+kernels in sequence; (b) the internal stages of CUDA.jl 6.5 separately on
+fresh kernels, namely \code{emit\_ptx} (inference, LLVM IR, optimization,
+NVPTX), \code{assemble} (\code{ptxas}) and \code{link\_kernel} (module
+load),
 
 \lstinputlisting[style=julia, linerange={40-46}]{\compsrc/px07_jit_breakdown.jl}
 
 \noindent (c) inside \code{emit\_ptx}, GPUCompiler's \code{code\_typed}
-alone and its compilation to LLVM IR, and (d) the compilation without
-launch followed by the first and second launch of the kernel object. The
-script was run three times in three fresh Julia processes, with
-\code{julia px07\_jit\_breakdown.jl}; the \GB{} was shared with other jobs
-at the time, so we give ranges over the runs. All numbers are in
-\code{px07\_jit\_breakdown.txt}; a second, shorter script that uses only
+alone and its compilation to LLVM IR; and (d) the compilation without
+launch, followed by the first and second launch of the kernel object. The
+script was run three times, in three fresh Julia processes, with
+\code{julia px07\_jit\_breakdown.jl}. Since the \GB{} was shared with other
+jobs at the time, we give ranges over the runs. All the numbers are in
+\code{px07\_jit\_breakdown.txt}; a second, shorter script which uses only
 public functions (\code{px07\_fresh\_kernels.jl}) repeated the kernel-level
-numbers and also ran on the \TX{}.
+numbers, and also ran on the \TX{}.
 
 \begin{table}[tbp]\centering\small
 \caption{Where the time of a first call goes on the \GB{}
 (\code{px07\_jit\_breakdown.txt}, \code{px07\_fresh\_kernels.txt}; three
-processes each, range over the processes; milliseconds). The two other
-module loads took 10.8 and 61.5\,ms.}
+processes each, with the range over the processes, in milliseconds). The
+two other module loads took 10.8 and 61.5\,ms.}
 \label{tab:px07-breakdown}
 \begin{tabular}{lr}
 \toprule
@@ -961,68 +991,69 @@ First launch of a later kernel, with wait                  & 23--39 \\
 \end{tabular}
 \end{table}
 
-Table~\ref{tab:px07-breakdown} and Fig.~\ref{fig:px07-stack} show the
-result. Five observations.
+The result is shown in Table~\ref{tab:px07-breakdown} and
+Fig.~\ref{fig:px07-stack}, and from it we can make five observations.
 
-\emph{The compiler proper is fast.} For a kernel that is not the first of
+\emph{The compiler proper is fast.} For a kernel which is not the first of
 the process, inference takes under a millisecond, LLVM about six, the PTX
 back end three to four (the difference between \code{emit\_ptx} and the row
 above it), and \code{ptxas} ten to seventeen. The whole of
 \code{@cuda launch=false} takes 30 to 48\,ms; the part not covered by the
 three stages is the lookup of the method instance, the compilation of host
-code that is specific to the new kernel type, and the module load.
+code which is specific to the new kernel type, and the module load.
 
 \emph{\code{ptxas} costs as much as everything Julia does.} About a third
-of the compile time of a small kernel is spent in NVIDIA's assembler, which is
-started as a process, reads a file and writes one.
+of the compile time of a small kernel is spent in NVIDIA's assembler, which
+is started as a separate process, reads a file and writes another.
 
-\emph{The module load is small but noisy.} Loading a 12,862-byte cubin took
-3.8 to 5.8\,ms in four of six measurements. In the profiler trace of
-Section~\ref{sec:px07-tools} the driver call itself,
-\code{cuModuleLoadDataEx}, took 1.28\,ms. Compare the 23\,ms that the
-driver needs to compile the PTX of an \code{sm\_75} binary, and the 0.23 to
-0.30\,ms to load the native code of an \code{sm\_121} binary
-(Chapter~\ref{ch:nvcc}).
+\emph{The module load is small, but noisy.} Loading a 12,862-byte cubin
+took 3.8 to 5.8\,ms in four of six measurements, and in the profiler trace
+of Section~\ref{sec:px07-tools} the driver call itself,
+\code{cuModuleLoadDataEx}, took 1.28\,ms. Compare this with the 23\,ms which
+the driver needs to compile the PTX of an \code{sm\_75} binary, and the
+0.23 to 0.30\,ms which it needs to load the native code of an
+\code{sm\_121} binary (Chapter~\ref{ch:nvcc}).
 
 \emph{The first launch compiles too.} Calling a new kernel object for the
-first time took 23 to 39\,ms, although a launch costs 2\us. The kernel
-object has a type of its own (it contains the kernel function and the
-argument types), so the host-side code that converts and packs the
+first time took 23 to 39\,ms, although a launch costs 2\us. Since the
+kernel object has a type of its own (it contains the kernel function and
+the argument types), the host-side code which converts and packs the
 arguments and calls the driver is a new method instance for the host
-compiler. \code{@time} confirms it; these two lines are from the third run:
+compiler. \code{@time} confirms this; the following two lines are from the
+third run:
 
 \lstinputlisting[style=text, basicstyle=\ttfamily\scriptsize,
   linerange={71-72}]{\artgb/px07_jit_breakdown.txt}
 
-\noindent The ``compilation time'' that \code{@time} reports is that of the
-host compiler in this task. The second call allocates 320 bytes and takes
-55\us. With the macro order \code{CUDA.@sync @time} the wait for the kernel
-is outside the timer, so both lines time the host side of the call only
-(Section~\ref{sec:px07-tools}).
+\noindent The ``compilation time'' which \code{@time} reports is that of
+the host compiler in this task. The second call allocates 320 bytes and
+takes 55\us. With the macro order \code{CUDA.@sync @time} the wait for the
+kernel is outside the timer, so both lines time only the host side of the
+call (Section~\ref{sec:px07-tools}).
 
 \emph{The first compilation and the first launch of a process pay more.}
-The first kernel takes 153 to 172\,ms to compile against 30 to 48\,ms for
-the next, and the first launch of the process takes 72 to 90\,ms against 23
-to 39\,ms for the first launch of a later kernel. CUDA.jl 6.5 precompiles the compiler itself:
-when the package is installed, it compiles a dummy kernel
-(\code{\_precompile\_vadd} in its \code{precompile.jl}) so that the native
-code of GPUCompiler and of the inference of the device library is stored in
-the package's cache file. That is why the first call is 0.33\,s and not
-several seconds. What remains for the first kernel is code that this
-workload did not cover; \code{code\_typed}, for example, took 56 to 64\,ms
-at its first use in our script and 0.7\,ms at its second. We did not
-separate it further.
+The first kernel takes 153 to 172\,ms to compile, against 30 to 48\,ms for
+the next, and the first launch of the process takes 72 to 90\,ms, against
+23 to 39\,ms for the first launch of a later kernel. CUDA.jl 6.5
+precompiles the compiler itself: when the package is installed, it compiles
+a dummy kernel (\code{\_precompile\_vadd} in its \code{precompile.jl}), so
+that the native code of GPUCompiler, and of the inference of the device
+library, is stored in the package's cache file. That is why the first call
+takes 0.33\,s rather than several seconds. What remains for the first
+kernel is code which this workload did not cover; \code{code\_typed}, for
+example, took 56 to 64\,ms at its first use in our script, and 0.7\,ms at
+its second. We did not separate it further.
 
-Adding up for the first call of \code{julia\_pipeline.jl}: 153--172\,ms of
-compilation, 72--90\,ms for the first launch, and the 1.76\,ms the kernel
-runs, give 0.23 to 0.26\,s, measured with a kernel on $2^{20}$ and $2^{24}$
-elements in different scripts; the script itself measured 0.331\,s and
-0.337\,s in two runs. The remaining 0.07 to 0.10\,s are not accounted for;
-the wake-up latency of \code{CUDA.@sync} (Fig.~\ref{fig:px07-sync}) and
-host code compiled at the first call are candidates that we did not
-measure. For the \code{Float32} call the sum of a later
-kernel's compilation and first launch, 53 to 87\,ms, brackets the measured
-0.060\,s.
+Let us add up the costs of the first call of \code{julia\_pipeline.jl}.
+The 153--172\,ms of compilation, 72--90\,ms for the first launch, and the
+1.76\,ms during which the kernel runs give 0.23 to 0.26\,s, measured with a
+kernel on $2^{20}$ and $2^{24}$ elements in different scripts, whereas the
+script itself measured 0.331\,s and 0.337\,s in two runs. The remaining
+0.07 to 0.10\,s are not accounted for; the wake-up latency of
+\code{CUDA.@sync} (Fig.~\ref{fig:px07-sync}) and host code compiled at the
+first call are two candidates, which we did not measure. For the
+\code{Float32} call, the sum of a later kernel's compilation and first
+launch, 53 to 87\,ms, brackets the measured 0.060\,s.
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}
@@ -1043,8 +1074,8 @@ kernel's compilation and first launch, 53 to 87\,ms, brackets the measured
 \legend{inference 0.8, LLVM IR 6.2, NVPTX 3.3, \code{ptxas} 9.8, {load, lookup, host code 12.8}, first launch 24.3}
 \end{axis}
 \end{tikzpicture}
-\caption{The first call of a kernel that is not the first of its process,
-on the \GB{}: 57\,ms in six parts. Stage times are from the third run
+\caption{The first call of a kernel which is not the first of its process,
+on the \GB{}, takes 57\,ms in six parts. Stage times are from the third run
 (\code{code\_typed} 0.8, to LLVM 7.0, \code{emit\_ptx} 10.3, \code{ptxas}
 9.8, whole compilation 32.9, first launch 24.3\,ms), measured on different
 fresh copies of the same kernel; the fifth part is the remainder of the
@@ -1054,10 +1085,11 @@ whole compilation.}
 
 \subsection{First call and second call on one time axis}
 
-Figure~\ref{fig:px07-timeline} puts the first and the second call of such a
-kernel on a common axis. The axis must be logarithmic: the events of the
-second call happen between 80\,ns and 2\,ms, those of the first between
-1\,ms and 60\,ms, and the one-time costs of the process are at seconds.
+In Figure~\ref{fig:px07-timeline} we put the first and the second call of
+such a kernel on a common axis. The axis has to be logarithmic, since the
+events of the second call happen between 80\,ns and 2\,ms, those of the
+first between 1\,ms and 60\,ms, and the one-time costs of the process are
+measured in seconds.
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}
@@ -1100,16 +1132,17 @@ second call happen between 80\,ns and 2\,ms, those of the first between
 one logarithmic time axis (\GB{}; values of run 3 in
 \code{px07\_jit\_breakdown.txt}, kernel time from
 \code{data/raw/languages.txt}). On a logarithmic axis the length of a bar
-is not proportional to its duration; read the positions of the boundaries.
-The second call is complete, kernel included, at 1.76\,ms, when the first
-call is still generating LLVM IR; its host part ends at 2.1\us.}
+is not proportional to its duration, so the reader should look at the
+positions of the boundaries. The second call is complete, kernel included,
+at 1.76\,ms, while the first call is still generating LLVM IR; its host
+part ends at 2.1\us.}
 \label{fig:px07-timeline}
 \end{figure}
 
 \section{The cost of a launch once the kernel is compiled}
 
-The remaining question is whether the machinery of
-Fig.~\ref{fig:px07-steps} slows down the calls that do not compile. The
+The question which remains is whether the machinery of
+Fig.~\ref{fig:px07-steps} slows down the calls which do not compile. Our
 script measures 1000 launches of one thread, with one synchronization at
 the end, in two ways: through the kernel object held in a variable, and
 through \code{@cuda}, which converts the arguments and looks the kernel up
@@ -1135,61 +1168,62 @@ CUDA C++, synchronized every launch  & 4.9  & 135 \\
 \end{tabular}
 \end{table}
 
-On the \GB{} a launch from Julia costs 2.0\us, a launch from C++ 1.9\us{}
-(Table~\ref{tab:px07-launch}). The two programs do not launch the same
-kernel (the Julia kernel has five parameters and 120 bytes of them, the C++
-kernel is empty), so the difference of 0.1\us{} is within what the
-experiment can resolve; the statement we can make is that the Julia launch
-path adds no measurable cost on this machine. Going through \code{@cuda}
-every time adds 0.1\us: the cache lookup, which we measured separately at
-80 to 96\,ns (best of 1000 calls of \code{@cuda launch=false},
+On the \GB{} a launch from Julia costs 2.0\us, and a launch from C++
+1.9\us{} (Table~\ref{tab:px07-launch}). The two programs do not launch the
+same kernel (the Julia kernel has five parameters, 120 bytes of them, while
+the C++ kernel is empty), so the difference of 0.1\us{} is within what the
+experiment can resolve; what we can say is that the Julia launch path adds
+no measurable cost on this machine. Going through \code{@cuda} every time
+adds 0.1\us, which is the cache lookup, measured separately at 80 to 96\,ns
+(best of 1000 calls of \code{@cuda launch=false},
 Table~\ref{tab:px07-breakdown}). On the \TX{} the Julia launch costs 23\us{}
-against 14\us{} in C++, and \code{@cuda} adds another 7\us: the host-side
+against 14\us{} in C++, and \code{@cuda} adds another 7\us. The host-side
 Julia code of a launch is a fixed number of instructions, and a Cortex-A57
 with CUDA.jl 3.13 takes longer over them than a \GB{} core with CUDA.jl
-6.5. (The Julia process was not pinned, so on the \GB{} it may have run on a
-Cortex-X925 or on a Cortex-A725 core.) In both cases the JIT is not in the picture any more. After the first
-call, a Julia kernel is a cubin behind a function handle, and launching it
-is a driver call.
+6.5. (The Julia process was not pinned, so on the \GB{} it may have run on
+either a Cortex-X925 or a Cortex-A725 core.) In both cases the JIT is no
+longer in the picture; after the first call, a Julia kernel is a cubin
+behind a function handle, and launching it is simply a driver call.
 
 \section{Array programming: kernels that nobody wrote}
 \label{sec:px07-broadcast}
 
-Most Julia programs for the GPU contain no kernel function. They are
-written with whole-array operations, and the kernels are generated. The
-triad in this style is one line of \code{julia\_kernels.jl}
+Most Julia programs for the GPU contain no kernel function at all. They are
+written with whole-array operations, and the kernels are generated for
+them. In this style the triad is a single line of \code{julia\_kernels.jl}
 (Chapter~\ref{ch:iso}):
 
 \begin{lstlisting}[style=julia]
 a .= b .+ 3.0 .* c
 \end{lstlisting}
 
-\noindent A dot in front of an operator means ``apply element by element'',
-and \code{.=} means ``store into the existing array''. The interesting
-property is \emph{fusion}: the line does not compute \code{3.0 .* c} into a
-temporary array and then add \code{b}. The whole right-hand side becomes one
-loop on the CPU, and one kernel on the GPU.
+\noindent A dot in front of an operator means ``apply element by
+element'', and \code{.=} means ``store into the existing array''. The
+interesting property of this line is \emph{fusion}; it does not compute
+\code{3.0 .* c} into a temporary array and then add \code{b}. Instead, the
+whole right-hand side becomes one loop on the CPU, and one kernel on the
+GPU.
 
 \subsection{From dots to a tree}
 
-Fusion is done by lowering, the second stage of
-Section~\ref{sec:px07-lowered}, and is therefore a guarantee of the language
-and not an optimization that may or may not happen. On the \GB{} host,
-\code{Meta.@lower} prints for our line (Julia 1.13.4, no GPU involved; file
-\code{px07\_broadcast\_lowered\_ascii.txt}):
+Fusion is performed by lowering, the second stage of
+Section~\ref{sec:px07-lowered}, and it is therefore a guarantee of the
+language, rather than an optimization which may or may not happen. On the
+\GB{} host, \code{Meta.@lower} prints the following for our line (Julia
+1.13.4, no GPU involved; file \code{px07\_broadcast\_lowered\_ascii.txt}):
 
 \lstinputlisting[style=text, basicstyle=\ttfamily\scriptsize,
   linerange={2-10}]{\artgb/px07_broadcast_lowered_ascii.txt}
 
 \noindent The inner call \code{broadcasted(*, 3.0, c)} does not multiply
-anything. It builds a small object of type \code{Broadcasted} that records
-the function \code{*} and its two arguments. The outer call wraps it in a
-second \code{Broadcasted} with the function \code{+} and the arguments
-\code{b} and the first object. \code{\%7} is thus the expression tree of
-the right-hand side as a data structure (Fig.~\ref{fig:px07-tree}), and its
-\emph{type} spells out the whole expression: which functions, in which
-nesting, on which kinds of arrays and scalars. \code{materialize!} is asked
-to evaluate the tree into \code{a}.
+anything. It builds a small object of type \code{Broadcasted}, which
+records the function \code{*} and its two arguments. The outer call wraps
+it in a second \code{Broadcasted}, with the function \code{+} and the
+arguments \code{b} and the first object. Thus \code{\%7} is the expression
+tree of the right-hand side as a data structure (Fig.~\ref{fig:px07-tree}),
+and its \emph{type} spells out the whole expression: which functions, in
+which nesting, on which kinds of arrays and scalars. Finally
+\code{materialize!} is asked to evaluate the tree into \code{a}.
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}[font=\scriptsize, level distance=11mm,
@@ -1209,8 +1243,8 @@ to evaluate the tree into \code{a}.
   \node[note] at (8.2,-2.55) {one launch: \code{gpu\_broadcast\_kernel\_linear(ctx, dest, bc)}};
 \end{tikzpicture}
 \caption{Broadcast fusion. Lowering turns the dotted expression into a tree
-of \code{Broadcasted} objects; the tree is passed to one generic kernel as
-an ordinary argument, and because the tree's type contains the functions,
+of \code{Broadcasted} objects, and the tree is passed to one generic kernel
+as an ordinary argument; since the tree's type contains the functions,
 compiling the kernel for that type inlines them into the loop body.}
 \label{fig:px07-tree}
 \end{figure}
@@ -1218,79 +1252,82 @@ compiling the kernel for that type inlines them into the loop body.}
 \subsection{From the tree to a kernel}
 
 For a destination of type \code{CuArray}, \code{materialize!} ends in a
-method of the package GPUArrays.jl that launches a generic kernel. The
-kernel has three parameters: launch metadata, the destination array, and
-the tree. Its body computes the linear index \code{I} of the thread and
+method of the package GPUArrays.jl which launches a generic kernel. The
+kernel has three parameters: the launch metadata, the destination array,
+and the tree. Its body computes the linear index \code{I} of the thread and
 executes \code{dest[I] = bc[I]}. Indexing a \code{Broadcasted} object at
-\code{I} is defined in Julia's standard library as: index every argument at
-\code{I}, then call the function on the results. Applied recursively to our
-tree, \code{bc[I]} is \code{+(b[I], *(3.0, c[I]))}.
+\code{I} is defined in Julia's standard library as follows: index every
+argument at \code{I}, and then call the function on the results. Applied
+recursively to our tree, \code{bc[I]} is \code{+(b[I], *(3.0, c[I]))}.
 
-Now the mechanism of the previous sections does the rest. The tree is
-passed through \code{cudaconvert}, which replaces the \code{CuArray}
-leaves by device arrays and leaves the structure intact. \code{cufunction}
-is called with the type of the converted tree. The method instance that the
-\GB{} compiled is (\code{px07\_broadcast\_job.txt}: the first line of
-\code{jl\_broadcast\_llvm.txt} with module prefixes removed and folded with
-\code{fold}):
+The mechanism of the previous sections now does the rest. The tree is
+passed through \code{cudaconvert}, which replaces the \code{CuArray} leaves
+by device arrays and leaves the structure intact, and \code{cufunction} is
+called with the type of the converted tree. The method instance which the
+\GB{} compiled is the following (\code{px07\_broadcast\_job.txt}, which is
+the first line of \code{jl\_broadcast\_llvm.txt} with the module prefixes
+removed, folded with \code{fold}):
 
 \lstinputlisting[style=text, basicstyle=\ttfamily\scriptsize]{\artgb/px07_broadcast_job.txt}
 
-\noindent The third argument type reads, from the outside in:
-\code{Broadcasted} with the function \code{typeof(+)} over a tuple of an
-\code{Extruded} device vector (the array \code{b} with a note about its
+\noindent The third argument type reads, from the outside in, as follows:
+a \code{Broadcasted} with the function \code{typeof(+)} over a tuple of an
+\code{Extruded} device vector (the array \code{b}, with a note about its
 shape) and a second \code{Broadcasted} with \code{typeof(*)} over a
 \code{Float64} and another \code{Extruded} device vector. In Julia every
 function has its own type, so \code{typeof(+)} identifies the function.
 Type inference on this method instance therefore knows statically which
 functions \code{bc[I]} calls, resolves them to the \code{Float64} methods of
-\code{+} and \code{*}, and inlines everything. The array program has
-compiled itself into a kernel for exactly this expression.
+\code{+} and \code{*}, and inlines everything. In this way the array
+program has compiled itself into a kernel for exactly this expression.
 
 The optimized LLVM IR of that kernel is in \code{jl\_broadcast\_llvm.txt}.
-Its lines are up to 1,000 characters long because every \code{extractvalue}
-repeats the full structure type; in the listing below
-(\code{px07\_broadcast\_llvm\_short.txt}, made with a text substitution) the
-type of a device array is abbreviated \code{\%ARR}, that of the launch
-metadata \code{\%CTX}, and that of the tree \code{\%BC}:
+Its lines are up to 1,000 characters long, because every
+\code{extractvalue} repeats the full structure type, so in the listing
+below (\code{px07\_broadcast\_llvm\_short.txt}, made with a text
+substitution) we have abbreviated the type of a device array to
+\code{\%ARR}, that of the launch metadata to \code{\%CTX}, and that of the
+tree to \code{\%BC}:
 
 \lstinputlisting[style=llvm, basicstyle=\ttfamily\tiny, linerange={4-21}]{\artgb/px07_broadcast_llvm_short.txt}
 
 \noindent The first block computes the index. The three values taken from
-the metadata are the number of elements and the grid description. The block
-index and the thread index are read, two \code{llvm.assume} calls tell the
-optimizer that they are below the grid and block sizes, and
-\code{\%r.i1} is block index times block size plus thread index plus one,
-in 32 bits. If it exceeds the number of elements the thread leaves. This is
-the same guard as in our hand-written kernel, written by the authors of
-GPUArrays.jl once for all broadcasts.
+the metadata are the number of elements and the grid description. Next the
+block index and the thread index are read, two \code{llvm.assume} calls
+tell the optimizer that they are below the grid and block sizes, and
+\code{\%r.i1} is the block index times the block size plus the thread index
+plus one, in 32 bits. If it exceeds the number of elements, the thread
+leaves. This is the same guard as in our hand-written kernel, but written
+by the authors of GPUArrays.jl once and for all broadcasts.
 
 \lstinputlisting[style=llvm, basicstyle=\ttfamily\tiny, linerange={23-48}]{\artgb/px07_broadcast_llvm_short.txt}
 
 \noindent The second block is the fused expression. Seven fields are
 extracted from the tree: for each of the two arrays its data pointer, a
 one-byte flag and a default index, and between them
-(\code{...fca.0.1.0.0}) the \code{double} that holds 3.0. The scalar is a
-field of the tree object, a run-time value passed in the parameter area; the
-kernel is specialized on the \emph{type} of the tree, not on the values in
-it, so \code{a .= b .+ 2.5 .* c} will reuse this kernel. The two
-\code{select} instructions are the price of the generality of broadcasting:
-an array with a single element along a dimension is repeated along that
-dimension, so each operand carries a flag that says whether to use the
-thread's index or the fixed default. For our vectors the flag is always
-true, but that is a value, not a type, and the \code{select} stays. Then
-the familiar core: \code{load}, \code{load}, \code{fmul}, \code{fadd},
-\code{store}. We expect the back end to turn the \code{fmul}/\code{fadd}
-pair into one \code{fma} as before; we did not dump the PTX of this kernel.
+(\code{...fca.0.1.0.0}) the \code{double} which holds 3.0. The scalar is a
+field of the tree object, a run-time value passed in the parameter area.
+Since the kernel is specialized on the \emph{type} of the tree, and not on
+the values in it, \code{a .= b .+ 2.5 .* c} will reuse this kernel. The two
+\code{select} instructions are the price we pay for the generality of
+broadcasting. An array with a single element along a dimension is repeated
+along that dimension, so each operand carries a flag which says whether to
+use the thread's index or the fixed default. For our vectors the flag is
+always true, but that is a value and not a type, so the \code{select}
+stays. Then comes the familiar core: \code{load}, \code{load},
+\code{fmul}, \code{fadd}, \code{store}. We expect the back end to turn the
+\code{fmul}/\code{fadd} pair into one \code{fma}, as before, although we
+did not dump the PTX of this kernel.
 
-Compared with \code{triad\_kernel!} the generated kernel executes two
-\code{select}s more per element and does its index arithmetic in 32 bits.
+Compared with \code{triad\_kernel!}, the generated kernel executes two more
+\code{select}s per element, and does its index arithmetic in 32 bits.
 
 \begin{table}[tbp]\centering\small
-\caption{The triad on the device in three forms. Julia rows:
-$n=2^{24}$ doubles, best of five with \code{CUDA.@elapsed}
+\caption{The triad on the device in three forms. Julia rows: $n=2^{24}$
+doubles, best of five with \code{CUDA.@elapsed}
 (\code{data/raw/languages.txt}); CUDA C++ rows: $n=2^{25}$, best time of the
-suite (\code{data/summary.txt}). GB/s counts the three arrays, $24n$ bytes.}
+suite (\code{data/summary.txt}). The GB/s column counts the three arrays,
+$24n$ bytes.}
 \label{tab:px07-triad}
 \begin{tabular}{lrrrr}
 \toprule
@@ -1306,95 +1343,98 @@ CUDA C++, \code{triad.cpp} ($2^{25}$)                    & 3.371 & 239 & 24.07 &
 
 \begin{measured}[Measured on the \GB{} and the \TX{}: generated against hand-written]
 On the \GB{} the broadcast takes 1.781\,ms and the hand-written Julia
-kernel 1.764\,ms for $2^{24}$ doubles (Table~\ref{tab:px07-triad}): a
-difference of 1\,\%. Both move 226 to 228\,GB/s; the CUDA C++ kernel moves
-239\,GB/s at twice the size, 5\,\% more. The triad is limited by memory
-(Chapter~\ref{ch:memory}), so a few extra instructions per element are
-invisible and the three forms differ by less than the choice of problem
-size. On the \TX{} the two Julia forms differ by 7\,\% (9.97 against
-9.31\,ms), and both are above the rate of the C++ program at its larger
-size. The generated kernel is as fast as the one we wrote.
+kernel 1.764\,ms for $2^{24}$ doubles (Table~\ref{tab:px07-triad}), a
+difference of 1\,\%. Both move 226 to 228\,GB/s, while the CUDA C++ kernel
+moves 239\,GB/s at twice the size, 5\,\% more. Since the triad is limited
+by memory (Chapter~\ref{ch:memory}), a few extra instructions per element
+are invisible, and the three forms differ by less than the choice of
+problem size does. On the \TX{} the two Julia forms differ by 7\,\% (9.97
+against 9.31\,ms), and both are above the rate of the C++ program at its
+larger size. Thus the generated kernel is as fast as the one we wrote.
 \end{measured}
 
 \subsection{Reductions: \texttt{mapreduce}}
 
 The second building block of array programs is the reduction. The pi
-integral of Chapter~\ref{ch:iso} is
+integral of Chapter~\ref{ch:iso} reads
 
 \lstinputlisting[style=julia, linerange={11-13}]{\isosrc/julia_kernels.jl}
 
-\noindent \code{mapreduce(f, op, x)} applies \code{f} to every element and
-combines the results with \code{op}. The anonymous function
+\noindent The call \code{mapreduce(f, op, x)} applies \code{f} to every
+element and combines the results with \code{op}. The anonymous function
 \code{v -> 4.0 / (1.0 + v * v)} has, like every Julia function, a type of
 its own, and that type is a parameter of the method instance of the
 reduction kernel, exactly as \code{typeof(+)} was a parameter of the
-broadcast tree. The division is inlined into the kernel's loop. On the
-\GB{}, \code{@device\_code\_typed} reported that this one line compiles two
-method instances of one generic kernel (\code{px07\_tools.txt}):
+broadcast tree; the division is therefore inlined into the kernel's loop.
+On the \GB{}, \code{@device\_code\_typed} reported that this single line
+compiles two method instances of one generic kernel
+(\code{px07\_tools.txt}):
 
 \lstinputlisting[style=text, basicstyle=\ttfamily\scriptsize,
   linerange={2-4}]{\artgb/px07_tools_ascii.txt}
 
 \noindent Each has eleven arguments (function, operator, neutral element,
 index ranges, destination, source and the like). A reduction on a GPU
-cannot finish in one launch of independent blocks: the blocks reduce their
+cannot finish in one launch of independent blocks; the blocks reduce their
 parts with shared memory and \code{sync\_threads()}, in the manner of the
 \code{pi} kernel of Chapter~\ref{ch:basic}, and a further step combines the
 per-block results. Two specializations for the two steps would explain the
-count; we did not print their argument types. The measured time is
+count, but we did not print their argument types. The measured time is
 3.92\,ms for $2^{26}$ elements on the \GB{} and 54.3\,ms on the \TX{}
-(\code{data/raw/languages.txt}). This is not the same computation as the
-C++ \code{pi} kernel, which generates the abscissas from the thread index
-and reads no array (37.1\,ms for $2^{29}$ points on the \GB{}): the Julia
-line reads 8 bytes per element from an array \code{x} that had to be filled
-first, $2^{26}\times8$ bytes in 3.92\,ms or 137\,GB/s. An array program
-trades memory traffic for brevity; where that matters, one writes the
-kernel.
+(\code{data/raw/languages.txt}). Note that this is not the same computation
+as the C++ \code{pi} kernel, which generates the abscissas from the thread
+index and reads no array (37.1\,ms for $2^{29}$ points on the \GB{}). The
+Julia line reads 8 bytes per element from an array \code{x} which had to be
+filled first, $2^{26}\times8$ bytes in 3.92\,ms, or 137\,GB/s. An array
+program trades memory traffic for brevity, and where that matters, one
+writes the kernel.
 
-\code{mul!(r, p, q)} on matrices, finally, compiles nothing: it calls
-cuBLAS (Chapter~\ref{ch:libraries}), 0.597\,ms for $n=1536$ on the \GB{}
-against 0.433\,ms for the C++ call of the same library routine, both from
-\code{data/raw/languages.txt}.
+Finally, \code{mul!(r, p, q)} on matrices compiles nothing at all, since it
+calls cuBLAS (Chapter~\ref{ch:libraries}); it takes 0.597\,ms for $n=1536$
+on the \GB{}, against 0.433\,ms for the C++ call of the same library
+routine, both from \code{data/raw/languages.txt}.
 
 \section{Nine years apart: the same script on the \TX{}}
 \label{sec:px07-gap}
 
-The Jetson TX2 was introduced in 2017, and its software stack ended at CUDA
-10.2. \code{julia\_pipeline.jl} and \code{julia\_kernels.jl} run on it
-unchanged, which says something for the stability of the programming
-interface, but everything underneath is of another generation, and getting
-it to run took some work.
+The Jetson TX2 was introduced in 2017, and its software stack ended at
+CUDA 10.2. Both \code{julia\_pipeline.jl} and \code{julia\_kernels.jl} run on
+it unchanged, which says something for the stability of the programming
+interface; everything underneath, however, belongs to another generation,
+and getting it to run took some work.
 
 \subsection{What had to be installed}
 
 \begin{itemize}
-\item \emph{CUDA.jl 3.13.1.} Releases of CUDA.jl from version 4 on require
-CUDA 11; 3.13.1 is the last that accepts the CUDA 10.2 of the Jetson.
-\item \emph{Julia 1.8.5.} That CUDA.jl in turn works with Julia of its own
-time. Julia 1.8 contains LLVM 13.0.1.
+\item \emph{CUDA.jl 3.13.1.} Releases of CUDA.jl from version 4 onwards
+require CUDA 11, and 3.13.1 is the last which accepts the CUDA 10.2 of the
+Jetson.
+\item \emph{Julia 1.8.5.} That CUDA.jl, in turn, works with the Julia of
+its own time, and Julia 1.8 contains LLVM 13.0.1.
 \item \emph{The system toolkit.} CUDA.jl is told not to download its own
-CUDA libraries (\code{JULIA\_CUDA\_USE\_BINARYBUILDER=false}) and uses the
-\code{ptxas} and libraries in \code{/usr/local/cuda-10.2}.
+CUDA libraries (\code{JULIA\_CUDA\_USE\_BINARYBUILDER=false}), and so uses
+the \code{ptxas} and libraries in \code{/usr/local/cuda-10.2}.
 \item \emph{A shim for the JIT itself.} (Neither the crash log nor the
 source of the shim is in the artifacts of this book.) The official AArch64
-binaries of Julia 1.6.7, 1.8.5 and 1.9.4 crashed on this machine at the first
-compilation of any function, with a \code{ReadOnlyMemoryError} in
-\code{\_\_aarch64\_sync\_cache\_range}, the routine that flushes the
+binaries of Julia 1.6.7, 1.8.5 and 1.9.4 crashed on this machine at the
+first compilation of any function, with a \code{ReadOnlyMemoryError} in
+\code{\_\_aarch64\_sync\_cache\_range}, the routine which flushes the
 instruction cache after new machine code has been written. A JIT writes
-machine code into memory and then executes it; these Julia versions map the
-code memory twice, once writable and once executable, and on the Jetson's
-kernel 4.9.201-tegra the flush of that mapping fails. The cure was a
-small library, loaded with \code{LD\_PRELOAD}, that refuses shared
+machine code into memory and then executes it. These Julia versions map
+the code memory twice, once writable and once executable, and on the
+Jetson's kernel 4.9.201-tegra the flush of that mapping fails. The cure was
+a small library, loaded with \code{LD\_PRELOAD}, which refuses shared
 executable file mappings, so that Julia falls back to its older scheme of
 allocating memory and changing its protection. This has nothing to do with
 the GPU, but it is a reminder that a JIT compiler depends on the operating
-system in ways an ahead-of-time compiler does not: it needs memory that is
-writable, then executable, and an instruction cache that it can flush.
+system in ways which an ahead-of-time compiler does not, since it needs
+memory which is first writable and then executable, and an instruction
+cache which it can flush.
 \item \emph{No cuBLAS.} The libraries found by CUDA.jl 3.13.1 in this
-installation do not include what it expects of cuBLAS, so \code{mul!} could
-not be run. The beginning of \code{CUDA.versioninfo()} on the \TX{}
-(\code{px07\_versioninfo\_ascii.txt}; the first two lines are the Julia and
-LLVM versions printed by our command):
+installation do not include what it expects of cuBLAS, so \code{mul!}
+could not be run. The beginning of \code{CUDA.versioninfo()} on the \TX{}
+reads as follows (\code{px07\_versioninfo\_ascii.txt}; the first two lines
+are the Julia and LLVM versions printed by our command):
 \end{itemize}
 
 \lstinputlisting[style=text, basicstyle=\ttfamily\scriptsize,
@@ -1404,28 +1444,28 @@ LLVM versions printed by our command):
 
 The lowered form of the kernel on the \TX{}
 (\code{px07\_triad\_lowered\_ascii.txt} in the \code{tx2} directory, 25
-lines against 39 on the \GB{}) is the same program printed by an older
-printer, which writes a call of \code{-} as an infix operation and does not
+lines against 39 on the \GB{}) is the same program, printed by an older
+printer which writes a call of \code{-} as an infix operation and does not
 mark calls as dynamic:
 
 \lstinputlisting[style=text, basicstyle=\ttfamily\scriptsize,
   linerange={3-11}]{\arttx/px07_triad_lowered_ascii.txt}
 
-\noindent The optimized LLVM IR has the same instructions in the same
-order as on the \GB{}, in the dialect of LLVM 13:
+\noindent The optimized LLVM IR has the same instructions in the same order
+as on the \GB{}, in the dialect of LLVM 13:
 
 \lstinputlisting[style=llvm, linerange={4-4,21-24,28-32}]{\arttx/jl_triad_llvm.txt}
 
-\noindent Pointers still have a pointee type, so the data pointer is stored
-as \code{i8 addrspace(1)*} and a \code{bitcast} to
-\code{double addrspace(1)*} precedes each access; LLVM 20 on the \GB{} has
-only \code{ptr addrspace(1)} and needs no casts. The header of the file
-names the target \code{sm\_62}, and the kernel state is an
-\code{[1 x i64]} instead of the \code{\{ ptr, i32 \}} of the newer
-version. The arithmetic, \code{fmul} then \code{fadd}, is identical. We
-have no PTX of the Julia kernel from the \TX{}: the first version of the
-script used \code{@device\_code\_native}, which does not exist in CUDA.jl
-3.13.1 (the run ended with \code{UndefVarError: @device\_code\_native not
+\noindent In this version pointers still have a pointee type, so the data
+pointer is stored as \code{i8 addrspace(1)*}, and a \code{bitcast} to
+\code{double addrspace(1)*} precedes each access, whereas LLVM 20 on the
+\GB{} has only \code{ptr addrspace(1)} and needs no casts. The header of the
+file names the target \code{sm\_62}, and the kernel state is an
+\code{[1 x i64]} instead of the \code{\{ ptr, i32 \}} of the newer version.
+The arithmetic, \code{fmul} followed by \code{fadd}, is identical. We have
+no PTX of the Julia kernel from the \TX{}; the first version of the script
+used \code{@device\_code\_native}, which does not exist in CUDA.jl 3.13.1
+(the run ended with \code{UndefVarError: @device\_code\_native not
 defined}), and the typed dump of that run is an empty file.
 
 \subsection{The cost of compiling, old and new}
@@ -1449,21 +1489,21 @@ defined}), and the typed dump of that run is an empty file.
 \end{tikzpicture}
 \caption{\code{julia\_pipeline.jl} on the two machines (values of
 Table~\ref{tab:px07-pipeline}, logarithmic axis). The three groups on the
-left contain a compilation; the three on the right do not.}
+left contain a compilation, and the three on the right do not.}
 \label{fig:px07-two}
 \end{figure}
 
 Figure~\ref{fig:px07-two} repeats Table~\ref{tab:px07-pipeline} as a
-picture. The calls that do not compile (the right half) are 6 to 14 times
-slower on the \TX{}, about what the two processors and GPUs lead one to
-expect. The calls that compile are 10 to 45 times slower, and the pattern
-differs: on the \GB{} a new element type costs 18\,\% of the first call, on
-the \TX{} 85\,\%.
+picture. The calls which do not compile (the right half) are 6 to 14 times
+slower on the \TX{}, which is about what the two processors and GPUs would
+lead one to expect. The calls which compile, however, are 10 to 45 times
+slower, and the pattern is different: on the \GB{} a new element type costs
+18\,\% of the first call, but on the \TX{} it costs 85\,\%.
 
 \begin{table}[tbp]\centering\small
-\caption{A fresh Julia process and three kernels that are new to it
+\caption{A fresh Julia process and three kernels which are new to it
 (\code{px07\_fresh\_kernels.jl}; \GB{}: range of three processes, \TX{}:
-one process; seconds).}
+one process; in seconds).}
 \label{tab:px07-fresh}
 \begin{tabular}{lrr}
 \toprule
@@ -1480,52 +1520,53 @@ First launch of kernels 2, 3                   & 0.023--0.032 & 0.10--0.11 \\
 \end{tabular}
 \end{table}
 
-Table~\ref{tab:px07-fresh} has the same experiment as
-Section~\ref{sec:px07-cache}, in the form that runs on both machines. On
-the \TX{} a kernel that is new to the process costs 2.1\,s to compile, and
-this hardly decreases after the first: the third kernel, textually
-identical to the first two, still takes 2.08\,s. On the \GB{} the second
-and third take 0.03 to 0.04\,s. The ratio for a later kernel is 50 to 70.
-The processors explain part of it: with the program pinned to a Cortex-X925
-core (Appendix~\ref{app:machines}, Table~\ref{tab:appA-x925}), the suite puts
+Table~\ref{tab:px07-fresh} repeats the experiment of
+Section~\ref{sec:px07-cache}, in a form which runs on both machines. On the
+\TX{} a kernel which is new to the process costs 2.1\,s to compile, and this
+hardly decreases after the first; the third kernel, textually identical to
+the first two, still takes 2.08\,s. On the \GB{} the second and third take
+0.03 to 0.04\,s, so the ratio for a later kernel is 50 to 70. The processors
+explain part of it. With the program pinned to a Cortex-X925 core
+(Appendix~\ref{app:machines}, Table~\ref{tab:appA-x925}), the suite puts
 that core at 3.7 (\code{sort}) to 15.8 (\code{apsp}) times a Cortex-A57 on
 most kernels, and at 28.4 and 56.2 times on \code{pi} and \code{pdf}
-(\code{data/summary.txt}). The Julia process was not pinned and may have run
-on a Cortex-A725, which in the same table is 1.0 to 2.7 times slower than the
-X925. The rest is software. We
-can name two differences from the sources and release notes, without having
-measured their share: Julia 1.8 cannot store native code in the cache files
-of packages (that arrived with Julia 1.9), so the compiler's own Julia code
-is compiled in every session; and CUDA.jl 6.5 precompiles its pipeline with
-a dummy kernel (Section~\ref{sec:px07-cache}), which the 3.13 series does
-not do in this form. Why each further kernel still costs two seconds on the
-\TX{} we did not trace. The process start shows the same gap: 46\,s pass on
+(\code{data/summary.txt}). The Julia process was not pinned, however, and
+may have run on a Cortex-A725, which in the same table is 1.0 to 2.7 times
+slower than the X925. The rest is software. From the sources and release
+notes we can name two differences, without having measured their share.
+First, Julia 1.8 cannot store native code in the cache files of packages
+(that arrived with Julia 1.9), so the compiler's own Julia code is compiled
+in every session. Second, CUDA.jl 6.5 precompiles its pipeline with a dummy
+kernel (Section~\ref{sec:px07-cache}), which the 3.13 series does not do in
+this form. Why each further kernel still costs two seconds on the \TX{} we
+did not trace. The process start shows the same gap, since 46\,s pass on
 the \TX{} between \code{using CUDA} and the first usable array, against
 3.5 to 3.9\,s on the \GB{}.
 
-For a program that compiles five kernels and then iterates for an hour none
-of this matters. For interactive work it is the difference between a tool
-that answers and one that makes the user wait, and it is the main thing
-that nine years of work on the Julia compiler and on CUDA.jl have changed.
-The generated code, as the IR listings show, was already the same.
+For a program which compiles five kernels and then iterates for an hour,
+none of this matters. For interactive work, on the other hand, it is the
+difference between a tool which answers and one which makes the user wait,
+and it is the main thing which nine years of work on the Julia compiler and
+on CUDA.jl have changed. The generated code, as the IR listings show, was
+already the same.
 
 \section{Tools for looking inside}\label{sec:px07-tools}
 
 \subsection{Reflection macros}
 
 Every listing of compiler output in this chapter was produced by one of the
-macros in Table~\ref{tab:px07-macros}. Each wraps an expression that
-launches (or, with \code{launch=false}, only compiles) kernels and prints
-the requested stage for every kernel that the expression compiles; wrapped
-around an array expression they show the generated kernels. The host-side
-counterparts without the prefix (\code{@code\_lowered}, \code{@code\_typed},
-\code{@code\_warntype}, \code{@code\_llvm}, \code{@code\_native}) show what
-the host compiler does with a function and are the first thing to try when a
-host function is slow.
+macros in Table~\ref{tab:px07-macros}. Each of them wraps an expression
+which launches (or, with \code{launch=false}, only compiles) kernels, and
+prints the requested stage for every kernel which the expression compiles;
+wrapped around an array expression, they show the generated kernels. The
+host-side counterparts without the prefix (\code{@code\_lowered},
+\code{@code\_typed}, \code{@code\_warntype}, \code{@code\_llvm},
+\code{@code\_native}) show what the host compiler does with a function, and
+they are the first thing to try when a host function is slow.
 
 \begin{table}[tbp]\centering\small
-\caption{Reflection macros of CUDA.jl, and what they produced on the two
-installations of this book.}
+\caption{The reflection macros of CUDA.jl, and what they produced on the
+two installations of this book.}
 \label{tab:px07-macros}
 \begin{tabular}{lp{52mm}p{50mm}}
 \toprule
@@ -1544,24 +1585,26 @@ Macro & Shows & On our machines \\
 \end{table}
 
 Two entries need a remark. \code{@device\_code\_sass} returned without
-error and without output on the \GB{} (CUDA.jl with CUDACore 6.5.1, driver 580); as
-far as we know the macro captures the cubin through a profiling callback
-when the driver loads a module, and in both our attempts the kernel had
-been compiled and loaded earlier in the session, which may be why nothing
-was captured. We could not test this explanation. Section~\ref{sec:px07-ptx} shows the way around it: assemble the
-PTX, write the cubin, run \code{cuobjdump}. \code{@device\_code\_native}
-does not exist in CUDA.jl; for a GPU the ``native'' code is the SASS. The
-order in which to use the tools follows the pipeline. If a kernel does not
-compile, read the error and then \code{@device\_code\_warntype}. If it is
+error, and without output, on the \GB{} (CUDA.jl with CUDACore 6.5.1,
+driver 580). As far as we know, the macro captures the cubin through a
+profiling callback when the driver loads a module, and in both our attempts
+the kernel had been compiled and loaded earlier in the session, which may
+be why nothing was captured; we could not test this explanation. The way
+around it is shown in Section~\ref{sec:px07-ptx}: assemble the PTX, write
+the cubin, and run \code{cuobjdump}. \code{@device\_code\_native} does not
+exist in CUDA.jl, since for a GPU the ``native'' code is the SASS. The order
+in which to use the tools follows the pipeline. If a kernel does not
+compile, read the error, and then \code{@device\_code\_warntype}. If it is
 slower than expected, \code{@device\_code\_llvm} shows whether index
-checks, conversions between 32 and 64 bits, or calls that were not inlined
-are left in the loop.
+checks, conversions between 32 and 64 bits, or calls which were not
+inlined have been left in the loop.
 
 \subsection{Timing, and why it needs a synchronization}
 
-A launch returns when the kernel is queued. Timing the launch therefore
-measures the time to queue it. The program \code{px07\_tools.jl} times the
-triad broadcast on $2^{24}$ doubles in three ways:
+A launch returns as soon as the kernel is queued, so timing the launch
+measures only the time to queue it. To illustrate this, the program
+\code{px07\_tools.jl} times the triad broadcast on $2^{24}$ doubles in
+three ways:
 
 \begin{lstlisting}[style=julia]
 t_nosync = minimum(@elapsed(f_triad()) for _ in 1:5)
@@ -1592,200 +1635,210 @@ t_cuda   = minimum(CUDA.@elapsed(f_triad()) for _ in 1:5)
   \node[text=gpudark, anchor=north west] at (1.8,-1.35) {\code{CUDA.@elapsed f()}: 1.675\,ms};
 \end{tikzpicture}
 \caption{What the three timings measure (not to scale). Without a
-synchronization the timer stops when the launch has been queued.}
+synchronization, the timer stops as soon as the launch has been queued.}
 \label{fig:px07-sync}
 \end{figure}
 
 \noindent Without synchronization the ``time'' of the triad is 2.4\us,
-which is the cost of a launch (Table~\ref{tab:px07-launch}) and 700 times
+which is the cost of a launch (Table~\ref{tab:px07-launch}), and 700 times
 less than the truth; \code{Base.@time} is wrong in the same way.
-\code{CUDA.@elapsed} gives 1.675\,ms, in agreement with the 1.78\,ms of
-the benchmark run. The middle variant, a host timer around
-\code{CUDA.@sync}, gave 4.2\,ms in this run on a machine that other jobs
-were using: it includes the time until the waiting host task runs again.
-\code{CUDA.@sync} does not spin on the driver; it waits in a way that lets
-other Julia tasks run, which is the right behavior for a program and adds
-latency to a stopwatch. The same effect is probably in the ``second call''
-of Table~\ref{tab:px07-pipeline} (9.7\,ms with a host timer around
-\code{CUDA.@sync}, for a kernel that takes 1.76\,ms by
-\code{CUDA.@elapsed}). The rules that follow
+\code{CUDA.@elapsed} gives 1.675\,ms, which agrees with the 1.78\,ms of the
+benchmark run. The middle variant, a host timer around \code{CUDA.@sync},
+gave 4.2\,ms in this run, on a machine which other jobs were using, because
+it includes the time until the waiting host task runs again.
+\code{CUDA.@sync} does not spin on the driver; it waits in a way which lets
+other Julia tasks run, which is the right behavior for a program, but adds
+latency to a stopwatch. The same effect is probably present in the ``second
+call'' of Table~\ref{tab:px07-pipeline} (9.7\,ms with a host timer around
+\code{CUDA.@sync}, for a kernel which takes 1.76\,ms by
+\code{CUDA.@elapsed}). From this we derive the following rules
 (Fig.~\ref{fig:px07-sync}):
 
 \begin{itemize}
 \item Never time GPU code with \code{Base.@time} or \code{@elapsed} alone.
-\item Use \code{CUDA.@elapsed} for the time of the device work,
+\item Use \code{CUDA.@elapsed} for the time of the device work, and
 \code{CUDA.@time} for an interactive look (it also reports host and device
-allocations), and take the best of several repetitions, after one call that
-is thrown away because it compiles.
-\item \code{CUDA.@sync} is for correctness of host timers and for forcing
-errors to appear (Section~\ref{sec:px07-gpucompiler}); for short kernels
-its wait can be longer than the kernel.
-\item Functions that return a host value, such as \code{sum(a)} or
+allocations); take the best of several repetitions, after one call which is
+thrown away because it compiles.
+\item Use \code{CUDA.@sync} for the correctness of host timers, and to force
+errors to appear (Section~\ref{sec:px07-gpucompiler}); note that for short
+kernels its wait can be longer than the kernel itself.
+\item Functions which return a host value, such as \code{sum(a)} or
 \code{Array(a)}, synchronize by themselves, because they must wait for the
 result.
 \end{itemize}
 
 \subsection{\texttt{CUDA.@profile}}
 
-\code{CUDA.@profile} runs an expression under the profiling interface of
-the driver (CUPTI, Chapter~\ref{ch:profiling}) and prints two tables: the
-driver calls made by the host, and the kernels executed by the device, with
-the Julia names of the kernels. We profiled twenty triad broadcasts followed
-by one launch of \code{triad\_kernel!}, which at that point of the script
-had not been compiled. From the output on the \GB{}
-(\code{px07\_tools\_ascii.txt}, cut to 112 columns):
+The macro \code{CUDA.@profile} runs an expression under the profiling
+interface of the driver (CUPTI, Chapter~\ref{ch:profiling}), and prints two
+tables: the driver calls made by the host, and the kernels executed by the
+device, with the Julia names of the kernels. We profiled twenty triad
+broadcasts followed by one launch of \code{triad\_kernel!}, which at that
+point of the script had not yet been compiled. The output on the \GB{} was
+as follows (\code{px07\_tools\_ascii.txt}, cut to 112 columns):
 
 \lstinputlisting[style=text, basicstyle=\ttfamily\tiny,
   linerange={10-17,26-30}]{\artgb/px07_tools_ascii.txt}
 
-\noindent The host table shows the JIT at work inside the profiled region:
-one \code{cuModuleLoadDataEx} of 1.28\,ms and one \code{cuModuleGetFunction}
-are the loading of the freshly assembled cubin of \code{triad\_kernel!}
-(the \code{ptxas} process does not appear, because it is not a driver
-call). The 21 launches cost 5.6\us{} on average with a minimum of
-2.1\us, the number of Table~\ref{tab:px07-launch}. The device table lists
-the two kernels under their Julia names: \code{gpu\_broadcast\_kernel\_linear}
-with its type parameters, 20 times, minimum 1.74\,ms (the mean of 4.6\,ms
-reflects the other jobs on the GPU during this run), and
-\code{triad\_kernel\_} once, 1.67\,ms. For a Julia program this is the
-quickest way to find out which generated kernels an array expression
-launches and how long each takes; Nsight Systems and Nsight Compute
-(Chapter~\ref{ch:profiling}) work on a Julia process as on any other.
+\noindent The host table shows the JIT at work inside the profiled region.
+One \code{cuModuleLoadDataEx} of 1.28\,ms and one
+\code{cuModuleGetFunction} are the loading of the freshly assembled cubin of
+\code{triad\_kernel!} (the \code{ptxas} process does not appear, since it
+is not a driver call). The 21 launches cost 5.6\us{} on average, with a
+minimum of 2.1\us, which is the number of Table~\ref{tab:px07-launch}. The
+device table lists the two kernels under their Julia names:
+\code{gpu\_broadcast\_kernel\_linear} with its type parameters, 20 times,
+minimum 1.74\,ms (the mean of 4.6\,ms reflects the other jobs on the GPU
+during this run), and \code{triad\_kernel\_} once, 1.67\,ms. For a Julia
+program this is the quickest way to find out which generated kernels an
+array expression launches, and how long each of them takes; Nsight Systems
+and Nsight Compute (Chapter~\ref{ch:profiling}) work on a Julia process as
+on any other.
 
 \section{What a JIT gives the GPU programmer, and what it takes}
 
 \subsection{What it gives}
 
 \emph{Specialization on types without templates.} One untyped
-\code{triad\_kernel!} served \code{Float64} and \code{Float32}; it would
-serve complex numbers, 16-bit floats or a user-defined number type whose
-\code{+} and \code{*} are bits-type operations, each with a kernel compiled
-for exactly that type. In CUDA C++ this is a template plus an explicit
-instantiation per type, compiled ahead of time whether used or not.
+\code{triad\_kernel!} served both \code{Float64} and \code{Float32}, and it
+would serve complex numbers, 16-bit floats, or a user-defined number type
+whose \code{+} and \code{*} are bits-type operations, each with a kernel
+compiled for exactly that type. In CUDA C++ this requires a template plus
+an explicit instantiation per type, compiled ahead of time whether it is
+used or not.
 
-\emph{Specialization on functions.} Because a function's identity is in
-its type, passing a function to a kernel costs nothing at run time:
+\emph{Specialization on functions.} Because a function's identity is part
+of its type, passing a function to a kernel costs nothing at run time;
 \code{mapreduce(f, +, x)} and the broadcast tree are compiled with \code{f}
 inlined. The C++ equivalent is a functor template parameter (Thrust,
-Chapter~\ref{ch:libraries}); the Fortran and C equivalents do not exist.
+Chapter~\ref{ch:libraries}), and the Fortran and C equivalents do not
+exist.
 
 \emph{Generated kernels.} The array expression of
-Section~\ref{sec:px07-broadcast} is a program that writes a kernel. The set
-of possible kernels is unbounded (every expression tree is one), so they
-cannot be compiled in advance; only the ones the program uses are compiled,
-when it uses them.
+Section~\ref{sec:px07-broadcast} is a program which writes a kernel. Since
+the set of possible kernels is unbounded (every expression tree is one),
+they cannot be compiled in advance; only the ones which the program uses
+are compiled, at the moment it uses them.
 
-\emph{Specialization on values, when asked for.} A value can be lifted
-into a type (\code{Val(16)}, or the length parameter of a static array) and
-then becomes a compile-time constant of the kernel: a loop over a tile size
-that is known when the program starts, though not when it was written, can
-be unrolled. We saw the mechanism from its other side: the literal
-\code{3.0} in \code{k\_alloc} appears in the IR as the constant
-\code{3.000000e+00}, while the \code{3.0} passed to the broadcast is a
+\emph{Specialization on values, when asked for.} A value can be lifted into
+a type (\code{Val(16)}, or the length parameter of a static array), and it
+then becomes a compile-time constant of the kernel. Thus a loop over a tile
+size which is known when the program starts, though not when it was
+written, can be unrolled. We have seen the mechanism from its other side:
+the literal \code{3.0} in \code{k\_alloc} appears in the IR as the constant
+\code{3.000000e+00}, whereas the \code{3.0} passed to the broadcast is a
 load from the parameter area.
 
-\emph{Compilation for the device that is present.} The PTX says
-\code{.target sm\_121a} on the \GB{} and the IR header \code{sm\_62} on the
-\TX{}, from the same script. There is no build matrix and no fat binary.
+\emph{Compilation for the device which is present.} From the same script,
+the PTX says \code{.target sm\_121a} on the \GB{}, and the IR header says
+\code{sm\_62} on the \TX{}. There is no build matrix, and no fat binary.
 
-\emph{One language.} The kernel, the launch code and the test that compares
-the result with a CPU computation are in the same language and can share
-functions. The reflection tools show every stage without leaving the
-session.
+\emph{One language.} The kernel, the launch code, and the test which
+compares the result with a CPU computation are all in the same language,
+and can share functions. Moreover, the reflection tools show every stage
+without leaving the session.
 
 \subsection{What it takes}
 
-\emph{Latency of first use.} The first call cost 0.331\,s on the \GB{}.
-That is 188 times the 1.76\,ms of the kernel it compiles and 165,000 times
-the 2.0\us{} of a launch. A program that calls the kernel 190 times has
-doubled its GPU time by compiling; one that calls it once has spent
-99.5\,\% of that call in the compiler. On the \TX{} the factors are 344
-and 138,000, and every further kernel costs seconds.
+\emph{Latency of first use.} The first call cost 0.331\,s on the \GB{},
+which is 188 times the 1.76\,ms of the kernel it compiles, and 165,000
+times the 2.0\us{} of a launch. A program which calls the kernel 190 times
+has doubled its GPU time by compiling, and one which calls it once has
+spent 99.5\,\% of that call in the compiler. On the \TX{} the factors are
+344 and 138,000, and every further kernel costs seconds.
 
 \emph{A start-up cost per process.} Loading the packages and creating the
-context took 3.5 to 3.9\,s on the \GB{} before any kernel was compiled; the
-C++ suite pays 0.19\,s for the context (Chapter~\ref{ch:nvcc}). Short
-command-line tools are a poor fit.
+context took 3.5 to 3.9\,s on the \GB{} before any kernel was compiled,
+whereas the C++ suite pays 0.19\,s for the context (Chapter~\ref{ch:nvcc}).
+Short command-line tools are therefore a poor fit.
 
-\emph{A compiler at run time.} The machine that runs the program needs
-Julia, LLVM, the NVPTX back end and \code{ptxas}, in versions that fit the
-driver. The \TX{} episode shows what that can mean on a platform that the
-ecosystem has left behind. An \code{nvcc} binary needs only the driver.
+\emph{A compiler at run time.} The machine which runs the program needs
+Julia, LLVM, the NVPTX back end and \code{ptxas}, in versions which fit the
+driver. The \TX{} episode shows what that can mean on a platform which the
+ecosystem has left behind, while an \code{nvcc} binary needs only the
+driver.
 
 \emph{Restrictions that appear late.} The rules of
 Section~\ref{sec:px07-gpucompiler} are checked when a kernel is compiled,
-that is, when it is first launched with particular types, not when the file
-is loaded. A kernel that works for \code{Float64} may fail for an
-argument type that makes it type unstable, and the error arrives in the
-middle of a run. Tests must exercise every combination of types that the
-program will use.
+that is, when it is first launched with particular types, and not when the
+file is loaded. A kernel which works for \code{Float64} may fail for an
+argument type which makes it type unstable, and the error then arrives in
+the middle of a run. Your tests must therefore exercise every combination
+of types which the program will use.
 
 \emph{Variance in what the optimizer does.} Whether a small array is
-removed, a call inlined or a check hoisted depends on the compiler version
-(the two-element array of \code{k\_alloc}). Ahead-of-time compilers have the
-same variance, but there the binary that was tested is the binary that
-ships.
+removed, a call inlined, or a check hoisted depends on the compiler version
+(recall the two-element array of \code{k\_alloc}). Ahead-of-time compilers
+have the same variance, but there the binary which was tested is the binary
+which ships.
 
-For the workloads of this book, long-running numerical kernels, the balance
-is clear on the \GB{}: a third of a second once, and after that the same
-machine code, the same launch cost and the same memory rates as CUDA C++.
+For the workloads of this book, which are long-running numerical kernels,
+the balance on the \GB{} is in my opinion clear: a third of a second once,
+and after that the same machine code, the same launch cost and the same
+memory rates as CUDA C++.
 
 \section{Summary}
 
+In this chapter we have followed a single kernel through the Julia
+compiler, and the main points may be summarized as follows.
+
 \begin{enumerate}
 \item Julia compiles a function when it is first called with a new tuple of
-argument types: parse and lower once per method; infer types, optimize,
-generate LLVM IR and machine code once per method instance.
+argument types. Parsing and lowering happen once per method, while type
+inference, optimization, and the generation of LLVM IR and machine code
+happen once per method instance.
 \item The lowered form of the triad kernel has fifteen dynamic calls and no
-types. The typed form has none: after inference and inlining only integer
-and floating-point intrinsics, field reads and three memory accesses remain.
-This is what makes the function compilable for a GPU.
-\item \code{@cuda} is three steps: \code{cudaconvert} turns each
+types, whereas the typed form has no dynamic calls at all; after inference
+and inlining only integer and floating-point intrinsics, field reads and
+three memory accesses remain. It is this which makes the function
+compilable for a GPU.
+\item \code{@cuda} consists of three steps. \code{cudaconvert} turns each
 \code{CuArray} into a 32-byte \code{CuDeviceArray} (pointer, byte size,
-dimensions, length); \code{cufunction} compiles or finds the kernel;
-calling the kernel object launches it. Defaults are one thread and one
+dimensions, length), \code{cufunction} compiles or finds the kernel, and
+calling the kernel object launches it. The defaults are one thread and one
 block.
 \item GPUCompiler.jl reuses Julia's inference and code generator with an
 overlay method table (123 math overrides to \code{libdevice} in CUDA.jl
-6.5), its own inference cache and the NVPTX target, and rejects code that
-needs the run-time library.
+6.5), its own inference cache and the NVPTX target, and it rejects code
+which needs the run-time library.
 \item Kernel code must return nothing, take bits-type arguments, be type
-stable, not allocate on the heap and not rely on exception handling. The
-errors name the Julia source line; an exception at run time is reported at
-the next synchronization as a \code{KernelException}.
+stable, not allocate on the heap, and not rely on exception handling. The
+errors name the Julia source line, and an exception at run time is reported
+at the next synchronization as a \code{KernelException}.
 \item The Julia triad compiles to the same PTX core as the C++ triad (two
-loads, \code{fma.rn.f64}, a store) and to 26 machine instructions with a
-\code{DFMA}. The one-based index ends as a displacement of $-8$ in the
+loads, \code{fma.rn.f64}, a store), and to 26 machine instructions with a
+\code{DFMA}. The one-based index ends up as a displacement of $-8$ in the
 addressing mode.
-\item CUDA.jl does not use the driver's PTX compiler: in both versions we
-ran it starts \code{ptxas} and loads the cubin. On the \GB{} \code{ptxas}
-takes 10--17\,ms of a 30--48\,ms kernel compilation, as much as inference,
-LLVM and the PTX back end together.
+\item CUDA.jl does not use the driver's PTX compiler; in both the versions
+we ran, it starts \code{ptxas} and loads the cubin. On the \GB{}
+\code{ptxas} takes 10--17\,ms of a 30--48\,ms kernel compilation, as much
+as inference, LLVM and the PTX back end together.
 \item Compiled kernels are cached per method instance in the process. On
-the \GB{}: first call 0.331\,s, \code{Float32} variant 0.060\,s, cache hit
-80--96\,ns, launch 2.0\us{} against 1.9\us{} for CUDA C++. After the first
-call the JIT costs nothing.
-\item A new kernel object also makes the host compiler work: its first
-launch took 23--39\,ms on the \GB{} for host-side launch code.
+the \GB{} the first call took 0.331\,s, the \code{Float32} variant
+0.060\,s, a cache hit 80--96\,ns, and a launch 2.0\us{}, against 1.9\us{}
+for CUDA C++. After the first call the JIT costs nothing.
+\item A new kernel object also makes the host compiler work, since its
+first launch took 23--39\,ms on the \GB{} for host-side launch code.
 \item \code{a .= b .+ 3.0 .* c} is lowered to a tree of \code{Broadcasted}
-objects whose type encodes the expression; one generic kernel specialized
-on that type is the fused loop. It runs in 1.781\,ms against 1.764\,ms for
-the hand-written kernel on $2^{24}$ doubles (\GB{}).
-\item On the \TX{} with Julia 1.8.5 and CUDA.jl 3.13.1 the first call takes
-3.20\,s, every new kernel about 2.1\,s, and the process needs 46\,s to
-start; the generated IR is the same up to the LLVM dialect.
-\item Time GPU code with \code{CUDA.@elapsed} or \code{CUDA.@time}, never
-with the host macros alone: the unsynchronized ``time'' of the triad was
-2.4\us{} instead of 1.7\,ms.
+objects whose type encodes the expression, and one generic kernel
+specialized on that type becomes the fused loop. It runs in 1.781\,ms,
+against 1.764\,ms for the hand-written kernel on $2^{24}$ doubles (\GB{}).
+\item On the \TX{}, with Julia 1.8.5 and CUDA.jl 3.13.1, the first call
+takes 3.20\,s, every new kernel about 2.1\,s, and the process needs 46\,s
+to start; the generated IR, however, is the same up to the LLVM dialect.
+\item Time GPU code with \code{CUDA.@elapsed} or \code{CUDA.@time}, and
+never with the host macros alone; the unsynchronized ``time'' of the triad
+was 2.4\us{} instead of 1.7\,ms.
 \end{enumerate}
 
 \section{Exercises}
 
 \begin{enumerate}
-\item Run \code{julia\_pipeline.jl} twice in two processes and once more
+\item Run \code{julia\_pipeline.jl} twice, in two processes, and once more
 with the first call repeated in a loop of ten. Which of the numbers of
-Table~\ref{tab:px07-pipeline} are properties of the process, which of the
-method instance?
+Table~\ref{tab:px07-pipeline} are properties of the process, and which are
+properties of the method instance?
 \item Change \code{triad\_kernel!} to compute the index with
 \code{Int32} arithmetic only
 (\code{i = (blockIdx().x - Int32(1)) * blockDim().x + threadIdx().x}).
@@ -1810,8 +1863,9 @@ kernel, and why?
 afterwards (\code{Base.specializations}), and what conversion appears in
 the PTX?
 \item Extend \code{px07\_fresh\_kernels.jl} to compile twenty fresh
-kernels and plot compile time against kernel number on both machines if you
-have them. Does the cost per kernel settle, and at what value?
+kernels, and plot the compile time against the kernel number on both
+machines (if you have access to them). Does the cost per kernel settle, and
+if so, at what value?
 \item Write the pi integral as an explicit kernel with shared memory and
 \code{sync\_threads()} in the manner of \code{pi.cpp}
 (Chapter~\ref{ch:basic}), generating the abscissas from the thread index,

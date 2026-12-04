@@ -1,0 +1,33 @@
+### 2026-12-03T16:00:55-08:00 load 19.08 24.36 23.10 15/1393 1361110 cmd: taskset -c 5-9,15-19 /home/skoranne/.juliaup/bin/julia --project=/home/skoranne/cudax_bench/julia poisson_cholmod.jl 32 3 10
+problem g=32 n=32768 nnz=223232 blas_threads=10 LBTConfig([ILP64] libopenblas64_.so)
+round 1 analysis+factor 5.2935 refactor 4.3203 solve 0.1744 s L_nnz 8452482 relres 1.91e-15 relerr 1.79e-15
+round 2 analysis+factor 5.6927 refactor 5.3660 solve 0.0087 s L_nnz 8452482 relres 1.91e-15 relerr 1.79e-15
+round 3 analysis+factor 7.9984 refactor 4.8840 solve 0.0087 s L_nnz 8452482 relres 1.91e-15 relerr 1.79e-15
+SUMMARY solver=cholmod threads=10 g=32 n=32768 nnz=223232 fact_min 5.2935 refact_min 4.3203 solve_min 0.0087 total_min 5.4678 total_med 5.7015 L_nnz 8452482 relres 1.91e-15 relerr 1.79e-15
+### 2026-12-03T16:01:32-08:00 load 21.24 24.30 23.12 14/1400 1365587 cmd: taskset -c 5-9,15-19 /home/skoranne/.juliaup/bin/julia --project=/home/skoranne/cudax_bench/julia poisson_cholmod.jl 48 3 10
+problem g=48 n=110592 nnz=760320 blas_threads=10 LBTConfig([ILP64] libopenblas64_.so)
+
+[1365588] signal 15: Terminated
+in expression starting at /home/skoranne/cudax_bench/sparse/poisson_cholmod.jl:31
+unknown function (ip: 0xe431cff61d4c) at /lib/aarch64-linux-gnu/libc.so.6
+pthread_cond_wait at /lib/aarch64-linux-gnu/libc.so.6 (unknown line)
+uv_cond_wait at /workspace/srcdir/libuv/src/unix/thread.c:822
+ijl_task_get_next at /cache/build/linux-armageddon-4/julialang/julia-ci/src/scheduler.c:630
+wait at ./task.jl:1297
+#wait#392 at ./condition.jl:141
+wait at ./condition.jl:136 [inlined]
+_trywait at ./asyncevent.jl:186
+profile_printing_listener at ./Base.jl:335
+#start_profile_listener##0 at ./Base.jl:355
+jfptr_YY.start_profile_listenerYY.YY.0_12584 at /home/skoranne/.julia/juliaup/julia-1.13.4+0.aarch64.linux.gnu/lib/julia/sys.so (unknown line)
+jl_apply at /cache/build/linux-armageddon-4/julialang/julia-ci/src/julia.h:2319 [inlined]
+start_task at /cache/build/linux-armageddon-4/julialang/julia-ci/src/task.c:1287
+unknown function (ip: (nil)) at (unknown file)
+exec_blas_async_wait at /home/skoranne/.julia/juliaup/julia-1.13.4+0.aarch64.linux.gnu/bin/../lib/julia/libopenblas64_.so (unknown line)
+exec_blas at /home/skoranne/.julia/juliaup/julia-1.13.4+0.aarch64.linux.gnu/bin/../lib/julia/libopenblas64_.so (unknown line)
+dsyrk_thread_LN at /home/skoranne/.julia/juliaup/julia-1.13.4+0.aarch64.linux.gnu/bin/../lib/julia/libopenblas64_.so (unknown line)
+dsyrk_64_ at /home/skoranne/.julia/juliaup/julia-1.13.4+0.aarch64.linux.gnu/bin/../lib/julia/libopenblas64_.so (unknown line)
+cholmod_l_super_numeric at /home/skoranne/.julia/juliaup/julia-1.13.4+0.aarch64.linux.gnu/bin/../lib/julia/libcholmod.so.5 (unknown line)
+cholmod_l_super_numeric at /home/skoranne/.julia/juliaup/julia-1.13.4+0.aarch64.linux.gnu/bin/../lib/julia/libcholmod.so.5 (unknown line)
+unknown function (ip: (nil)) at (unknown file)
+Allocations: 2655682 (Pool: 2655645; Big: 37); GC: 13

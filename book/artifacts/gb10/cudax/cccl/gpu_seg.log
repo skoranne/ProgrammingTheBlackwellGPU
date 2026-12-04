@@ -1,0 +1,27 @@
+### 2026-12-03T18:59:40-08:00 host=spark-bc08 cmd: bin/cccl_bench seg 7
+### co-tenants before:
+### load: 6.66 8.65 12.54 6/950 2252912
+# device NVIDIA GB10 sm_121 SMs=48 CCCL 3.0.1
+RESULT op=segreduce impl=cub_segreduce lg=26 n=67108864 min_ms=1.2296 med_ms=1.2449 rate=218.308 unit=GB/s ok=1 dist=uniform segments=65536 maxlen=1024 bigsegs=0
+RESULT op=segreduce impl=cub_hybrid lg=26 n=67108864 min_ms=1.2639 med_ms=1.2720 rate=212.391 unit=GB/s ok=1 dist=uniform segments=65536 maxlen=1024 bigsegs=0
+RESULT op=segreduce impl=thrust_reduce_by_key lg=26 n=67108864 min_ms=2.4217 med_ms=2.4368 rate=110.847 unit=GB/s ok=1 dist=uniform segments=65536 maxlen=1024 bigsegs=0
+RESULT op=segreduce impl=own_block lg=26 n=67108864 min_ms=1.1100 med_ms=1.1144 rate=241.844 unit=GB/s ok=1 dist=uniform segments=65536 maxlen=1024 bigsegs=0
+RESULT op=segreduce impl=own_thread lg=26 n=67108864 min_ms=2.3671 med_ms=2.3905 rate=113.404 unit=GB/s ok=1 dist=uniform segments=65536 maxlen=1024 bigsegs=0
+RESULT op=segreduce impl=own_warp lg=26 n=67108864 min_ms=1.1702 med_ms=1.1774 rate=229.400 unit=GB/s ok=1 dist=uniform segments=65536 maxlen=1024 bigsegs=0
+RESULT op=segreduce impl=warp_hybrid lg=26 n=67108864 min_ms=1.1696 med_ms=1.1835 rate=229.510 unit=GB/s ok=1 dist=uniform segments=65536 maxlen=1024 bigsegs=0
+RESULT op=segreduce impl=cub_segreduce lg=26 n=67108864 min_ms=1.3884 med_ms=1.4047 rate=193.348 unit=GB/s ok=1 dist=loguniform segments=1002 maxlen=1042800 bigsegs=83
+RESULT op=segreduce impl=cub_hybrid lg=26 n=67108864 min_ms=1.7882 med_ms=1.8057 rate=150.113 unit=GB/s ok=1 dist=loguniform segments=1002 maxlen=1042800 bigsegs=83
+RESULT op=segreduce impl=thrust_reduce_by_key lg=26 n=67108864 min_ms=2.3809 med_ms=2.4302 rate=112.745 unit=GB/s ok=1 dist=loguniform segments=1002 maxlen=1042800 bigsegs=83
+RESULT op=segreduce impl=own_block lg=26 n=67108864 min_ms=1.4581 med_ms=1.4989 rate=184.101 unit=GB/s ok=1 dist=loguniform segments=1002 maxlen=1042800 bigsegs=83
+RESULT op=segreduce impl=own_thread lg=26 n=67108864 min_ms=29.3028 med_ms=29.3608 rate=9.161 unit=GB/s ok=1 dist=loguniform segments=1002 maxlen=1042800 bigsegs=83
+RESULT op=segreduce impl=own_warp lg=26 n=67108864 min_ms=1.6078 med_ms=1.6195 rate=166.960 unit=GB/s ok=1 dist=loguniform segments=1002 maxlen=1042800 bigsegs=83
+RESULT op=segreduce impl=warp_hybrid lg=26 n=67108864 min_ms=1.8199 med_ms=1.8290 rate=147.503 unit=GB/s ok=1 dist=loguniform segments=1002 maxlen=1042800 bigsegs=83
+RESULT op=segreduce impl=cub_segreduce lg=26 n=67108864 min_ms=31.9215 med_ms=32.5093 rate=8.409 unit=GB/s ok=1 dist=onebig segments=3946889 maxlen=33554432 bigsegs=1
+RESULT op=segreduce impl=cub_hybrid lg=26 n=67108864 min_ms=32.5295 med_ms=32.5832 rate=8.252 unit=GB/s ok=1 dist=onebig segments=3946889 maxlen=33554432 bigsegs=1
+RESULT op=segreduce impl=thrust_reduce_by_key lg=26 n=67108864 min_ms=2.6134 med_ms=2.6539 rate=102.714 unit=GB/s ok=1 dist=onebig segments=3946889 maxlen=33554432 bigsegs=1
+RESULT op=segreduce impl=own_block lg=26 n=67108864 min_ms=16.0806 med_ms=16.1191 rate=16.693 unit=GB/s ok=1 dist=onebig segments=3946889 maxlen=33554432 bigsegs=1
+RESULT op=segreduce impl=own_thread lg=26 n=67108864 min_ms=907.8370 med_ms=908.3626 rate=0.296 unit=GB/s ok=1 dist=onebig segments=3946889 maxlen=33554432 bigsegs=1
+RESULT op=segreduce impl=own_warp lg=26 n=67108864 min_ms=32.5068 med_ms=32.5996 rate=8.258 unit=GB/s ok=1 dist=onebig segments=3946889 maxlen=33554432 bigsegs=1
+RESULT op=segreduce impl=warp_hybrid lg=26 n=67108864 min_ms=2.7763 med_ms=2.7933 rate=96.687 unit=GB/s ok=1 dist=onebig segments=3946889 maxlen=33554432 bigsegs=1
+### co-tenants after:
+### exit 0

@@ -1,0 +1,23 @@
+### 2026-12-03T16:08:20-08:00 host=spark-bc08 cmd: ./batched_dx 5
+### co-tenants before:
+### load: 21.46 22.50 22.39 27/1103 1438579
+# FP32 batched small GEMM, cuBLASDx 400, rounds 5
+N batch variant min_ms med_ms GFLOPS_best maxrel_vs_cublas
+8 262144 cublas_strided_gemm 4.6283 4.6949 58.0 0.00e+00
+8 262144 cublasdx_gemm 0.9228 0.9415 290.9 9.38e-08
+8 262144 cublas_chain_3launch 9.7665 9.9357 55.0 0.00e+00
+8 262144 cublasdx_fused_chain 1.2493 1.2673 429.7 2.00e-07
+16 65536 cublas_strided_gemm 1.4713 1.4746 364.9 0.00e+00
+16 65536 cublasdx_gemm 0.9460 0.9468 567.5 2.00e-07
+16 65536 cublas_chain_3launch 3.5455 3.5533 302.8 0.00e+00
+16 65536 cublasdx_fused_chain 1.2369 1.2416 868.1 1.75e-07
+32 16384 cublas_strided_gemm 1.1611 1.1641 924.8 0.00e+00
+32 16384 cublasdx_gemm 0.9490 0.9547 1131.4 0.00e+00
+32 16384 cublas_chain_3launch 2.9054 2.9195 739.1 0.00e+00
+32 16384 cublasdx_fused_chain 1.2415 1.2443 1729.7 0.00e+00
+64 4096 cublas_strided_gemm 1.2451 1.2497 1724.7 0.00e+00
+64 4096 cublasdx_gemm 0.9519 0.9554 2255.9 0.00e+00
+64 4096 cublas_chain_3launch 3.0829 3.0984 1393.2 0.00e+00
+64 4096 cublasdx_fused_chain 1.5264 1.5275 2813.8 0.00e+00
+### co-tenants after:
+### exit 0

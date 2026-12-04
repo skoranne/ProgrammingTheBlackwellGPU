@@ -1,35 +1,38 @@
 \chapter{An Overview of the CUDA Libraries}
 \label{ch:libraries}
 
-This chapter surveys the libraries that come with the CUDA toolkit and the
-NVIDIA HPC SDK, following the list of libraries in the Cell SDK one by one. It
-then measures the one library we use in this book, cuBLAS, against the
-matrix-multiply kernels we wrote ourselves.
+In this chapter we survey the libraries which come with the CUDA toolkit and
+the NVIDIA HPC SDK, and I have chosen to follow the list of libraries in the
+Cell SDK one entry at a time, so that a reader who knows the older platform
+will find the newer one familiar. We then measure the one library which
+the programs of this book actually use, cuBLAS, against the matrix-multiply
+kernels we wrote ourselves.
 
 \begin{cellnote}
-The Cell SDK~3.0 bundled a runtime (\code{libspe2}), a timer library, and
+The Cell SDK~3.0 bundled a runtime (\code{libspe2}), a timer library and
 application libraries for Monte Carlo methods, BLAS, LAPACK, SIMD math, FFT,
 game math, images, matrices, large matrices, vectors and multiprecision
-arithmetic, a synchronization library, a software-managed cache, and two
-frameworks, ALF and DaCS, that hid the SPEs behind a task model. Nearly every
-entry has a successor in the CUDA world, usually with a ``cu'' in front of the
-old name (Table~\ref{ch09:tab:map}). What has changed most is the last line:
-the frameworks that offloaded work for the programmer have become part of the
-ISO languages themselves (Chapter~\ref{ch:iso}).
+arithmetic; it also carried a synchronization library, a software-managed cache
+and two frameworks, ALF and DaCS, which hid the SPEs behind a task model.
+Nearly every one of these has a successor in the CUDA world, usually with a
+``cu'' placed in front of the old name (Table~\ref{ch09:tab:map}). The entry
+which has changed most is the last one, since the frameworks that once
+offloaded work on behalf of the programmer have now become part of the ISO
+languages themselves (Chapter~\ref{ch:iso}).
 \end{cellnote}
 
 \section{Major components}
 
-The software that turns a GPU into a programmable machine comes in layers
-(Fig.~\ref{ch09:fig:stack}). At the bottom is the driver, which owns the
-device. Above it sits the CUDA runtime (\code{libcudart}), the interface that
-\code{bench.h} wraps: memory allocation, copies, launches and
-synchronization. The compiler \code{nvcc} is a front end that splits a source
-file into host code, which it hands to the system's C++ compiler, and device
-code, which it compiles itself. Beside the runtime are the libraries of this
-chapter, and above them the language front ends that generate kernels without
-the programmer writing any: \code{nvfortran} and \code{nvc++} of the HPC SDK,
-and CUDA.jl for Julia.
+The software which turns a GPU into a programmable machine is built up in
+layers, as shown in Fig.~\ref{ch09:fig:stack}. At the bottom sits the driver,
+which owns the device. Above it is the CUDA runtime (\code{libcudart}), the
+interface which \code{bench.h} wraps, providing memory allocation, copies,
+launches and synchronization. The compiler \code{nvcc} is really a front end;
+it splits a source file into host code, which it hands over to the system's
+C++ compiler, and device code, which it compiles itself. The libraries of this
+chapter sit beside the runtime, and above them we find the language front ends
+which generate kernels without the programmer having to write any, namely
+\code{nvfortran} and \code{nvc++} of the HPC SDK, and CUDA.jl for Julia.
 
 \begin{figure}[tbp]\centering
 \begin{tikzpicture}[font=\footnotesize, node distance=1.5mm]
@@ -45,21 +48,21 @@ and CUDA.jl for Julia.
   \node[box, fill=white, minimum width=3.95cm, right=of a2] (a3) {Julia: CUDA.jl};
   \node[note, anchor=west] at ([xshift=2mm]hw.east) {};
 \end{tikzpicture}
-\caption{The software stack of a CUDA machine. This book programs the runtime
-directly (Chapters~\ref{ch:hello}--\ref{ch:power}), calls cuBLAS once, and
-visits the top row in Chapter~\ref{ch:iso}.}
+\caption{The software stack of a CUDA machine. In this book we program the
+runtime directly (Chapters~\ref{ch:hello}--\ref{ch:power}), call cuBLAS once,
+and visit the top row in Chapter~\ref{ch:iso}.}
 \label{ch09:fig:stack}
 \end{figure}
 
-The libraries are versioned separately from the toolkit. On the \GB{} the
-system toolkit is CUDA~13.0 with its cuBLAS~13; programs built with the HPC
-SDK~26.1 compilers load \code{libcublas.so.13} from the SDK's
-\code{math\_libs/13.1} directory instead
-(\code{artifacts/gb10/px11\_ldd.txt}), and Julia's CUDA.jl carries its own, newer
-copies: cuBLAS~13.8.0, cuSPARSE~12.8.6, cuSOLVER~12.3.5, cuFFT~12.4.0 and
-cuRAND~10.4.4 on a CUDA~13.4 runtime. On the \TX{} and the K600 the libraries
-are those of CUDA~10.2 (cuBLAS~10.2.2.89). The interfaces we use did not
-change over that span.
+Note that the libraries carry version numbers of their own, separate from the
+toolkit. On the \GB{} the system toolkit is CUDA~13.0 with its cuBLAS~13, but
+programs built with the HPC SDK~26.1 compilers load \code{libcublas.so.13}
+from the SDK's \code{math\_libs/13.1} directory instead
+(\code{artifacts/gb10/px11\_ldd.txt}), while Julia's CUDA.jl brings along its
+own, newer copies (cuBLAS~13.8.0, cuSPARSE~12.8.6, cuSOLVER~12.3.5,
+cuFFT~12.4.0 and cuRAND~10.4.4 on a CUDA~13.4 runtime). On the \TX{} and the
+K600 the libraries are those of CUDA~10.2 (cuBLAS~10.2.2.89). Fortunately the
+interfaces we use did not change over that span.
 
 \begin{table}[tbp]\centering\small
 \caption{Libraries of the Cell SDK 3.0 and their counterparts for CUDA.
@@ -89,118 +92,126 @@ ALF, DaCS & Thrust, stdpar, OpenACC, OpenMP offload & Chapter~\ref{ch:iso} \\
 
 \section{The libraries one by one}
 
-\paragraph{Runtime.} \code{libspe2} created contexts, loaded programs and ran
-them. The CUDA runtime does the same with less ceremony
-(Chapter~\ref{ch:hello}), and adds what the Cell had no need of: streams for
-several queues of work, events for timing on the device, and unified memory.
+\paragraph{Runtime.} On the Cell, \code{libspe2} created contexts, loaded
+programs into them and ran them. The CUDA runtime does the same with rather
+less ceremony (Chapter~\ref{ch:hello}), and it adds facilities the Cell had no
+need of, such as streams for several queues of work, events for timing on the
+device, and unified memory.
 
-\paragraph{Timer.} The SPU timer library gave interval timers and a profiling
-tick on the SPU's decrementer. Device code has no clock of its own; timing is
-done on the host around synchronized launches, or with CUDA events recorded in
-a stream.
+\paragraph{Timer.} The SPU timer library provided interval timers and a
+profiling tick built on the SPU's decrementer. Since device code has no clock
+of its own, we do our timing on the host around synchronized launches, or with
+CUDA events recorded in a stream.
 
 \paragraph{Monte Carlo: cuRAND.} The Cell library offered pseudo-random
-(Mersenne twister, Kirkpatrick--Stoll) and quasi-random (Sobol) generators and
-transformations to normal deviates. cuRAND offers the same families (XORWOW,
-MRG32k3a, MTGP32, Philox, Sobol with scrambling) in two forms: a host
-interface that fills a device array, and a device interface that a kernel
-calls to draw numbers from per-thread generator state. Our kernels need random
-data that is identical on every CPU and GPU of the comparison, so they use the
-counter-based mixer \code{mix64} of \code{bench.h} instead: the $i$-th random
-number is a pure function of $i$, which needs no state and no library. The
-system toolkit of our \TX{} did not include cuRAND at all, as we found when a
-Julia script called \code{CUDA.rand} there.
+(Mersenne twister, Kirkpatrick--Stoll) and quasi-random (Sobol) generators,
+together with transformations to normal deviates. cuRAND covers the same
+families (XORWOW, MRG32k3a, MTGP32, Philox, Sobol with scrambling) and comes in
+two forms, a host interface which fills a device array and a device interface
+which a kernel calls to draw numbers from per-thread generator state. Our
+kernels, however, need random data which is identical on every CPU and GPU of
+the comparison, and so they use the counter-based mixer \code{mix64} of
+\code{bench.h} instead; since the $i$-th random number is a pure function of
+$i$, it needs neither state nor library. As it happens, the system toolkit of
+our \TX{} did not include cuRAND at all, which we discovered when a Julia
+script called \code{CUDA.rand} there.
 
 \paragraph{BLAS: cuBLAS.} The Cell BLAS was a drop-in single- and
-double-precision BLAS with selected routines moved to the SPEs. cuBLAS
-implements all three levels of BLAS for real and complex data in both
-precisions, operating on device arrays in column-major order. It is the
-library with the largest effect on performance in this book, and
-Section~\ref{ch09:sec:gemm} measures it.
+double-precision BLAS in which selected routines had been moved to the SPEs.
+cuBLAS implements all three levels of BLAS for real and complex data in both
+precisions, and operates on device arrays stored in column-major order. Of all
+the libraries it has the largest effect on performance in this book, and we
+measure it in Section~\ref{ch09:sec:gemm}.
 
 \paragraph{LAPACK: cuSOLVER.} The Cell LAPACK accelerated the factorizations
-(LU, Cholesky, QR) and bidiagonal reduction. cuSOLVER provides dense LU, QR,
-Cholesky, symmetric eigenvalue and singular value routines, a sparse part for
-factorizations of sparse matrices, and batched variants for many small systems.
-We did not measure it.
+(LU, Cholesky, QR) and the bidiagonal reduction. cuSOLVER provides dense LU, QR,
+Cholesky, symmetric eigenvalue and singular value routines, along with a sparse
+part for the factorization of sparse matrices and batched variants for solving
+many small systems at once. We have not measured it.
 
-\paragraph{Sparse matrices: cuSPARSE and AmgX.} The Cell SDK had nothing here.
-cuSPARSE provides conversions between sparse formats, sparse matrix--vector
-and matrix--matrix products and triangular solves; AmgX builds algebraic
-multigrid and Krylov solvers on top. Sparse matrix--vector products are the
-core of the placement solver discussed in Chapter~\ref{ch:placement}.
+\paragraph{Sparse matrices: cuSPARSE and AmgX.} Here the Cell SDK had
+nothing to offer. cuSPARSE provides conversions between sparse formats, sparse
+matrix--vector and matrix--matrix products, and triangular solves, while AmgX
+builds algebraic multigrid and Krylov solvers on top of it. Sparse
+matrix--vector products lie at the core of the placement solver which we
+discuss in Chapter~\ref{ch:placement}.
 
 \paragraph{SIMD math and game math: the CUDA math library.} The Cell's
 \code{simdmath} supplied vector versions of the C math functions for the SPU,
-which had no scalar ones. In CUDA the standard functions (\code{sqrtf},
-\code{expf}, \code{sin}, \ldots) can simply be called from device code and are
-supplied by the compiler. Their results are not guaranteed to match the host's
-\code{libm} to the last bit, which is why \code{sar} computes its chirp on the
-host and \code{fplan} replaces the exponential of simulated annealing by an
-integer threshold.
+which had no scalar versions of its own. In CUDA the standard functions
+(\code{sqrtf}, \code{expf}, \code{sin}, \ldots) may simply be called from
+device code, and the compiler supplies them. Their results are, however, not
+guaranteed to match the host's \code{libm} to the last bit; this is the reason
+\code{sar} computes its chirp on the host, and \code{fplan} replaces the
+exponential of simulated annealing by an integer threshold.
 
-\paragraph{FFT: cuFFT.} The Cell FFT library handled one- and two-dimensional
-power-of-two transforms on the SPEs. cuFFT handles one to three dimensions,
-arbitrary sizes, real and complex data and batches of transforms behind an
-interface modeled on FFTW's plans. The range compression of
-Chapter~\ref{ch:sar} is formulated in the time domain so that its CPU and GPU
-versions are the same loop; a production code would use cuFFT there.
+\paragraph{FFT: cuFFT.} The Cell FFT library handled one- and
+two-dimensional power-of-two transforms on the SPEs. cuFFT handles one to three
+dimensions, arbitrary sizes, real and complex data, and batches of transforms,
+all behind an interface modeled on the plans of FFTW. We have formulated the
+range compression of Chapter~\ref{ch:sar} in the time domain so that its CPU
+and GPU versions are the same loop, but a production code would certainly use
+cuFFT there.
 
-\paragraph{Images: NPP.} The Cell image library had convolutions and
+\paragraph{Images: NPP.} The Cell image library provided convolutions and
 histograms for byte and float images. The NVIDIA Performance Primitives cover
-that ground and much more (filters, geometry and color transforms). Not
-measured.
+that ground and a good deal more (filters, geometry and color transforms); we
+have not measured them.
 
 \paragraph{Matrix, large matrix and vector libraries.} These Cell libraries
-held $4\times4$ transformation matrices, blocked operations on matrices too
-large for a local store, and small-vector algebra. On a GPU the first is a few
-lines of device code, the second is cuBLAS and cuSOLVER, whose kernels do
-their own blocking, and tensor contractions beyond matrices go to cuTENSOR.
+dealt with $4\times4$ transformation matrices, with blocked operations on
+matrices too large to fit in a local store, and with small-vector algebra. On a
+GPU the first of these amounts to a few lines of device code, the second is the
+business of cuBLAS and cuSOLVER (whose kernels do their own blocking), and
+tensor contractions beyond matrices are handed to cuTENSOR.
 
-\paragraph{Multiprecision math.} The Cell SDK's \code{libmpm} did modular
-arithmetic on large integers with SPU vectors. The CUDA toolkit has no
-counterpart; such code is written by hand with the 64-bit and
-\code{\_\_umul64hi} primitives. We have no multiprecision kernel in the suite.
+\paragraph{Multiprecision math.} The Cell SDK's \code{libmpm} performed
+modular arithmetic on large integers using SPU vectors. The CUDA toolkit has no
+counterpart, so such code must be written by hand with the 64-bit and
+\code{\_\_umul64hi} primitives; our suite contains no multiprecision kernel.
 
 \paragraph{Synchronization and software cache.} Atomics and block barriers
-replace the synchronization library (Chapter~\ref{ch:hello}). The software
-managed cache, which gave SPU code transparent access to main memory, has its
-counterpart in unified memory, where host and device share one address space
-and the system moves or maps pages on demand; on the \GB{} host and device
-share the physical memory as well (Chapter~\ref{ch:memory}).
+take the place of the synchronization library (Chapter~\ref{ch:hello}). The
+software managed cache, which gave SPU code transparent access to main memory,
+finds its counterpart in unified memory, in which host and device share one
+address space and the system moves or maps pages on demand; on the \GB{} the
+host and the device share the physical memory as well
+(Chapter~\ref{ch:memory}).
 
 \paragraph{Algorithms and frameworks: Thrust, stdpar, OpenACC.} ALF let a
-programmer describe a computation as work blocks and left scheduling,
-transfer and buffering to the framework; DaCS did the same for communication
-between processors. Their successors work at the level of algorithms.
-Thrust is a C++ template library of parallel \code{transform},
-\code{reduce}, \code{sort}, \code{scan} and friends on device vectors. The
-HPC SDK goes one step further and compiles the standard algorithms of C++17
-(\code{-stdpar}) and Fortran's \code{do concurrent} for the GPU, and accepts
-OpenACC and OpenMP offload directives. Chapter~\ref{ch:iso} measures three of
-these routes against our CUDA kernels.
+programmer describe a computation as a set of work blocks and left the
+scheduling, transfer and buffering to the framework, and DaCS did the same for
+communication between processors. Their successors work at the level of
+algorithms. Thrust is a C++ template library of parallel \code{transform},
+\code{reduce}, \code{sort}, \code{scan} and friends operating on device
+vectors. The HPC SDK goes one step further: it compiles the standard
+algorithms of C++17 (\code{-stdpar}) and Fortran's \code{do concurrent} for
+the GPU, and it also accepts OpenACC and OpenMP offload directives. In
+Chapter~\ref{ch:iso} we measure three of these routes against our CUDA
+kernels.
 
 \section{cuBLAS against our own kernels}
 \label{ch09:sec:gemm}
 
-Chapter~\ref{ch:math} develops two matrix-multiply kernels: a direct one with
-one thread per element of $C$, and one that stages $16\times16$ tiles in
-shared memory. The third variant in \code{matmul.cpp} is a call:
+In Chapter~\ref{ch:math} we develop two matrix-multiply kernels, a direct one
+with one thread per element of $C$, and another which stages $16\times16$
+tiles in shared memory. The third variant in \code{matmul.cpp} is simply a
+library call:
 
 \lstinputlisting[style=cuda, linerange={73-81}]{\benchsrc/matmul.cpp}
 
-\noindent cuBLAS expects column-major matrices, ours are row-major. A
-row-major array read in column-major order is the transpose, and
-$C^{T} = B^{T}A^{T}$, so passing the operands in the opposite order computes
-the right product without copying anything. The first call is a warm-up;
-the reported time is the best of five synchronized calls. (Our two kernels
-have no separate warm-up call; the best of two and of three runs leaves the
-first-call cost out.)
+\noindent cuBLAS expects column-major matrices, whereas ours are row-major.
+Consider a row-major array read in column-major order; what we see is its
+transpose, and since $C^{T} = B^{T}A^{T}$, passing the operands in the
+opposite order computes the right product without copying anything. The first
+call serves as a warm-up, and the reported time is the best of five
+synchronized calls. (Our two kernels have no separate warm-up call, but taking
+the best of two and of three runs leaves the first-call cost out.)
 
 \begin{table}[tbp]\centering\small
-\caption{Single-precision matrix product in GFLOP/s ($2n^3$ operations): our
-two kernels and cuBLAS \code{SGEMM} on the three GPUs. The best CPU result of
-the same suite is given for scale.}
+\caption{Single-precision matrix product in GFLOP/s ($2n^3$ operations) for
+our two kernels and for cuBLAS \code{SGEMM} on the three GPUs. For scale we
+also give the best CPU result of the same suite.}
 \label{ch09:tab:gemm}
 \begin{tabular}{lrrrrr}
 \toprule
@@ -217,48 +228,52 @@ Quadro K600 & 1536 & 8.04 & 22.3 & 162 & 44.6\,ms \\
 \end{table}
 
 \begin{measured}
-Table~\ref{ch09:tab:gemm} has the results. On every device the library is far
-ahead of what we wrote: 7.3 times faster than our tiled kernel on the K600,
-9.1 times on the \TX{}, 6.6 times on the \GB{} at $n=1536$ and 12.6 times at
-$n=8192$. At the larger size cuBLAS reaches 19.8\,TFLOP/s on the \GB{}, while
-our kernels \emph{lose} speed (1914 to 1279 and 2532 to 1572\,GFLOP/s) as the
-matrices outgrow the device's cache. All variants agree with the CPU result
-to a relative $1.2\times10^{-8}$ in the check value.
+The results are collected in Table~\ref{ch09:tab:gemm}. On every device the
+library is far ahead of what we wrote; it is 7.3 times faster than our tiled
+kernel on the K600, 9.1 times on the \TX{}, and 6.6 times on the \GB{} at
+$n=1536$, rising to 12.6 times at $n=8192$. At the larger size cuBLAS reaches
+19.8\,TFLOP/s on the \GB{}, while our own kernels actually \emph{lose} speed
+(1914 to 1279 and 2532 to 1572\,GFLOP/s) as the matrices outgrow the device's
+cache. All variants agree with the CPU result to a relative
+$1.2\times10^{-8}$ in the check value.
 
-The same library is reachable from other languages. Julia's \code{mul!} on
-two $1536\times1536$ device matrices, which calls cuBLAS, took 0.597\,ms on the
-\GB{}, and \code{cublasSgemm} called from CUDA Fortran 0.402\,ms. The Fortran
-intrinsic \code{matmul} reaches the device only with the right build. Compiled
-with \code{nvfortran -stdpar=gpu} it took 0.116\,s for the same size, the
-same as its multicore build: it called the host routine
-\code{pgf90\_mmul\_real4}. With \code{use cutensorex} in the source and
+The same library can be reached from other languages as well. Julia's
+\code{mul!} on two $1536\times1536$ device matrices, which calls cuBLAS, took
+0.597\,ms on the \GB{}, and \code{cublasSgemm} called from CUDA Fortran took
+0.402\,ms. The Fortran intrinsic \code{matmul}, on the other hand, reaches the
+device only with the right build. Compiled with \code{nvfortran -stdpar=gpu}
+it took 0.116\,s for the same size, exactly as long as its multicore build,
+because it called the host routine \code{pgf90\_mmul\_real4}. With \code{use cutensorex} in the source and
 \code{nvfortran -O3 -stdpar=gpu -cuda -cudalib=cutensor,curand} it called
-\code{\_\_nvf\_defer\_mmul\_44\_2d\_} instead and took 0.51\,ms
+\code{\_\_nvf\_defer\_mmul\_44\_2d\_} instead, taking 0.51\,ms
 (14\,TFLOP/s), and 0.42\,ms (17\,TFLOP/s) on CUDA Fortran \code{device}
-arrays, which is cuBLAS speed (Chapter~\ref{ch:iso} lists the builds).
+arrays, which is cuBLAS speed (the builds are listed in
+Chapter~\ref{ch:iso}).
 \end{measured}
 
-Two lessons follow. The first is the obvious one: for an operation that a
-vendor library covers, call the library. A tuned \code{GEMM} uses register and
-cache blocking, instruction selection per architecture and, on newer devices,
-hardware paths that a short kernel does not reach; the factor of 6.6 to
-12.6 is the price of not doing that work. The second concerns comparisons.
-On the \TX{}, our tiled kernel makes the GPU 13 times faster than its four CPU
-cores running our OpenMP loop (57.6 against 4.4\,GFLOP/s), while with cuBLAS
-the factor is 119. Neither number is wrong, but they answer different
-questions, and the CPU side of the second comparison should then be a tuned
-CPU BLAS, which we did not measure. Throughout this book ``speed-up'' compares
-code of equal sophistication, the same core function on both sides, unless a
-library is named.
+I draw two lessons from these numbers. The first is the obvious one, that
+for an operation which a vendor library covers you should call the library. A
+tuned \code{GEMM} uses register and cache blocking, selects instructions per
+architecture and, on newer devices, uses hardware paths which a short kernel
+does not reach, and the factor of 6.6 to 12.6 is the price we pay for not
+doing that work ourselves. The second lesson concerns comparisons. On the
+\TX{}, our tiled kernel makes the GPU 13 times faster than its four CPU cores
+running our OpenMP loop (57.6 against 4.4\,GFLOP/s), whereas with cuBLAS the
+factor becomes 119. Neither number is wrong, but they answer different
+questions, and in the second comparison the CPU side ought then to be a tuned
+CPU BLAS, which we did not measure. Throughout this book, therefore, a
+``speed-up'' compares code of equal sophistication, with the same core
+function on both sides, unless a library is named.
 
-Only cuBLAS was measured for this chapter. The descriptions of the other
-libraries above are for orientation and carry no performance claims.
+For this chapter only cuBLAS was measured; the descriptions of the other
+libraries given above are meant for orientation and carry no performance
+claims.
 
 \section{Conclusion}
 
-The Cell SDK's list of libraries maps almost line for line onto the CUDA
-toolkit, with sparse linear algebra added and multiprecision arithmetic
-dropped. Where a library fits the problem it should be the first choice, as
-the factor of 6.6 to 12.6 for \code{SGEMM} shows. The rest of this book
-is about the problems for which no library exists: the next chapter starts
-with basic algorithms written directly as kernels.
+We have seen that the Cell SDK's list of libraries maps almost line for line
+onto the CUDA toolkit, with sparse linear algebra added and multiprecision
+arithmetic dropped. Where a library fits the problem it should be the first
+choice, as the factor of 6.6 to 12.6 for \code{SGEMM} makes clear. The rest of
+this book, however, is about the problems for which no library exists, and in
+the next chapter we begin with basic algorithms written directly as kernels.

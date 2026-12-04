@@ -1,0 +1,45 @@
+### 2026-12-03T18:46:03-08:00 host=spark-bc08 cmd: python -m cudf.pandas --profile df_ops.py --lib pandas --rows 1e6 --rounds 1
+### co-tenants before:
+### load: 12.14 16.81 17.90 11/978 2233120
+R {"kind": "header", "bench": "df_ops:pandas+cudf.pandas", "host": "spark-bc08", "argv": ["df_ops.py", "--lib", "pandas", "--rows", "1e6", "--rounds", "1"], "omp": "20", "time": "2026-12-03T18:46:04"}
+R {"kind": "probe", "tiny_us_min": 16.28801692277193, "tiny_us_med": 16.559992218390107, "bw_gbs_max": 151.9937596719766, "bw_gbs_med": 148.45198084795865, "loadavg": ["12.05", "16.72", "17.86"]}
+R {"kind": "make", "lib": "pandas+cudf.pandas", "rows": 1000000, "seconds": 0.11212795705068856}
+R {"kind": "op", "lib": "pandas+cudf.pandas", "rows": 1000000, "op": "groupby", "check": 10000, "times": [0.05338392296107486], "min": 0.05338392296107486, "median": 0.05338392296107486, "n": 1}
+R {"kind": "op", "lib": "pandas+cudf.pandas", "rows": 1000000, "op": "join", "check": 1000000, "times": [0.03718505700817332], "min": 0.03718505700817332, "median": 0.03718505700817332, "n": 1}
+R {"kind": "op", "lib": "pandas+cudf.pandas", "rows": 1000000, "op": "sort", "check": 1000000, "times": [0.014291293977294117], "min": 0.014291293977294117, "median": 0.014291293977294117, "n": 1}
+R {"kind": "op", "lib": "pandas+cudf.pandas", "rows": 1000000, "op": "filter", "check": 250624, "times": [0.012214903021231294], "min": 0.012214903021231294, "median": 0.012214903021231294, "n": 1}
+R {"kind": "op", "lib": "pandas+cudf.pandas", "rows": 1000000, "op": "arith", "check": 499281392.9857744, "times": [0.010541017982177436], "min": 0.010541017982177436, "median": 0.010541017982177436, "n": 1}
+R {"kind": "op", "lib": "pandas+cudf.pandas", "rows": 1000000, "op": "string", "check": 10028129, "times": [0.008602262008935213], "min": 0.008602262008935213, "median": 0.008602262008935213, "n": 1}
+                                                                                
+                           Total time elapsed: 0.857 seconds                    
+                         34 GPU function calls in 0.228 seconds                 
+                         0 CPU function calls in 0.000 seconds                  
+                                                                                
+                                         Stats                                  
+                                                                                
+┏━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━┓
+┃          ┃ GPU      ┃ GPU      ┃ GPU      ┃ CPU       ┃ CPU      ┃ CPU       ┃
+┃ Function ┃ ncalls   ┃ cumtime  ┃ percall  ┃ ncalls    ┃ cumtime  ┃ percall   ┃
+┡━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━┩
+│ Series   │ 3        │ 0.041    │ 0.014    │ 0         │ 0.000    │ 0.000     │
+│ DataFra… │ 2        │ 0.005    │ 0.002    │ 0         │ 0.000    │ 0.000     │
+│ NDFrame… │ 1        │ 0.046    │ 0.046    │ 0         │ 0.000    │ 0.000     │
+│ Series.… │ 1        │ 0.000    │ 0.000    │ 0         │ 0.000    │ 0.000     │
+│ DataFra… │ 1        │ 0.002    │ 0.002    │ 0         │ 0.000    │ 0.000     │
+│ DataFra… │ 1        │ 0.019    │ 0.019    │ 0         │ 0.000    │ 0.000     │
+│ DataFra… │ 1        │ 0.034    │ 0.034    │ 0         │ 0.000    │ 0.000     │
+│ DataFra… │ 4        │ 0.000    │ 0.000    │ 0         │ 0.000    │ 0.000     │
+│ DataFra… │ 1        │ 0.037    │ 0.037    │ 0         │ 0.000    │ 0.000     │
+│ DataFra… │ 1        │ 0.014    │ 0.014    │ 0         │ 0.000    │ 0.000     │
+│ DataFra… │ 8        │ 0.006    │ 0.001    │ 0         │ 0.000    │ 0.000     │
+│ OpsMixi… │ 1        │ 0.003    │ 0.003    │ 0         │ 0.000    │ 0.000     │
+│ OpsMixi… │ 1        │ 0.003    │ 0.003    │ 0         │ 0.000    │ 0.000     │
+│ OpsMixi… │ 1        │ 0.001    │ 0.001    │ 0         │ 0.000    │ 0.000     │
+│ OpsMixi… │ 1        │ 0.004    │ 0.004    │ 0         │ 0.000    │ 0.000     │
+│ OpsMixi… │ 1        │ 0.002    │ 0.002    │ 0         │ 0.000    │ 0.000     │
+│ Series.… │ 3        │ 0.007    │ 0.002    │ 0         │ 0.000    │ 0.000     │
+│ StringM… │ 1        │ 0.002    │ 0.002    │ 0         │ 0.000    │ 0.000     │
+│ StringM… │ 1        │ 0.001    │ 0.001    │ 0         │ 0.000    │ 0.000     │
+└──────────┴──────────┴──────────┴──────────┴───────────┴──────────┴───────────┘
+### co-tenants after:
+### exit 0

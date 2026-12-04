@@ -1,0 +1,35 @@
+### 2026-12-03T16:33:45-08:00 host=spark-bc08 cmd: python nvmath_bench.py 5
+### co-tenants before:
+### load: 27.38 25.72 22.45 26/1158 1579514
+/home/skoranne/miniconda3/envs/cudax/lib/python3.12/site-packages/nvmath/_utils.py:146: RuntimeWarning: The CUDA driver version is older than the backend version. The generated ptx will not be loadable by the current driver.
+  build = get_nvrtc_build_id(minimal=major >= 12 and minor >= 4)
+# nvmath-python 1.0.1 cupy 14.2.0 rounds 5
+# check cupy_matmul_add_relu n=1024 maxrel 5.44e-04
+# check nvmath_matmul_RELU_BIAS n=1024 maxrel 2.73e-04
+# check nvmath_Matmul_planned_autotuned n=1024 maxrel 2.73e-04
+matmul_epi FP16 n=1024 cupy_matmul_add_relu min_ms 0.0756 med_ms 0.0763 TFLOPS 28.4
+matmul_epi FP16 n=1024 nvmath_matmul_RELU_BIAS min_ms 0.4603 med_ms 0.4625 TFLOPS 4.7
+matmul_epi FP16 n=1024 nvmath_Matmul_planned_autotuned min_ms 0.0762 med_ms 0.0769 TFLOPS 28.2
+# check cupy_matmul_add_relu n=4096 maxrel 5.53e-04
+# check nvmath_matmul_RELU_BIAS n=4096 maxrel 2.80e-04
+# check nvmath_Matmul_planned_autotuned n=4096 maxrel 2.80e-04
+matmul_epi FP16 n=4096 cupy_matmul_add_relu min_ms 2.4828 med_ms 2.5117 TFLOPS 55.4
+matmul_epi FP16 n=4096 nvmath_matmul_RELU_BIAS min_ms 2.0090 med_ms 2.0333 TFLOPS 68.4
+matmul_epi FP16 n=4096 nvmath_Matmul_planned_autotuned min_ms 1.8301 med_ms 1.8564 TFLOPS 75.1
+# check contraction maxrel 5.54e-06
+contraction FP32 cupy_einsum min_ms 32.215 med_ms 32.590 TFLOPS 14.40
+contraction FP32 nvmath_tensor_binary_contraction min_ms 33.348 med_ms 33.658 TFLOPS 13.91
+# cholesky N=16 float32 batch=65536 bpb=4 block=(32, 1, 1) info_max=0 err_dx 8.94e-07 err_posv 8.34e-07
+cholesky_solve float32 N=16 batch=65536 cusolverdx_numba_kernel min_ms 0.3951 med_ms 0.3957 us_per_system 0.0060
+cholesky_solve float32 N=16 batch=65536 cupyx_lapack_posv_batched min_ms 4.4695 med_ms 4.5027 us_per_system 0.0682
+# cholesky N=32 float32 batch=65536 bpb=2 block=(32, 1, 1) info_max=0 err_dx 1.31e-06 err_posv 1.01e-06
+cholesky_solve float32 N=32 batch=65536 cusolverdx_numba_kernel min_ms 1.5752 med_ms 1.5968 us_per_system 0.0240
+cholesky_solve float32 N=32 batch=65536 cupyx_lapack_posv_batched min_ms 11.8228 med_ms 11.9493 us_per_system 0.1804
+# cholesky N=32 float64 batch=65536 bpb=1 block=(32, 1, 1) info_max=0 err_dx 2.11e-15 err_posv 1.89e-15
+cholesky_solve float64 N=32 batch=65536 cusolverdx_numba_kernel min_ms 7.3702 med_ms 7.3750 us_per_system 0.1125
+cholesky_solve float64 N=32 batch=65536 cupyx_lapack_posv_batched min_ms 26.6624 med_ms 26.9328 us_per_system 0.4068
+# cholesky N=64 float64 batch=16384 bpb=1 block=(64, 1, 1) info_max=0 err_dx 2.78e-15 err_posv 2.66e-15
+cholesky_solve float64 N=64 batch=16384 cusolverdx_numba_kernel min_ms 13.8374 med_ms 13.8574 us_per_system 0.8446
+cholesky_solve float64 N=64 batch=16384 cupyx_lapack_posv_batched min_ms 22.8432 med_ms 23.2830 us_per_system 1.3942
+### co-tenants after:
+### exit 0

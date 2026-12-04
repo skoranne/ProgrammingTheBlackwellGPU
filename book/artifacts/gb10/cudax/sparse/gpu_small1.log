@@ -1,0 +1,105 @@
+### 2026-12-03T16:11:08-08:00 host=spark-bc08 cmd: bash bundles.sh small1
+### co-tenants before:
+1454145, /home/skoranne/venvs/max/bin/python3, 9388 MiB
+### load: 22.28 21.32 21.88 25/1203 1456994
+problem g=32 n=32768 nnz=223232 solver=cudss
+round 0 analysis 0.2515 fact 0.0525 solve 0.0421 s  LU_nnz 6406053  mem_dev_perm 107.9 MB mem_dev_peak 107.9 MB mem_host_perm 3.1 MB mem_host_peak 5.2 MB flops 2.441e-314 relres 1.67e-15 relerr 2.80e-15
+round 1 analysis 0.2119 fact 0.0325 solve 0.0013 s  LU_nnz 6406053  mem_dev_perm 107.9 MB mem_dev_peak 107.9 MB mem_host_perm 3.1 MB mem_host_peak 5.2 MB flops 2.441e-314 relres 1.68e-15 relerr 2.81e-15
+round 2 analysis 0.2195 fact 0.0335 solve 0.0016 s  LU_nnz 6406053  mem_dev_perm 107.9 MB mem_dev_peak 107.9 MB mem_host_perm 3.1 MB mem_host_peak 5.2 MB flops 2.441e-314 relres 1.68e-15 relerr 2.76e-15
+SUMMARY solver=cudss g=32 n=32768 nnz=223232 rounds=3 setup_min 0.2119 fact_min 0.0325 solve_min 0.0013 total_min 0.2457 total_med 0.2547 iters 0 relres 1.68e-15 relerr 2.76e-15
+problem g=32 n=32768 nnz=223232 solver=cg
+round 0 solve 0.0269 s iters 111 relres 7.42e-09 relerr 1.21e-08  device_bytes 4121459
+round 1 solve 0.0099 s iters 111 relres 7.42e-09 relerr 1.21e-08  device_bytes 4121459
+round 2 solve 0.0085 s iters 111 relres 7.42e-09 relerr 1.21e-08  device_bytes 4121459
+SUMMARY solver=cg g=32 n=32768 nnz=223232 rounds=3 setup_min 0.0000 fact_min 0.0000 solve_min 0.0085 total_min 0.0085 total_med 0.0099 iters 111 relres 7.42e-09 relerr 1.21e-08
+problem g=32 n=32768 nnz=223232 solver=amgx
+AMGX version 2.5.0
+Built on Dec  3 2026, 15:13:36
+Compiled with CUDA Runtime 13.0, using CUDA driver 13.0
+Thrust failure: parallel_for failed: cudaErrorInvalidDeviceFunction: invalid device function
+File and line number are not available for this exception.
+ERROR AMGX_solver_setup(s, mA) -> 6 (line 122)
+problem g=32 n=32768 nnz=223232 solver=amgx
+AMGX version 2.5.0
+Built on Dec  3 2026, 15:13:36
+Compiled with CUDA Runtime 13.0, using CUDA driver 13.0
+round 0 upload 0.0023 setup 0.0333 solve 0.0450 s iters 20 status 0 relres 9.56e-09 relerr 5.02e-08
+round 1 upload 0.0002 setup 0.0132 solve 0.0189 s iters 20 status 0 relres 9.56e-09 relerr 5.02e-08
+round 2 upload 0.0002 setup 0.0173 solve 0.0180 s iters 20 status 0 relres 9.56e-09 relerr 5.02e-08
+SUMMARY solver=amgx_amgx_pcg_aggregation.json g=32 n=32768 nnz=223232 rounds=3 setup_min 0.0002 fact_min 0.0132 solve_min 0.0180 total_min 0.0322 total_med 0.0355 iters 20 relres 9.56e-09 relerr 5.02e-08
+problem g=48 n=110592 nnz=760320 solver=cudss
+round 0 analysis 0.6026 fact 0.4259 solve 0.0256 s  LU_nnz 37893954  mem_dev_perm 459.6 MB mem_dev_peak 459.6 MB mem_host_perm 10.9 MB mem_host_peak 17.9 MB flops 3.361e-313 relres 7.14e-16 relerr 6.65e-15
+round 1 analysis 0.5955 fact 0.2778 solve 0.0055 s  LU_nnz 37893954  mem_dev_perm 459.6 MB mem_dev_peak 459.6 MB mem_host_perm 10.9 MB mem_host_peak 17.9 MB flops 3.361e-313 relres 7.14e-16 relerr 6.65e-15
+round 2 analysis 0.6070 fact 0.2948 solve 0.0052 s  LU_nnz 37893954  mem_dev_perm 459.6 MB mem_dev_peak 459.6 MB mem_host_perm 10.9 MB mem_host_peak 17.9 MB flops 3.361e-313 relres 7.13e-16 relerr 6.65e-15
+SUMMARY solver=cudss g=48 n=110592 nnz=760320 rounds=3 setup_min 0.5955 fact_min 0.2778 solve_min 0.0052 total_min 0.8788 total_med 0.9069 iters 0 relres 7.13e-16 relerr 6.65e-15
+problem g=48 n=110592 nnz=760320 solver=cg
+round 0 solve 0.0165 s iters 128 relres 9.15e-09 relerr 2.11e-07  device_bytes 13992871
+round 1 solve 0.0107 s iters 128 relres 9.15e-09 relerr 2.11e-07  device_bytes 13992871
+round 2 solve 0.0100 s iters 128 relres 9.15e-09 relerr 2.11e-07  device_bytes 13992871
+SUMMARY solver=cg g=48 n=110592 nnz=760320 rounds=3 setup_min 0.0000 fact_min 0.0000 solve_min 0.0100 total_min 0.0100 total_med 0.0107 iters 128 relres 9.15e-09 relerr 2.11e-07
+problem g=48 n=110592 nnz=760320 solver=amgx
+AMGX version 2.5.0
+Built on Dec  3 2026, 15:13:36
+Compiled with CUDA Runtime 13.0, using CUDA driver 13.0
+Thrust failure: parallel_for failed: cudaErrorInvalidDeviceFunction: invalid device function
+File and line number are not available for this exception.
+ERROR AMGX_solver_setup(s, mA) -> 6 (line 122)
+problem g=48 n=110592 nnz=760320 solver=amgx
+AMGX version 2.5.0
+Built on Dec  3 2026, 15:13:36
+Compiled with CUDA Runtime 13.0, using CUDA driver 13.0
+round 0 upload 0.0018 setup 0.0259 solve 0.0386 s iters 24 status 0 relres 5.99e-09 relerr 8.86e-08
+round 1 upload 0.0003 setup 0.0146 solve 0.0291 s iters 24 status 0 relres 5.99e-09 relerr 8.86e-08
+round 2 upload 0.0003 setup 0.0154 solve 0.0291 s iters 24 status 0 relres 5.99e-09 relerr 8.86e-08
+SUMMARY solver=amgx_amgx_pcg_aggregation.json g=48 n=110592 nnz=760320 rounds=3 setup_min 0.0003 fact_min 0.0146 solve_min 0.0291 total_min 0.0440 total_med 0.0447 iters 24 relres 5.99e-09 relerr 8.86e-08
+problem g=64 n=262144 nnz=1810432 solver=cudss
+round 0 analysis 1.6623 fact 1.3172 solve 0.0514 s  LU_nnz 131306258  mem_dev_perm 1368.8 MB mem_dev_peak 1368.8 MB mem_host_perm 24.6 MB mem_host_peak 41.5 MB flops 2.064e-312 relres 7.31e-16 relerr 9.41e-15
+round 1 analysis 2.3045 fact 1.1861 solve 0.0134 s  LU_nnz 131306258  mem_dev_perm 1368.8 MB mem_dev_peak 1368.8 MB mem_host_perm 24.6 MB mem_host_peak 41.5 MB flops 2.064e-312 relres 7.32e-16 relerr 9.42e-15
+round 2 analysis 1.5598 fact 1.1878 solve 0.0187 s  LU_nnz 131306258  mem_dev_perm 1368.8 MB mem_dev_peak 1368.8 MB mem_host_perm 24.6 MB mem_host_peak 41.5 MB flops 2.064e-312 relres 7.31e-16 relerr 9.45e-15
+SUMMARY solver=cudss g=64 n=262144 nnz=1810432 rounds=3 setup_min 1.5598 fact_min 1.1861 solve_min 0.0134 total_min 2.7664 total_med 3.0308 iters 0 relres 7.31e-16 relerr 9.45e-15
+problem g=64 n=262144 nnz=1810432 solver=cg
+round 0 solve 0.8841 s iters 179 relres 9.75e-09 relerr 1.90e-07  device_bytes 33266603
+round 1 solve 0.8661 s iters 179 relres 9.75e-09 relerr 1.90e-07  device_bytes 33266603
+round 2 solve 0.8647 s iters 179 relres 9.75e-09 relerr 1.90e-07  device_bytes 33266603
+SUMMARY solver=cg g=64 n=262144 nnz=1810432 rounds=3 setup_min 0.0000 fact_min 0.0000 solve_min 0.8647 total_min 0.8647 total_med 0.8661 iters 179 relres 9.75e-09 relerr 1.90e-07
+problem g=64 n=262144 nnz=1810432 solver=amgx
+AMGX version 2.5.0
+Built on Dec  3 2026, 15:13:36
+Compiled with CUDA Runtime 13.0, using CUDA driver 13.0
+Thrust failure: parallel_for failed: cudaErrorInvalidDeviceFunction: invalid device function
+File and line number are not available for this exception.
+ERROR AMGX_solver_setup(s, mA) -> 6 (line 122)
+problem g=64 n=262144 nnz=1810432 solver=amgx
+AMGX version 2.5.0
+Built on Dec  3 2026, 15:13:36
+Compiled with CUDA Runtime 13.0, using CUDA driver 13.0
+round 0 upload 0.0317 setup 1.5884 solve 1.0832 s iters 84 status 0 relres 9.11e-09 relerr 2.17e-08
+round 1 upload 0.0290 setup 1.5525 solve 1.0377 s iters 84 status 0 relres 9.11e-09 relerr 2.17e-08
+round 2 upload 0.0277 setup 1.5538 solve 1.0492 s iters 84 status 0 relres 9.11e-09 relerr 2.17e-08
+SUMMARY solver=amgx_amgx_pcg_aggregation.json g=64 n=262144 nnz=1810432 rounds=3 setup_min 0.0277 fact_min 1.5525 solve_min 1.0377 total_min 2.6193 total_med 2.6307 iters 84 relres 9.11e-09 relerr 2.17e-08
+matrix poisson 32 n=32768 nnz=223232
+sliced ELL slice 32 stored 225280 (padding 0.9%)
+csr        min 1.711e-05 s med 1.719e-05 s  GFLOPs 26.10  GBs 194.9
+           max |y - y_csr| = 0.00e+00
+csr_alg2   min 2.106e-05 s med 2.113e-05 s  GFLOPs 21.20  GBs 158.3
+           max |y - y_csr| = 0.00e+00
+coo        min 1.291e-05 s med 1.299e-05 s  GFLOPs 34.58  GBs 317.2
+           max |y - y_csr| = 0.00e+00
+sell       min 6.452e-06 s med 6.589e-06 s  GFLOPs 69.19  GBs 500.9
+           max |y - y_csr| = 0.00e+00
+spmm16     min 1.104e-04 s med 1.105e-04 s  GFLOPs 64.70  GBs 100.2
+spgemm buffers 2.7 MB + 49.1 MB
+spgemm     min 1.773e-02 s med 2.292e-02 s  nnz(A*A) 776576
+m 1024 n 1024 k 1024
+prune 9.678 ms (check ok) compress 4.980 ms compressed A 1.2 MB (dense 2.1 MB) alg 0
+2:4      min 0.0255 ms med 0.0257 ms  TFLOPs(dense-equivalent) 84.2
+dense    min 0.0250 ms med 0.0254 ms  TFLOPs(dense-equivalent) 86.0
+SUMMARY m 1024 n 1024 k 1024 sparse_ms 0.0255 dense_ms 0.0250 speedup 0.98 max|C_lt - C_blas| 1.562e-02 (max|C| 43.2)
+round 0 0.0421 s iters 3 cost 5.779e+00 -> 6.406e-09
+round 1 0.0080 s iters 3 cost 5.779e+00 -> 6.402e-09
+SUMMARY cunls P 6 N 800 obs 4800 unknowns 2424 solver schur first 0.0421 min 0.0080 med 0.0421 iters 3 cost 5.779e+00 -> 6.402e-09 point_mse 1.242e-01 -> 9.507e-08 pose_mse 5.630e-03 -> 1.119e-08
+### bundle small1 done
+### co-tenants after:
+1454145, /home/skoranne/venvs/max/bin/python3, 16573 MiB
+1457276, /scratch1/skoranne/gpuwork/lowmem/n6/src/MAGPARSER.exe, 3426 MiB
+### exit 0

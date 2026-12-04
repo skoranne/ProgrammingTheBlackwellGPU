@@ -1,61 +1,69 @@
 \chapter{The Solar Corona: POT3D on Blackwell}
 \label{ch:pot3d}
 
-This chapter runs a production scientific code on the \GB{} and asks one question: for a real solver
-written by physicists, not a benchmark kernel, how much does the Blackwell GPU deliver? The code is
-POT3D, from Predictive Science, which computes the potential magnetic field of the solar corona. We run
-ten builds of four ports of its solver on the same validation problem, check that they agree, and time them
-on the \GB{} with the GPU otherwise idle and on a dual-Xeon host for reference:
+In this chapter we run a production scientific code on the \GB{}, and we ask a single question of it:
+when the program is a real solver written by physicists, rather than a benchmark kernel written for the
+occasion, how much does the Blackwell GPU actually deliver? The code I have chosen is POT3D, from
+Predictive Science, which computes the potential magnetic field of the solar corona. We shall run ten
+builds of four ports of its solver on the same validation problem, check that they agree with one another,
+and time them on the \GB{} (with the GPU otherwise idle), and on a dual-Xeon host for reference. The
+four ports are the following:
 \begin{itemize}
-\item the upstream Fortran: one rank, eight MPI ranks, OpenMP, and nvfortran GPU offload;
-\item a Julia port, threaded on the CPU and with CUDA.jl on the GPU;
-\item a Mojo port, on the CPU and the GPU;
+\item the upstream Fortran, built for one rank, for eight MPI ranks, with OpenMP, and with nvfortran GPU
+  offload;
+\item a Julia port, threaded on the CPU and running through CUDA.jl on the GPU;
+\item a Mojo port, on both the CPU and the GPU;
 \item a NESL port, run on the CPU and GPU back ends of \code{vx-cpp} (Part~\ref{part:ndp}).
 \end{itemize}
 
 \section{The problem}
-In the corona, the magnetic field dominates the plasma. Coronal MHD codes need a starting field, and the
-simplest one consistent with an observed magnetogram is the \emph{potential} field. It carries no current,
-so $\nabla\times\mathbf{B} = 0$ and $\mathbf{B} = \nabla\phi$. With $\nabla\cdot\mathbf{B} = 0$, this gives
-Laplace's equation $\nabla^2\phi = 0$ in the shell $r_0 \le r \le r_1$. The radial field is given at the
-solar surface, $\phi$ is periodic in longitude, and the field is regular at the poles.
+In the corona it is the magnetic field which dominates the plasma. Coronal MHD codes need a starting
+field, and the simplest one which is consistent with an observed magnetogram is the \emph{potential}
+field. Since it carries no current, $\nabla\times\mathbf{B} = 0$ and $\mathbf{B} = \nabla\phi$; together
+with $\nabla\cdot\mathbf{B} = 0$ this gives Laplace's equation $\nabla^2\phi = 0$ in the shell
+$r_0 \le r \le r_1$. The radial field is given at the solar surface, $\phi$ is periodic in longitude, and
+the field is regular at the poles.
 
-POT3D discretises the equation on a staggered spherical grid with a 7-point stencil and solves the
-symmetric positive-definite system with conjugate gradients, preconditioned by the inverse diagonal
-(point-Jacobi). The validation case is a tilted dipole with an exact solution, so every implementation can
-be checked against the analytic answer as well as against the others. An iteration of the solver consists of:
+POT3D discretises the equation on a staggered spherical grid with a 7-point stencil, and solves the
+resulting symmetric positive-definite system with conjugate gradients, preconditioned by the inverse
+diagonal (point-Jacobi). The validation case is a tilted dipole which has an exact solution, so that every
+implementation can be checked against the analytic answer as well as against the others. Each iteration of
+the solver consists of the following steps:
 \begin{itemize}
 \item one stencil application, about 13 flops per point, with the boundary, seam and pole updates;
 \item two dot products, each a global reduction;
 \item three vector updates (AXPYs);
 \item one diagonal scaling.
 \end{itemize}
-Every one of these is memory bound: about 1.7 flops per byte moved. POT3D is therefore a test of the
-memory system and of reduction and launch overhead, not of the tensor cores.
+Every one of these steps is memory bound, at about 1.7 flops per byte moved. Thus POT3D tests the
+memory system and the overhead of reductions and kernel launches; the tensor cores play no part in it.
 
 \section{Four ports, ten builds}
 \begin{description}
-\item[Fortran (upstream).] \code{pot3d.F90}, 3{,}626 lines. The loops are \code{do concurrent} with
-  OpenACC and OpenMP-target directives, and subdomains are MPI ranks. We build it four ways, from the
-  same source: gfortran with one rank, gfortran with eight ranks, gfortran \code{-fopenmp}, and
-  nvfortran \code{-acc=gpu -stdpar=gpu}, which runs every loop on the GPU.
-\item[Julia.] A 378-line port of the 23 routines of the validation case. Each loop body is a per-point
-  function, and \code{each3(f, ...)} runs it with threads over $k$ on the CPU or one CUDA thread per
-  point through CUDA.jl.
-\item[Mojo.] A port of the Julia version to Mojo, with one GPU kernel per loop and a CPU path over
-  threads. Mojo contracts multiply-adds into FMAs by default; we build with
-  \code{--fp-mode=contract=off} so that the arithmetic is POT3D's.
-\item[NESL.] A 149-line port. The stencil reads its neighbours through precomputed index vectors, and the
-  conjugate-gradient loop is a tail recursion. CMU NESL compiles it to 3{,}900 VCODE instructions, which
-  \code{vx-cpp} fuses and runs on the Grace cores or on the GPU (Part~\ref{part:ndp}).
+\item[Fortran (upstream).] \code{pot3d.F90} is 3{,}626 lines long. Its loops are written as
+  \code{do concurrent} with OpenACC and OpenMP-target directives, and its subdomains are MPI ranks. We
+  build it in four ways from the same source: gfortran with one rank, gfortran with eight ranks, gfortran
+  with \code{-fopenmp}, and nvfortran with \code{-acc=gpu -stdpar=gpu}, which runs every loop on the GPU.
+\item[Julia.] This is a 378-line port of the 23 routines which the validation case uses. Each loop body
+  is written as a per-point function, and \code{each3(f, ...)} runs it either with threads over $k$ on the
+  CPU, or with one CUDA thread per point through CUDA.jl.
+\item[Mojo.] We ported the Julia version to Mojo, with one GPU kernel per loop and a CPU path over
+  threads. Since Mojo contracts multiply-adds into FMAs by default, we build with
+  \code{--fp-mode=contract=off} so that the arithmetic remains that of POT3D.
+\item[NESL.] The NESL port is only 149 lines. Its stencil reads the neighbors through precomputed index
+  vectors, and the conjugate-gradient loop is written as a tail recursion. CMU NESL compiles it to 3{,}900
+  VCODE instructions, which \code{vx-cpp} then fuses and runs on the Grace cores or on the GPU
+  (Part~\ref{part:ndp}).
 \end{description}
-All of them perform POT3D's arithmetic in POT3D's order. The only differences are the order of the
-summations in the dot products, and the Julia and NESL ports have a strict mode in which even those match.
+All of the ports perform POT3D's arithmetic in POT3D's order. The only differences lie in the order of the
+summations inside the dot products, and the Julia and NESL ports have a strict mode in which even those
+match.
 
 \section{Results}
-Table~\ref{tab:pot3d-gb10} gives the solve time on two problem sizes. Small has $N = 262{,}144$ unknowns
-and takes 832 iterations; medium has $N = 2{,}097{,}152$ unknowns and takes 2002 iterations. Each entry
-is the best of three interleaved rounds. \code{nvidia-smi} showed the GPU at 0\% before every run.
+Table~\ref{tab:pot3d-gb10} gives the solve time for two problem sizes. The small problem has
+$N = 262{,}144$ unknowns and takes 832 iterations, while the medium one has $N = 2{,}097{,}152$ unknowns
+and takes 2002 iterations. Each entry is the best of three interleaved rounds, and \code{nvidia-smi}
+showed the GPU at 0\% before every run.
 
 \begin{table}[tbp]
 \centering\small
@@ -79,82 +87,91 @@ NESL, CUDA, \code{--fp=blocked}      & 0.403 & 5.92 & 2.96 & -- & -- \\
 \bottomrule
 \end{tabular}
 \caption{POT3D validation solve time in seconds (and milliseconds per iteration on the medium grid). The
-Xeon host has a Quadro K600, which cannot run the nvfortran GPU build or CUDA.jl. $^\ast$Measured with a
-host load average of about 12 from other users, so pessimistic. Raw data:
+Xeon host has a Quadro K600, which can run neither the nvfortran GPU build nor CUDA.jl. $^\ast$Measured
+while other users kept the host load average at about 12, and therefore pessimistic. Raw data:
 \code{workloads/pot3d/results/bench\_gb10\_idle.txt} in the NESL repository.}
 \label{tab:pot3d-gb10}
 \end{table}
 
-Four results stand out.
+In my opinion four results stand out from this table.
 \begin{enumerate}
-\item \textbf{Blackwell is the fastest platform for this solver.} On the medium grid, the nvfortran
-  GPU build takes 2.16\,ms per iteration. That is $2.3\times$ faster than the best code on the 24-core
-  Xeon pair and $1.5\times$ faster than eight MPI ranks on the \GB{}'s own Grace CPU. On the small grid,
-  CUDA.jl takes 0.19\,ms per iteration and beats every CPU code on both machines.
-\item \textbf{The directive build caught up with hand-ported Julia.} The same \code{pot3d.F90} that runs
-  with MPI on the CPU runs on the GPU with no source change. On the medium grid it is 11\% faster than
-  the CUDA.jl port.
-\item \textbf{Small problems favour the low-overhead path.} At 262{,}144 unknowns a vector is 2\,MB and
-  an iteration is about a dozen short kernels. CUDA.jl, which launches its kernels directly, is
-  $1.8\times$ faster than nvfortran there. At 2 million unknowns the kernels are long enough that launch
-  cost no longer matters.
-\item \textbf{OpenMP is not POT3D's CPU parallelism.} Built with \code{-fopenmp}, POT3D's
-  \code{!\$omp target} loops become host parallel regions, and the solve is no faster than with one rank.
-  On the CPU, POT3D scales through MPI ($3.7\times$ with eight ranks on the medium grid).
+\item \textbf{Blackwell is the fastest platform for this solver.} On the medium grid the nvfortran GPU
+  build takes 2.16\,ms per iteration, which is $2.3\times$ faster than the best code on the 24-core Xeon
+  pair, and $1.5\times$ faster than eight MPI ranks on the \GB{}'s own Grace CPU. On the small grid
+  CUDA.jl takes 0.19\,ms per iteration, and beats every CPU code on both machines.
+\item \textbf{The directive build has caught up with hand-ported Julia.} The same \code{pot3d.F90} which
+  runs with MPI on the CPU also runs on the GPU without any change to the source, and on the medium grid
+  it is 11\% faster than the CUDA.jl port.
+\item \textbf{Small problems favor the path with the least overhead.} At 262{,}144 unknowns a vector
+  occupies 2\,MB, and an iteration amounts to about a dozen short kernels; here CUDA.jl, which launches
+  its kernels directly, is $1.8\times$ faster than nvfortran. At 2 million unknowns the kernels are long
+  enough that the launch cost no longer matters.
+\item \textbf{POT3D does not get its CPU parallelism from OpenMP.} When it is built with
+  \code{-fopenmp}, the \code{!\$omp target} loops of POT3D become host parallel regions, and the solve is
+  no faster than with one rank. On the CPU, POT3D scales through MPI ($3.7\times$ with eight ranks on the
+  medium grid).
 \end{enumerate}
 
-\paragraph{Where the medium iteration goes.} The medium grid's vectors are 16.8\,MB each. One
-iteration reads and writes about 15 vectors (the stencil's seven coefficients and the work grid, the
-AXPYs and the dot products), roughly 250\,MB by our estimate. At 2.16\,ms this is about 115\,GB/s, close to half of the
-\GB{}'s unified LPDDR5X bandwidth (Chapter~\ref{ch:memory}). The rest is reductions and launch gaps, so a
-fused stencil and AXPY kernel is the next step.
+\paragraph{Where the time of a medium iteration goes.} Each vector of the medium grid is 16.8\,MB. One
+iteration reads and writes about 15 vectors (the seven coefficients of the stencil and the work grid, the
+AXPYs and the dot products), which by our estimate is roughly 250\,MB. At 2.16\,ms this amounts to about
+115\,GB/s, close to half of the unified LPDDR5X bandwidth of the \GB{} (Chapter~\ref{ch:memory}). The
+remainder goes to reductions and launch gaps, and so the next step would be a kernel which fuses the
+stencil with the AXPY.
 
-\paragraph{Mojo.} The Mojo port runs the medium solve in 4.25\,s on the GPU, level with nvfortran and
-14\% ahead of CUDA.jl. On the small grid it is 0.194\,s, behind CUDA.jl's 0.160\,s, so its kernel
-launches cost somewhat more. In the same interleaved rounds, NESL with blocked reductions took 6.10\,s,
-$1.44\times$ behind Mojo. The NESL program is 149 lines and makes no GPU-specific choice at all.
+\paragraph{Mojo.} On the GPU the Mojo port runs the medium solve in 4.25\,s, level with nvfortran and
+14\% ahead of CUDA.jl. On the small grid it takes 0.194\,s, behind the 0.160\,s of CUDA.jl, which
+suggests that its kernel launches cost somewhat more. In the same interleaved rounds NESL with blocked
+reductions took 6.10\,s, $1.44\times$ behind Mojo; bear in mind that the NESL program is 149 lines long
+and makes no GPU-specific choice whatsoever.
 
 \section{Correctness first}
-A faster wrong answer is not a result, so every run is checked against the following criteria.
+A wrong answer delivered faster is of no use to anyone, so we check every run against the following
+criteria.
 \begin{itemize}
-\item \textbf{Iteration count.} 832 iterations (small) and 2002 (medium) in every implementation, on
-  every device.
+\item \textbf{Iteration count.} Every implementation takes 832 iterations (small) and 2002 (medium),
+  on every device.
 \item \textbf{Against the analytic solution.} The error is $3.818\times10^{-4}$ (small) and
-  $9.481\times10^{-5}$ (medium) for all of them, falling at second order with the mesh size.
+  $9.481\times10^{-5}$ (medium) for all of them, and it falls at second order with the mesh size.
 \item \textbf{Against gfortran.} The magnetic energy of the NESL runs agrees to $1.3\times10^{-14}$ and
   $2.7\times10^{-15}$ relative, and the potential of the Julia runs to $3.1\times10^{-13}$. The residual
-  histories differ by at most $6\times10^{-4}$ relative, from summation order, and do not drift.
-\item \textbf{CPU against GPU.} NESL's residual is the same to the last bit on the Grace CPU and on the
-  Blackwell GPU (9.645203134244740$\times10^{-10}$ small, 9.921501319304169$\times10^{-10}$ medium). The
-  same VCODE gives the same bits on the K600 and the Tegra X2 as well.
+  histories differ by at most $6\times10^{-4}$ relative, owing to the summation order, and they do not
+  drift apart.
+\item \textbf{CPU against GPU.} The residual of NESL is the same to the last bit on the Grace CPU and on
+  the Blackwell GPU (9.645203134244740$\times10^{-10}$ small, 9.921501319304169$\times10^{-10}$ medium),
+  and the same VCODE gives the same bits on the K600 and the Tegra X2 as well.
 \end{itemize}
-Bit-reproducibility used to have a price, and the strict NESL row shows it. The strict dot product is a left
-fold, a chain of $N$ dependent additions that no parallel machine can shorten. It therefore ran on the
-Grace cores, and each iteration copied two vectors back: 68\,GB over the medium solve.
+Bit-reproducibility used to come at a price, as the strict NESL row shows. The strict dot product is a
+left fold, that is, a chain of $N$ dependent additions which no parallel machine can shorten. It therefore
+ran on the Grace cores, and each iteration had to copy two vectors back, 68\,GB over the whole medium
+solve.
 
-The fix is to fix the \emph{shape} of the sum instead of its sequence. \code{--fp=blocked} cuts each long
-segment into 256-element chunks, folds the chunks in parallel on the GPU, and folds the chunk sums in
-order. The shape depends on neither the device nor the launch configuration, so the GPU and the CPU, at
-any thread count, still produce the same bits. Device-to-host traffic drops to 0.53\,GB and the medium
-solve to 5.92\,s, a $1.7\times$ gain that brings NESL within $1.4\times$ of nvfortran.
+The remedy is to fix the \emph{shape} of the sum rather than its sequence. With \code{--fp=blocked},
+each long segment is cut into 256-element chunks, the chunks are folded in parallel on the GPU, and the
+chunk sums are then folded in order. Since this shape depends neither on the device nor on the launch
+configuration, the GPU and the CPU (at any thread count) still produce the same bits. The device-to-host
+traffic drops to 0.53\,GB and the medium solve to 5.92\,s, a $1.7\times$ gain which brings NESL within
+$1.4\times$ of nvfortran.
 
-The comparison also exposes the other side of the trade. nvfortran's GPU reductions give a residual that
-differs in the fifth digit from run to run (9.92109, 9.92122 and 9.92116$\times10^{-10}$ in three runs
-of the same binary). Every NESL run gives the same bits, run after run and device after device.
+It is interesting to observe the other side of this trade as well. The GPU reductions of nvfortran give a
+residual which differs in the fifth digit from one run to the next (9.92109, 9.92122 and
+9.92116$\times10^{-10}$ in three runs of the same binary), whereas every NESL run gives the same bits, run
+after run and device after device.
 
 \section{The same solver as hardware}
-POT3D's solver was also carried one step further, into a clocked SKY130 machine, through the JuliaXLS
-sequential HLS flow. The design shares three pre-checked IEEE binary64 units (adder, multiplier and
-divider) and is bit-identical to the Julia port. The JuliaXLS user's guide describes it. Together with
-this chapter, it shows the same arithmetic, in the same order, running on a CPU, a GPU and custom silicon,
-with the same bits wherever the summation order is fixed.
+We also carried the POT3D solver one step further, into a clocked SKY130 machine, by way of the JuliaXLS
+sequential HLS flow. The design shares three pre-checked IEEE binary64 units (an adder, a multiplier and a
+divider), and it is bit-identical to the Julia port; it is described in the JuliaXLS user's guide. Taken
+together with this chapter, it shows the same arithmetic, performed in the same order, running on a CPU, on
+a GPU and on custom silicon, with the same bits wherever the summation order is fixed.
 
 \section{Summary}
 \begin{itemize}
-\item On a memory-bound production solver, the \GB{}'s GPU beats a dual-socket Xeon by $2.3\times$ and
-  its own Grace CPU by $1.5\times$.
-\item The unmodified Fortran gets there with directives alone. The hand-ported Julia is as fast, and
-  faster on small grids.
-\item Bit-identical results across devices are affordable once a reduction has a fixed shape: blocked
-  dot products made NESL $1.7\times$ faster on the GPU without changing a bit between devices.
+\item On a memory-bound production solver the GPU of the \GB{} beats a dual-socket Xeon by $2.3\times$,
+  and its own Grace CPU by $1.5\times$.
+\item The unmodified Fortran gets there with directives alone, and the hand-ported Julia is just as fast
+  (and faster on small grids).
+\item Bit-identical results across devices are affordable once a reduction has a fixed shape; with
+  blocked dot products NESL became $1.7\times$ faster on the GPU without a single bit changing between
+  devices.
 \end{itemize}

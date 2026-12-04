@@ -1,0 +1,36 @@
+### 2026-12-03T18:30:15-08:00 host=spark-bc08 cmd: bash -c python cueq_tp.py 64 16384,65536; python cueq_tp.py 128 4096,16384
+### co-tenants before:
+### load: 10.68 11.80 13.77 9/979 2152113
+# jax 0.12.1 cuequivariance 0.14.0 gpu NVIDIA GB10 cpu threads 20
+# tp C E in_dim out_dim paths variant pass min_s median_s Medges_per_s max_abs_err rel_err
+compile 64 16384 gpu_naive_fp32 fwd first_call_s 1.098
+compile 64 16384 gpu_uniform_1d_fp32 fwd first_call_s 0.6817
+tp 64 16384 576 4544 215 gpu_naive_fp32 fwd 0.0048445 0.0051494 3.382 5.7e-06 1.34e-07
+tp 64 16384 576 4544 215 gpu_uniform_1d_fp32 fwd 0.0023107 0.0026898 7.091 5.7e-06 1.34e-07
+tp 64 16384 576 4544 215 cpu_naive_fp32 fwd 0.17837 0.18335 0.09185 5.7e-06 1.34e-07
+compile 64 16384 gpu_uniform_1d_fp32 fwd+bwd first_call_s 1.012
+tp 64 16384 576 4544 215 gpu_uniform_1d_fp32 fwd+bwd 0.0068691 0.0069356 2.385 nan nan
+compile 64 65536 gpu_naive_fp32 fwd first_call_s 1.168
+compile 64 65536 gpu_uniform_1d_fp32 fwd first_call_s 0.3136
+tp 64 65536 576 4544 215 gpu_naive_fp32 fwd 0.0092567 0.0097948 7.08 4.49e-06 1.19e-07
+tp 64 65536 576 4544 215 gpu_uniform_1d_fp32 fwd 0.0070826 0.0074074 9.253 4.49e-06 1.19e-07
+compile 64 65536 gpu_uniform_1d_fp32 fwd+bwd first_call_s 0.562
+tp 64 65536 576 4544 215 gpu_uniform_1d_fp32 fwd+bwd 0.024127 0.024348 2.716 nan nan
+# jax 0.12.1 cuequivariance 0.14.0 gpu NVIDIA GB10 cpu threads 20
+# tp C E in_dim out_dim paths variant pass min_s median_s Medges_per_s max_abs_err rel_err
+compile 128 4096 gpu_naive_fp32 fwd first_call_s 0.9659
+compile 128 4096 gpu_uniform_1d_fp32 fwd first_call_s 0.7836
+tp 128 4096 1152 9088 215 gpu_naive_fp32 fwd 0.0025811 0.002763 1.587 3.33e-06 1.19e-07
+tp 128 4096 1152 9088 215 gpu_uniform_1d_fp32 fwd 0.0014961 0.0015874 2.738 3.1e-06 1.1e-07
+tp 128 4096 1152 9088 215 cpu_naive_fp32 fwd 0.10534 0.11091 0.03888 3.33e-06 1.19e-07
+compile 128 4096 gpu_uniform_1d_fp32 fwd+bwd first_call_s 1.293
+tp 128 4096 1152 9088 215 gpu_uniform_1d_fp32 fwd+bwd 0.0034345 0.0036523 1.193 nan nan
+compile 128 16384 gpu_naive_fp32 fwd first_call_s 1.026
+compile 128 16384 gpu_uniform_1d_fp32 fwd first_call_s 0.2307
+tp 128 16384 1152 9088 215 gpu_naive_fp32 fwd 0.0083145 0.0084461 1.971 4.03e-06 1.22e-07
+tp 128 16384 1152 9088 215 gpu_uniform_1d_fp32 fwd 0.0039132 0.0044059 4.187 4.35e-06 1.32e-07
+tp 128 16384 1152 9088 215 cpu_naive_fp32 fwd 0.33511 0.34568 0.04889 4.03e-06 1.22e-07
+compile 128 16384 gpu_uniform_1d_fp32 fwd+bwd first_call_s 0.4033
+tp 128 16384 1152 9088 215 gpu_uniform_1d_fp32 fwd+bwd 0.01228 0.012714 1.334 nan nan
+### co-tenants after:
+### exit 0

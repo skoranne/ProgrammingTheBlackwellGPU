@@ -1,0 +1,240 @@
+% s00_overview: introduction to the CUDA-X chapter.
+% Every version, path and number below comes from artifacts/gb10/cudax/INVENTORY.md,
+% artifacts/gb10/cudax/cudax_env.sh and artifacts/gb10/cudax/smoke/.
+
+In Chapter~\ref{ch:libraries} we surveyed the libraries which ship with the CUDA
+toolkit, and we measured the one of them that the programs of this book actually
+call, cuBLAS. In this chapter we go much further afield. NVIDIA collects its
+GPU-accelerated libraries under the name \emph{CUDA-X}, and the collection has
+grown to the point where it covers most of what a computational scientist (or a
+data scientist, or an operations researcher) would otherwise write by hand: dense
+and sparse linear algebra, direct and multigrid solvers, FFTs and random numbers,
+image codecs and compression, linear and integer programming and vehicle routing,
+quantum circuit simulation, dataframes, graph analytics and vector search, and
+physics simulation. I installed every member of the collection that I could
+obtain for the \GB{} (the DGX Spark is an aarch64 machine, and that turns out to
+matter), and in the sections that follow we use each library on a real problem,
+measure it against the Arm cores of the same chip, and record what went wrong
+along the way.
+
+I should say at the outset what kind of chapter this is. It is not a reference
+manual; NVIDIA's documentation for each library runs to hundreds of pages and I
+do not try to reproduce it. Instead, for each library I explain what it is for,
+show its programming model (the handles, plans, descriptors and workspaces that
+recur with remarkable regularity across the collection), give a short program
+which I actually ran on the \GB{}, and then report an experiment. The full
+sources are in \code{src/cudax/}, one directory per family, and the raw logs from
+which every table and figure is drawn are in \code{book/artifacts/gb10/cudax/}.
+
+\section{The CUDA-X collection on the GB10}
+\label{cudax:sec:overview}
+
+Table~\ref{cudax:tab:inventory} lists what is installed, grouped into the
+families which give this chapter its sections. Most libraries came from NVIDIA's
+Python wheels (the \code{nvidia-*} and \code{*-cu13} packages), which carry the
+shared libraries and headers for C and C++ use as well; a few came from tarballs
+(cuDSS, nvCOMP) or had to be built from source (AmgX, cuNLS, cuBQL). On top of
+the C libraries sit three sets of bindings that we use in the sequel: the
+vendor's own Python packages (CuPy, nvmath-python, cuQuantum Python, RAPIDS), the
+Julia wrappers of the \code{CUDA.jl} family, and, for the Arm CPU, the NVIDIA
+Performance Libraries (NVPL), which supply the CPU baselines throughout the
+chapter.
+
+\begin{table}[tbp]
+\centering
+\small
+\caption{The CUDA-X libraries installed on the \GB{} (spark-bc08), by family.
+C, Py and Jl mark the available bindings (C includes C++).}
+\label{cudax:tab:inventory}
+\begin{tabular}{@{}lllll@{}}
+\toprule
+Family & Library & Version & Bindings & Section \\
+\midrule
+C++ core libraries & Thrust, CUB, libcu++ & CCCL 3.0.1, 3.5.0 & C & \ref{cudax:sec:cccl} \\
+ & cuda.cccl (Python) & 1.3.0 & Py & \\
+Dense linear algebra & cuBLAS / cuBLASLt & 13.1.1, 13.10 & C, Py, Jl & \ref{cudax:sec:dense} \\
+ & cuSOLVER & 12.0.4, 12.4.1 & C, Py, Jl & \\
+ & cuTENSOR & 2.8.1 & C, Py, Jl & \\
+ & MathDx, nvmath-python & 0.5.0.7, 1.0.1 & C, Py & \\
+ & cuDNN, TensorRT & 9.28.1, 11.5.0.63 & C, Py & \\
+Sparse and solvers & cuSPARSE, cuSPARSELt & 12.6.3, 0.10.0 & C, Py, Jl & \ref{cudax:sec:sparse} \\
+ & cuDSS & 0.8.0 & C, Py, Jl & \\
+ & AmgX & 2.5.0 & C, Jl & \\
+ & cuNLS & 0.4.5 & C, Py & \\
+Signal, image, codecs & cuFFT, cuFFTMp & 12.0, 12.6.0.3 & C, Py, Jl & \ref{cudax:sec:signal} \\
+ & cuRAND, NPP & 10.4.0, 13.0.1 & C, Py & \\
+ & nvJPEG, nvImageCodec & 13.0, 0.9.0 & C, Py & \\
+ & DALI, CV-CUDA, cuCIM & 2.4.0, 0.18.0, 26.10.0 & Py & \\
+ & nvCOMP & 5.3.0 & C, Py & \\
+Optimization & cuOpt & 26.10.1 & C, Py, Jl & \ref{cudax:sec:optimization} \\
+ & cuBQL & git 669297b & C & \\
+Quantum & cuStateVec, cuTensorNet & 1.15.1, 2.15.0 & C, Py, Jl & \ref{cudax:sec:quantum} \\
+ & cuDensityMat, cuPauliProp & 0.7.1, 0.5.1 & C, Py & \\
+ & CUDA-Q & 0.17.0 & Py & \\
+Data science & cuDF, cuML & 26.10.2, 26.10.0 & Py & \ref{cudax:sec:datascience} \\
+ & cuGraph, cuVS & 26.10.0 & Py & \\
+ & RMM, KvikIO, cuFile & 26.10.0, 1.15.0 & C, Py & \\
+Simulation, comms & Warp & 1.20.0 & Py & \ref{cudax:sec:simulation} \\
+ & cuEquivariance (JAX) & 0.14.0 & Py & \\
+ & NCCL, NVSHMEM & 2.32.7, 3.8.0 & C, Py, Jl & \\
+Molecular forces & cuPotential (device math) & 0.3.5 & C & \ref{cudax:sec:cupotential} \\
+Arm CPU & NVPL BLAS, LAPACK & 0.6.1, 0.4.1 & C & (baselines) \\
+ & NVPL FFT, RAND & 0.6.1, 0.6.0 & C & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The machine is the one used throughout this book: a \GB{} with compute capability
+12.1 (\code{sm\_121}), 20 Arm cores (10 Cortex-X925 and 10 Cortex-A725) and
+121~GB of memory shared between the CPU and the GPU. The driver is 580.178.04,
+which \code{nvidia-smi} reports as ``CUDA Version: 13.0'', while the pip wheels
+carry CUDA 13.4--13.5 user-mode libraries (the CUDA runtime 13.5.37 and cuBLAS
+13.10, for example). It is interesting to observe that this works at all: the
+newer libraries run on the older driver through CUDA's minor-version
+compatibility, and \code{CUDA.jl} goes one step further and brings its own
+forward-compatible driver artifact. In practice this means that two copies of
+several libraries live side by side on the machine (the toolkit's and the
+wheel's), and I shall point out in the sections where it matters which copy a
+program has picked up.
+
+Everything is reached through a single activation script,
+\code{\textasciitilde/cudax\_bench/cudax\_env.sh}, shown in
+Listing~\ref{cudax:lst:env}. It activates a dedicated conda environment
+(\code{cudax}, Python 3.12) and sets the include and library paths for the
+libraries that are used from C and C++. I left the conda base environment and
+the global Julia environments untouched, since the machine has other users.
+
+\begin{lstlisting}[style=base,language=bash,caption={The activation script for
+the CUDA-X environment on the \GB{} (abridged).},label={cudax:lst:env}]
+source ~/miniconda3/etc/profile.d/conda.sh; conda activate cudax
+export PYTHONNOUSERSITE=1 XLA_PYTHON_CLIENT_PREALLOCATE=false
+export CUDA_HOME=/usr/local/cuda-13.0 PATH=/usr/local/cuda-13.0/bin:$PATH
+SP=$CONDA_PREFIX/lib/python3.12/site-packages
+export CUDAX_PIP_NVIDIA=$SP/nvidia CUDAX_CUTENSOR=$SP/cutensor
+export NVPL_ROOT=$SP/nvpl
+export CUDSS_ROOT=$HOME/opt/cudss-0.8 NVCOMP_ROOT=$HOME/opt/nvcomp-5.2
+export AMGX_ROOT=$HOME/opt/amgx CUNLS_ROOT=$HOME/opt/cunls
+export LD_LIBRARY_PATH=$CUDSS_ROOT/lib:$NVCOMP_ROOT/lib:$AMGX_ROOT/lib:\
+$CUNLS_ROOT/lib:$NVPL_ROOT/lib:$SP/libcuopt_mathopt/lib64:$LD_LIBRARY_PATH
+alias jlcudax='~/.juliaup/bin/julia --project=$HOME/cudax_bench/julia'
+\end{lstlisting}
+
+Before any experiment was run, every library was given a smoke test: a program
+of a few dozen lines which exercises the library on a problem of about a thousand
+elements and checks the answer (a dot product of ones, the FFT of a delta, a
+Cholesky factor, a Bell state measured a thousand times, and so on). The tests
+and their outputs are in \code{artifacts/gb10/cudax/smoke/}, and the script
+\code{run\_all.sh} there rebuilds and reruns all of them. Thus a reader with a
+DGX Spark can establish in a few minutes whether an installation is sound, before
+spending any time on performance.
+
+\section{What installing CUDA-X on an Arm machine teaches}
+\label{cudax:sec:install}
+
+Installing some sixty libraries is not, in itself, a topic I would ordinarily
+write about. However, the \GB{} is a new chip on a less common host architecture,
+and the difficulties I met are instructive, since they are the ones a reader is
+likely to meet too. I describe them here once, so that the sections which follow
+can refer back to them.
+
+\begin{description}
+\item[The wheel layout changed with CUDA 13.] Many libraries are now installed
+under \code{site-packages/nvidia/cu13/\{include,lib\}} rather than in a directory
+of their own, so build scripts written for CUDA 12 do not find them. Moreover,
+the NVPL wheels ship only the versioned \code{.so.0} files, so a plain
+\code{-lnvpl\_blas\_lp64\_gomp} fails and one must write
+\code{-l:libnvpl\_blas\_lp64\_gomp.so.0} instead.
+
+\item[A new SM is not always recognized.] The device APIs report the \GB{} as
+\code{sm\_121} with the architecture-specific suffix, that is ``12.1a'', and
+nvmath-python 1.0.1 compares this against its highest supported capability
+(12.1) and refuses to run. The device-side MathDx programs of this chapter
+therefore raise that cap before use.
+
+\item[Binary compatibility has a price.] AmgX, as I found it on the machine, had
+been built for \code{sm\_75} only. It still ran on the \GB{}, since the driver
+JIT-compiles the embedded PTX, but the very first run spent 3~s compiling, and
+even afterwards a solve took 33~ms against 7.1~ms for the build I made for
+\code{sm\_121} (which itself took about 25 minutes at \code{-j8}). When a library
+is used heavily on a new GPU, it is worth rebuilding it for the native
+architecture; one should, however, test the new build on every code path, since
+the classical AMG setup of my \code{sm\_121} build fails with ``invalid device
+function'' (Section~\ref{cudax:sec:sparse} describes how we worked around it).
+
+\item[APIs move.] The C API of cuDSS 0.8 is not source compatible with 0.7 (the
+data-type enumeration changed, and \code{cudssMatrixCreateCsr} now takes separate
+offset and index types), and the Julia wrapper has already moved on to cuDSS
+1.0.0. A program written against last year's examples will not compile without
+changes.
+
+\item[Two copies of a library may coexist.] cuDNN is present as a system package
+(9.28.1) and as a wheel (9.29.0); \code{-lcudnn} links the former, and the latter
+must be named explicitly, together with an RPATH. The same holds for cuBLAS and
+cuSOLVER, as mentioned above.
+
+\item[Version pins conflict.] CUDA-Q pins cuTensorNet at 2.14 while cuQuantum
+Python wants 2.15; cuDF pins nvCOMP at 5.3 while the newest Python nvCOMP wants
+6; cuOpt asks for a cuDSS older than 0.8. \code{pip check} reports three
+conflicts and every smoke test passes regardless, but the pins are not always
+cosmetic: the barrier solver of cuOpt fails with cuDSS 0.8, and in
+Section~\ref{cudax:sec:optimization} we load the older cuDSS for it alone. One
+should expect such conflicts whenever many CUDA-X packages share one environment.
+
+\item[The environment must be isolated.] The machine had CUDA 12 builds of RAPIDS
+and CuPy in the user site directory, which Python searches before the conda
+environment; \code{PYTHONNOUSERSITE=1} is the cure. Likewise, JAX by default
+reserves 75\% of the device memory at start-up, which on a unified-memory machine
+shared with other users is not a polite thing to do (my first JAX run hung for 10
+minutes), hence \code{XLA\_PYTHON\_CLIENT\_PREALLOCATE=false}.
+\end{description}
+
+A handful of libraries could not be used at all, and I record them here rather
+than leave a silent gap. cuPQC (post-quantum cryptography) can be downloaded only
+after a login to NVIDIA's developer site and has no pip package, so I did not
+install it. cuSpatial has been discontinued, and its CUDA~13 package is an empty
+placeholder. The runtime of cuPotential, a new library for molecular force fields,
+is distributed only for x86-64, although (as we show in
+Section~\ref{cudax:sec:cupotential}) its device-side math can be relinked for the
+\GB{} from the LTO-IR it ships. The multi-process libraries (cuFFTMp, NVSHMEM and
+NVPL ScaLAPACK) need MPI and a launcher; they are installed, but a single-process
+NVSHMEM test failed with \code{CUDA\_ERROR\_ILLEGAL\_ADDRESS}, and on a shared
+machine with one GPU I did not pursue it further. Finally, Holoscan's inference
+operator wants TensorRT~10, while the wheel provides TensorRT~11. Each of these
+is taken up again briefly in the section where it belongs.
+
+\section{How the measurements were made}
+\label{cudax:sec:method}
+
+The \GB{} on which these experiments ran is shared with other users, whose jobs
+(language-model servers, training runs, EDA tools) come and go. As in the earlier
+chapters, I therefore repeated every measurement at least five times,
+interleaving the variants being compared, and I report the minimum (and, where it
+is informative, the median), since a disturbance can only ever add time to a
+deterministic computation. In addition, every timed GPU run in this chapter was
+launched through a small wrapper, \code{gpurun.sh}, which takes a file lock so
+that no two of my own experiments overlap, and which records in the log the date,
+the command, the load average and the list of other processes using the GPU
+before and after the run. Thus, when a number looks odd, the log says who else
+was on the machine at the time. Problem sizes were kept to a few gigabytes for
+the same reason.
+
+The CPU baselines all run on the 20 Arm cores of the same chip, using the best
+library I could find for each task (NVPL for BLAS, LAPACK, FFT and random
+numbers; NumPy and SciPy; pandas, scikit-learn and NetworkX; HiGHS for linear and
+integer programming), and the thread count is stated with each result. Note that
+the CPU and the GPU here share the same memory, so each comparison is between two
+kinds of processor on one die rather than between a host and a discrete
+accelerator across a bus; this is one of the more unusual aspects of the \GB{},
+and we shall return to it more than once.
+
+In the sequel we begin with the C++ core libraries on which much of the rest is
+built (Section~\ref{cudax:sec:cccl}), and then take the families in turn: dense
+linear algebra (Section~\ref{cudax:sec:dense}), sparse linear algebra and solvers
+(Section~\ref{cudax:sec:sparse}), signal and image processing and compression
+(Section~\ref{cudax:sec:signal}), optimization
+(Section~\ref{cudax:sec:optimization}), quantum computing
+(Section~\ref{cudax:sec:quantum}), data science
+(Section~\ref{cudax:sec:datascience}), and simulation and communication
+(Section~\ref{cudax:sec:simulation}), followed by molecular forces with
+cuPotential (Section~\ref{cudax:sec:cupotential}). The sections are largely independent, and a
+reader who is interested in only one family can turn to it directly.

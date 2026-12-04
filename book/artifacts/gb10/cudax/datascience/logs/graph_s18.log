@@ -1,0 +1,62 @@
+### waitquiet: timeout, GPU utilization 89 %
+### 2026-12-03T18:08:25-08:00 host=spark-bc08 cmd: python graph_bench.py --scales 18 --nx_max 18 --louvain_nx_max 16
+### co-tenants before:
+### load: 21.06 16.88 18.21 18/1005 2119604
+R {"kind": "header", "bench": "graph_bench", "host": "spark-bc08", "argv": ["graph_bench.py", "--scales", "18", "--nx_max", "18", "--louvain_nx_max", "16"], "omp": "20", "time": "2026-12-03T18:08:25"}
+R {"kind": "probe", "tiny_us_min": 8.160015568137169, "tiny_us_med": 8.400005754083395, "bw_gbs_max": 209.9913878511592, "bw_gbs_med": 203.90597377774134, "loadavg": ["21.06", "16.88", "18.21"]}
+R {"kind": "graph", "scale": 18, "n": 173741, "m_undirected": 3806240, "gen_s": 0.16391413303790614, "build_s": 0.24023267201846465, "source": 233433}
+R {"kind": "nxbuild", "scale": 18, "seconds": 10.684048969007563}
+/home/skoranne/miniconda3/envs/cudax/lib/python3.12/site-packages/cugraph/link_analysis/pagerank.py:206: UserWarning: Pagerank expects the 'store_transposed' flag to be set to 'True' for optimal performance during the graph creation
+  warnings.warn(warning_msg, UserWarning)
+R {"kind": "algo", "algo": "pagerank", "lib": "cugraph", "scale": 18, "nv": 173741, "m": 3806240, "times": [0.05884580797282979, 0.009690894978120923, 0.011133884952869266, 0.009933185996487737, 0.010389957984443754], "check": 0.0033776629716157913, "min": 0.009690894978120923, "median": 0.010389957984443754, "n": 5}
+R {"kind": "algo", "algo": "pagerank", "lib": "networkx", "scale": 18, "nv": 173741, "m": 3806240, "times": [9.268846990016755, 12.352182440983597, 17.515381605015136], "check": 0.003592325747828822, "min": 9.268846990016755, "median": 12.352182440983597, "n": 3}
+R {"kind": "algo1", "algo": "pagerank", "lib": "nx-cugraph(first)", "scale": 18, "seconds": 8.75675520900404}
+/home/skoranne/miniconda3/envs/cudax/lib/python3.12/site-packages/networkx/utils/backends.py:1386: UserWarning: Note: conversions to backend graphs are saved to cache (`G.__networkx_cache__` on the original graph) by default.
+
+This warning means the cached graph is being used for the 'cugraph' backend in the call to pagerank.
+
+For the cache to be consistent (i.e., correct), the input graph must not have been manually mutated since the cached graph was created. Examples of manually mutating the graph data structures resulting in an inconsistent cache include:
+
+    >>> G[u][v][key] = val
+
+and
+
+    >>> for u, v, d in G.edges(data=True):
+    ...     d[key] = val
+
+Using methods such as `G.add_edge(u, v, weight=val)` will correctly clear the cache to keep it consistent. You may also use `G.__networkx_cache__.clear()` to manually clear the cache, or set `G.__networkx_cache__` to None to disable caching for G. Enable or disable caching globally via `nx.config.cache_converted_graphs` config.
+
+To disable this warning:
+
+    >>> nx.config.warnings_to_ignore.add("cache")
+
+  warnings.warn(
+R {"kind": "algo", "algo": "pagerank", "lib": "nx-cugraph", "scale": 18, "nv": 173741, "m": 3806240, "times": [0.159700601012446, 0.15796507999766618, 0.156996238976717, 0.15926637302618474, 0.14941176498541608], "check": 0.0035923257478288188, "min": 0.14941176498541608, "median": 0.15796507999766618, "n": 5}
+R {"kind": "algo", "algo": "bfs", "lib": "cugraph", "scale": 18, "nv": 173741, "m": 3806240, "times": [0.07964381901547313, 0.010974923032335937, 0.009424299991223961, 0.01034176500979811, 0.01071221596794203], "check": [173633, 4], "min": 0.009424299991223961, "median": 0.01071221596794203, "n": 5}
+R {"kind": "algo", "algo": "bfs", "lib": "networkx", "scale": 18, "nv": 173741, "m": 3806240, "times": [1.8450931070256047, 2.0880288729676977, 2.1362858550273813], "check": [173633, 4], "min": 1.8450931070256047, "median": 2.0880288729676977, "n": 3}
+/home/skoranne/miniconda3/envs/cudax/lib/python3.12/site-packages/networkx/utils/backends.py:1386: UserWarning: Note: conversions to backend graphs are saved to cache (`G.__networkx_cache__` on the original graph) by default.
+
+This warning means the cached graph is being used for the 'cugraph' backend in the call to single_source_shortest_path_length.
+
+For the cache to be consistent (i.e., correct), the input graph must not have been manually mutated since the cached graph was created. Examples of manually mutating the graph data structures resulting in an inconsistent cache include:
+
+    >>> G[u][v][key] = val
+
+and
+
+    >>> for u, v, d in G.edges(data=True):
+    ...     d[key] = val
+
+Using methods such as `G.add_edge(u, v, weight=val)` will correctly clear the cache to keep it consistent. You may also use `G.__networkx_cache__.clear()` to manually clear the cache, or set `G.__networkx_cache__` to None to disable caching for G. Enable or disable caching globally via `nx.config.cache_converted_graphs` config.
+
+To disable this warning:
+
+    >>> nx.config.warnings_to_ignore.add("cache")
+
+  warnings.warn(
+R {"kind": "algo", "algo": "bfs", "lib": "nx-cugraph", "scale": 18, "nv": 173741, "m": 3806240, "times": [0.10276964399963617, 0.10272674699081108, 0.10237794503336772, 0.10066572000505403, 0.10451530903810635], "check": [173633, 4], "min": 0.10066572000505403, "median": 0.10272674699081108, "n": 5}
+R {"kind": "algo", "algo": "sssp", "lib": "cugraph", "scale": 18, "nv": 173741, "m": 3806240, "times": [0.07963706599548459, 0.06768810201901942, 0.0714322340209037, 0.06181729200761765, 0.0654412800213322], "check": 2.2724149227142334, "min": 0.06181729200761765, "median": 0.06768810201901942, "n": 5}
+R {"kind": "algo", "algo": "sssp", "lib": "networkx", "scale": 18, "nv": 173741, "m": 3806240, "times": [7.954571891983505, 8.287589896994177, 8.37729870696785], "check": 2.272414789069444, "min": 7.954571891983505, "median": 8.287589896994177, "n": 3}
+R {"kind": "algo", "algo": "louvain", "lib": "cugraph", "scale": 18, "nv": 173741, "m": 3806240, "times": [4.523127629014198, 4.4569006899837404, 4.4341844790033065, 4.322835786966607, 5.071409008989576], "check": [0.09146043658256531, 104], "min": 4.322835786966607, "median": 4.4569006899837404, "n": 5}
+### co-tenants after:
+### exit 0

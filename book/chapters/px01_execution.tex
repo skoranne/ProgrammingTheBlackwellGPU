@@ -1,79 +1,83 @@
 \chapter{The Execution Model: Threads, Warps and Blocks}\label{ch:exec}
 
-This chapter follows one kernel from the launch statement to the exit of its
-last thread. It separates the model the programmer writes for, a grid of
-blocks of threads, from what the device does with it: blocks are assigned to
-streaming multiprocessors, threads are executed 32 at a time in warps, and a
-multiprocessor switches between the warps it holds whenever one of them has
-to wait. Each mechanism is tied to a measurement on the \GB{} and the \TX{}:
-the cost of a launch, a sweep over block sizes, a sweep over the amount of
-work per thread, the occupancy that Nsight Compute reports for six kernels of
-the suite, and two experiments written for this chapter that restrict
+In this chapter we follow a single kernel from its launch statement to the
+exit of its last thread. Along the way we separate the model which the
+programmer writes for, a grid of blocks of threads, from what the device
+actually does with it; the blocks are assigned to streaming multiprocessors,
+the threads are executed 32 at a time in warps, and a multiprocessor switches
+between the warps it holds whenever one of them has to wait. I have tied each
+of these mechanisms to a measurement on the \GB{} and the \TX{}, namely the
+cost of a launch, a sweep over block sizes, a sweep over the amount of work
+per thread, the occupancy which Nsight Compute reports for six kernels of the
+suite, and two experiments written specially for this chapter, which restrict
 occupancy and provoke branch divergence on purpose. The compilers and the
-code they produce are the subject of the chapters that follow; device memory
-is the subject of Chapter~\ref{ch:devmem}.
+code they produce are discussed in the chapters which follow, and device
+memory in Chapter~\ref{ch:devmem}.
 
 \begin{cellnote}
-On the \cbe{} the execution model was the hardware, with nothing in between.
-An SPE thread was created by the PPE with \code{spe\_context\_create} and
-\code{spe\_context\_run}, the call blocked until the SPU program stopped,
-and the program was an ELF image, compiled by an SPU-specific GCC or XLC
-back end, that was embedded in the PPE executable and copied to the local
-store. Eight SPEs meant eight threads, each with 128 registers of 128 bits
-and four-wide SIMD that the programmer wrote by hand with intrinsics. If two
-elements of a vector needed different treatment, the programmer computed both
-results and chose with \code{spu\_sel}.
+On the \cbe{} the execution model was the hardware itself, with nothing in
+between. The PPE created an SPE thread with \code{spe\_context\_create} and
+\code{spe\_context\_run}, the call blocked until the SPU program stopped, and
+the program was an ELF image (compiled by an SPU-specific GCC or XLC back end)
+which was embedded in the PPE executable and copied to the local store. Eight
+SPEs meant eight threads, each with 128 registers of 128 bits and a four-wide
+SIMD unit which we programmed by hand with intrinsics. If two elements of a
+vector needed different treatment, we computed both results and chose between
+them with \code{spu\_sel}.
 \begin{itemize}\setlength{\itemsep}{1pt}
-\item The GPU keeps the idea of \emph{many identical small processors}, the
-  streaming multiprocessors, but puts a scheduler between the program and
-  them. The program names threads, at most a few billion; the device decides
-  where and when each of them runs.
-\item The SIMD width is 32 and is hidden. The programmer writes scalar code
+\item The GPU keeps the idea of \emph{many identical small processors} (the
+  streaming multiprocessors), but places a scheduler between them and the
+  program. The program names threads, up to a few billion of them, and the
+  device decides where and when each one runs.
+\item The SIMD width is 32, and it is hidden from us. We write scalar code
   for one thread; the hardware runs 32 threads per instruction and does the
-  equivalent of \code{spu\_sel} itself, by masking lanes. What was a coding
-  technique on the SPU is the definition of the machine here.
-\item A launch does not block. The call that started an SPU returned when
-  the SPU stopped; a kernel launch returns in two microseconds and the
-  kernel runs later.
-\item An SPE that waited for a DMA transfer was idle unless the programmer
-  had arranged double buffering. A multiprocessor that holds 48 warps runs
-  another warp while one waits for memory, without any help from the
+  equivalent of \code{spu\_sel} on its own, by masking lanes. Thus what was a
+  coding technique on the SPU has become the very definition of the machine.
+\item A launch does not block. The call which started an SPU returned only
+  when the SPU stopped, whereas a kernel launch returns in two microseconds
+  and the kernel runs some time later.
+\item An SPE waiting for a DMA transfer sat idle unless we had arranged
+  double buffering. A multiprocessor holding 48 warps simply runs another
+  warp while one of them waits for memory, without any help from the
   program.
 \end{itemize}
 \end{cellnote}
 
 \section{Two descriptions of one kernel}
 
-Chapter~\ref{ch:gpu} introduced the hierarchy of grid, block and thread and
-Chapter~\ref{ch:hello} used it. That hierarchy is a \emph{logical} model: it
-says how threads are named and which threads may cooperate. A kernel launch
-\code{k<<<g, b>>>(...)} creates $g$ blocks of $b$ threads; a thread finds its
-own name in \code{blockIdx} and \code{threadIdx}; the threads of one block
-share a shared-memory area and can wait for each other at a barrier. Nothing
-in the model says how many threads run at the same instant, or in which
-order.
+We introduced the hierarchy of grid, block and thread in
+Chapter~\ref{ch:gpu}, and used it in Chapter~\ref{ch:hello}. That hierarchy
+is a \emph{logical} model, in the sense that it says how threads are named
+and which threads may cooperate. A kernel launch \code{k<<<g, b>>>(...)}
+creates $g$ blocks of $b$ threads; each thread finds its own name in
+\code{blockIdx} and \code{threadIdx}, and the threads of one block share a
+shared-memory area and can wait for each other at a barrier. Note that
+nothing in the model says how many threads run at the same instant, or in
+which order.
 
-The \emph{physical} description has different nouns.
+The \emph{physical} description uses a different vocabulary.
 \begin{description}\setlength{\itemsep}{1pt}
-\item[Streaming multiprocessor (SM).] The unit that is replicated on the
-  chip: 48 on the \GB, 2 on the \TX. An SM has execution units, a register
-  file, a memory that is divided between shared memory and a first-level
-  cache, and a scheduler.
-\item[Warp.] A group of 32 threads of one block that the SM executes
-  together, one instruction at a time for all of them. The threads of a warp
-  are its \emph{lanes}. The warp, not the thread, is what an SM schedules.
-\item[Resident block.] A block that has been assigned to an SM and holds
-  resources there: registers for every thread, its shared memory, one warp
-  slot per 32 threads. A block stays on its SM from the start of its first
-  thread to the end of its last; blocks do not migrate.
+\item[Streaming multiprocessor (SM).] This is the unit which is replicated
+  on the chip; there are 48 of them on the \GB{} and 2 on the \TX. An SM has
+  execution units, a register file, a memory which is divided between shared
+  memory and a first-level cache, and a scheduler.
+\item[Warp.] A group of 32 threads of one block which the SM executes
+  together, one instruction at a time for all of them; the threads of a warp
+  are called its \emph{lanes}. An SM schedules warps, and never individual
+  threads.
+\item[Resident block.] A block which has been assigned to an SM and holds
+  resources there, namely registers for every thread, its shared memory, and
+  one warp slot per 32 threads. A block stays on its SM from the start of its
+  first thread to the end of its last; blocks do not migrate.
 \item[Wave.] One filling of the SMs with blocks. If the grid has more blocks
   than can be resident at once, the remaining blocks wait, and a new block
-  starts whenever a resident one ends.
+  is started whenever a resident one ends.
 \end{description}
 Figure~\ref{fig:px01-map} shows how the two descriptions correspond. Blocks
-map to SMs, many to one; consecutive groups of 32 threads of a block map to
-warps; the thread itself, the only thing the source code mentions, is a lane
-of a warp and has no independent existence in the hardware.
+map to SMs, many to one, and consecutive groups of 32 threads of a block map
+to warps; the thread itself, which is the only thing the source code
+mentions, is merely a lane of a warp and has no independent existence in the
+hardware.
 
 \begin{figure}[tbp]
 \centering
@@ -117,25 +121,27 @@ of a warp and has no independent existence in the hardware.
   \node[note, text width=66mm] at (112,-20) {per SM: register file, shared memory / L1,\\execution units, warp scheduler};
 \end{tikzpicture}
 \caption{The logical hierarchy and its physical counterpart. A block is
-placed on one streaming multiprocessor and stays there; its threads are
-executed as warps of 32 (block 5: the four green warp slots of SM~1). Other
-blocks (other colors) are resident on the same SM at the same time.}\label{fig:px01-map}
+placed on one streaming multiprocessor and remains there, and its threads are
+executed as warps of 32 (for block 5, the four green warp slots of SM~1).
+Other blocks (shown in other colors) are resident on the same SM at the same
+time.}\label{fig:px01-map}
 \end{figure}
 
 \subsection{What the device query says about the machine}
 
-Most of what is public about the physical side of a particular GPU is in its
-device query. Table~\ref{tab:px01-dq} repeats, from
-\code{sysinfo/spark/DQ\_CUDA13\_1.txt} and \code{sysinfo/tx2/DQ.txt}, the
-lines that concern execution, and adds four rows that follow from them by
-division.
+Most of what is publicly known about the physical side of a particular GPU
+can be found in its device query. In Table~\ref{tab:px01-dq} I have repeated
+the lines which concern execution, taken from
+\code{sysinfo/spark/DQ\_CUDA13\_1.txt} and \code{sysinfo/tx2/DQ.txt}, and
+added four rows which follow from them by division.
 
 \begin{table}[tbp]\centering\small
 \caption{Execution resources of the two GPUs. The upper part is copied from
-the device queries; the lower part is arithmetic on those lines. The
-per-SM register file (64K 32-bit registers on both devices) is not in the
-device query of the \TX, which prints only the per-block limit; the last row
-uses it and the allocation unit of 8 registers per thread.}\label{tab:px01-dq}
+the device queries, and the lower part is arithmetic on those lines. The
+per-SM register file (64K 32-bit registers on both devices) does not appear
+in the device query of the \TX, which prints only the per-block limit; the
+last row uses it, together with the allocation unit of 8 registers per
+thread.}\label{tab:px01-dq}
 \begin{tabular}{lrr}
 \toprule
  & \TX{} (cc 6.2) & \GB{} (cc 12.1) \\
@@ -157,69 +163,72 @@ Registers per thread at full occupancy & 32 & 40 \\
 \end{tabular}
 \end{table}
 
-Three observations prepare the rest of the chapter. First, the two devices
-have the same number of ``CUDA cores'' per SM, 128, but an SM holds 1536 or
-2048 threads. The cores are what executes; the thread slots are what is
-resident. An SM holds twelve to sixteen times more threads than it can
-execute in one cycle, and Section~\ref{sec:px01-latency} shows what the
-surplus is for. Second, the \GB{} has fewer thread slots per SM than the
-much older \TX. The line ``registers available per block'' is a per-block
-limit, not the register file: on the \GB{} the two coincide at 65536, but on
-the \TX{} (compute capability 6.2) a block may use 32768 registers while the
-SM has 65536, the same register file as the \GB. The register file divided by
-the thread slots gives $65536/2048 = 32$ registers per thread on the \TX{}
-and $65536/1536 = 42.7$ on the \GB{} before registers limit the number of
-resident threads; because registers are allocated per thread in units of 8,
-the usable ceiling on the \GB{} is 40. Third, the whole device
-holds 4096 threads on the \TX{} and 73728 on the \GB: a problem with fewer
-independent pieces than that cannot fill the machine, and we shall see two
-kernels of the suite that do not.
+Three observations from this table prepare the ground for the rest of the
+chapter. First, the two devices have the same number of ``CUDA cores'' per
+SM, 128, and yet an SM holds 1536 or 2048 threads. The cores are what
+executes, whereas the thread slots are what is resident; thus an SM holds
+twelve to sixteen times more threads than it can execute in one cycle, and
+in Section~\ref{sec:px01-latency} we shall see what this surplus is for.
+Second, the \GB{} has fewer thread slots per SM than the much older \TX.
+Note that the line ``registers available per block'' gives a per-block limit
+and should not be read as the size of the register file; on the \GB{} the two
+coincide at 65536, but on the \TX{} (compute capability 6.2) a block may use
+32768 registers while the SM has 65536, the same register file as the \GB.
+Dividing the register file by the thread slots gives $65536/2048 = 32$
+registers per thread on the \TX{} and $65536/1536 = 42.7$ on the \GB{} before
+registers begin to limit the number of resident threads; since registers are
+allocated per thread in units of 8, the usable ceiling on the \GB{} is 40.
+Third, the whole device holds 4096 threads on the \TX{} and 73728 on the \GB,
+so a problem with fewer independent pieces than that cannot fill the
+machine; we shall meet two kernels of the suite which do not.
 
 \section{The launch}\label{sec:px01-launch}
 
 \subsection{What a launch statement does}
 
-The statement
+Consider the statement
 \begin{lstlisting}
 triad_k<<<grid, bs>>>(da, db, dc, s, n);
 \end{lstlisting}
-is ordinary C++ to the host compiler after \code{nvcc} has rewritten it
-(Chapter~\ref{ch:nvcc} shows the rewritten form). At run time it does four
-things on the host: it evaluates the arguments, copies them by value into a
-small buffer, calls the runtime function \code{cudaLaunchKernel} with the
-address of a stub that identifies the kernel, the grid and block dimensions,
-the amount of dynamic shared memory and a stream, and returns. The driver
-places a command into a queue that the device reads. The kernel has usually
-not started when the statement returns.
+Once \code{nvcc} has rewritten it, this is ordinary C++ to the host compiler
+(the rewritten form is shown in Chapter~\ref{ch:nvcc}). At run time it does
+four things on the host. It evaluates the arguments, copies them by value
+into a small buffer, calls the runtime function \code{cudaLaunchKernel} (with
+the address of a stub which identifies the kernel, the grid and block
+dimensions, the amount of dynamic shared memory and a stream), and then
+returns. The driver places a command into a queue which the device reads, so
+that when the statement returns the kernel has usually not yet started.
 
-The full form of the launch has four parameters,
+In its full form the launch takes four parameters,
 \code{k<<<grid, block, shared, stream>>>}. The first two are of type
-\code{dim3}; a missing dimension is 1. The third is the number of bytes of
-\emph{dynamic} shared memory per block, in addition to any \code{\_\_shared\_\_}
-array of fixed size in the kernel; it will be used in
-Section~\ref{sec:px01-occexp} as a way to restrict occupancy. The fourth
+\code{dim3}, and a missing dimension is taken to be 1. The third is the
+number of bytes of \emph{dynamic} shared memory per block, in addition to any
+\code{\_\_shared\_\_} array of fixed size in the kernel; we shall use it in
+Section~\ref{sec:px01-occexp} as a means of restricting occupancy. The fourth
 names the queue.
 
-Because arguments are copied at the time of the launch, a kernel sees the
-values its arguments had when the launch statement was executed, even if the
-host changes the variables before the kernel runs. Pointers are copied as
-pointers: what they point to is read when the kernel runs. The suite relies
-on this in every program, for instance when \code{sort} launches 253 kernels
-whose stage and pass numbers are loop variables of the host.
+Since the arguments are copied at the time of the launch, a kernel sees the
+values which its arguments had when the launch statement was executed, even
+if the host changes the variables before the kernel runs. Pointers, of
+course, are copied as pointers, and what they point to is read only when the
+kernel runs. Every program in the suite relies on this, for instance when
+\code{sort} launches 253 kernels whose stage and pass numbers are loop
+variables of the host.
 
 \subsection{The launch is a queue entry}
 
-A \emph{stream} is a queue of operations for the device that are executed in
-the order in which they were issued. A program that never mentions streams
-uses the default stream for everything. Operations of one stream never
-overlap; this is why the suite can launch a kernel and then copy its result
-with \code{cudaMemcpy} without any explicit wait: the copy is queued behind
-the kernel, and \code{cudaMemcpy} itself returns only when the copy is done.
-The explicit wait is \code{cudaDeviceSynchronize()}, which blocks the host
-thread until every stream is empty.
+A \emph{stream} is a queue of operations for the device, which are executed
+in the order in which they were issued; a program which never mentions
+streams uses the default stream for everything. Operations of one stream
+never overlap, and this is why the suite can launch a kernel and then copy
+its result with \code{cudaMemcpy} without any explicit wait (the copy is
+queued behind the kernel, and \code{cudaMemcpy} itself returns only once the
+copy is done). The explicit wait is \code{cudaDeviceSynchronize()}, which
+blocks the host thread until every stream is empty.
 
-Figure~\ref{fig:px01-queue} shows the two time lines. The host side of a
-launch costs microseconds; the kernels execute later, one after another.
+The two time lines are shown in Figure~\ref{fig:px01-queue}. The host side of
+a launch costs a few microseconds, and the kernels execute later, one after
+another.
 
 \begin{figure}[tbp]
 \centering
@@ -246,20 +255,21 @@ launch costs microseconds; the kernels execute later, one after another.
   \draw[-{Stealth[length=2mm]}, black!60] (0,-14) -- (130,-14) node[note, anchor=north east] {time};
   \node[note] at (17,26) {1.9\,\textmu s each (\GB)};
 \end{tikzpicture}
-\caption{A kernel launch enters a queue and returns. The kernels of one
-stream execute in order, each using the whole device; the host learns that
-they are finished only by waiting.}\label{fig:px01-queue}
+\caption{A kernel launch enters a queue and returns at once. The kernels of
+one stream execute in order, each using the whole device, and the host can
+learn that they have finished only by waiting.}\label{fig:px01-queue}
 \end{figure}
 
 The \code{triad} program of the suite measures both costs with an empty
-kernel, \code{empty\_k<<<1, 1>>>()}: 2000 launches each followed by a
-synchronization, and 2000 launches followed by a single synchronization
-(\code{\benchsrc/triad.cpp}, lines 40 to 54). Table~\ref{tab:px01-launch}
-gives the result from \code{data/summary.txt}.
+kernel, \code{empty\_k<<<1, 1>>>()}, once with 2000 launches each followed by
+a synchronization, and once with 2000 launches followed by a single
+synchronization (\code{\benchsrc/triad.cpp}, lines 40 to 54). The result,
+taken from \code{data/summary.txt}, is given in Table~\ref{tab:px01-launch}.
 
 \begin{table}[tbp]\centering\small
-\caption{Cost of launching an empty kernel, 2000 launches, best of three
-(\code{triad\_gpu}). The per-launch columns are the totals divided by 2000.}
+\caption{The cost of launching an empty kernel, for 2000 launches, best of
+three (\code{triad\_gpu}). The per-launch columns are the totals divided by
+2000.}
 \label{tab:px01-launch}
 \begin{tabular}{lrrrrr}
 \toprule
@@ -274,108 +284,114 @@ Quadro K600 & 0.019122 & 9.56\,\textmu s & 0.008110 & 4.06\,\textmu s & 2.4 \\
 \end{tabular}
 \end{table}
 
-On the \GB{} a queued launch costs 1.93\,\textmu s of host time, and a
-launch that the host waits for costs 4.90\,\textmu s: the difference, about
-3\,\textmu s, is the round trip of starting one thread on the device,
-noticing its end and waking the host. On the \TX{} the same round trip costs
-120\,\textmu s; a host that synchronizes after every launch can start only
-7412 kernels per second there. The two profiler runs of
-Chapter~\ref{ch:profiling} confirm the order of magnitude on real programs:
+On the \GB{} a queued launch costs 1.93\,\textmu s of host time, and a launch
+which the host waits for costs 4.90\,\textmu s; the difference of about
+3\,\textmu s is the round trip of starting one thread on the device, noticing
+its end, and waking the host. On the \TX{} the same round trip costs
+120\,\textmu s, so that a host which synchronizes after every launch can
+start only 7412 kernels per second there. The two profiler runs of
+Chapter~\ref{ch:profiling} confirm the order of magnitude on real programs;
 under Nsight Systems the 1012 calls of \code{cudaLaunchKernel} made by
 \code{sort\_gpu} took 4.11\,\textmu s on average (median 3.12\,\textmu s),
 while the kernels they started ran for 56.3\,\textmu s each on the device.
 
-Two consequences follow for programs.
+Two consequences follow for the programs we write.
 \begin{itemize}\setlength{\itemsep}{1pt}
-\item \emph{A timing without a synchronization measures the queue, not the
-  kernel.} Every timed region of the suite ends either in
-  \code{cudaDeviceSynchronize()} or in a \code{cudaMemcpy} from the device.
+\item \emph{A timing taken without a synchronization measures the queue,
+  and tells us nothing about the kernel.} For this reason every timed region
+  of the suite ends either in \code{cudaDeviceSynchronize()} or in a
+  \code{cudaMemcpy} from the device.
 \item \emph{An error inside a kernel is reported late.} The launch call can
-  only report errors of the launch itself (an invalid block size, too much
-  shared memory). A fault during execution surfaces as the return value of a
-  later runtime call, which is why the suite checks the return value of
-  every call with the macro \code{CK} of \code{bench.h}.
+  report only errors of the launch itself (an invalid block size, or too much
+  shared memory, say). A fault during execution surfaces as the return value
+  of some later runtime call, which is why the suite checks the return value
+  of every call with the macro \code{CK} of \code{bench.h}.
 \end{itemize}
-The first launch of a kernel in a process is a special case: it includes
-loading the code and, for a binary built for another architecture,
-compiling the embedded PTX (23\,ms on the \GB). That belongs to
-Chapter~\ref{ch:nvcc}; every measurement of this chapter is taken after a
+The first launch of a kernel in a process is a special case, since it
+includes loading the code and, for a binary built for another architecture,
+compiling the embedded PTX (23\,ms on the \GB). That topic belongs to
+Chapter~\ref{ch:nvcc}, and every measurement in this chapter is taken after a
 warm-up launch.
 
 \subsection{More than one stream}
 
-A program can create further streams with \code{cudaStreamCreate} and pass
-one as the fourth launch parameter. Kernels in different streams have no
-order with respect to each other, and the device may run them at the same
-time if resources allow: blocks of both kernels are then resident on the SMs
-together. Streams matter in two situations: to overlap a copy with a kernel
-(both device queries report ``concurrent copy and kernel execution: yes,
-with 1 copy engine''), and to run several small kernels, none of which
-fills the device, side by side. The second case is not hypothetical here:
-Section~\ref{sec:px01-ncu} shows that \code{fplan} at its default size
-uses 32 of the 48 SMs with two warps each. The suite does not use streams;
-every kernel was run alone, and we do not report a measurement of
-concurrent kernels. Host threads share the device in the same way: each
-launch enters a stream, and the default stream is common to all threads of a
-process, so that launches from several threads into it are serialized.
+A program can create further streams with \code{cudaStreamCreate}, and pass
+one of them as the fourth launch parameter. Kernels in different streams
+have no order with respect to each other, and the device may run them at the
+same time if resources allow, in which case blocks of both kernels are
+resident on the SMs together. Streams matter in two situations, namely to
+overlap a copy with a kernel (both device queries report ``concurrent copy
+and kernel execution: yes, with 1 copy engine''), and to run side by side
+several small kernels, none of which fills the device. The second case is by
+no means hypothetical; in Section~\ref{sec:px01-ncu} we shall see that
+\code{fplan} at its default size uses 32 of the 48 SMs, with two warps each.
+However, the suite does not use streams; every kernel was run alone, and I do
+not report any measurement of concurrent kernels. Host threads share the
+device in the same way: each launch enters a stream, and since the default
+stream is common to all the threads of a process, launches into it from
+several threads are serialized.
 
 \section{Warps: how threads are executed}\label{sec:px01-warp}
 
 \subsection{Single instruction, multiple threads}
 
-When a block becomes resident, the SM divides it into warps: threads 0 to 31
-form warp 0, threads 32 to 63 warp 1, and so on, in order of the linear
-thread index $x + y\,D_x + z\,D_x D_y$ for a two- or three-dimensional
-block. A block of 256 threads is 8 warps; a block of 100 threads is 4 warps,
-of which the last has 4 threads and 28 lanes that are never used.
+When a block becomes resident, the SM divides it into warps. Threads 0 to 31
+form warp 0, threads 32 to 63 form warp 1, and so on, in the order of the
+linear thread index $x + y\,D_x + z\,D_x D_y$ for a two- or three-dimensional
+block. Thus a block of 256 threads makes 8 warps, while a block of 100
+threads makes 4 warps, the last of which has 4 threads and 28 lanes which
+are never used.
 
 A warp executes one instruction at a time for all of its lanes. The
-instruction is the same for every lane; the operands are not, because every
-lane has its own registers. An addition \code{r3 = r1 + r2} executed by a
-warp is 32 additions on 32 different triples of registers. NVIDIA calls this
-\emph{single instruction, multiple threads} (SIMT). It differs from the SIMD
-of a CPU or of the SPU in who sees the vector: with SIMD the compiler or the
-programmer writes vector instructions on vector registers; with SIMT the
-instruction stream is scalar, and the grouping into vectors of 32 is done by
-the hardware at run time. This is why Chapter~\ref{ch:sass} can show machine
-code for a kernel without any vector instruction in it.
+instruction is the same for every lane, but the operands differ, since every
+lane has its own registers; an addition \code{r3 = r1 + r2} executed by a
+warp is really 32 additions on 32 different triples of registers. NVIDIA
+calls this \emph{single instruction, multiple threads} (SIMT). It differs
+from the SIMD of a CPU or of the SPU in who sees the vector. With SIMD the
+compiler or the programmer writes vector instructions on vector registers;
+with SIMT the instruction stream is scalar, and the grouping into vectors of
+32 is done by the hardware at run time. This is why in
+Chapter~\ref{ch:sass} we can show the machine code of a kernel which contains
+no vector instruction at all.
 
-The textbook form of the mechanism, and the form that describes Pascal
-devices such as the \TX, gives each warp two pieces of state besides the
-registers of its lanes: a \emph{program counter} and an \emph{active mask}
-of 32 bits. A lane whose mask bit is 0 does not execute the current
-instruction: it writes no register and no memory. Lanes are masked off for
-three reasons: the lane does not exist (the last warp of a block whose size
-is not a multiple of 32), its thread has returned, or its thread is on a
-different path of the program than the one the warp is executing. The third
-case is branch divergence, the subject of Section~\ref{sec:px01-div}.
+In the textbook form of the mechanism, which is also the form that describes
+Pascal devices such as the \TX, each warp has two pieces of state besides
+the registers of its lanes, a \emph{program counter} and an \emph{active
+mask} of 32 bits. A lane whose mask bit is 0 does not execute the current
+instruction, and writes neither a register nor memory. A lane can be masked
+off for one of three reasons: the lane does not exist (in the last warp of a
+block whose size is not a multiple of 32), its thread has already returned,
+or its thread is on a different path of the program from the one the warp is
+executing. The third case is branch divergence, which we take up in
+Section~\ref{sec:px01-div}.
 
-Since the Volta generation NVIDIA documents a refinement, \emph{independent
-thread scheduling}: the device keeps a program counter and a call stack for
-every thread rather than for every warp, and groups, at each step, those
-threads of a warp that are at the same instruction. The \GB{} belongs to
-this family. The refinement changes which programs are legal (a thread may
-now wait for another thread of its own warp, which deadlocked on older
-devices), and it means that code must not assume that the lanes of a warp
-advance in lock step. It does not change the cost model: at any moment a
-warp executes one instruction for a subset of its lanes, and lanes at a
-different instruction wait. The experiment of Section~\ref{sec:px01-div}
-measures the cost that the simple model predicts, on both devices.
+Since the Volta generation NVIDIA has documented a refinement called
+\emph{independent thread scheduling}, in which the device keeps a program
+counter and a call stack for every thread (rather than for every warp) and
+groups, at each step, those threads of a warp which are at the same
+instruction; the \GB{} belongs to this family. The refinement changes which
+programs are legal (a thread may now wait for another thread of its own warp,
+which deadlocked on older devices), and it means that our code must not
+assume that the lanes of a warp advance in lock step. However, the cost model
+remains the same; at any moment a warp executes one instruction for a subset
+of its lanes, and the lanes at a different instruction wait. The experiment
+of Section~\ref{sec:px01-div} measures, on both devices, the cost which the
+simple model predicts.
 
-What is inside an SM of the \GB{} beyond this is not published in detail,
-and we do not guess. Two facts can be read from tools. The device query
-counts 128 cores per SM, that is, four times a warp. And Nsight Compute
-reports its cycle counters for three kinds of unit: the SM, the ``SMSP'',
-and the L1 cache; for every kernel we profiled the total of elapsed SMSP
-cycles is four times the total of elapsed SM cycles (for \code{mm\_naive},
-1,949,003,808 against 487,250,952 in
-\code{\artgb/ncu\_mm\_naive.txt}). An SM of the \GB{} therefore consists of
-four sub-partitions, and that is as far as the documentation at our
-disposal goes.
+Beyond this, the inside of an SM of the \GB{} is not published in any detail,
+and I shall not guess at it. Two facts can, however, be read from the tools.
+The device query counts 128 cores per SM, that is, four times a warp; and
+Nsight Compute reports its cycle counters for three kinds of unit, the SM,
+the ``SMSP'' and the L1 cache. For every kernel we profiled, the total of
+elapsed SMSP cycles is four times the total of elapsed SM cycles (for
+\code{mm\_naive}, 1,949,003,808 against 487,250,952 in
+\code{\artgb/ncu\_mm\_naive.txt}). We conclude that an SM of the \GB{}
+consists of four sub-partitions, and that is as far as the documentation at
+our disposal allows us to go.
 
 \subsection{A warp with idle lanes: the block-size sweep}\label{sec:px01-bs}
 
-The first measurement shows the warp directly. The program
+Our first measurement exposes the warp directly. The program
 \code{\compsrc/\allowbreak blocksize.cpp} takes the merit-factor kernel of
 Chapter~\ref{ch:basic}, in which every thread does the same amount of
 straight-line integer work, and launches the same problem with every block
@@ -385,19 +401,19 @@ size from 1 to 1024:
 \lstinputlisting[style=cuda, firstline=22, lastline=29]{\compsrc/blocksize.cpp}
 
 The problem is the search over all $2^{26}$ sequences of length 27 (one bit
-is fixed by symmetry). A thread examines \code{chunk} consecutive sequences
-and writes the best of them; here \code{chunk} is 1024, so there are
-\code{nchunk} $= 65536$ threads whatever the block size is. Only the
-grouping changes: \code{grid} is 65536 blocks of one thread at one end and
-64 blocks of 1024 threads at the other. The loop launches once to warm up
-and then reports the best of three timed launches, each ended by a
-synchronization.
+is fixed by symmetry). Each thread examines \code{chunk} consecutive
+sequences and writes out the best of them; here \code{chunk} is 1024, so that
+there are \code{nchunk} $= 65536$ threads whatever the block size may be.
+Only the grouping changes; \code{grid} goes from 65536 blocks of one thread at
+one end of the sweep to 64 blocks of 1024 threads at the other. The loop launches once to
+warm up, and then reports the best of three timed launches, each of them
+ended by a synchronization.
 
 \begin{table}[tbp]\centering\small
-\caption{Block-size sweep of the merit kernel, $L = 27$, 65536 threads of
-1024 sequences each; seconds, best of three (\code{data/raw/compilers.txt}).
-The columns $t\,b/32$ scale the time by the fraction of live lanes in a
-warp, for $b \le 32$.}\label{tab:px01-bs}
+\caption{Block-size sweep of the merit kernel, $L = 27$, with 65536 threads
+of 1024 sequences each; times in seconds, best of three
+(\code{data/raw/compilers.txt}). For $b \le 32$ the columns $t\,b/32$ scale
+the time by the fraction of live lanes in a warp.}\label{tab:px01-bs}
 \begin{tabular}{rrrrrr}
 \toprule
  & & \multicolumn{2}{c}{\GB} & \multicolumn{2}{c}{\TX} \\
@@ -446,36 +462,37 @@ block size $b$ & blocks & $t$ (s) & $t\,b/32$ (ms) & $t$ (s) & $t\,b/32$ (ms) \\
 \draw[black!60, -{Stealth[length=1.5mm]}] (axis cs:600,0.0095) -- (axis cs:980,0.0045);
 \end{loglogaxis}
 \end{tikzpicture}
-\caption{Block-size sweep of the merit kernel on both GPUs (data of
+\caption{Block-size sweep of the merit kernel on both GPUs (the data of
 Table~\ref{tab:px01-bs}). Below one warp the time is inversely proportional
-to the block size; above it the block size hardly matters.}
+to the block size, while above it the block size hardly matters at all.}
 \label{fig:px01-bs}
 \end{figure}
 
-Table~\ref{tab:px01-bs} and Figure~\ref{fig:px01-bs} have two regimes with a
-sharp boundary at 32.
+In Table~\ref{tab:px01-bs} and Figure~\ref{fig:px01-bs} we can see two
+regimes, with a sharp boundary between them at 32.
 
 \paragraph{Below 32.} Each halving of the block size doubles the time. On
-the \TX{} the proportion is exact to half a percent: the column $t\,b/32$ is
-95.3 to 95.9\,ms throughout, and a block size of 1 is $3.050/0.0959 = 31.8$
-times slower than a block size of 32. The reason is that a block of fewer
-than 32 threads is still one warp. The SM gives it a warp slot, schedules it
-like any other warp, and executes each of its instructions with $b$ lanes
-active and $32-b$ lanes masked off. The number of warps resident on an SM is
-the same for every $b \le 32$, because for such small blocks it is set by
-the limit on resident \emph{blocks}, not on threads (24 blocks per SM on the
-\GB, as Nsight Compute reports in Section~\ref{sec:px01-ncu}; NVIDIA's
-occupancy tables list 32 for devices of compute capability 6.x, which we did
-not verify on the \TX). The same number of warps executing the same number of
-instructions per second deliver $b/32$ of the work. Figure~\ref{fig:px01-idle}
-draws the situation.
+the \TX{} the proportion holds to within half a percent; the column $t\,b/32$
+stays between 95.3 and 95.9\,ms throughout, and a block size of 1 is
+$3.050/0.0959 = 31.8$ times slower than a block size of 32. The reason is
+that a block of fewer than 32 threads is still a whole warp. The SM gives it
+a warp slot, schedules it like any other warp, and executes each of its
+instructions with $b$ lanes active and $32-b$ lanes masked off. Moreover, the
+number of warps resident on an SM is the same for every $b \le 32$, since for
+such small blocks it is set by the limit on resident \emph{blocks} rather
+than on threads (24 blocks per SM on the \GB, as Nsight Compute reports in
+Section~\ref{sec:px01-ncu}; NVIDIA's occupancy tables list 32 for devices of
+compute capability 6.x, which we did not verify on the \TX). Thus the same
+number of warps, executing the same number of instructions per second,
+deliver only $b/32$ of the work. The situation is drawn in
+Figure~\ref{fig:px01-idle}.
 
-On the \GB{} the proportion is close but not exact: block size 1 is
+On the \GB{} the proportion is close, though not exact; block size 1 is
 $0.0820/0.00280 = 29.3$ times slower than block size 32, and $t\,b/32$ falls
-from 2.80\,ms to 2.56\,ms. A warp with one live lane is, lane for lane,
-9\,\% \emph{more} productive than a full one. We do not know the cause; the
-ratio between neighboring rows (2.00, 1.98, 1.98, 1.94, 1.94) leaves no
-doubt about the mechanism.
+from 2.80\,ms to 2.56\,ms, so that a warp with one live lane is, lane for
+lane, 9\,\% \emph{more} productive than a full one. I do not know the cause
+of this; however, the ratio between neighboring rows (2.00, 1.98, 1.98, 1.94,
+1.94) leaves no doubt about the mechanism.
 
 \begin{figure}[tbp]
 \centering
@@ -493,82 +510,84 @@ doubt about the mechanism.
   \node[note, anchor=west] at (98,-15.5) {1 of 32: 32 times slower};
   \node[note] at (48,9) {one warp slot = 32 lanes; green = lane with a thread, gray = masked off};
 \end{tikzpicture}
-\caption{A block smaller than 32 threads occupies a whole warp slot. The SM
-spends the same time on the warp whatever number of lanes is alive.}
+\caption{A block of fewer than 32 threads occupies a whole warp slot, and the
+SM spends the same time on the warp however many of its lanes are alive.}
 \label{fig:px01-idle}
 \end{figure}
 
-\paragraph{From 32 up.} Once warps are full the block size has no first-order
-effect: on the \GB{} 32, 64 and 128 give the same 2.80\,ms, and the \TX{}
-moves by 8\,\% over the whole range, slowly improving toward large blocks.
-The block size decides how threads are \emph{grouped} for shared memory and
-barriers; it does not decide how many threads execute at a time. The small
-effects that remain on the \GB{} (3.01\,ms at 256, 2.94\,ms at 512 and
-3.89\,ms at 1024) come from the next level of the model, the assignment of
-blocks to SMs.
+\paragraph{From 32 up.} Once the warps are full, the block size has no
+first-order effect; on the \GB{} 32, 64 and 128 all give the same 2.80\,ms,
+and the \TX{} moves by 8\,\% over the whole range, improving slowly toward
+large blocks. The block size decides how threads are \emph{grouped} for shared
+memory and barriers, but it has no say in how many threads execute at a
+time. The small effects which remain on the \GB{} (3.01\,ms at 256, 2.94\,ms
+at 512 and 3.89\,ms at 1024) come from the next level of the model, namely
+the assignment of blocks to SMs.
 
 \section{Blocks: how the device is filled}\label{sec:px01-sched}
 
 \subsection{Resident blocks and waves}
 
-When a kernel starts, the device hands blocks to SMs until every SM is full
-or the grid is exhausted. ``Full'' means that the next block would exceed
-one of the per-SM limits that Section~\ref{sec:px01-occ} lists; for a simple
-kernel on the \GB{} the binding limit is the 48 warp slots, or the 24
-resident blocks when blocks have fewer than 64 threads. A block that has
-been placed runs to completion on its SM. When the last thread of a block
-returns, the block's resources are released together, and the SM receives
-the next block of the grid.
+When a kernel starts, the device hands out blocks to the SMs until either
+every SM is full or the grid is exhausted. By ``full'' we mean that the next
+block would exceed one of the per-SM limits listed in
+Section~\ref{sec:px01-occ}; for a simple kernel on the \GB{} the binding
+limit is the 48 warp slots, or the 24 resident blocks when blocks have fewer
+than 64 threads. A block which has been placed runs to completion on its SM.
+When the last thread of a block returns, all of the block's resources are
+released together, and the SM receives the next block of the grid.
 
-Nsight Compute names the distribution policy that our kernels ran under:
+Nsight Compute names the distribution policy under which our kernels ran, in
 the line ``Cluster Scheduling Policy: PolicySpread'' of its launch
-statistics. The name fits the behavior we measure below, in which the
-blocks of a small grid are spread over as many SMs as possible, one each,
-before any SM receives a second one. The order in which blocks start is not
-defined by CUDA, and a program must not depend on it.
+statistics. The name fits the behavior we measure below, in which the blocks
+of a small grid are spread over as many SMs as possible, one each, before any
+SM receives a second one. Note that CUDA does not define the order in which
+blocks start, and a program must not depend on it.
 
-The profiler also reports \emph{waves per SM}: the number of blocks of the
-grid divided by the number that can be resident on the whole device,
+The profiler also reports \emph{waves per SM}, which is the number of blocks
+of the grid divided by the number which can be resident on the whole device,
 \[
   \text{waves} \;=\; \frac{\text{grid size}}{\text{SMs} \times \text{resident blocks per SM}} .
 \]
-For \code{mm\_naive} it prints 32: $9216$ blocks, 48 SMs, 6 blocks of 256
-threads per SM, $9216 / 288 = 32$. For \code{triad} with
-131072 blocks of 256 it prints $455.11$, for \code{pi} $0.44$, and for
-\code{fplan} $0.03$. A value well above 1 means that every SM is busy until
-close to the end; a value below 1 means that the grid does not fill the
+For \code{mm\_naive} it prints 32, from $9216$ blocks, 48 SMs and 6 blocks
+of 256 threads per SM, $9216 / 288 = 32$. For \code{triad} with 131072
+blocks of 256 it prints $455.11$, for \code{pi} $0.44$, and for \code{fplan}
+$0.03$. A value well above 1 means that every SM is kept busy until close to
+the end, whereas a value below 1 means that the grid does not fill the
 device even once.
 
 \subsection{Quantization: the right-hand end of the sweep}
 
-With these rules the three slow points at the right of
-Table~\ref{tab:px01-bs} can be explained by counting. The work is the same
-for every block of a given size, so an SM finishes in a time proportional
-to the number of blocks it is given, and the kernel ends when the SM with
-the most blocks ends.
+With these rules in hand, the three slow points at the right of
+Table~\ref{tab:px01-bs} can be explained simply by counting. Since the work
+is the same for every block of a given size, an SM finishes in a time
+proportional to the number of blocks it is given, and the kernel ends when
+the SM with the most blocks ends.
 
 \begin{description}\setlength{\itemsep}{2pt}
-\item[$b = 128$:] 512 blocks, 12 resident per SM, so all are resident at
-  once: $512/48 = 10.67$ blocks per SM, some SMs with 10 and some with 11.
-  The busiest SM has $11/10.67 = 1.03$ times the average.
-\item[$b = 256$:] 256 blocks, 6 per SM fit: $256/48 = 5.33$, SMs with 5 and
-  with 6 blocks. The busiest has $6/5.33 = 1.125$ times the average.
-  Measured: $3.01/2.80 = 1.075$.
-\item[$b = 512$:] 128 blocks, 3 per SM fit: $128/48 = 2.67$, SMs with 2 and
-  with 3. Again $3/2.67 = 1.125$; measured $2.94/2.80 = 1.05$.
-\item[$b = 1024$:] 64 blocks, and only one block of 1024 threads fits in the
-  1536 thread slots of an SM. The first 48 blocks start at once, one per SM;
-  the remaining 16 can start only when the first wave ends, and then occupy
-  16 SMs while 32 are idle. Two waves, each with one block per SM, take the
-  time of $2 \times 48 = 96$ block slots for 64 blocks: 1.5 times the
-  balanced time. Measured: $3.89/2.80 = 1.39$.
+\item[$b = 128$:] There are 512 blocks and 12 can be resident per SM, so all
+  of them are resident at once, $512/48 = 10.67$ blocks per SM, with some SMs
+  holding 10 and some 11. The busiest SM has $11/10.67 = 1.03$ times the
+  average.
+\item[$b = 256$:] There are 256 blocks and 6 fit per SM, giving
+  $256/48 = 5.33$, with SMs holding 5 or 6 blocks. The busiest has
+  $6/5.33 = 1.125$ times the average; we measure $3.01/2.80 = 1.075$.
+\item[$b = 512$:] There are 128 blocks and 3 fit per SM, giving
+  $128/48 = 2.67$, with SMs holding 2 or 3. Again the busiest has
+  $3/2.67 = 1.125$ times the average; we measure $2.94/2.80 = 1.05$.
+\item[$b = 1024$:] There are 64 blocks, and only one block of 1024 threads
+  fits in the 1536 thread slots of an SM. The first 48 blocks start at once,
+  one per SM; the remaining 16 can start only when the first wave ends, and
+  they then occupy 16 SMs while 32 are idle. Two waves, each with one block
+  per SM, take the time of $2 \times 48 = 96$ block slots for 64 blocks,
+  which is 1.5 times the balanced time; we measure $3.89/2.80 = 1.39$.
 \end{description}
 
-Figure~\ref{fig:px01-waves} draws the last case. The count predicts which
-block sizes lose and in which order; the measured losses are consistently
-somewhat smaller than the count says (1.075 for 1.125, 1.39 for 1.5), which
-would be the case if an SM worked a little faster while other SMs are
-idle. We note the discrepancy and did not investigate it.
+The last case is drawn in Figure~\ref{fig:px01-waves}. The count predicts
+which block sizes lose, and in which order; the measured losses, however, are
+consistently somewhat smaller than the count says (1.075 for 1.125, 1.39 for
+1.5), which would be the case if an SM worked a little faster while other SMs
+are idle. I note the discrepancy here, but I did not investigate it further.
 
 \begin{figure}[tbp]
 \centering
@@ -591,39 +610,40 @@ idle. We note the discrepancy and did not investigate it.
   \node[note] at (22,-4) {one block time}; \node[note] at (66,-4) {one block time};
 \end{tikzpicture}
 \caption{The merit kernel with 64 blocks of 1024 threads on the 48 SMs of
-the \GB. One such block fills an SM, so the last 16 blocks form a second
-wave. Which SMs receive the second wave is not known; the figure puts them
-at the top.}\label{fig:px01-waves}
+the \GB. Since one such block fills an SM, the last 16 blocks form a second
+wave. We do not know which SMs receive the second wave; the figure simply
+puts them at the top.}\label{fig:px01-waves}
 \end{figure}
 
-The \TX{} shows none of this, and the count says why: with 2 SMs every one of
-these grids divides evenly, and with 2048 thread slots two blocks of 1024
-are resident per SM.
+The \TX{} shows none of this, and the count tells us why; with 2 SMs every
+one of these grids divides evenly, and with 2048 thread slots two blocks of
+1024 are resident per SM.
 
-The practical rule is modest. For a kernel of equal-sized, independent
-threads, any block size from 32 to 256 that is a multiple of 32 is as good
-as any other, provided the grid has many more blocks than the device has
-SMs. The suite uses 256 for one-dimensional kernels and $16 \times 16$ for
-two-dimensional ones, and the compilers of Chapters~\ref{ch:fortran}
-and~\ref{ch:openmp} choose 128 when left to themselves, as their
-\code{-Minfo} reports show.
+The practical rule which follows is a modest one. For a kernel of
+equal-sized, independent threads, any block size from 32 to 256 which is a
+multiple of 32 is as good as any other, provided that the grid has many more
+blocks than the device has SMs. The suite uses 256 for one-dimensional
+kernels and $16 \times 16$ for two-dimensional ones, and the compilers of
+Chapters~\ref{ch:fortran} and~\ref{ch:openmp} choose 128 when left to
+themselves, as their \code{-Minfo} reports show.
 
 \subsection{Too few threads: the granularity sweep}\label{sec:px01-gran}
 
-The second sweep of \code{blocksize.cpp} keeps the block size at 128 and
-varies how much work a thread does:
+The second sweep of \code{blocksize.cpp} keeps the block size fixed at 128,
+and varies instead the amount of work which each thread does:
 
 \lstinputlisting[style=cuda, firstline=31, lastline=38]{\compsrc/blocksize.cpp}
 
 With \code{chunk} sequences per thread there are $2^{26}/\code{chunk}$
-threads, from 67 million threads that examine one sequence each to 64
-threads that examine a million each. The total work is constant.
+threads, ranging from 67 million threads which examine one sequence each to
+64 threads which examine a million each, while the total work stays
+constant.
 
 \begin{table}[tbp]\centering\small
-\caption{Granularity sweep of the merit kernel, block size 128;
+\caption{Granularity sweep of the merit kernel, block size 128; times in
 seconds, best of three (\code{data/raw/compilers.txt}). The columns ``SMs
-used'' and ``warps per used SM'' are for the \GB{} and are counted from the
-grid as described in the text, not measured.}\label{tab:px01-gran}
+used'' and ``warps per used SM'' refer to the \GB; they are counted from the
+grid as described in the text, and were not measured.}\label{tab:px01-gran}
 \begin{tabular}{rrrrrrr}
 \toprule
 sequences & threads & blocks & SMs & warps per & \GB{} & \TX{} \\
@@ -672,85 +692,91 @@ per thread & & & used & used SM & $t$ (s) & $t$ (s) \\
 \end{loglogaxis}
 \end{tikzpicture}
 \caption{Granularity sweep of the merit kernel (Table~\ref{tab:px01-gran}).
-The dashed lines mark the number of threads that can be resident on each
-device. To the left of its line a device is partly empty.}
+The dashed lines mark the number of threads which can be resident on each
+device; to the left of its line a device is partly empty.}
 \label{fig:px01-gran}
 \end{figure}
 
-Read Table~\ref{tab:px01-gran} (Fig.~\ref{fig:px01-gran}) from the bottom. With 64 threads the grid is
-one block; it is placed on one SM, and of its four warps two have threads
-with work (the other 64 threads fail the test \code{c >= nchunk} and
-return). Forty-seven SMs are idle and the forty-eighth runs 2 warps where it
-could hold 48. The kernel takes 0.4146\,s, 148 times the 2.80\,ms of the
-standard configuration and 160 times the best row.
+It is best to read Table~\ref{tab:px01-gran} (Fig.~\ref{fig:px01-gran})
+from the bottom up. With 64 threads the grid is a single block, which is
+placed on one SM, and of its four warps only two have threads with work (the
+other 64 threads fail the test \code{c >= nchunk} and return). Forty-seven
+SMs are idle, and the forty-eighth runs 2 warps where it could hold 48. The
+kernel takes 0.4146\,s, which is 148 times the 2.80\,ms of the standard
+configuration and 160 times the best row.
 
-Each step up the table is then one multiplication.
+Each step up the table can then be accounted for by a single
+multiplication.
 \begin{itemize}\setlength{\itemsep}{1pt}
-\item 64 $\to$ 256 threads: two blocks on two SMs, each with four full
-  warps. Twice the SMs and twice the warps per SM: 4.00 times faster
-  ($0.4146 / 0.1037$).
-\item 256 $\to$ 1024 threads: eight blocks on eight SMs, four warps each.
-  Four times the SMs: $0.1037/0.0259 = 4.00$.
-\item 1024 $\to$ 4096 threads: 32 blocks on 32 SMs: $0.0259/0.00660 = 3.92$.
-\item 4096 $\to$ 16384 threads: 128 blocks. Now all 48 SMs are in use
-  ($1.5$ times more) and each holds $128/48 = 2.67$ blocks, 10.7 warps
-  instead of 4. The time falls by 1.96, less than the factor of 4 in
-  threads, because an SM does not become 2.67 times faster with 2.67 times
-  the warps; Section~\ref{sec:px01-occexp} measures that curve.
-\item 16384 $\to$ 65536 threads: 42.7 warps per SM; another factor of 1.2.
-  From here on the device is full and the time is flat within 8\,\%.
+\item 64 $\to$ 256 threads. Here we have two blocks on two SMs, each
+  with four full warps. Twice the SMs and twice the warps per SM make the
+  kernel 4.00 times faster ($0.4146 / 0.1037$).
+\item 256 $\to$ 1024 threads. We now have eight blocks on eight SMs,
+  with four warps each; four times the SMs give $0.1037/0.0259 = 4.00$.
+\item 1024 $\to$ 4096 threads. There are 32 blocks on 32 SMs, and
+  $0.0259/0.00660 = 3.92$.
+\item 4096 $\to$ 16384 threads. We have 128 blocks. Now all 48 SMs
+  are in use ($1.5$ times more), and each holds $128/48 = 2.67$ blocks, that
+  is 10.7 warps instead of 4. The time falls by 1.96, which is less than the
+  factor of 4 in threads, since an SM does not become 2.67 times faster with
+  2.67 times the warps; we measure that curve in
+  Section~\ref{sec:px01-occexp}.
+\item 16384 $\to$ 65536 threads. We reach 42.7 warps per SM, and
+  gain another factor of 1.2. From here on the device is full, and the time
+  is flat to within 8\,\%.
 \end{itemize}
-The exact factors of 4 are the evidence for the placement policy described
-above: while there are fewer blocks than SMs, each new block goes to an SM of
-its own.
+These exact factors of 4 are the evidence for the placement policy described
+above; as long as there are fewer blocks than SMs, each new block goes to an
+SM of its own.
 
 The top of the table shows the opposite extreme. Creating 67 million threads
 to do one sequence each costs $2.72 - 2.59 = 0.13$\,ms more than the best
-granularity, 5\,\%; on the \TX{} the penalty is 13\,\%. A GPU thread has no
-stack to allocate and no operating-system object behind it; starting one is
-a matter of initializing a few registers of a lane. The lesson of the sweep
-is therefore asymmetric: \emph{too many} threads cost a few percent,
-\emph{too few} cost orders of magnitude. The \TX{} confirms the rule with
-its own numbers: it has 4096 thread slots, is flat down to 1024 threads, and
-loses a factor of $0.8463/0.0954 = 8.9$ at 64 threads, of which 2 is the
-idle SM and the rest the unfilled one.
+granularity, or 5\,\%, and on the \TX{} the penalty is 13\,\%. A GPU thread
+has no stack to allocate and no operating-system object behind it, and
+starting one amounts to initializing a few registers of a lane. The lesson of
+the sweep is therefore asymmetric: \emph{too many} threads cost a few
+percent, whereas \emph{too few} cost orders of magnitude. The \TX{} confirms
+the rule with its own numbers; it has 4096 thread slots, is flat down to
+1024 threads, and loses a factor of $0.8463/0.0954 = 8.9$ at 64 threads, of
+which 2 is due to the idle SM and the rest to the unfilled one.
 
 \begin{measured}[Measured: coarse granularity, \GB{} and \TX]
-Merit search, $L=27$, block size 128, total work constant. \GB: 65536
-threads 2.80\,ms; 64 threads 414.6\,ms, a factor of 148. \TX: 65536 threads
-95.4\,ms; 64 threads 846.3\,ms, a factor of 8.9. A parallel decomposition
-that suits a 20-core CPU (64 pieces) leaves 47 of 48 multiprocessors of the
-\GB{} without work.
+Merit search, $L=27$, block size 128, with the total work held constant. On
+the \GB, 65536 threads take 2.80\,ms and 64 threads 414.6\,ms, a factor of
+148. On the \TX, 65536 threads take 95.4\,ms and 64 threads 846.3\,ms, a
+factor of 8.9. A parallel decomposition which suits a 20-core CPU (64
+pieces) leaves 47 of the 48 multiprocessors of the \GB{} without work.
 \end{measured}
 
 \section{Many warps per multiprocessor: hiding latency}\label{sec:px01-latency}
 
 \subsection{Why an SM holds more warps than it can execute}
 
-An instruction that reads device memory does not finish in the cycle in
+An instruction which reads device memory does not finish in the cycle in
 which it is issued. If the data are in the first-level cache the answer
-comes after a few cycles; if they are in the L2 cache, after many more; if
-they have to come from DRAM, after a time in which the SM could have
+comes after a few cycles, if they are in the L2 cache after many more, and
+if they have to come from DRAM, after a time in which the SM could have
 executed hundreds of instructions. A CPU core deals with this by executing
 other instructions \emph{of the same thread} out of order while the load is
 outstanding. An SM does something simpler and, for its kind of workload,
-more effective: it executes instructions \emph{of another warp}. The warp
-that issued the load is marked as waiting; in the next cycle the scheduler
-picks one of the warps that are ready.
+more effective; it executes instructions \emph{of another warp}. The warp
+which issued the load is marked as waiting, and in the next cycle the
+scheduler picks one of the warps which are ready.
 
-This switch costs nothing, and that is the essential difference from a
-context switch on a CPU. Nothing is saved and nothing is restored, because
-every resident thread has its own registers in the register file all the
-time. Switching warps means selecting a different program counter and a
+This switch costs nothing, and therein lies the essential difference from a
+context switch on a CPU. Nothing is saved and nothing is restored, since every
+resident thread keeps its own registers in the register file all the time;
+switching warps merely means selecting a different program counter and a
 different set of register addresses for the next instruction. The price was
-paid in advance, in silicon and in the limits of Table~\ref{tab:px01-dq}:
-the register file must be large enough for all resident threads at once.
+paid in advance, in silicon and in the limits of Table~\ref{tab:px01-dq},
+since the register file must be large enough for all the resident threads at
+once.
 
 Figure~\ref{fig:px01-latency} shows the idea for one execution lane. With a
-single warp the lane is idle whenever the warp waits. With enough warps
-there is always one that is ready, and the lane is busy in every cycle; the
-latency of each load is unchanged, but it is no longer visible in the
-throughput.
+single warp the lane is idle whenever the warp waits; with enough warps,
+however, there is always one which is ready, and the lane is busy in every
+cycle. The latency of each load is unchanged, but it is no longer visible in
+the throughput.
 
 \begin{figure}[tbp]
 \centering
@@ -793,100 +819,106 @@ throughput.
   \draw[black!40, fill=memc] (30,-44) rectangle (35,-41); \node[note, anchor=west] at (36,-42.5) {waiting for a load};
   \draw[black!30, fill=black!5] (72,-44) rectangle (77,-41); \node[note, anchor=west] at (78,-42.5) {lane idle};
 \end{tikzpicture}
-\caption{Latency hiding, schematically. Each warp computes for a short time
-and then waits for a memory access five times as long. One warp keeps an
-execution lane busy one sixth of the time; six warps keep it busy all the
-time. The time scale and the ratio are illustrative, not measured.}
+\caption{Latency hiding, drawn schematically. Each warp computes for a short
+time and then waits five times as long for a memory access. One warp keeps
+an execution lane busy one sixth of the time, while six warps keep it busy
+all the time. The time scale and the ratio are only illustrative; they were
+not measured.}
 \label{fig:px01-latency}
 \end{figure}
 
 \subsection{Occupancy and what limits it}\label{sec:px01-occ}
 
 \emph{Occupancy} is the number of warps resident on an SM divided by the
-number of warp slots, 48 on the \GB{} and 64 on the \TX. Nsight Compute
-reports two values. The \emph{theoretical} occupancy follows from the launch
-configuration alone: how many blocks of this kernel fit on an SM. The
-\emph{achieved} occupancy is measured: the average number of active warps
-per SM while the kernel ran, divided by 48.
+number of warp slots, which is 48 on the \GB{} and 64 on the \TX. Nsight
+Compute reports two values for it. The \emph{theoretical} occupancy follows
+from the launch configuration alone, that is, from how many blocks of the
+kernel fit on an SM. The \emph{achieved} occupancy, on the other hand, is
+measured; it is the average number of active warps per SM while the kernel
+ran, divided by 48.
 
 Four per-SM resources limit the number of resident blocks, and the profiler
-prints one line for each. With $T$ threads per block, $R$ registers per
-thread and $S$ bytes of shared memory per block, the limits on the \GB{}
-are:
+prints one line for each of them. With $T$ threads per block, $R$ registers
+per thread and $S$ bytes of shared memory per block, the limits on the \GB{}
+are as follows.
 \begin{description}\setlength{\itemsep}{1pt}
-\item[Warps.] $\lfloor 48 / \lceil T/32 \rceil \rfloor$ blocks: 6 blocks of
-  256 threads, 12 of 128, 24 of 64.
-\item[Registers.] About $65536 / (R\,T)$ blocks. For \code{mm\_naive}, 38
-  registers and 256 threads give $65536/9728 = 6.7$; the profiler reports 6.
-  For \code{pi}, 30 registers and 128 threads give 17.07 and the profiler
-  reports 16: the allocation per thread is rounded up to a multiple of 8
-  (256 registers per warp), and $65536/(32 \cdot 128) = 16$. The report does
-  not state the rule, but every report of the suite follows it
-  (\code{mm\_naive}: $\lfloor 65536/(40 \cdot 256) \rfloor = 6$).
-\item[Shared memory.] The SM has 102400 bytes that the driver divides
+\item[Warps.] The limit is $\lfloor 48 / \lceil T/32 \rceil \rfloor$
+  blocks, that is, 6 blocks of 256 threads, 12 of 128, or 24 of 64.
+\item[Registers.] The limit is about $65536 / (R\,T)$ blocks. For
+  \code{mm\_naive}, 38 registers and 256 threads give $65536/9728 = 6.7$, and
+  the profiler reports 6. For \code{pi}, 30 registers and 128 threads give
+  17.07, and the profiler reports 16; the allocation per thread is rounded up
+  to a multiple of 8 (256 registers per warp), and
+  $65536/(32 \cdot 128) = 16$. The report does not state this rule, but
+  every report of the suite follows it (for \code{mm\_naive},
+  $\lfloor 65536/(40 \cdot 256) \rfloor = 6$).
+\item[Shared memory.] The SM has 102400 bytes, which the driver divides
   between shared memory and L1 cache according to the needs of the kernel
-  (the line ``Shared Memory Configuration Size'': 16.38, 32.77, 65.54 or
+  (the line ``Shared Memory Configuration Size'' shows 16.38, 32.77, 65.54 or
   102.40\,KB in our reports). Each block is charged its static and dynamic
-  request plus 1.02\,KB that the report lists as ``Driver Shared Memory Per
+  request, plus 1.02\,KB which the report lists as ``Driver Shared Memory Per
   Block''. For \code{mm\_tiled}, with two $16 \times 16$ tiles of
   \code{float} (2.05\,KB), the limit is $65536 / (2048 + 1024) = 21$ blocks.
-\item[Blocks.] At most 24 blocks per SM whatever their size (``Block Limit
-  SM''). The report has a further line, ``Block Limit Barriers'', also 24:
-  the barrier that \code{\_\_syncthreads()} uses is a per-block resource of
-  the SM.
+\item[Blocks.] There can be at most 24 blocks per SM, whatever their size
+  (``Block Limit SM''). The report has a further line, ``Block Limit
+  Barriers'', also 24, since the barrier which \code{\_\_syncthreads()} uses
+  is a per-block resource of the SM.
 \end{description}
-The smallest of the four is the number of resident blocks; multiplied by the
-warps per block and divided by 48 it gives the theoretical occupancy.
+The smallest of the four is the number of resident blocks, and multiplying
+it by the warps per block and dividing by 48 gives the theoretical
+occupancy.
 
-The same arithmetic on the device query of the \TX{} explains the last row
-of Table~\ref{tab:px01-dq}. There the register file of an SM has 65536
-entries (the device query prints only the per-block limit of 32768) for 2048
-thread slots. A kernel that needs at most 32 registers per thread, like
-\code{triad} and \code{collatz} in the \GB{} reports, fills the SM; a kernel
-that needed 38 (allocated as 40), in blocks of 256, would be limited to
-$\lfloor 65536 / 10240 \rfloor = 6$ blocks, 48 of 64 warps, 75\,\%. (The
-register counts are those of the \GB{} builds; code generated for the \TX{}
-may use a different number, which we did not measure.) On the \GB{} the
-register file allows 40 registers per thread at full occupancy (42.7 before
-rounding to the allocation unit of 8). Every kernel of
-Table~\ref{tab:px01-ncu} uses at most 40: \code{fplan} and \code{mm\_tiled}
-sit exactly on the ceiling, and a 41st register would cost them occupancy.
-Registers do not limit the occupancy of the suite on this device.
+The same arithmetic, applied to the device query of the \TX, explains the
+last row of Table~\ref{tab:px01-dq}. There the register file of an SM has
+65536 entries (the device query prints only the per-block limit of 32768)
+for 2048 thread slots. A kernel which needs at most 32 registers per thread,
+like \code{triad} and \code{collatz} in the \GB{} reports, fills the SM,
+whereas a kernel which needed 38 (allocated as 40), in blocks of 256, would
+be limited to $\lfloor 65536 / 10240 \rfloor = 6$ blocks, that is, 48 of 64
+warps, or 75\,\%. (The register counts are those of the \GB{} builds; code
+generated for the \TX{} may use a different number, which we did not
+measure.) On the \GB{} the register file allows 40 registers per thread at
+full occupancy (42.7 before rounding to the allocation unit of 8). Every
+kernel of Table~\ref{tab:px01-ncu} uses at most 40; \code{fplan} and
+\code{mm\_tiled} sit exactly on the ceiling, and a 41st register would cost
+them occupancy. Thus registers do not limit the occupancy of the suite on
+this device.
 
 \subsection{An experiment: restricting occupancy}\label{sec:px01-occexp}
 
-How much occupancy is needed? The program
-\code{px01\_execution\_occupancy.cpp} in \code{\compsrc}, written for this chapter,
-answers by taking occupancy away. It contains three kernels, each of which
-declares an unsized shared array that it never touches:
+How much occupancy does a kernel actually need? To answer this question I
+wrote, specially for this chapter, the program
+\code{px01\_execution\_occupancy.cpp} in \code{\compsrc}, which answers it by
+taking occupancy away. It contains three kernels, each of which declares an
+unsized shared array which it never touches:
 
 \lstinputlisting[style=cuda, firstline=22, lastline=29]{\compsrc/px01_execution_occupancy.cpp}
 
-The kernels are launched with the three-parameter form, and the third
-parameter asks for shared memory that only serves to make the blocks
+The kernels are launched with the three-parameter form, in which the third
+parameter asks for shared memory whose only purpose is to make the blocks
 expensive:
 
 \lstinputlisting[style=cuda, firstline=63, lastline=67]{\compsrc/px01_execution_occupancy.cpp}
 \lstinputlisting[style=cuda, firstline=75, lastline=77]{\compsrc/px01_execution_occupancy.cpp}
 
-A block of 32 threads is one warp. If it requests 49152 bytes, two such
-blocks fit into the 102400 bytes of an SM, and the SM runs two warps where
-it could run 24; with 99\,KB, which a kernel must first be allowed to
-request by \code{cudaFuncSetAttribute}, one block fits. The table
-\code{cfg} lists the requests and the number of warps per SM each is meant
-to allow. We checked the intent with Nsight Compute before relying on it
-(Table~\ref{tab:px01-occncu}): the profiler's ``Block Limit Shared Mem'' is
+A block of 32 threads is a single warp. If it requests 49152 bytes, two such
+blocks fit into the 102400 bytes of an SM, and the SM runs two warps where it
+could run 24; with 99\,KB (which a kernel must first be allowed to request by
+\code{cudaFuncSetAttribute}) only one block fits. The table \code{cfg} lists
+the requests, and the number of warps per SM which each of them is meant to
+allow. Before relying on this intent we checked it with Nsight Compute
+(Table~\ref{tab:px01-occncu}); the profiler's ``Block Limit Shared Mem'' is
 1, 2, 3, 4, 6, 8, 16 for the corresponding requests, and the achieved number
 of active warps per SM follows it closely at the low end. (The request of
-7500 bytes gave 11 blocks, not 12; the program was changed to ask for 7400,
-which by the same rule, $102400/(7400+1024) = 12.2$, gives 12. That value
-was not profiled again.)
+7500 bytes gave 11 blocks rather than 12, so the program was changed to ask
+for 7400, which by the same rule, $102400/(7400+1024) = 12.2$, gives 12; that
+value was not profiled again.)
 
 \begin{table}[tbp]\centering\small
 \caption{Nsight Compute on the occupancy experiment, \code{merit} kernel,
-\GB{} (\code{\artgb/px01\_execution\_occupancy\_ncu.txt}; the profiled runs
+\GB{} (\code{\artgb/px01\_execution\_occupancy\_ncu.txt}). The profiled runs
 used 1024 sequences per thread, so the grids are small and the upper rows do
-not reach their theoretical occupancy).}\label{tab:px01-occncu}
+not reach their theoretical occupancy.}\label{tab:px01-occncu}
 \begin{tabular}{rrrrrr}
 \toprule
 block & shared request & block limit & theoretical & achieved & achieved \\
@@ -907,19 +939,20 @@ size & (bytes) & shared memory & warps per SM & warps per SM & occupancy (\%) \\
 \end{tabular}
 \end{table}
 
-The three kernels were chosen for three kinds of bound. \code{merit} is the
-kernel of the sweeps, here with 64 sequences per thread and $2^{20}$
-threads: integer arithmetic in registers, one store per thread.
-\code{triad} is $a_i = b_i + s\,c_i$ on $2^{25}$ doubles: two loads and a
-store per thread, sequential in memory, 805\,MB in total. \code{chase}
-(the listing above) makes 16 dependent reads per thread at random positions
-of a 512\,MB table, $2^{22}$ threads: almost every read misses every cache.
+I chose the three kernels to represent three different kinds of bound.
+\code{merit} is the kernel of the sweeps, here with 64 sequences per thread
+and $2^{20}$ threads; it does integer arithmetic in registers, with one store
+per thread. \code{triad} is $a_i = b_i + s\,c_i$ on $2^{25}$ doubles, with two
+loads and a store per thread, sequential in memory, 805\,MB in total.
+\code{chase} (the listing above) makes 16 dependent reads per thread at
+random positions of a 512\,MB table, with $2^{22}$ threads, so that almost
+every read misses every cache.
 
 \begin{table}[tbp]\centering\small
-\caption{Kernel time against the number of warps allowed per SM, \GB;
-milliseconds. The program was run 14 times with 9 launches per point; the
+\caption{Kernel time in milliseconds against the number of warps allowed per
+SM, \GB. The program was run 14 times with 9 launches per point, and the
 table gives the minimum (\code{\artgb/px01\_execution\_occupancy.txt}).
-Other jobs used the GPU during these runs.}\label{tab:px01-occ}
+Other jobs were using the GPU during these runs.}\label{tab:px01-occ}
 \begin{tabular}{rrrrrrr}
 \toprule
 warps & \multicolumn{2}{c}{\code{merit}} & \multicolumn{2}{c}{\code{triad}} & \multicolumn{2}{c}{\code{chase}} \\
@@ -969,93 +1002,99 @@ per SM & ms & vs.\ 48 & ms & vs.\ 48 & ms & vs.\ 48 \\
 \end{loglogaxis}
 \end{tikzpicture}
 \caption{The occupancy experiment on the \GB{} (Table~\ref{tab:px01-occ}).
-Two of the three kernels need about 16 warps per SM, one third of the
-slots, and gain nothing beyond; the third is almost indifferent.}
+Two of the three kernels need about 16 warps per SM, one third of the slots,
+and gain nothing beyond that; the third is almost indifferent to it.}
 \label{fig:px01-occ}
 \end{figure}
 
-Table~\ref{tab:px01-occ} and Figure~\ref{fig:px01-occ} hold three results,
-of which we expected one.
+Table~\ref{tab:px01-occ} and Figure~\ref{fig:px01-occ} contain three
+results, and I must confess that only one of them was the one we expected.
 
-\paragraph{The streaming kernel} behaves as the argument of this section
-says. With one warp per SM \code{triad} takes 20.41\,ms, six times its
-normal time; every doubling of the warps up to 8 brings a clear gain, and
-from 16 warps on the time is flat at 3.34 to 3.38\,ms. At that point the
-kernel moves $805\,\text{MB}/3.34\,\text{ms} = 241$\,GB/s and is bound by
-the memory system, as Chapter~\ref{ch:memory} found; more resident warps
-only wait in a longer line.
+\paragraph{The streaming kernel} behaves just as the argument of this
+section says it should. With one warp per SM \code{triad} takes 20.41\,ms,
+six times its normal time; every doubling of the warps up to 8 brings a
+clear gain, and from 16 warps onward the time is flat at 3.34 to 3.38\,ms.
+At that point the kernel moves $805\,\text{MB}/3.34\,\text{ms} = 241$\,GB/s
+and is bound by the memory system, as we found in Chapter~\ref{ch:memory};
+further resident warps merely wait in a longer line.
 
-\paragraph{The compute kernel} was expected to care least and cares most:
-\code{merit} with one warp per SM is 7.3 times slower than with 48, with two
-warps 3.2 times, and it needs 12 to 16 warps to reach its plateau. The
-kernel hardly touches memory, so this is not memory latency. It says
-that a single warp cannot keep an SM busy even with pure arithmetic. That is
-compatible with the two facts we have about the SM: it has four
-sub-partitions, of which one warp can use one at a time, and an instruction
-of a warp usually needs the result of the previous one, which takes more
-than one cycle to produce. How many cycles, and how warps are distributed
-over sub-partitions, is not documented; the measurement is that an SM of the
-\GB{} needs about a dozen warps of this kernel to be fully used.
+\paragraph{The compute kernel} was expected to care least, and in fact cares
+most. With one warp per SM \code{merit} is 7.3 times slower than with 48,
+with two warps 3.2 times slower, and it needs 12 to 16 warps to reach its
+plateau. Since the kernel hardly touches memory, memory latency cannot be the
+explanation; rather, a single warp cannot keep an SM busy even with pure
+arithmetic. This is compatible with the two facts we have about the SM. It
+has four sub-partitions, of which one warp can use only one at a time, and an
+instruction of a warp usually needs the result of the previous one, which
+takes more than one cycle to produce. How many cycles, and how the warps are
+distributed over the sub-partitions, is not documented; what we have measured
+is that an SM of the \GB{} needs about a dozen warps of this kernel to be
+fully used.
 
-This result closes the account of the granularity sweep. In
+This result also closes our account of the granularity sweep. In
 Table~\ref{tab:px01-gran} the run with 64 threads had 2 warps on 1 SM. Two
 warps on \emph{each} SM cost a factor of $9.22/2.70 = 3.4$ against the
-plateau here; one SM instead of 48 costs a factor of 48; the product is 164,
-and the sweep measured 148 to 160.
+plateau here, and one SM instead of 48 costs a factor of 48; the product is
+164, and the sweep measured 148 to 160.
 
-\paragraph{The random-access kernel} was expected to care most and cares
-least: \code{chase} is within 15\,\% of its best time from 4 warps on, apart
-from two rows (3 and 8 warps) that are out of line and that we attribute to
-the other jobs on the machine. Even one warp per SM, 1536 lanes on the whole
-device, is only 1.45 times slower than 73728 lanes. The arithmetic shows why. The
-kernel performs $2^{22} \times 16 = 6.7 \times 10^{7}$ reads; in 19.77\,ms
-that is $3.4 \times 10^{9}$ random reads per second, each of which fetches
-a cache line from DRAM. This rate is evidently what the memory system
-delivers for random lines, and a few thousand lanes are enough to
-ask for it. Beyond that, more warps do not hide latency; they queue.
+\paragraph{The random-access kernel} was expected to care most, and in fact
+cares least. From 4 warps onward \code{chase} is within 15\,\% of its best
+time, apart from two rows (3 and 8 warps) which are out of line and which we
+attribute to the other jobs on the machine. Even one warp per SM, 1536 lanes
+on the whole device, is only 1.45 times slower than 73728 lanes. A little
+arithmetic shows why. The kernel performs $2^{22} \times 16 = 6.7 \times 10^{7}$ reads, and in 19.77\,ms that amounts to $3.4 \times 10^{9}$ random
+reads per second, each of which fetches a cache line from DRAM. This rate is
+evidently what the memory system can deliver for random lines, and a few
+thousand lanes are enough to ask for it; beyond that, more warps do not hide
+latency, they merely queue.
 
 \begin{measured}[Measured: occupancy needed on the \GB]
-Block size 32 or 64, occupancy limited through unused dynamic shared memory;
-minimum over 14 runs. \code{merit}: 21.40\,ms at 1 warp per SM, 4.82\,ms at
-4, 2.70\,ms at 16, 2.92\,ms at 48. \code{triad}: 20.41, 7.93, 3.34,
-3.36\,ms. \code{chase}: 28.68, 22.80, 20.08, 19.77\,ms. The runs shared the
-GPU with other jobs and the \code{chase} column is not monotone. Only the
-minima were kept, so the spread between runs cannot be shown. All three should be
-repeated on an idle machine before the third digit is trusted.
+Block size 32 or 64, with occupancy limited through unused dynamic shared
+memory; minimum over 14 runs. \code{merit} takes 21.40\,ms at 1 warp per SM,
+4.82\,ms at 4, 2.70\,ms at 16 and 2.92\,ms at 48; \code{triad} takes 20.41,
+7.93, 3.34 and 3.36\,ms; \code{chase} takes 28.68, 22.80, 20.08 and
+19.77\,ms. The runs shared the GPU with other jobs, and the \code{chase}
+column is not monotone. Since only the minima were kept, the spread between
+runs cannot be shown, and all three should be repeated on an idle machine
+before the third digit is trusted.
 \end{measured}
 
-The conclusion for practice is that occupancy is a threshold, not a goal. On
-the \GB{} about one third of the warp slots was enough for all three
-kernels. Below the threshold the loss is proportional; above it nothing is
-gained, and a kernel that gives up occupancy for something useful, for
-instance more registers per thread or a large shared-memory tile, loses
-nothing as long as it stays above.
+The practical conclusion is that occupancy should be treated as a threshold
+to be reached, and should never become a goal in itself. On the \GB{} about
+one third of the warp slots was enough for all three kernels. Below the
+threshold the loss is proportional, while above it nothing is gained; thus a
+kernel which gives up occupancy for something useful (more registers per
+thread, for instance, or a large shared-memory tile) loses nothing as long as
+it stays above the threshold.
 
 \section{What the profiler reports for six kernels}\label{sec:px01-ncu}
 
-Nsight Compute was run on six kernels of the suite on the \GB{}
-(Chapter~\ref{ch:profiling} describes the tool and the commands; the reports
+We ran Nsight Compute on six kernels of the suite on the \GB{} (the tool and
+the commands are described in Chapter~\ref{ch:profiling}, and the reports
 are the files \code{\artgb/ncu\_*.txt}). Two sections of each report concern
-this chapter. For \code{fplan} they read:
+this chapter; for \code{fplan} they read as follows.
 
 \lstinputlisting[style=asm, firstline=21, lastline=43]{\artgb/ncu_fplan.txt}
 \lstinputlisting[style=asm, firstline=53, lastline=70]{\artgb/ncu_fplan.txt}
 
-The launch statistics restate the launch: 32 blocks of 64 threads, 2048
-threads, on a device with 48 SMs; 40 registers per thread; no shared memory
-of its own, 1.02\,KB per block for the driver. The line ``Waves Per SM''
-is $32 / (48 \times 24) = 0.03$. The occupancy section gives the four block
-limits of Section~\ref{sec:px01-occ}, all at least 24, hence 48 theoretical
-warps per SM and 100\,\% theoretical occupancy, and then the measurement:
-2.00 active warps per SM, 4.16\,\%.
+The launch statistics simply restate the launch, namely 32 blocks of 64
+threads, 2048 threads in all, on a device with 48 SMs, with 40 registers per
+thread, no shared memory of its own, and 1.02\,KB per block for the driver.
+The line ``Waves Per SM'' is $32 / (48 \times 24) = 0.03$. The occupancy
+section gives the four block limits of Section~\ref{sec:px01-occ}, all of
+them at least 24, hence 48 theoretical warps per SM and 100\,\% theoretical
+occupancy; it then gives the measurement, 2.00 active warps per SM, or
+4.16\,\%.
 
-Table~\ref{tab:px01-ncu} collects the same lines from all six reports.
+In Table~\ref{tab:px01-ncu} I have collected the same lines from all six
+reports.
 
 \begin{table}[tbp]\centering\small
-\caption{Launch statistics and occupancy of six kernels on the \GB{} as
+\caption{Launch statistics and occupancy of six kernels on the \GB{}, as
 reported by Nsight Compute (\code{\artgb/ncu\_*.txt}). The theoretical
-occupancy is 100\,\% in every case. Limits are blocks per SM; the limit
-``SM'' is 24 for all. Durations are under the profiler.}\label{tab:px01-ncu}
+occupancy is 100\,\% in every case. Limits are given in blocks per SM, and
+the limit ``SM'' is 24 for all of them. Durations are measured under the
+profiler.}\label{tab:px01-ncu}
 \setlength{\tabcolsep}{4pt}
 \begin{tabular}{lrrrrrrrrrr}
 \toprule
@@ -1073,101 +1112,103 @@ kernel & grid & block & thread & per SM & reg. & sh.m. & warps & occ.\ (\%) & wa
 \end{tabular}
 \end{table}
 
-Every kernel has a theoretical occupancy of 100\,\%, and the achieved values
-range from 97\,\% down to 4\,\%. The theoretical value asks only whether
-blocks of this kind \emph{could} fill an SM. Whether they do depends on how
-many blocks there are and on how long each warp lives, and each of the six
-rows has its own reason.
+Every kernel has a theoretical occupancy of 100\,\%, and yet the achieved
+values range from 97\,\% down to 4\,\%. The theoretical value asks only
+whether blocks of this kind \emph{could} fill an SM; whether they actually do
+depends on how many blocks there are and on how long each warp lives, and
+each of the six rows has its own reason.
 
-\paragraph{\code{mm\_naive}: 96.67\,\%.} The grid has 9216 blocks; 6 fit on
-an SM (the warp limit and the register limit agree), 288 on the device, so
-the kernel runs in exactly 32 waves. Every thread executes the same loop of
-1536 iterations, so the eight warps of a block end together and the block
-is replaced at once. The missing 3.3\,\% is the turnover between blocks.
-This is what a full device looks like.
+\paragraph{\code{mm\_naive}: 96.67\,\%.} The grid has 9216 blocks, of which
+6 fit on an SM (the warp limit and the register limit agree) and 288 on the
+device, so the kernel runs in exactly 32 waves. Every thread executes the
+same loop of 1536 iterations, so that the eight warps of a block end
+together and the block is replaced at once; the missing 3.3\,\% is the
+turnover between blocks. This is what a full device looks like.
 
 \paragraph{\code{mm\_tiled}: 83.03\,\%.} The launch geometry is identical,
-and so are the limits except for shared memory, which at 21 blocks does not
+and so are the limits, except for shared memory, which at 21 blocks does not
 bind. Yet on average 39.85 warps are active instead of 46.40. The profiler
 attributes such a difference to ``warp scheduling overheads or workload
-imbalances'' without saying which. The difference between the two kernels
-is that the tiled one stops all threads of a block at a barrier twice for
-each of its 96 tile steps; a warp that has reached the barrier before the
-other warps of its block has nothing to execute. We read the lower number
-as warps waiting at barriers, and note that this is an interpretation: the
-report has no line that says so. The row also shows that occupancy is not
-performance. The tiled kernel has the lower occupancy and the shorter time,
-3.51\,ms against 4.74\,ms, because it does less memory traffic per useful
-operation (Chapter~\ref{ch:optimization}).
+imbalances'', without saying which of the two applies. The difference
+between the two kernels is that the tiled one stops all the threads of a
+block at a barrier twice for each of its 96 tile steps, and a warp which has
+reached the barrier before the other warps of its block has nothing to
+execute. I read the lower number as warps waiting at barriers, but I should
+point out that this is an interpretation, since the report has no line which
+says so. The row also shows that occupancy should not be confused with
+performance; the tiled kernel has the lower occupancy and yet the shorter
+time, 3.51\,ms against 4.74\,ms, because it does less memory traffic per
+useful operation (Chapter~\ref{ch:optimization}).
 
 \paragraph{\code{triad}: 90.42\,\%.} The 131072 blocks pass through the
-device in 455 waves of 288. Each thread executes a handful of instructions, two loads, a
-multiply-add and a store, and returns; a block is resident for a very short
-time, and the turnover between blocks is a larger share of it than in the
-matrix product. By the experiment of Section~\ref{sec:px01-occexp} the
-kernel needs 16 warps per SM; it has 43.
+device in 455 waves of 288. Each thread executes a handful of instructions
+(two loads, a multiply-add and a store) and returns, so a block is resident
+only for a very short time, and the turnover between blocks is a larger share
+of it than in the matrix product. By the experiment of
+Section~\ref{sec:px01-occexp} the kernel needs 16 warps per SM, and it has
+43.
 
-\paragraph{\code{collatz}: 78.93\,\%.} Here the cause can be computed. A
-thread of \code{collatz} runs for as many iterations as the sequence of its
-start value has steps, between 0 and 704 for start values below $2^{24}$. A
-warp is active until its longest thread ends, but a block keeps its eight
-warp slots until its longest \emph{warp} ends; warps that finish early
-leave their slots empty until then. From the lengths themselves one can
-compute what fraction of the held warp slots is active: for each block of
-256 consecutive start values, the sum of the eight per-warp maxima divided
-by eight times the block maximum. The experiment of
+\paragraph{\code{collatz}: 78.93\,\%.} In this case the cause can actually
+be computed. A thread of \code{collatz} runs for as many iterations as the
+sequence of its start value has steps, between 0 and 704 for start values
+below $2^{24}$. A warp is active until its longest thread ends, but a block
+keeps its eight warp slots until its longest \emph{warp} ends, and the warps
+which finish early leave their slots empty until then. From the lengths
+themselves we can compute what fraction of the held warp slots is active;
+for each block of 256 consecutive start values it is the sum of the eight
+per-warp maxima divided by eight times the block maximum. The experiment of
 Section~\ref{sec:px01-collatz} does this sum on the host and obtains
-77.88\,\%. The profiler measured 78.93\,\%.
+77.88\,\%, while the profiler measured 78.93\,\%.
 
 \paragraph{\code{pi}: 41.96\,\%.} The kernel is launched with 256 blocks of
-128 threads: 1024 warps for 2304 warp slots. If every warp were active from
-start to end the occupancy would be $1024/2304 = 44.4\,\%$; the grid is
-simply too small for the device (``waves per SM'' is 0.44). The report
-contains a second trace of the same fact. Since $256 = 48 \times 5 + 16$,
-sixteen SMs receive six blocks and thirty-two receive five. The SMs with six
-blocks have $6/5.33 = 1.125$ times the average work and those with five
-$0.9375$ times; the profiler warns that ``one or more SMs have a much higher
-number of active cycles than the average'', the maximum 11.32\,\% above and
-the minimum 6.36\,\% below. And the average SM is active for
-$84{,}091{,}529$ of $94{,}899{,}535$ elapsed cycles, 88.6\,\%: with sixteen
-SMs busy to the end and thirty-two busy for five sixths of the time, the
-count gives $(16 + 32 \times 5/6)/48 = 88.9\,\%$. The remedy costs nothing:
-a grid that is a multiple of 48, or simply more and smaller pieces. Whether
-\code{pi}, a kernel of double-precision arithmetic in registers, would run
-faster with more than 20 warps per SM is a separate question, to which
-Table~\ref{tab:px01-occ} suggests the answer ``hardly''; the imbalance of
-12.5\,\% between SMs is the part of the loss that is certain.
+128 threads, that is, 1024 warps for 2304 warp slots. If every warp were
+active from start to end, the occupancy would be $1024/2304 = 44.4\,\%$; the
+grid is simply too small for the device (``waves per SM'' is 0.44). The
+report contains a second trace of the same fact. Since $256 = 48 \times 5 + 16$, sixteen SMs receive six blocks and thirty-two receive five. The SMs
+with six blocks have $6/5.33 = 1.125$ times the average work, and those with
+five $0.9375$ times; accordingly the profiler warns that ``one or more SMs
+have a much higher number of active cycles than the average'', with the
+maximum 11.32\,\% above and the minimum 6.36\,\% below. Moreover, the
+average SM is active for $84{,}091{,}529$ of $94{,}899{,}535$ elapsed
+cycles, 88.6\,\%; with sixteen SMs busy to the end and thirty-two busy for
+five sixths of the time, the count gives $(16 + 32 \times 5/6)/48 = 88.9\,\%$. The remedy costs nothing, namely a grid which is a multiple of 48,
+or simply more and smaller pieces. Whether \code{pi}, a kernel of
+double-precision arithmetic in registers, would run faster with more than 20
+warps per SM is a separate question, to which Table~\ref{tab:px01-occ}
+suggests the answer ``hardly''; the imbalance of 12.5\,\% between SMs is the
+part of the loss which is certain.
 
 \paragraph{\code{fplan}: 4.16\,\%.} The default problem has 2048 annealing
 chains, one per thread, in 32 blocks of 64. Thirty-two SMs receive one
-block of two warps and sixteen SMs receive nothing: $2/48 = 4.17\,\%$ on
-the SMs that work, and the profiler's cycle counts show the idle ones (the
-average SM is active for 37.6 of 57.0 million cycles, $0.66 \approx 32/48$;
-the minimum is ``100\,\% below the average''). The profiler estimates a
-speedup of 33\,\% from using all 48 SMs. This is the granularity sweep of
-Section~\ref{sec:px01-gran} in a real program: 2048 pieces of work are
-enough for any CPU and far too few for 73728 thread slots. For this kernel,
-however, filling the device is not the whole remedy. With 131072 chains the
-grid has 2048 blocks and every SM is full, and the suite measured 136.9
-million moves per second against 159.7 at 2048 chains
-(\code{data/summary.txt}): 36 times more resident warps deliver no more
-moves. Something other than idle multiprocessors bounds \code{fplan} when
-the device is full; Chapter~\ref{ch:optimization} points at the per-thread
-arrays in local memory and at divergence, and the next section returns to
-the second of these.
+block of two warps each, and sixteen SMs receive nothing at all; this gives
+$2/48 = 4.17\,\%$ on the SMs which work, and the profiler's cycle counts show
+the idle ones (the average SM is active for 37.6 of 57.0 million cycles,
+$0.66 \approx 32/48$, and the minimum is ``100\,\% below the average''). The
+profiler estimates a speedup of 33\,\% from using all 48 SMs. Here we have
+the granularity sweep of Section~\ref{sec:px01-gran} in a real program; 2048
+pieces of work are enough for any CPU, and far too few for 73728 thread
+slots. For this kernel, however, filling the device is not the whole remedy.
+With 131072 chains the grid has 2048 blocks and every SM is full, and yet the
+suite measured 136.9 million moves per second against 159.7 at 2048 chains
+(\code{data/summary.txt}); 36 times more resident warps deliver no more
+moves. Something other than idle multiprocessors bounds \code{fplan} once
+the device is full. Chapter~\ref{ch:optimization} points at the per-thread
+arrays in local memory and at divergence, and in the next section we return
+to the second of these.
 
 \section{Divergence}\label{sec:px01-div}
 
-\subsection{One instruction at a time, for those lanes that want it}
+\subsection{One instruction at a time, for the active lanes}
 
-A warp executes one instruction at a time. When its lanes reach a
-conditional branch and the condition is true in some lanes and false in
-others, the warp cannot follow both. It executes one side with the lanes of
-the other side masked off, then the other side with the first group masked
-off, and continues with all lanes when both groups have arrived at the same
-instruction again, the \emph{reconvergence} point. Figure~\ref{fig:px01-simt}
-shows the three situations for an \code{if}/\code{else} whose two sides have
-three instructions each.
+As we have seen, a warp executes one instruction at a time. When its lanes
+reach a conditional branch, and the condition is true in some lanes and false
+in others, the warp cannot follow both paths at once. It executes one side
+with the lanes of the other side masked off, then the other side with the
+first group masked off, and continues with all lanes once both groups have
+arrived at the same instruction again, which is called the
+\emph{reconvergence} point. Figure~\ref{fig:px01-simt} shows the three
+possible situations for an \code{if}/\code{else} whose two sides have three
+instructions each.
 
 \begin{figure}[tbp]
 \centering
@@ -1214,66 +1255,68 @@ three instructions each.
   \draw[-{Stealth[length=2mm]}, black!60] (2,36) -- (2,0) node[note, anchor=north] {time};
 \end{tikzpicture}
 \caption{A warp (8 of its 32 lanes drawn) at an \code{if}/\code{else}. Each
-row is one instruction executed by the warp; colored cells are active
-lanes, gray cells are masked. The warp needs as many steps as both sides
-together as soon as a single lane disagrees; how many lanes disagree makes
-no difference.}\label{fig:px01-simt}
+row is one instruction executed by the warp, colored cells are active lanes,
+and gray cells are masked. As soon as a single lane disagrees the warp needs
+as many steps as both sides together, and it makes no difference how many
+lanes disagree.}\label{fig:px01-simt}
 \end{figure}
 
-The cost model that follows from the figure is simple to state. The time of
-a warp is the number of instructions \emph{the warp} executes, and at a
-divergent branch that is the sum of both sides instead of one of them. The
-work done per step falls accordingly: in the middle panel, three of the
-eight steps serve one lane. Two things do not follow. Divergence is not an
-error, and no lane ever computes a wrong path: a masked lane does nothing.
-And a branch on which all lanes of a warp agree costs no more than on a CPU,
-even if other warps go the other way; divergence is a property of a warp at
-a branch, not of the branch.
+The cost model which follows from the figure is simple to state. The time of
+a warp is the number of instructions which \emph{the warp} executes, and at a
+divergent branch this is the sum of both sides rather than one of them; the
+work done per step falls accordingly, so that in the middle panel three of
+the eight steps serve a single lane. Two things, however, do not follow from
+this. Divergence is not an error, and no lane ever computes a wrong path,
+since a masked lane does nothing. Moreover, a branch on which all the lanes
+of a warp agree costs no more than it would on a CPU, even if other warps go
+the other way; divergence is a property of a warp at a branch, and should
+not be attributed to the branch itself.
 
-How the hardware keeps track of the groups is, on current devices, part of
-the per-thread scheduling mentioned in Section~\ref{sec:px01-warp} and not
-documented beyond that. The compiler also has a say: it may replace a short
-\code{if} by a conditional select, in which both values are computed by all
-lanes and no branch remains, the exact analogue of \code{spu\_sel}.
-Chapters~\ref{ch:ptx} and~\ref{ch:sass} show such selects in the code of the
-suite. The experiment below is built so that this cannot happen.
+On current devices, the way the hardware keeps track of the groups is part
+of the per-thread scheduling mentioned in Section~\ref{sec:px01-warp}, and
+it is not documented beyond that. The compiler also has a say in the matter,
+since it may replace a short \code{if} by a conditional select, in which both
+values are computed by all lanes and no branch remains (the exact analogue
+of \code{spu\_sel}); we show such selects in the code of the suite in
+Chapters~\ref{ch:ptx} and~\ref{ch:sass}. The experiment below is built so
+that this cannot happen.
 
 \subsection{An experiment: one lane out of step}
 
 The first part of \code{\compsrc/px01\_execution\_diverge.cpp} is a kernel
-whose only purpose is to diverge by a controlled amount:
+whose sole purpose is to diverge by a controlled amount:
 
 \lstinputlisting[style=cuda, firstline=25, lastline=39]{\compsrc/px01_execution_diverge.cpp}
 
-Every thread runs \code{iters} iterations and alternates between two paths:
-path A, 24 rounds of a shift-and-xor step, and path B, 8 rounds of a
-multiply-and-add step. The round counts are read from device memory, so the
-paths are loops with trip counts the compiler does not know, and it cannot
-merge them into selects. The byte \code{s} of a thread sets its phase: a
-thread with \code{s = 0} takes B, A, B, A, \dots{} and a thread with
-\code{s = 1} takes A, B, A, B, \dots{} Over an even number of iterations
-every thread therefore executes the same instructions the same number of
-times, whatever its phase. The total work of the kernel is a constant.
+Every thread runs \code{iters} iterations, alternating between two paths;
+path A consists of 24 rounds of a shift-and-xor step, and path B of 8 rounds
+of a multiply-and-add step. Since the round counts are read from device
+memory, the paths are loops whose trip counts the compiler does not know, and
+it cannot merge them into selects. The byte \code{s} of a thread sets its
+phase; a thread with \code{s = 0} takes B, A, B, A, \dots{} and a thread with
+\code{s = 1} takes A, B, A, B, \dots{} Thus over an even number of
+iterations every thread executes the same instructions the same number of
+times, whatever its phase, and the total work of the kernel is constant.
 
-The host fills \code{sel} in two ways for each $k$ from 0 to 32. In the
-\emph{mixed} layout, the first $k$ lanes of every warp have \code{s = 1}
-and the other $32-k$ have \code{s = 0}: every warp is divided against
+For each $k$ from 0 to 32 the host fills \code{sel} in two ways. In the
+\emph{mixed} layout the first $k$ lanes of every warp have \code{s = 1} and
+the other $32-k$ have \code{s = 0}, so that every warp is divided against
 itself in every iteration. In the \emph{grouped} layout the same number of
-threads have \code{s = 1}, but they are whole warps: $k$ of every 32 warps
+threads have \code{s = 1}, but they form whole warps; $k$ of every 32 warps
 are in one phase and the rest in the other, and no warp ever diverges. The
-kernel is launched with $2^{21}$ threads in blocks of 256; each point is the
-best of five launches. On the \GB{} we have one run of the program with 400
-iterations; on the \TX{} four runs with 60 iterations, of which the table
-gives the minimum.
+kernel is launched with $2^{21}$ threads in blocks of 256, and each point is
+the best of five launches. On the \GB{} we have one run of the program with
+400 iterations, and on the \TX{} four runs with 60 iterations, of which the
+table gives the minimum.
 
 \begin{table}[tbp]\centering\small
-\caption{The divergence kernel: $k$ of the 32 lanes of each warp out of
-phase (mixed) against the same threads arranged in uniform warps (grouped);
-milliseconds (\code{\artgb/px01\_execution\_diverge.txt},
-\code{\arttx/px01\_execution\_diverge\_tx2.txt}). Rows for $k$ = 2, 3, 12,
-20, 24, 28, 29, 30 are in the files and do not differ from their neighbors,
-except that the single \GB{} run has 8.45\,ms for the grouped layout at
-$k=3$.}\label{tab:px01-div}
+\caption{The divergence kernel, with $k$ of the 32 lanes of each warp out of
+phase (mixed), against the same threads arranged in uniform warps (grouped);
+times in milliseconds (\code{\artgb/px01\_execution\_diverge.txt},
+\code{\arttx/px01\_execution\_diverge\_tx2.txt}). The rows for $k$ = 2, 3,
+12, 20, 24, 28, 29, 30 are in the files and do not differ from their
+neighbors, except that the single \GB{} run has 8.45\,ms for the grouped
+layout at $k=3$.}\label{tab:px01-div}
 \begin{tabular}{rrrrrrr}
 \toprule
  & \multicolumn{3}{c}{\GB{} (400 iterations)} & \multicolumn{3}{c}{\TX{} (60 iterations)} \\
@@ -1326,78 +1369,81 @@ $k$ & mixed & grouped & ratio & mixed & grouped & ratio \\
 \end{axis}
 \end{tikzpicture}
 \caption{The divergence experiment (all rows of the two result files, each
-series divided by its mixed time at $k=0$: 7.657\,ms on the \GB, 60.127\,ms
-on the \TX). One lane out of phase doubles the time of the kernel; so do
-sixteen.}\label{fig:px01-div}
+series divided by its mixed time at $k=0$, which is 7.657\,ms on the \GB{}
+and 60.127\,ms on the \TX). One lane out of phase doubles the time of the
+kernel, and so do sixteen.}\label{fig:px01-div}
 \end{figure}
 
-The result, in Table~\ref{tab:px01-div} and Figure~\ref{fig:px01-div}, is a
-step function. With $k = 0$ or $k = 32$ all lanes of every warp are in
-phase and the kernel takes 7.7 to 7.8\,ms on the \GB. With any $k$ between
-1 and 31 it takes 14.8 to 15.1\,ms. One lane in 32 that disagrees costs as
-much as sixteen: the warp executes path A and path B in every iteration
-instead of one of them, and it does not matter for how many lanes. The
-grouped layout, with exactly the same threads doing exactly the same work,
-stays at the lower time for every $k$: the cost is not in the branches, nor
-in the number of threads on each path, but only in their arrangement into
-warps.
+The result, shown in Table~\ref{tab:px01-div} and
+Figure~\ref{fig:px01-div}, is a step function. With $k = 0$ or $k = 32$ all
+the lanes of every warp are in phase, and the kernel takes 7.7 to 7.8\,ms on
+the \GB; with any $k$ between 1 and 31 it takes 14.8 to 15.1\,ms. Thus one
+lane in 32 which disagrees costs as much as sixteen, since the warp executes
+both path A and path B in every iteration, and it does not matter for how
+many lanes it does so. The grouped layout, with exactly the same threads
+doing exactly the same work, stays at the lower time for every $k$. The cost
+therefore lies neither in the branches nor in the number of threads on each
+path; it lies solely in the way the threads are arranged into warps.
 
-The factor is 1.94 and not 2.00 because the loop control and the start and
-end of each thread are common to both layouts. It is the same on the two
-devices, 1.94 on the Pascal-generation \TX{} and 1.91 to 1.94 on the \GB,
-eight years and one change of scheduling mechanism apart. In this experiment
-the two paths cost the same in sum for both layouts. In general, if side A
-costs $a$ and side B costs $b$ and a fraction $p$ of the warps would take A
-if they were uniform, uniform warps cost $p\,a + (1-p)\,b$ on average and
-divergent warps cost $a + b$; the penalty is largest when one side is
-expensive and rarely taken, because then every warp pays for it.
+The factor is 1.94 rather than 2.00, because the loop control and the start
+and end of each thread are common to both layouts. It is interesting to
+observe that the factor is the same on both devices, 1.94 on the
+Pascal-generation \TX{} and 1.91 to 1.94 on the \GB, although they are eight
+years and one change of scheduling mechanism apart. In this experiment the
+two paths cost the same in sum for both layouts. In general, if side A costs
+$a$ and side B costs $b$, and a fraction $p$ of the warps would take A if
+they were uniform, then uniform warps cost $p\,a + (1-p)\,b$ on average,
+while divergent warps cost $a + b$; the penalty is largest when one side is
+expensive and rarely taken, since then every warp pays for it.
 
 \subsection{Collatz: a loop of unequal length}\label{sec:px01-collatz}
 
 The \code{collatz} kernel of Chapter~\ref{ch:basic} diverges in a different
 way. Its two-sided \code{if} is harmless, since the compiler turns
-\code{(n \& 1) ? 3 * n + 1 : n >> 1} into a select. Its loop is not:
+\code{(n \& 1) ? 3 * n + 1 : n >> 1} into a select; its loop, however, is
+another matter:
 
 \lstinputlisting[style=cuda, firstline=5, lastline=19]{\benchsrc/collatz.cpp}
 
-The \code{while} loop runs for a number of iterations that depends on the
+The \code{while} loop runs for a number of iterations which depends on the
 start value. The lanes of a warp leave it one by one, and the warp keeps
 iterating, with fewer and fewer active lanes, until the last lane is done.
-Nothing is executed twice, as it was in the \code{if}/\code{else} case; the
-loss is in lanes that have finished and sit masked while their warp still
-runs. Chapter~\ref{ch:optimization} described this as a loop that ``wastes
-lanes but does not serialize them''. The second part of
-\code{px01\_execution\_diverge.cpp} measures how many.
+Unlike the \code{if}/\code{else} case, nothing is executed twice; the loss
+lies in the lanes which have finished and sit masked while their warp still
+runs. In Chapter~\ref{ch:optimization} we described this as a loop which
+``wastes lanes but does not serialize them'', and the second part of
+\code{px01\_execution\_diverge.cpp} measures how many lanes it wastes.
 
-The kernel is the suite's with one change: the start value of thread $i$ is
-read from an array, so that the host can decide which start values share a
-warp.
+The kernel is that of the suite, with one change; the start value of thread
+$i$ is read from an array, so that the host can decide which start values
+share a warp.
 
 \lstinputlisting[style=cuda, firstline=54, lastline=60]{\compsrc/px01_execution_diverge.cpp}
 
-It is run on the $2^{24}$ start values of the suite in three orders:
-\emph{natural} (\code{start[i] = i}, as in the suite), \emph{sorted} by
-sequence length, so that the 32 lanes of a warp have equal or nearly equal
-lengths, and \emph{shuffled} by a pseudo-random permutation. The sorted
-order uses the lengths that the first run computed; it is not a practical
-technique, since it needs the answer, but it shows the time the kernel would
-take without any loss. Because the lengths are known, the host can also
-count what the model predicts. The function
+We run it on the $2^{24}$ start values of the suite in three orders: the
+\emph{natural} order (\code{start[i] = i}, as in the suite), the order
+\emph{sorted} by sequence length, so that the 32 lanes of a warp have equal
+or nearly equal lengths, and an order \emph{shuffled} by a pseudo-random
+permutation. The sorted order uses the lengths which the first run computed;
+it is of course not a practical technique, since it needs the answer in
+advance, but it shows how long the kernel would take without any loss. Since
+the lengths are known, the host can also count what the model predicts,
+using the function
 
 \lstinputlisting[style=cuda, firstline=72, lastline=76]{\compsrc/px01_execution_diverge.cpp}
 
-adds up, over all groups of \code{g} consecutive threads, the longest length
-in the group times \code{g}: with \code{g = 32} this is the number of
-lane-steps the warps execute, masked lanes included. The number of useful
-lane-steps is the plain sum of the lengths, 2,694,985,024 (160.6 steps per
-start value on average).
+which adds up, over all groups of \code{g} consecutive threads, the longest
+length in the group times \code{g}; with \code{g = 32} this is the number of
+lane-steps which the warps execute, masked lanes included. The number of
+useful lane-steps is simply the sum of the lengths, 2,694,985,024 (160.6
+steps per start value on average).
 
 \begin{table}[tbp]\centering\small
 \caption{Collatz lengths for $2^{24}$ start values in three orders, block
-size 256. ``Lane-steps'' is counted on the host from the lengths;
-``useful'' is the sum of all lengths divided by it. Times: \GB{} one run,
-\TX{} minimum of four runs, best of five launches each (same files as
-Table~\ref{tab:px01-div}).}\label{tab:px01-collatz}
+size 256. ``Lane-steps'' is counted on the host from the lengths, and
+``useful'' is the sum of all lengths divided by it. Times are from one run on
+the \GB{} and the minimum of four runs on the \TX, each the best of five
+launches (same files as Table~\ref{tab:px01-div}).}\label{tab:px01-collatz}
 \begin{tabular}{lrrrrrr}
 \toprule
  & lane-steps & useful & \multicolumn{2}{c}{\GB} & \multicolumn{2}{c}{\TX} \\
@@ -1414,97 +1460,102 @@ predicted from lane-steps: & \multicolumn{2}{r}{sorted / natural} & & 0.602 & & 
 \end{tabular}
 \end{table}
 
-Table~\ref{tab:px01-collatz} has the result. In the natural order the warps
-execute 4.47 billion lane-steps to deliver 2.69 billion useful ones: 40\,\%
-of the lane-steps of the suite's \code{collatz} kernel are masked lanes
-waiting for the longest sequence of their warp. Sorting removes the loss and
-the kernel runs in 3.58\,ms instead of 6.11\,ms on the \GB. Shuffling makes
-it worse, 7.20\,ms: neighboring integers have somewhat similar sequence
-lengths, and the natural order already benefits from that.
+The result is given in Table~\ref{tab:px01-collatz}. In the natural order the
+warps execute 4.47 billion lane-steps to deliver 2.69 billion useful ones, so
+that 40\,\% of the lane-steps of the suite's \code{collatz} kernel are masked
+lanes waiting for the longest sequence of their warp. Sorting removes the
+loss, and the kernel runs in 3.58\,ms instead of 6.11\,ms on the \GB.
+Shuffling makes matters worse (7.20\,ms), since neighboring integers have
+somewhat similar sequence lengths and the natural order already benefits
+from that.
 
-The agreement between count and clock is the point of the table. The model
-``a warp runs until its longest lane is done'' predicts a ratio of 0.602
-between sorted and natural order; the \TX{} measures 0.600 and the \GB{}
-0.586. For the shuffled order it predicts 1.168; the devices measure 1.171
-and 1.179. Kernel time is proportional to the lane-steps that warps execute,
-on both devices, to within three percent.
+What I find most satisfying about this table is the agreement between the
+count and the clock. The model ``a warp runs until its longest lane is done''
+predicts a ratio of 0.602 between the sorted and the natural order, and the
+\TX{} measures 0.600 and the \GB{} 0.586; for the shuffled order it predicts
+1.168, and the devices measure 1.171 and 1.179. Thus on both devices the
+kernel time is proportional, to within three percent, to the lane-steps
+which the warps execute.
 
-The same count explains the profiler's occupancy for \code{collatz} in
+The same count also explains the profiler's occupancy for \code{collatz} in
 Table~\ref{tab:px01-ncu}. With \code{g = 256} the function gives the
 lane-steps during which blocks hold their slots, 5,746,109,440 in the
-natural order; the ratio of the two counts, $4{,}474{,}905{,}024 /
+natural order, and the ratio of the two counts, $4{,}474{,}905{,}024 /
 5{,}746{,}109{,}440 = 77.88\,\%$, is the fraction of held warp slots whose
-warp is still active. Nsight Compute measured an achieved occupancy of
-78.93\,\%. The two losses are stacked: of the warp slots that blocks hold,
-78\,\% contain an active warp, and of the lanes of active warps 60\,\% do
-useful work, so that $0.78 \times 0.60 = 47\,\%$ of the lane capacity that
-the kernel holds is in use. \code{collatz} is nevertheless 20 times
-faster than the 20 CPU threads of the same machine
-(Chapter~\ref{ch:optimization}); the model shows where another factor of
-1.7 is, should it be needed, and what it would take to get it: start values
-grouped by expected length, or a kernel that refills a finished lane with
-the next start value instead of waiting.
+warp is still active; Nsight Compute measured an achieved occupancy of
+78.93\,\%. Note that the two losses are stacked. Of the warp slots which
+blocks hold, 78\,\% contain an active warp, and of the lanes of active warps
+60\,\% do useful work, so that only $0.78 \times 0.60 = 47\,\%$ of the lane
+capacity which the kernel holds is in use. Nevertheless \code{collatz} is 20
+times faster than the 20 CPU threads of the same machine
+(Chapter~\ref{ch:optimization}). The model shows where another factor of
+1.7 is to be found, should it be needed, and what it would take to get it,
+namely start values grouped by expected length, or a kernel which refills a
+finished lane with the next start value instead of waiting.
 
 \begin{measured}[Measured: the cost of unequal loop lengths, \GB{} and \TX]
-\code{collatz}, $2^{24}$ start values, block size 256. \GB: natural order
-6.110\,ms, sorted by length 3.583\,ms, shuffled 7.201\,ms. \TX: 340.2,
-204.2 and 398.3\,ms. In the natural order 60.2\,\% of the lane-steps
-executed by warps are useful (counted on the host), and 77.88\,\% of the
-warp slots held by blocks contain an active warp (Nsight Compute: 78.93\,\%).
+\code{collatz}, $2^{24}$ start values, block size 256. On the \GB{} the
+natural order takes 6.110\,ms, the order sorted by length 3.583\,ms, and the
+shuffled order 7.201\,ms; on the \TX{} they take 340.2, 204.2 and
+398.3\,ms. In the natural order 60.2\,\% of the lane-steps executed by warps
+are useful (counted on the host), and 77.88\,\% of the warp slots held by
+blocks contain an active warp (Nsight Compute reports 78.93\,\%).
 \end{measured}
 
 \subsection{\code{fplan}: divergence that cannot be sorted away}
 
-The floorplanning kernel of Chapter~\ref{ch:floorplan} is the suite's
-example of the first kind of divergence at full strength. Each thread runs
-an annealing chain of 2000 moves (\code{\benchsrc/fplan.cpp}, lines 36 to
-65). In one move a thread
+The floorplanning kernel of Chapter~\ref{ch:floorplan} is the example in our
+suite of the first kind of divergence at full strength. Each thread runs an
+annealing chain of 2000 moves (\code{\benchsrc/fplan.cpp}, lines 36 to 65),
+and in one move a thread
 \begin{itemize}\setlength{\itemsep}{1pt}
-\item draws a random number and, depending on it, swaps two entries of the
-  first permutation, of the second, or of both (\code{which != 1},
+\item draws a random number and, depending on its value, swaps two entries
+  of the first permutation, of the second, or of both (\code{which != 1},
   \code{which != 0});
 \item evaluates the packing in \code{sp\_area}, a doubly nested loop over
-  the 20 blocks whose inner statement is an \code{if}/\code{else} on the
+  the 20 blocks, whose inner statement is an \code{if}/\code{else} on the
   relative order of two blocks in the thread's own permutation;
-\item accepts the move or undoes it, again with two conditional swaps.
+\item and finally accepts the move or undoes it, again with two conditional
+  swaps.
 \end{itemize}
 The 32 lanes of a warp hold 32 different permutations and 32 different
 random streams. At the swap branches a third of the lanes disagree with the
-rest; at the inner branch of \code{sp\_area} about half; at the accept test
-a varying fraction. The loop trip counts, on the other hand, are the same
-for all lanes, so no lane finishes early: the warps of \code{fplan} are
-fully populated and continually divided. By the experiment above every
-divided branch costs the warp both sides.
+rest, at the inner branch of \code{sp\_area} about half of them, and at the
+accept test a varying fraction. The loop trip counts, on the other hand, are
+the same for all lanes, so that no lane finishes early; the warps of
+\code{fplan} are fully populated and continually divided, and by the
+experiment above every divided branch costs the warp both sides.
 
-There is no arrangement of threads that would help, as sorting helped
-\code{collatz}: the disagreement is produced anew by the random numbers in
-every move. What can be changed is the code. The inner branch of
+Unlike \code{collatz}, where sorting helped, here no arrangement of the
+threads can help, since the random numbers produce the disagreement anew in
+every move. What we can change is the code. The inner branch of
 \code{sp\_area} selects between two short computations of the same shape,
-a candidate for a branch-free formulation in which every lane computes both
-maxima and keeps one; whether the compiler has already done so for part of
-it can be read in \code{\artgb/fplan\_sm121.ptx}, with the methods of
-Chapter~\ref{ch:ptx}. We did not separate the cost of divergence in
-\code{fplan} from the cost of its per-thread arrays; with the GPU at our
-disposal, the planned sweep over the number of chains could not be run in
-time for this chapter, and Exercise~\ref{ex:px01-fplan} states it.
+which makes it a candidate for a branch-free formulation in which every lane
+computes both maxima and keeps one; whether the compiler has already done
+this for part of it can be read in \code{\artgb/fplan\_sm121.ptx}, with the
+methods of Chapter~\ref{ch:ptx}. I did not separate the cost of divergence
+in \code{fplan} from the cost of its per-thread arrays; with the GPU at our
+disposal the planned sweep over the number of chains could not be run in
+time for this chapter, and it is stated instead as
+Exercise~\ref{ex:px01-fplan}.
 
 \subsection{Living with divergence}
 
-The measurements suggest an order of remedies.
+In my opinion the measurements suggest the following order of remedies.
 \begin{enumerate}\setlength{\itemsep}{1pt}
-\item \emph{Find out whether it matters.} A branch on which warps agree is
-  free. \code{merit}, \code{triad}, \code{pi} and the matrix products have a
-  bounds test at the top (\code{if (i < n)}) that only the last warp of the
-  grid can disagree on.
-\item \emph{Arrange the data so that warps agree.} Thread $i$ and thread
-  $i+1$ share a warp; work items that behave alike should be neighbors. For
-  \code{collatz} the gain available is a factor of 1.7.
-\item \emph{Make the two sides one.} Short alternatives become selects, by
-  the compiler or by hand (\code{a = c ? x : y}, \code{min}, \code{max}).
-  All lanes then execute the same instructions, at the price of computing
-  both values.
+\item \emph{Find out whether it matters.} A branch on which the warps agree
+  is free; \code{merit}, \code{triad}, \code{pi} and the matrix products
+  have a bounds test at the top (\code{if (i < n)}) on which only the last
+  warp of the grid can disagree.
+\item \emph{Arrange the data so that warps agree.} Since thread $i$ and
+  thread $i+1$ share a warp, work items which behave alike should be
+  neighbors; for \code{collatz} the gain available is a factor of 1.7.
+\item \emph{Make the two sides one.} Short alternatives can become selects,
+  either by the compiler or by hand (\code{a = c ? x : y}, \code{min},
+  \code{max}), and all lanes then execute the same instructions, at the price
+  of computing both values.
 \item \emph{Keep expensive rare paths out of the kernel.} If one lane in a
-  thousand needs a long computation, every warp that contains such a lane
+  thousand needs a long computation, every warp which contains such a lane
   waits for it. Recording the rare cases and treating them in a second
   kernel, in which they fill warps of their own, converts the mixed layout
   of Table~\ref{tab:px01-div} into the grouped one.
@@ -1512,169 +1563,174 @@ The measurements suggest an order of remedies.
 
 \section{Barriers and atomic operations in the model}\label{sec:px01-sync}
 
-Two constructs of CUDA are defined in terms of the logical model and
-implemented in terms of the physical one. Both are used in the suite, and
-both are easier to use correctly with the physical picture in mind.
+Two constructs of CUDA are defined in terms of the logical model but
+implemented in terms of the physical one. Both are used in the suite, and in
+my experience both are easier to use correctly if one keeps the physical
+picture in mind.
 
 \subsection{\code{\_\_syncthreads()}}
 
-The barrier \code{\_\_syncthreads()} makes every thread of a block wait
-until all threads of the block have reached it. In the physical model it is
-an operation on warps: a warp that arrives at the barrier is taken out of
-the set of ready warps until the other warps of its block have arrived. The
-SM continues with warps of other blocks in the meantime, so a barrier does
-not idle the SM as long as other blocks are resident; it does lower the
-number of active warps, as the \code{mm\_tiled} row of
+The barrier \code{\_\_syncthreads()} makes every thread of a block wait until
+all the threads of the block have reached it. In the physical model it is an
+operation on warps; a warp which arrives at the barrier is taken out of the
+set of ready warps until the other warps of its block have arrived. In the
+meantime the SM continues with warps of other blocks, so that a barrier does
+not idle the SM as long as other blocks are resident; it does, however, lower
+the number of active warps, as the \code{mm\_tiled} row of
 Table~\ref{tab:px01-ncu} suggests.
 
-Three properties follow from the mechanism.
+Three properties follow from this mechanism.
 \begin{itemize}\setlength{\itemsep}{1pt}
-\item \emph{The scope is the block.} All warps of a block are on one SM,
-  which is what makes a hardware barrier possible; the profiler's line
-  ``Block Limit Barriers: 24'' shows the resource. Blocks are on different
-  SMs or resident at different times, in different waves, and there is no
-  barrier between them. A computation that needs all blocks to finish a
-  phase has to end the kernel and launch another, which is why \code{sort}
-  and \code{apsp} launch hundreds or thousands of kernels.
+\item \emph{The scope is the block.} All the warps of a block are on one SM,
+  which is what makes a hardware barrier possible, and the profiler's line
+  ``Block Limit Barriers: 24'' shows the resource. Different blocks are on
+  different SMs, or resident at different times in different waves, and
+  there is no barrier between them. A computation which needs all blocks to
+  finish a phase has to end the kernel and launch another, which is why
+  \code{sort} and \code{apsp} launch hundreds or thousands of kernels.
 \item \emph{A barrier inside divergent code is an error.} If some threads of
-  the block reach a \code{\_\_syncthreads()} that others skip, the block
-  waits for threads that will never arrive, or pairs up different barriers.
-  The call must be placed where all threads of the block execute it: in
-  \code{mm\_tiled} it stands in the tile loop, whose trip count is the same
-  for every thread, not under the bounds test.
+  the block reach a \code{\_\_syncthreads()} which others skip, the block
+  either waits for threads which will never arrive, or pairs up different
+  barriers. The call must therefore be placed where all threads of the block
+  execute it; in \code{mm\_tiled} it stands in the tile loop, whose trip
+  count is the same for every thread, and not under the bounds test.
 \item \emph{Within a warp there is no implicit barrier.} On devices with
   per-warp program counters the lanes of a warp advanced together, and old
-  code sometimes relied on it to skip barriers between the lanes of one
+  code sometimes relied on this to skip barriers between the lanes of one
   warp. With independent thread scheduling, as on the \GB, that assumption
-  is not valid; \code{\_\_syncthreads()} or \code{\_\_syncwarp()} states the
-  intention.
+  is no longer valid, and \code{\_\_syncthreads()} or \code{\_\_syncwarp()}
+  should be used to state the intention.
 \end{itemize}
 
-What a barrier guarantees is ordering of memory accesses: writes to shared
-memory made before the barrier by any thread of the block are visible to
-all threads after it. Without a barrier or an atomic operation, CUDA
-defines no order between the accesses of different threads, and the
-scheduler of the SM, which may run any ready warp next, will produce every
-order sooner or later.
+A barrier guarantees an ordering of memory accesses; writes to shared memory
+made before the barrier by any thread of the block are visible to all
+threads after it. Without a barrier or an atomic operation CUDA defines no
+order between the accesses of different threads, and the scheduler of the
+SM, which may run any ready warp next, will sooner or later produce every
+possible order.
 
 \subsection{Atomic operations}
 
 An atomic operation such as \code{atomicAdd(\&h[b], 1)} reads, modifies and
 writes one memory location as an indivisible step, for locations in shared
-or in device memory. In SIMT terms the instruction is executed by a warp
-for up to 32 lanes at once, and the lanes may name the same address. The
-updates to one address are then serialized, or combined by the compiler or
-the hardware when the lanes add to the same location, in an order that is
-not specified; none is lost. Across warps and across SMs the same
-guarantee holds.
+or in device memory. In SIMT terms the instruction is executed by a warp for
+up to 32 lanes at once, and the lanes may name the same address; the updates
+to one address are then serialized (or combined by the compiler or the
+hardware, when the lanes add to the same location) in an order which is not
+specified, but none of them is lost. The same guarantee holds across warps
+and across SMs.
 
-Atomics fit the execution model in a way locks do not. A lock held by one
-lane while 31 others of the same warp wait for it is a divergent loop of
-unbounded length; an atomic is a single instruction that every lane
-completes. The cost is contention: updates of one address are serial
-however many warps issue them. The pair-distribution kernel of
-Chapter~\ref{ch:pdf} keeps its histogram in the shared memory of the block
-for this reason, so that contention is among the 8 warps of a block on one
-SM and not among all warps of the device; Chapter~\ref{ch:optimization}
-measures the difference. The result of a sequence of atomic additions is
-independent of their order for integers and not for floating-point numbers,
-which is one reason the suite's check values are integer sums wherever
-atomics are involved.
+Atomics fit the execution model in a way which locks do not. A lock held by
+one lane while 31 others of the same warp wait for it is a divergent loop of
+unbounded length, whereas an atomic is a single instruction which every lane
+completes. The cost lies in contention, since updates of one address are
+serial however many warps issue them. For this reason the pair-distribution
+kernel of Chapter~\ref{ch:pdf} keeps its histogram in the shared memory of
+the block, so that contention is confined to the 8 warps of a block on one
+SM rather than spread among all the warps of the device; the difference is
+measured in Chapter~\ref{ch:optimization}. The result of a sequence of atomic
+additions is independent of their order for integers, but not for
+floating-point numbers, which is one reason why the check values of the
+suite are integer sums wherever atomics are involved.
 
 \section{Summary}
 
 \begin{enumerate}\setlength{\itemsep}{2pt}
 \item A kernel launch is an entry in a queue. On the \GB{} the host spends
-  1.93\,\textmu s per queued launch and 4.90\,\textmu s per launch that it
-  waits for; on the \TX{} 14.3 and 134.9\,\textmu s. Kernels of one stream
-  run in order, and a timing is meaningful only up to a synchronization.
-\item Grid, block and thread are names. The device executes warps of 32
-  lanes on streaming multiprocessors: 48 SMs with 48 warp slots each on the
-  \GB{} (73728 resident threads), 2 SMs with 64 warp slots on the \TX{}
+  1.93\,\textmu s per queued launch and 4.90\,\textmu s per launch which it
+  waits for, and on the \TX{} 14.3 and 134.9\,\textmu s. Kernels of one
+  stream run in order, and a timing is meaningful only up to a
+  synchronization.
+\item Grid, block and thread are merely names. The device executes warps of
+  32 lanes on streaming multiprocessors, with 48 SMs of 48 warp slots each on
+  the \GB{} (73728 resident threads), and 2 SMs of 64 warp slots on the \TX{}
   (4096).
-\item A warp executes one instruction at a time for its active lanes. A
-  block of $b < 32$ threads is a warp with $32-b$ idle lanes: block size 1
-  is 29.3 times slower than block size 32 on the \GB{} and 31.8 times on the
-  \TX. From 32 up, the block size is a matter of grouping, not of speed.
-\item Blocks are placed on SMs, spread one per SM while they last, and
-  stay until their last thread ends. A grid that does not divide evenly
-  costs up to the imbalance (64 blocks of 1024 threads on 48 SMs: 1.39
-  times slower); a grid with fewer blocks than SMs leaves SMs idle.
-\item Too many threads cost percent, too few cost orders of magnitude:
-  67 million one-sequence threads are 5\,\% slower than the best
-  granularity of the merit kernel on the \GB; 64 threads are 148 times
+\item A warp executes one instruction at a time for its active lanes, so a
+  block of $b < 32$ threads is a warp with $32-b$ idle lanes; block size 1 is
+  29.3 times slower than block size 32 on the \GB{} and 31.8 times on the
+  \TX. From 32 upward the block size is a matter of grouping, and has little
+  to do with speed.
+\item Blocks are placed on SMs, spread one per SM while they last, and they
+  stay there until their last thread ends. A grid which does not divide
+  evenly costs up to the imbalance (64 blocks of 1024 threads on 48 SMs are
+  1.39 times slower), and a grid with fewer blocks than SMs leaves SMs idle.
+\item Too many threads cost a few percent, whereas too few cost orders of
+  magnitude; 67 million one-sequence threads are 5\,\% slower than the best
+  granularity of the merit kernel on the \GB, while 64 threads are 148 times
   slower than 65536.
-\item An SM holds many more warps than it can execute so that it always has
-  a ready one. Switching warps is free because every resident thread owns
+\item An SM holds many more warps than it can execute, so that it always has
+  a ready one, and switching warps is free because every resident thread owns
   its registers. Registers per thread, shared memory per block, warps per
   block and a limit of 24 blocks decide how many blocks are resident.
 \item Occupancy is a threshold. On the \GB{} \code{merit} and \code{triad}
-  needed about 16 of 48 warps per SM and gained nothing beyond; with one
-  warp per SM they were 7.3 and 6.1 times slower. A kernel of random reads
-  was already bound by the memory system with a few warps.
-\item Theoretical occupancy was 100\,\% for all six profiled kernels;
+  needed about 16 of 48 warps per SM and gained nothing beyond that, while
+  with one warp per SM they were 7.3 and 6.1 times slower. A kernel of random
+  reads was already bound by the memory system with a few warps.
+\item Theoretical occupancy was 100\,\% for all six profiled kernels, and
   achieved occupancy ranged from 96.67\,\% (\code{mm\_naive}) to 4.16\,\%
-  (\code{fplan}, 32 blocks for 48 SMs). Each shortfall had a countable
-  cause: grid size (\code{pi}, \code{fplan}), unequal thread lifetimes
-  (\code{collatz}: 77.88\,\% predicted, 78.93\,\% measured), block turnover.
+  (\code{fplan}, 32 blocks for 48 SMs). Each shortfall had a cause which we
+  could count: the grid size (\code{pi}, \code{fplan}), unequal thread
+  lifetimes (\code{collatz}, 77.88\,\% predicted and 78.93\,\% measured), and
+  block turnover.
 \item A divergent branch costs a warp both sides, however few lanes
-  disagree: one lane of 32 out of phase made the test kernel 1.91 times
-  slower on the \GB{} and 1.94 times on the \TX, the same as sixteen.
-  Rearranging the same threads into uniform warps removed the cost
+  disagree; one lane of 32 out of phase made the test kernel 1.91 times
+  slower on the \GB{} and 1.94 times on the \TX, the same as sixteen lanes
+  did. Rearranging the same threads into uniform warps removed the cost
   entirely.
 \item A loop of unequal length wastes lanes in proportion to the difference
-  between the longest and the average lane of each warp: 40\,\% of the
-  lane-steps of \code{collatz}. Sorting the work by length made the kernel
-  1.7 times faster on both devices, as the count of lane-steps predicted to
-  within three percent.
+  between the longest and the average lane of each warp, which came to
+  40\,\% of the lane-steps of \code{collatz}. Sorting the work by length
+  made the kernel 1.7 times faster on both devices, as the count of
+  lane-steps predicted to within three percent.
 \item \code{\_\_syncthreads()} is a barrier among the warps of one block on
   one SM; it does not exist between blocks, must not be placed in divergent
   code, and is not implied within a warp. Atomic operations are single
-  instructions that serialize per address and never lose an update.
+  instructions which serialize per address and never lose an update.
 \end{enumerate}
 
 \section{Exercises}
 
 \begin{enumerate}\setlength{\itemsep}{3pt}
 \item Build and run \code{\compsrc/blocksize.cpp} on your device. From the
-  device query compute the number of thread slots and predict the
+  device query compute the number of thread slots, and predict the
   granularity at which the time starts to rise. If your device has a number
-  of SMs that does not divide 64, predict the time at block size 1024
+  of SMs which does not divide 64, predict the time at block size 1024
   relative to block size 128 by the wave count of
-  Figure~\ref{fig:px01-waves}, and compare.
-\item Change the block-size sweep to block sizes 24, 48, 96 and 100. Compute
-  for each the number of warps per block and the fraction of idle lanes, and
-  check the times against the model of Section~\ref{sec:px01-bs}.
+  Figure~\ref{fig:px01-waves}, and compare the two.
+\item Change the block-size sweep to use block sizes 24, 48, 96 and 100.
+  For each of them compute the number of warps per block and the fraction of
+  idle lanes, and check the times against the model of
+  Section~\ref{sec:px01-bs}.
 \item \code{pi\_gpu} launches 256 blocks of 128 threads. Change the grid to
-  240, 288 and 2304 blocks (adjusting the number of terms per thread so
-  that the total is unchanged) and measure. Which part of any gain is
-  balance between SMs, and which is occupancy? Use
-  Table~\ref{tab:px01-occ} to argue before you measure.
+  240, 288 and 2304 blocks (adjusting the number of terms per thread so that
+  the total is unchanged), and measure. Which part of any gain is due to
+  balance between SMs, and which to occupancy? Use Table~\ref{tab:px01-occ}
+  to argue the point before you measure.
 \item\label{ex:px01-fplan} Run \code{fplan\_gpu} with 64, 256, 1024, 2048,
   3072, 8192, 32768 and 131072 chains and 2000 moves, and plot moves per
   second against chains. Mark the points at which all 48 SMs have a block
   (3072 chains) and at which the device is full. The suite measured 159.7
   million moves per second at 2048 chains and 136.9 million at 131072; find
-  where the rate stops growing and relate it to the occupancy at that point.
-  (This sweep was planned for the chapter and could not be run.)
+  where the rate stops growing, and relate it to the occupancy at that
+  point. (I had planned this sweep for the chapter, but could not run it.)
 \item In \code{px01\_execution\_diverge.cpp} change the round counts from
   $\{24, 8\}$ to $\{60, 4\}$ and make the phase depend on \code{s} alone, so
   that a thread with \code{s = 1} always takes the long path. Predict the
   time of the mixed and of the grouped layout as a function of $k$ from the
-  two path costs, then measure. For which $k$ is the penalty of the mixed
-  layout largest?
+  two path costs, and then measure them. For which $k$ is the penalty of the
+  mixed layout largest?
 \item The sorted order of Table~\ref{tab:px01-collatz} needs the answer in
-  advance. Devise an order that does not: for example, group start values
-  by their residue modulo a power of two, or by the length of a start value
-  $2^{8}$ times smaller, which a first small kernel can compute. Count the
-  lane-steps of your order with \code{group\_steps} on the host before
-  running it, and report count and time.
+  advance. Devise an order which does not; for example, group the start
+  values by their residue modulo a power of two, or by the length of a start
+  value $2^{8}$ times smaller, which a first small kernel can compute. Count
+  the lane-steps of your order with \code{group\_steps} on the host before
+  running it, and report both the count and the time.
 \item Run \code{px01\_execution\_occupancy.cpp} on an idle device. Repeat
   the \code{chase} kernel with tables of 16\,MB and of 2\,GB. At which
-  occupancy does each stop improving, and what rate of reads per second
-  does each reach? Compare with the L2 size in the device query.
+  occupancy does each of them stop improving, and what rate of reads per
+  second does each reach? Compare these with the L2 size in the device query.
 \item Write a kernel in which the threads of a block exchange data through
-  shared memory in two phases separated by \code{\_\_syncthreads()}, and
+  shared memory, in two phases separated by \code{\_\_syncthreads()}, and
   profile it with the occupancy section of Nsight Compute, with and without
   a deliberately unequal amount of work per warp before the barrier. Does
   the achieved occupancy move as the interpretation of the

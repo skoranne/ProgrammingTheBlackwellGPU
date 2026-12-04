@@ -1,0 +1,325 @@
+\section{Molecular forces: cuPotential}\label{cudax:sec:cupotential}
+% Sources: src/cudax/cupotential/ (cupo_kernels.cu, gauss_split.h, cupo_ewald.cpp,
+% ltolink.cpp, extract_fatbin.py, build.sh, run_all.sh, summarize.py); raw logs:
+% artifacts/gb10/cudax/cupotential/.  The GPU and the CPU were shared with other
+% users' jobs; every run went through ~/cudax_bench/gpurun.sh.
+
+The youngest member of the family is cuPotential (``cupo'' in its symbol
+names), a library for the interactions of the standard molecular-dynamics
+force fields: Coulomb and dispersion forces between atoms which are not
+bonded, the long-range part of both evaluated on a mesh, and the bonded
+terms. In this section we look at what the library offers and why its
+runtime does not run on the \GB{}, and we then do the one thing that can
+be done with it on this machine, namely link its pre-compiled mathematical
+functions into our own kernels and compute the electrostatic and dispersion
+energy of NVIDIA's own test system. Since the problem is a sum over pairs of
+atoms, the reader may wish to compare it with the pair distribution function
+of Chapter~\ref{ch:pdf} and its Warp version in
+Section~\ref{cudax:sec:warp}; the difference is that a force-field sum has a
+cutoff, beyond which the pair interaction is handed over to reciprocal
+space, and this changes the data structures completely.
+
+\subsection{What the library is for}
+
+In a periodic system of $N$ atoms with charges $q_i$ the Coulomb energy is
+a conditionally convergent sum over all pairs and all periodic images. The
+classical cure, due to Ewald, splits $1/r$ into a short-range part, which
+vanishes beyond a cutoff $r_c$ and is summed over pairs in real space, and a
+smooth long-range part, which is summed over wave vectors $k$ in reciprocal
+space (exactly, or on a mesh with FFTs as in particle-mesh Ewald). The
+Gaussian splitting $1/r=\mathrm{erfc}(\beta r)/r + \mathrm{erf}(\beta r)/r$
+has been the standard for decades. cuPotential replaces it by a family of
+\emph{prolate} splittings (Liang et al., arXiv:2505.09727, which the sample
+code cites) for $1/r$ ($P=1$) and for the $1/r^6$ dispersion term ($P=6$);
+their short-range part and its first two derivatives vanish at the cutoff,
+and their Fourier transform is concentrated in a narrower band, so that a
+smaller mesh suffices for the same accuracy.
+
+The C~API, explicitly experimental in version 0.3.5, has the usual shape of
+a CUDA-X library: opaque handles created from descriptor structures, a query
+for the size of the workspace, an execute call on a stream, and a destroy
+call. A \emph{splitting plan} (\code{cupo\_splitting\_plan\_create\_prolate},
+\code{\_ewald}, and their dispersion variants) fixes the method and the
+cutoff; \code{cupo\_plan\_grid} chooses a mesh for a box; a
+\emph{convolution plan} (\code{cupo\_convolution\_plan\_create},
+\code{\_set\_workspace}, \code{cupo\_convolution\_execute}) performs the
+FFT, the multiplication by the influence function and the inverse FFT; and
+\code{kspace}, \code{dspace} (direct space), \code{cell\_list} and
+\code{tuples} (bonded terms) objects build a complete force evaluation from
+these parts. Custom pair potentials are compiled at run time by
+\code{cupo\_expression\_compile}, or supplied by the user as LTO-IR which
+defines the device function \code{cupo\_custom\_pair} declared in
+\code{pair\_device.cuh}. The main client is an OpenMM plugin which replaces
+\code{NonbondedForce}, \code{CustomNonbondedForce}, the Langevin integrator
+and the Monte Carlo barostat. NVIDIA's README reports for OpenMM~8.4 with
+the plugin, against stock OpenMM, a largest speedup between 2.64$\times$
+and 3.99$\times$ on each of seven GPUs (from the T4 to the B200 and the RTX
+PRO~6000 Blackwell), for systems of 24k to 409k atoms. These are NVIDIA's
+figures, and I could not check them here, for the following reason.
+
+\subsection{Why the runtime does not run on the \GB{}}
+
+The GitHub repository contains headers, samples, the OpenMM plugin and test
+data, but no source for the runtime; \code{./fetch\_cupo} downloads it from
+the release, and the release v0.3.5 has x86-64 assets only. On spark-bc08
+the evidence is short (\code{build\_and\_release.log}): \code{file} reports
+\code{libcupo.so.0.3.5} as an ``ELF 64-bit LSB shared object, x86-64'', and
+the two math objects \code{build/ltoir/\{standard,fast\_math\}/}
+\code{cupo\_math.cu.o} as x86-64 relocatables. Moreover
+\code{runtime\_build.json} asks for CUDA 13.4 to 13.5 and cuFFT 12.4 to 12.5
+and lists the compact convolution architectures 75, 80, 86, 89, 90, 100, 103
+and 120; the \GB{} is sm\_121. An Arm host cannot load an x86-64 library,
+and I did not try to emulate one (an emulated host would in any case not be
+the way anybody would drive a GPU). Thus the plans, the mesh convolution,
+the cell lists and the plugin are out of reach. The headers do not help
+either: \code{pair\_device.cuh} only declares the hook
+\code{cupo\_custom\_pair} which the runtime calls, and everything else in
+\code{include/cupo/} is a host API implemented in \code{libcupo.so}.
+
+\subsection{Linking the LTO-IR math on sm\_121}
+
+What remains is \code{cupo\_math.cu.o}. It holds the 36 scalar functions of
+\code{cupo/math/splitting.h} and \code{spreading.h} (for each of $P=1$ and
+$P=6$: short-range and long-range value and derivative with respect to
+$r^2$, Fourier kernel and its derivative, self term; plus the spreading
+window), all declared \code{\_\_host\_\_ \_\_device\_\_} in \code{float} and
+\code{double}. The host half of the object is x86-64 code and useless here,
+but the device half is NVVM IR (LTO-IR), which does not depend on the host
+architecture; \code{cuobjdump} lists one entry for each of sm\_75 to
+sm\_120, compiled with \code{-ftz=0 -prec\_div=1 -prec\_sqrt=1} in the
+standard variant and \code{-ftz=1 -prec\_div=0 -prec\_sqrt=0} in the
+fast-math one. The sample \code{samples/ltoir-usage/run} links it with
+\code{nvcc -dlto}; on the \GB{} this fails, since the host object is foreign
+(\code{official\_route.log}):
+
+\begin{lstlisting}[style=text]
+nvlink fatal   : elfLink linker library load error
+\end{lstlisting}
+
+\noindent The way around it takes three steps (\code{build.sh}). First,
+\code{extract\_fatbin.py}, a few lines of ELF parsing in Python, copies the
+section \code{\_\_nv\_relfatbin} of the object (294{,}224 bytes for the
+standard variant, 289{,}832 for fast-math) to a \code{.fatbin} file;
+binutils \code{objcopy} on Arm refuses to read the x86-64 file at all.
+Secondly, our kernels are compiled with \code{nvcc -dc} to LTO-IR for
+\code{compute\_121}. Thirdly, a small program, \code{ltolink.cpp}, hands both
+to nvJitLink, the fatbin with \code{NVJITLINK\_INPUT\_FATBIN}, and asks for
+an sm\_121 cubin; nvJitLink takes the LTO-IR entry which the target can use
+(sm\_120 is the newest), optimizes across both inputs and generates SASS for
+sm\_121. The version matters: the IR was produced by CUDA 13.4, and the
+nvJitLink~13.0 of the system toolkit rejects it with
+``\code{ERROR 4 in nvvmAddNVVMContainerToProgram, may need newer version of
+nvJitLink library}''. The pip wheels \code{nvidia-nvjitlink} and
+\code{nvidia-cuda-nvcc} 13.5.37 were already in the \code{cudax} environment
+(nothing had to be installed), and with them the link succeeds; the 13.0
+driver then loads the cubin with \code{cuModuleLoadData} without complaint,
+so the host program uses the driver API.
+
+\begin{lstlisting}[style=shell]
+nvcc -std=c++17 -dc -O3 -gencode arch=compute_121,code=lto_121 \
+     -I$CUPO/include cupo_kernels.cu -o x/kern_std.o
+ltolink -arch=sm_121 x/cupo_std.cubin x/kern_std.o x/cupo_math_standard.fatbin
+ltolink -arch=sm_121 -ftz=1 -prec-div=0 -prec-sqrt=0 \
+        x/cupo_fast.cubin x/kern_fast.o x/cupo_math_fast_math.fatbin
+\end{lstlisting}
+
+Link-time optimization inlines the library completely: the linked cubins
+(493{,}774 and 428{,}062 bytes) contain no \code{cupo\_p*} symbol, and the
+fp32 short-range kernel shrinks from 760 SASS instructions in the standard
+build to 536 in the fast-math one (\code{sass\_stats.log}). This is the
+purpose of shipping LTO-IR rather than a device library: the splitting
+function becomes part of the caller's pair loop, with no call overhead and
+with the register allocation of the whole loop.
+
+\subsection{An Ewald sum with the cupo math}
+
+To use the functions we need a program, and the natural one is the exact
+path of \code{usage.cu}, NVIDIA's sample, which runs on the host and calls
+the host versions of the functions. I moved it to the GPU
+(\code{cupo\_kernels.cu}, \code{cupo\_ewald.cpp}). It has four parts: the
+short-range pair sum over a cell list; the structure factor
+$S(k)=\sum_j w_j e^{2\pi i k\cdot r_j}$ for every $k=(m_x,m_y,m_z)/L$ with
+$|m_\alpha|\le M$, one thread block per $k$; the reciprocal forces, one
+thread per atom looping over all $k$ held in shared-memory tiles; and the
+long-range part of the 10{,}125 excluded intramolecular pairs together with
+the self term. The splitting enters only through a traits class, which
+calls either the cupo functions or a classical Gaussian splitting written in
+plain CUDA (\code{gauss\_split.h}, $\beta r_c=3.5$).
+
+\lstinputlisting[style=cuda, firstline=13, lastline=24, caption={The cupo
+splitting as a traits class (\code{src/cudax/cupotential/cupo\_kernels.cu});
+\code{SPLIT(Cupo1\_f32, float, 1, f32)} names the $P=1$ fp32 functions.},
+label={cudax:lst:cuposplit}]{../src/cudax/cupotential/cupo_kernels.cu}
+
+\noindent The short-range kernel (Listing~\ref{cudax:lst:cuposr}) gives one
+thread to each atom, sorted by cell, and lets it visit the 27 neighbouring
+cells. Each thread computes only its own force and half of each pair energy
+and virial, so that every pair is evaluated twice but no atomic operation is
+needed; recomputation is cheaper than contention, a lesson we learned with
+the histograms of Chapter~\ref{ch:pdf}.
+
+\lstinputlisting[style=cuda, firstline=74, lastline=96, caption={Inner loop
+of the short-range pass: cell list, minimum image, exclusions, and the
+splitting function \code{S::sv}, \code{S::sg} inlined from the LTO-IR.},
+label={cudax:lst:cuposr}]{../src/cudax/cupotential/cupo_kernels.cu}
+
+The test system is NVIDIA's \code{data/water\_10k}: 3{,}375 TIP3P-FB waters
+(10{,}125 atoms) in a cubic box of 4.6716~nm, cutoff 0.9~nm, with a
+reference energy, forces and virial computed independently with OpenMM and
+an analytical Ewald sum (\code{water\_10k\_ref.bin}). The cell list has
+$5\times5\times5$ cells, the $k$ sum uses $M=23$ as in the sample, and
+3{,}042{,}764 ordered pairs lie inside the cutoff. The CPU baseline is the
+same algorithm with the Gaussian splitting in fp64, compiled with
+\code{g++ -O3 -fopenmp} and run on the 20 Arm cores; the cupo host functions
+cannot serve as a CPU baseline, being x86-64 code.
+
+\begin{table}[tbp]\centering\small
+\caption{Accuracy against the reference of \code{water\_10k}: relative
+error of the total energy, RMS relative force error and relative virial
+error (Frobenius). Coulomb reference $-198199.103093$~kJ/mol, C6 dispersion
+reference $-53694.206359$~kJ/mol (\code{ewald\_water10k.log}).}
+\label{cudax:tab:cupoacc}
+\begin{tabular}{llrrrr}
+\toprule
+splitting & variant & $E_\mathrm{total}$ (kJ/mol) & $\delta E$ & $\delta F$ & $\delta W$ \\
+\midrule
+cupo $P=1$ & fp64 & $-198199.710467$ & 3.064e-06 & 4.218e-05 & 1.073e-04 \\
+           & fp32 & $-198199.660925$ & 2.815e-06 & 4.225e-05 & 1.075e-04 \\
+           & fp32 fast & $-198199.661588$ & 2.818e-06 & 4.225e-05 & 1.075e-04 \\
+Gauss $1/r$ & fp64 (GPU, CPU) & $-198199.108030$ & 2.491e-08 & 3.369e-06 & 2.384e-06 \\
+           & fp32 & $-198199.119438$ & 8.247e-08 & 4.223e-06 & 2.437e-06 \\
+           & fp32 fast & $-198199.103681$ & 2.966e-09 & 4.330e-06 & 2.435e-06 \\
+cupo $P=6$ & fp64 & $-53694.205943$ & 7.760e-09 & 7.731e-07 & 1.848e-08 \\
+           & fp32 & $-53694.211713$ & 9.971e-08 & 6.571e-06 & 1.353e-07 \\
+           & fp32 fast & $-53694.212103$ & 1.070e-07 & 6.570e-06 & 1.450e-07 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{cudax:tab:cupoacc} shows that the LTO-IR math, linked for an
+architecture it was never built for, computes the right physics: all
+variants are well inside the tolerances which \code{usage.cu} itself
+applies to the Coulomb term ($2\times10^{-5}$, $6\times10^{-4}$ and
+$10^{-3}$ for energy, force and virial). The fp64 results of the standard
+and fast-math builds are identical to the last digit printed, as they should
+be, since fast-math only changes single precision. It is interesting to
+observe that the Gaussian splitting is more accurate here than the prolate
+one. This is no fault of cupo: with an exact $k$ sum and a generous
+$\beta r_c$ the Gaussian splitting has nothing to lose, whereas the prolate
+Fourier kernel has oscillatory tails which our finite shell of $k$ vectors
+truncates (the sample's comment calls the shell ``a truncation choice, not
+exact support''). The benefit of the prolate splitting is visible in the
+energy decomposition of the same log: the reciprocal part of the Coulomb
+energy is 389.511755~kJ/mol with the prolate splitting against
+1891.519997~kJ/mol with the Gaussian one, so much less of the interaction
+has to be represented on a mesh. That is exactly the part of the library
+(the compact convolution) which we cannot run.
+
+\begin{table}[tbp]\centering\small
+\caption{Time of each stage on \code{water\_10k} in milliseconds, minimum of
+7 rounds on the GPU and 5 on the CPU (\code{ewald\_water10k.log}). ``short'':
+pair sum over the cell list; $S(k)$ and $F(k)$: the two reciprocal kernels.}
+\label{cudax:tab:cupotime}
+\begin{tabular}{llrrrr}
+\toprule
+splitting & variant & short & $S(k)$ & $F(k)$ & total \\
+\midrule
+cupo $P=1$ & fp64       & 10.9551 & 156.2974 & 252.6090 & 429.8098 \\
+           & fp32       & 0.8868 & 5.6907 & 15.9273 & 22.6801 \\
+           & fp32 fast  & 0.7007 & 6.1276 & 9.3081 & 16.1623 \\
+Gauss $1/r$ & fp64      & 13.3811 & 158.4517 & 252.3408 & 427.5455 \\
+           & fp32       & 1.0028 & 5.1592 & 16.0054 & 22.4451 \\
+           & fp32 fast  & 0.6939 & 4.6844 & 9.1943 & 14.6068 \\
+cupo $P=6$ & fp64       & 3.9791 & 155.9972 & 252.4257 & 412.4482 \\
+           & fp32       & 0.5702 & 5.5150 & 16.0229 & 22.2521 \\
+           & fp32 fast  & 0.4326 & 6.0134 & 9.2257 & 15.8998 \\
+\midrule
+Gauss, CPU & fp64, 20 thr. & 31.3742 & 1911.4800 & 4669.9352 & 6713.0044 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{cudax:tab:cupotime} gives the times, and three things stand out.
+First, the prolate short-range function and its derivative are cheaper than
+$\mathrm{erfc}(\beta r)/r$ and its derivative, which need an \code{erfc} and
+an \code{exp}: 0.8868 against 1.0028~ms in fp32 and 10.9551 against
+13.3811~ms in fp64, that is $3.431\times10^9$ against $3.034\times10^9$
+pairs per second in fp32 (\code{summary.txt}). With \code{--use\_fast\_math}
+the two meet at about 0.70~ms. The $P=6$ pass is faster still, since only
+the oxygen--oxygen pairs carry a dispersion coefficient and the others are
+skipped early. Secondly, double precision costs a factor of about 12 in the
+pair loop and of about 19 in the whole evaluation; this is the modest fp64
+rate of the \GB{} at work (the reciprocal kernels are almost pure
+\code{sincos}). For force-field work the \GB{} is an fp32 machine, which is
+how OpenMM's mixed precision treats a GPU in any case. Thirdly, against the
+20 Arm cores the fp32 evaluation is 296 times faster and the fp64 one 15.6
+times (\code{summary.txt}). I should add that the CPU numbers are
+pessimistic: the load average was 21.89 when the run started (and 27.37 for
+the scaling run below), with other users' jobs on the CPU and on the GPU,
+which the lock script recorded in the logs.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{loglogaxis}[width=0.6\textwidth, height=5.6cm, xlabel={atoms $N$},
+  ylabel={$10^9$ pairs per second}, legend pos=outer north east,
+  legend style={font=\footnotesize}, grid=major, grid style={black!10},
+  xtick={10125,81000,273375}, xticklabels={10\,125, 81\,000, 273\,375}]
+\addplot[mark=square*, color=series1] coordinates {(10125,3.453) (81000,11.042) (273375,12.902)};
+\addlegendentry{cupo fp32}
+\addplot[mark=square, dashed, color=series1] coordinates {(10125,3.035) (81000,9.433) (273375,10.978)};
+\addlegendentry{Gauss fp32}
+\addplot[mark=*, color=accent] coordinates {(10125,0.279) (81000,0.333) (273375,0.349)};
+\addlegendentry{cupo fp64}
+\addplot[mark=o, dashed, color=accent] coordinates {(10125,0.228) (81000,0.271) (273375,0.286)};
+\addlegendentry{Gauss fp64}
+\addplot[mark=x, dotted, color=black] coordinates {(10125,0.093) (81000,0.123) (273375,0.129)};
+\addlegendentry{CPU fp64, 20 thr.}
+\end{loglogaxis}
+\end{tikzpicture}
+\caption{Short-range pass on the water box replicated $1^3$, $2^3$ and
+$3^3$ times: pairs inside the cutoff per second (minimum of 7 rounds;
+\code{ewald\_scale.log}, \code{summary.txt}).}
+\label{cudax:fig:cuposcale}
+\end{figure}
+
+\paragraph{Scaling.} To see the pair loop at larger sizes I replicated the
+box $r\times r\times r$ times; the short-range energy per copy must then stay
+the same, and in fp64 it does ($-190707.883384$~kJ/mol at $r=1,2,3$; in
+fp32 it drifts in the eighth significant digit, to $-190707.854767$ at
+$r=3$). Figure~\ref{cudax:fig:cuposcale} shows the rate. With only 10{,}125
+threads the GPU is far from full; at 81{,}000 atoms the fp32 cupo kernel
+reaches $11.042\times10^9$ pairs per second and at 273{,}375 atoms
+$12.902\times10^9$ (6.3676~ms, against 635.0171~ms on the CPU). The fp64
+kernels stay near $0.3\times10^9$, bound by arithmetic from the smallest
+size on. The shape of the curves resembles that of the pair distribution
+function in Chapter~\ref{ch:pdf}, but the work does not: the histogram
+visits every pair of atoms, whereas the cutoff reduces the work per atom to
+a constant (about 300 neighbours here), and the cell list makes the total
+cost linear in $N$.
+
+\begin{measured}[Measured: cuPotential LTO-IR math on the GB10]
+\begin{itemize}\setlength{\itemsep}{0pt}
+\item Runtime \code{libcupo.so} 0.3.5: not runnable (x86-64 only, CUDA
+  13.4--13.5, no sm\_121); the OpenMM plugin speedups are NVIDIA's claim.
+\item The device LTO-IR of \code{cupo\_math.cu.o}, extracted from its
+  \code{\_\_nv\_relfatbin} section and linked by nvJitLink~13.5 for sm\_121,
+  runs on the 13.0 driver; nvJitLink~13.0 refuses the IR.
+\item Exact Ewald sum of \code{water\_10k} on the GPU with the cupo $P=1$
+  and $P=6$ functions: errors within the sample's tolerances in fp64, fp32
+  and fast-math fp32 (Table~\ref{cudax:tab:cupoacc}).
+\item Whole evaluation: 22.6801~ms in fp32, 429.8098~ms in fp64, 6713.0044~ms
+  for the Gaussian version on the 20 Arm cores (CPU loaded by others).
+\item Pair loop in fp32: $3.431\times10^9$ pairs/s at 10k atoms,
+  $12.902\times10^9$ at 273k atoms; the prolate function beats \code{erfc}.
+\item Sources: \code{src/cudax/cupotential/}; logs:
+  \code{artifacts/gb10/cudax/cupotential/}; shared machine, gpurun lock.
+\end{itemize}
+\end{measured}
+
+In my opinion the most useful lesson of this section is not about molecular
+dynamics at all. A library delivered as LTO-IR is more portable than its
+packaging suggests: the IR does not care which host compiled it, and a
+recent nvJitLink will retarget it to a GPU which its authors did not list.
+When NVIDIA ships an aarch64 runtime, the plans, the compact convolution and
+the OpenMM plugin should be measured on the \GB{}; until then we can at
+least use its mathematics.

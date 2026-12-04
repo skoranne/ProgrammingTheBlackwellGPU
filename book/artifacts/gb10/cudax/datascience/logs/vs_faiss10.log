@@ -1,0 +1,23 @@
+### 2026-12-03T18:37:03-08:00 host=spark-bc08 cmd: python vs_bench.py --parts faiss --threads 10
+### co-tenants before:
+2165281, ./build/aarch64/vx-cpp, 172 MiB
+### load: 26.91 23.61 18.64 11/1037 2165297
+R {"kind": "header", "bench": "vs_bench", "host": "spark-bc08", "argv": ["vs_bench.py", "--parts", "faiss", "--threads", "10"], "omp": "20", "time": "2026-12-03T18:37:03"}
+R {"kind": "probe", "tiny_us_min": 8.288014214485884, "tiny_us_med": 8.567993063479662, "bw_gbs_max": 219.5930249672478, "bw_gbs_med": 196.32178851677583, "loadavg": ["25.71", "23.42", "18.60"]}
+R {"kind": "data", "n": 1000000, "d": 128, "q": 10000, "k": 10}
+R {"kind": "search", "lib": "faiss-flat", "param": "exact", "recall": 1.0, "qps": 866.8975738662816, "times": [15.200382869981695, 14.862797840964049, 12.594478369981516, 11.535388149030041, 11.754875168029685], "min": 11.535388149030041, "median": 12.594478369981516, "n": 5}
+R {"kind": "build", "lib": "faiss-ivfpq", "times": [7.117895240953658], "min": 7.117895240953658, "median": 7.117895240953658, "n": 1}
+R {"kind": "search", "lib": "faiss-ivfpq", "param": 8, "recall": 0.8583, "qps": 18411.12160565179, "times": [0.5516900990041904, 0.5760581819922663, 0.655608358036261, 0.5923021469498053, 0.5431499619735405], "min": 0.5431499619735405, "median": 0.5760581819922663, "n": 5}
+R {"kind": "search", "lib": "faiss-ivfpq", "param": 16, "recall": 0.89364, "qps": 9621.909602413212, "times": [1.0537371789687313, 1.1227284320048057, 1.1751096050138585, 1.088602761970833, 1.03929473599419], "min": 1.03929473599419, "median": 1.088602761970833, "n": 5}
+R {"kind": "search", "lib": "faiss-ivfpq", "param": 32, "recall": 0.91734, "qps": 5436.731425748169, "times": [1.9164854619884863, 1.8393404450034723, 1.8959702480351552, 1.9639665989670902, 2.0630337939946912], "min": 1.8393404450034723, "median": 1.9164854619884863, "n": 5}
+R {"kind": "search", "lib": "faiss-ivfpq", "param": 64, "recall": 0.92691, "qps": 2853.647432526301, "times": [3.7288326030247845, 3.697179294016678, 3.7220416759955697, 3.5042871400364675, 3.723259889986366], "min": 3.5042871400364675, "median": 3.7220416759955697, "n": 5}
+R {"kind": "search", "lib": "faiss-ivfpq", "param": 128, "recall": 0.92845, "qps": 1803.3124402092874, "times": [5.778079369978514, 5.694996103993617, 5.846965548000298, 5.545350753993262, 6.123854571022093], "min": 5.545350753993262, "median": 5.778079369978514, "n": 5}
+### co-tenants after:
+2191210, /home/skoranne/nesl-base/build/aarch64/vx-cpp, 172 MiB
+2191275, /home/skoranne/nesl-base/build/aarch64/vx-cpp, 170 MiB
+2191421, /home/skoranne/nesl-base/build/aarch64/vx-cpp, 37 MiB
+2191716, /home/skoranne/nesl-base/build/aarch64/vx-cpp, 15 MiB
+2191743, /home/skoranne/nesl-base/build/aarch64/vx-cpp, 19 MiB
+2191745, /home/skoranne/nesl-base/build/aarch64/vx-cpp, 11 MiB
+2191749, /home/skoranne/nesl-base/build/aarch64/vx-cpp, 11 MiB
+### exit 0

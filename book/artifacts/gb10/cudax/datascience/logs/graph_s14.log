@@ -1,0 +1,63 @@
+### 2026-12-03T17:53:01-08:00 host=spark-bc08 cmd: python graph_bench.py --scales 14 --nx_max 18 --louvain_nx_max 16
+### co-tenants before:
+2084316, /home/skoranne/GITHUB/nesl/build/aarch64/vx-cpp, 208 MiB
+### load: 20.29 20.74 21.62 16/1035 2084354
+R {"kind": "header", "bench": "graph_bench", "host": "spark-bc08", "argv": ["graph_bench.py", "--scales", "14", "--nx_max", "18", "--louvain_nx_max", "16"], "omp": "20", "time": "2026-12-03T17:53:01"}
+R {"kind": "probe", "tiny_us_min": 13.616983778774738, "tiny_us_med": 14.015997294336557, "bw_gbs_max": 226.95749741689764, "bw_gbs_med": 223.51138667101384, "loadavg": ["20.29", "20.74", "21.62"]}
+R {"kind": "graph", "scale": 14, "n": 12482, "m_undirected": 213238, "gen_s": 0.1660894849919714, "build_s": 0.10980970598757267, "source": 15613}
+R {"kind": "nxbuild", "scale": 14, "seconds": 0.2437015390023589}
+/home/skoranne/miniconda3/envs/cudax/lib/python3.12/site-packages/cugraph/link_analysis/pagerank.py:206: UserWarning: Pagerank expects the 'store_transposed' flag to be set to 'True' for optimal performance during the graph creation
+  warnings.warn(warning_msg, UserWarning)
+R {"kind": "algo", "algo": "pagerank", "lib": "cugraph", "scale": 14, "nv": 12482, "m": 213238, "times": [0.045986614015419036, 0.0017318580066785216, 0.0016418569721281528, 0.0015869289636611938, 0.0016158409998752177], "check": 0.009365775622427464, "min": 0.0015869289636611938, "median": 0.0016418569721281528, "n": 5}
+R {"kind": "algo", "algo": "pagerank", "lib": "networkx", "scale": 14, "nv": 12482, "m": 213238, "times": [0.2562687440076843, 0.24619370803702623, 0.24889509798958898], "check": 0.009449339002235255, "min": 0.24619370803702623, "median": 0.24889509798958898, "n": 3}
+R {"kind": "algo1", "algo": "pagerank", "lib": "nx-cugraph(first)", "scale": 14, "seconds": 0.3048751129535958}
+/home/skoranne/miniconda3/envs/cudax/lib/python3.12/site-packages/networkx/utils/backends.py:1386: UserWarning: Note: conversions to backend graphs are saved to cache (`G.__networkx_cache__` on the original graph) by default.
+
+This warning means the cached graph is being used for the 'cugraph' backend in the call to pagerank.
+
+For the cache to be consistent (i.e., correct), the input graph must not have been manually mutated since the cached graph was created. Examples of manually mutating the graph data structures resulting in an inconsistent cache include:
+
+    >>> G[u][v][key] = val
+
+and
+
+    >>> for u, v, d in G.edges(data=True):
+    ...     d[key] = val
+
+Using methods such as `G.add_edge(u, v, weight=val)` will correctly clear the cache to keep it consistent. You may also use `G.__networkx_cache__.clear()` to manually clear the cache, or set `G.__networkx_cache__` to None to disable caching for G. Enable or disable caching globally via `nx.config.cache_converted_graphs` config.
+
+To disable this warning:
+
+    >>> nx.config.warnings_to_ignore.add("cache")
+
+  warnings.warn(
+R {"kind": "algo", "algo": "pagerank", "lib": "nx-cugraph", "scale": 14, "nv": 12482, "m": 213238, "times": [0.013835457968525589, 0.012047600001096725, 0.011911166016943753, 0.011913646012544632, 0.011815357021987438], "check": 0.009449339002235269, "min": 0.011815357021987438, "median": 0.011913646012544632, "n": 5}
+R {"kind": "algo", "algo": "bfs", "lib": "cugraph", "scale": 14, "nv": 12482, "m": 213238, "times": [0.06498483201721683, 0.0029350390541367233, 0.00241805799305439, 0.0022761839791201055, 0.0022007590159773827], "check": [12474, 3], "min": 0.0022007590159773827, "median": 0.00241805799305439, "n": 5}
+R {"kind": "algo", "algo": "bfs", "lib": "networkx", "scale": 14, "nv": 12482, "m": 213238, "times": [0.04179791494971141, 0.03981453296728432, 0.037986338022165], "check": [12474, 3], "min": 0.037986338022165, "median": 0.03981453296728432, "n": 3}
+/home/skoranne/miniconda3/envs/cudax/lib/python3.12/site-packages/networkx/utils/backends.py:1386: UserWarning: Note: conversions to backend graphs are saved to cache (`G.__networkx_cache__` on the original graph) by default.
+
+This warning means the cached graph is being used for the 'cugraph' backend in the call to single_source_shortest_path_length.
+
+For the cache to be consistent (i.e., correct), the input graph must not have been manually mutated since the cached graph was created. Examples of manually mutating the graph data structures resulting in an inconsistent cache include:
+
+    >>> G[u][v][key] = val
+
+and
+
+    >>> for u, v, d in G.edges(data=True):
+    ...     d[key] = val
+
+Using methods such as `G.add_edge(u, v, weight=val)` will correctly clear the cache to keep it consistent. You may also use `G.__networkx_cache__.clear()` to manually clear the cache, or set `G.__networkx_cache__` to None to disable caching for G. Enable or disable caching globally via `nx.config.cache_converted_graphs` config.
+
+To disable this warning:
+
+    >>> nx.config.warnings_to_ignore.add("cache")
+
+  warnings.warn(
+R {"kind": "algo", "algo": "bfs", "lib": "nx-cugraph", "scale": 14, "nv": 12482, "m": 213238, "times": [0.008476970018818974, 0.00809645396657288, 0.008083174005150795, 0.008089910028502345, 0.008057061000727117], "check": [12474, 3], "min": 0.008057061000727117, "median": 0.008089910028502345, "n": 5}
+R {"kind": "algo", "algo": "sssp", "lib": "cugraph", "scale": 14, "nv": 12482, "m": 213238, "times": [0.04604277602629736, 0.01374484901316464, 0.013466446020174772, 0.013517167011741549, 0.0135039989836514], "check": 1.6929514408111572, "min": 0.013466446020174772, "median": 0.013517167011741549, "n": 5}
+R {"kind": "algo", "algo": "sssp", "lib": "networkx", "scale": 14, "nv": 12482, "m": 213238, "times": [0.1879293320234865, 0.19224244903307408, 0.1956723410403356], "check": 1.6929514966905117, "min": 0.1879293320234865, "median": 0.19224244903307408, "n": 3}
+R {"kind": "algo", "algo": "louvain", "lib": "cugraph", "scale": 14, "nv": 12482, "m": 213238, "times": [0.2560986609896645, 0.17674641305347905, 0.1793210490141064, 0.1763850330025889, 0.17753570195054635], "check": [0.11372438818216324, 47], "min": 0.1763850330025889, "median": 0.17753570195054635, "n": 5}
+R {"kind": "algo", "algo": "louvain", "lib": "networkx", "scale": 14, "nv": 12482, "m": 213238, "times": [3.2696687239804305, 3.2396079399622977, 3.179801032994874], "check": [0.11611830373289139, 27], "min": 3.179801032994874, "median": 3.2396079399622977, "n": 3}
+### co-tenants after:
+### exit 0

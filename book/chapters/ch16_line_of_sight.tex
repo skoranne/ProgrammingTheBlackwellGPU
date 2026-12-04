@@ -1,80 +1,84 @@
 \chapter{Line-of-sight Computation}
 \label{ch:los}
 
-This chapter computes visibility on a digital elevation model: for an
-observer standing on the terrain, which cells of the grid can be seen? We
-state the sight-line test, interpolate the ray with Bresenham's integer line
-algorithm, and give every target cell its own GPU thread. The kernel
-\code{los.cpp} is measured on the four CPUs and three GPUs of
-Appendix~\ref{app:machines}; because it uses integer arithmetic only, every
-device returns the same visible-cell count, bit for bit.
+In this chapter we compute visibility on a digital elevation model; that is,
+for an observer standing somewhere on the terrain, we ask which cells of the
+grid can be seen. We first state the sight-line test, then interpolate the ray
+with Bresenham's integer line algorithm, and finally give every target cell a
+GPU thread of its own. The kernel \code{los.cpp} has been measured on the four
+CPUs and three GPUs of Appendix~\ref{app:machines}, and since it uses integer
+arithmetic only, every device returns the same visible-cell count, bit for bit.
 
 \begin{cellnote}
-The original chapter packed four observer--target pairs into one SPU vector
-register (an ``under-sampled'' Bresenham walk, four rays in lock step), split
-the terrain among six SPEs by a shielding argument computed on the PPE, and
-moved terrain tiles into the 256\,KB local store by DMA.
-On the GPU the roles change as follows.
+In the original chapter we packed four observer--target pairs into one SPU
+vector register (an ``under-sampled'' Bresenham walk, with four rays moving in
+lock step), divided the terrain among six SPEs using a shielding argument
+computed on the PPE, and brought terrain tiles into the 256\,KB local store
+by DMA. On the GPU these roles are reassigned in the following manner.
 \begin{itemize}\setlength{\itemsep}{0pt}
 \item \emph{Four rays per SIMD register} become \emph{one ray per thread};
-  a warp of 32 threads plays the part of the vector register, and the
-  hardware masks the rays that have already finished.
+  a warp of 32 threads takes the place of the vector register, and the
+  hardware masks out those rays which have already finished.
 \item \emph{Terrain tiles in the local store} become \emph{one array in
-  device memory}: the whole $2048\times2048$ model is 8\,MB and needs no
-  partitioning.
+  device memory}; the whole $2048\times2048$ model occupies 8\,MB, so no
+  partitioning is needed.
 \item \emph{Six SPE tasks fed by mailboxes} become \emph{one kernel launch
-  per observer}; a block of $16\times16$ threads owns a $16\times16$ patch
-  of target cells.
+  per observer}, in which a block of $16\times16$ threads owns a $16\times16$
+  patch of target cells.
 \item \emph{Per-SPE result buffers returned by DMA} become \emph{one counter
-  per block}, updated with \code{atomicAdd} and copied to the host once.
+  per block}, which is updated with \code{atomicAdd} and copied to the host
+  once at the end.
 \end{itemize}
 \end{cellnote}
 
 \section{Introduction to the line-of-sight computation}
 
 A digital elevation model (DEM) stores the height of the terrain on a regular
-grid. Visibility questions on such a model appear in several fields. A civil
-engineer wants the set of houses from which a planned wind turbine can be
-seen; a cellular operator wants the mast position that covers the most
-subscribers; a radio planner wants to know whether two microwave dishes have
-a clear path; a tactical planner asks the same question with the roles of
-seeing and being seen exchanged. All of them reduce to one primitive: given
-an \emph{observer} cell and a \emph{target} cell, does the terrain between
-the two rise above the straight line that joins them?
+grid, and visibility questions on such a model arise in several fields. A
+civil engineer wants to know from which houses a planned wind turbine will be
+seen; a cellular operator looks for the mast position which covers the most
+subscribers; a radio planner needs to know whether two microwave dishes have
+a clear path between them; and a tactical planner asks the same question with
+the roles of seeing and being seen exchanged. Each of these reduces to a
+single primitive: given an \emph{observer} cell and a \emph{target} cell,
+does the terrain between the two rise above the straight line which joins
+them?
 
-The set of all targets visible from one observer is the observer's
-\emph{viewshed}. Computing it for a grid of $n\times n$ cells costs one ray
-per cell, and each ray inspects up to $n$ terrain samples, so one viewshed is
-$O(n^3)$ in the worst case. The quantity that planners ask for is usually
-larger still: the viewsheds of many candidate observers, or the
-\emph{visibility index} of every cell (how many other cells see it), which
-is $O(n^5)$ if done naively. The rays are independent of one another, read
-the same terrain, and write one bit each. This is the shape of problem for
-which the GPU was built.
+The set of all targets visible from one observer is called the observer's
+\emph{viewshed}. Computing it on a grid of $n\times n$ cells costs one ray
+per cell, and since each ray inspects up to $n$ terrain samples, a single
+viewshed is $O(n^3)$ in the worst case. In practice planners usually ask for
+something larger still, such as the viewsheds of many candidate observers, or
+the \emph{visibility index} of every cell (the number of other cells which
+see it), and the latter is $O(n^5)$ if computed naively. Note, however, that
+the rays are independent of one another, they all read the same terrain, and
+each writes a single bit; this is precisely the kind of problem the GPU was
+built for.
 
 \section{Basic equation for the sight line}
 
-Let the observer stand at grid position $(o_x,o_y)$ with eye height $h_o$
-(terrain height plus the height of the mast or the person), and let the
-target be the cell $(t_x,t_y)$ with terrain height $h_t$. We walk from the
-observer to the target in $S$ steps and call the terrain height at step $s$
-$H_s$, for $s=1,\dots,S-1$. The sight line at step $s$ has the height
+Consider an observer standing at grid position $(o_x,o_y)$ with eye height
+$h_o$ (the terrain height plus the height of the mast or of the person), and
+let the target be the cell $(t_x,t_y)$ with terrain height $h_t$. We walk from
+the observer to the target in $S$ steps, and denote by $H_s$ the terrain
+height at step $s$, for $s=1,\dots,S-1$. At step $s$ the sight line has the
+height
 \begin{equation}
   \ell_s = h_o + (h_t-h_o)\,\frac{s}{S},
   \label{ch16:eq:line}
 \end{equation}
-and the target is visible exactly when $H_s \le \ell_s$ for every
-intermediate step (Figure~\ref{ch16:fig:profile}). Multiplying by $S>0$
-removes the division:
+and the target is visible if and only if $H_s \le \ell_s$ holds for every
+intermediate step (see Figure~\ref{ch16:fig:profile}). By multiplying both
+sides by $S>0$ we remove the division altogether:
 \begin{equation}
   \text{blocked at step } s \iff (H_s-h_o)\,S > (h_t-h_o)\,s .
   \label{ch16:eq:test}
 \end{equation}
-With heights stored as 16-bit integers (meters, as in most published
+When heights are stored as 16-bit integers (in meters, as in most published
 elevation data) and $S\le 2048$, both sides of \eqref{ch16:eq:test} fit in a
-32-bit integer: $65535\cdot2048 < 2^{31}$. The test is therefore exact, and
-there is no rounding mode, no fused multiply-add and no math library that
-could make two machines disagree.
+32-bit integer, because $65535\cdot2048 < 2^{31}$. The test is therefore
+exact; there is no rounding mode, fused multiply-add or math library which
+could cause two machines to disagree.
 
 \begin{figure}[tbp]
 \centering
@@ -114,55 +118,59 @@ could make two machines disagree.
   \node[note] at (4,-0.75) {4};
   \node[note] at (8,-0.75) {$S=8$};
 \end{tikzpicture}
-\caption{A terrain profile under two sight lines from the same observer. The
-ridge top at step~4 is itself visible (solid line). For the target at step~8
-the same ridge is an intermediate sample that lies above the dashed line;
-the walk ends there, and samples 5 to 7 are never read.}
+\caption{A terrain profile under two sight lines drawn from the same
+observer. The ridge top at step~4 is itself visible (solid line). For the
+target at step~8, however, the same ridge is an intermediate sample lying
+above the dashed line; the walk stops there, and samples 5 to 7 are never
+read.}
 \label{ch16:fig:profile}
 \end{figure}
 
 \section{Interpolating the ray with Bresenham's algorithm}
 
-The ray from $(o_x,o_y)$ to $(t_x,t_y)$ does not pass through cell centers,
-so we need a rule that picks the cell to sample at each step. Bresenham's
-line algorithm gives one in integer arithmetic: step once per iteration
-along the major axis (the one with the larger $|\Delta|$), and keep an error
-accumulator that decides when to step along the minor axis. The number of
-steps is $S=\max(|\Delta x|,|\Delta y|)$, which is also the denominator of
-\eqref{ch16:eq:line}. The original chapter used the same interpolation and
-sub-sampled it to fit the SPU's registers; we sample every cell on the path.
+Since the ray from $(o_x,o_y)$ to $(t_x,t_y)$ does not in general pass
+through cell centers, we need a rule which picks the cell to be sampled at
+each step. Bresenham's line algorithm provides such a rule in integer
+arithmetic; we step once per iteration along the major axis (the one with
+the larger $|\Delta|$), and maintain an error accumulator which decides when
+to step along the minor axis. The number of steps is
+$S=\max(|\Delta x|,|\Delta y|)$, which is also the denominator of
+\eqref{ch16:eq:line}. In the original chapter we used the same interpolation
+and sub-sampled it to fit the SPU's registers; here we sample every cell on
+the path.
 
-The complete ray walk is the function \code{los\_ray}. It is marked
-\code{HD} (\code{\_\_host\_\_ \_\_device\_\_}), so the OpenMP program and
-the CUDA kernel compile the same source.
+The complete ray walk is implemented in the function \code{los\_ray}. Since
+it is marked \code{HD} (\code{\_\_host\_\_ \_\_device\_\_}), the OpenMP
+program and the CUDA kernel are compiled from the same source.
 
 \lstinputlisting[style=cuda, linerange={8-42}]{\benchsrc/los.cpp}
 
-Three details matter for what follows.
+A few details of this function are important for what follows.
 \begin{itemize}
 \item The function returns on the first blocking sample. This \emph{early
-  exit} is the natural algorithm and it decides the cost of the whole
-  computation, as Section~\ref{ch16:sec:work} shows.
-\item The return value carries two results in one word: bit~0 says whether
-  the target is visible, the upper bits count the samples examined. The
-  second number lets us report the work actually done, which is not known in
-  advance.
-\item The two branches of the \code{if} differ only in which axis is the
-  major one. Keeping them apart avoids a data-dependent choice inside the
-  loop.
+  exit} is the natural way to write the algorithm, and as we shall see in
+  Section~\ref{ch16:sec:work}, it determines the cost of the whole
+  computation.
+\item The return value packs two results into one word; bit~0 records
+  whether the target is visible, and the upper bits count the samples
+  examined. With the second number we can report the work actually done,
+  which is not known in advance.
+\item The two branches of the \code{if} differ only in which axis is taken
+  as the major one. By keeping them apart we avoid a data-dependent choice
+  inside the loop.
 \end{itemize}
 
 \section{One thread per target cell}
 
-The GPU kernel is short. A two-dimensional grid of $16\times16$ blocks
+The GPU kernel is quite short. A two-dimensional grid of $16\times16$ blocks
 covers the DEM, so that thread $(x,y)$ of block $(b_x,b_y)$ owns the target
-cell $(16b_x+x,\,16b_y+y)$. Each thread walks its ray and adds its result to
-a counter that belongs to its block.
+cell $(16b_x+x,\,16b_y+y)$. Each thread walks its own ray and adds the
+result to a counter belonging to its block.
 
 \lstinputlisting[style=cuda, linerange={45-55}]{\benchsrc/los.cpp}
 
-Figure~\ref{ch16:fig:mapping} shows the mapping. Three design decisions are
-behind these few lines.
+The mapping is shown in Figure~\ref{ch16:fig:mapping}. Behind these few
+lines lie three design decisions, which we now discuss in turn.
 
 \begin{figure}[tbp]
 \centering
@@ -202,143 +210,150 @@ behind these few lines.
   \node[host, anchor=west] (h) at (26.0,2.6) {host: sum\\over blocks};
   \draw[flow] (wrk.south) -- (wrk.south |- h.north);
 \end{tikzpicture}
-\caption{Mapping of the viewshed to the GPU. A block of threads covers a
-square patch of targets; every thread walks one ray from the observer. Rays
-in one warp end after different numbers of steps (gray cells: blocked
-early; green cells: still walking). Each block accumulates into its own slot
-of two counter arrays, which the host sums after the last observer.}
+\caption{Mapping of the viewshed onto the GPU. A block of threads covers a
+square patch of targets, and every thread walks one ray from the observer.
+The rays in one warp end after different numbers of steps (gray cells were
+blocked early; green cells are still walking). Each block accumulates into
+its own slot of two counter arrays, which the host sums after the last
+observer.}
 \label{ch16:fig:mapping}
 \end{figure}
 
-\paragraph{Threads map to targets, not to observers.} There are $n^2$
-targets and a handful of observers. Giving each target a thread fills the
-device with millions of short, independent tasks and leaves the observer
-loop on the host, one launch per observer. The launches are queued without
-waiting for each other; the host synchronizes once, when it copies the
-counters back.
+\paragraph{Threads are mapped to targets.} There are $n^2$ targets but only
+a handful of observers. By giving each target a thread we fill the device
+with millions of short, independent tasks, and the observer loop stays on
+the host, with one launch per observer. The launches are queued without
+waiting for one another, and the host synchronizes only once, when it
+copies the counters back.
 
-\paragraph{Neighboring threads walk neighboring rays.} The threads of a
-block own adjacent cells, so their rays leave the observer in almost the
+\paragraph{Neighboring threads walk neighboring rays.} Since the threads of
+a block own adjacent cells, their rays leave the observer in almost the
 same direction. They read nearby terrain samples, which share cache lines,
 and they tend to be blocked by the same ridge after a similar number of
-steps. A warp whose 32 rays end at about the same step wastes little: the
-processor has to keep a warp running until its longest ray is done, with
-the finished threads masked out (Chapter~\ref{ch:gpu}). This locality is the
-GPU's version of the original chapter's observation that rays to adjacent
-targets can share one SIMD walk.
+steps. A warp whose 32 rays end at about the same step wastes very little,
+because the processor must keep a warp running until its longest ray is
+done, with the finished threads masked out (Chapter~\ref{ch:gpu}). This
+locality is the GPU counterpart of the observation we made in the original
+chapter, namely that rays to adjacent targets can share one SIMD walk.
 
-\paragraph{One counter per block.} A thread has a single bit of output. We
-could store the bits in an $n\times n$ array and count them on the host, but
-that would copy 4\,MB per observer for a result of one number. Instead, each
-thread adds to \code{vis[b]} and \code{work[b]}, where \code{b} is its block
-index. An atomic addition to one counter shared by all threads of the device
-would make them all contend for one memory location; with one counter per
-block, at most 256 threads contend, and only at the very end of their work.
-For $n=2048$ the arrays have $128\times128=16384$ entries of 8 bytes, so
-the copy back is 262\,KB in total, independent of the number of observers.
+\paragraph{One counter per block.} Each thread produces a single bit of
+output. We could store these bits in an $n\times n$ array and count them on
+the host, but that would mean copying 4\,MB per observer to obtain a single
+number. Instead, each thread adds to \code{vis[b]} and \code{work[b]}, where
+\code{b} is its block index. Had we used one counter shared by all threads
+of the device, every atomic addition would contend for the same memory
+location; with one counter per block, at most 256 threads contend, and only
+at the very end of their work. For $n=2048$ the arrays have
+$128\times128=16384$ entries of 8 bytes each, so the copy back amounts to
+262\,KB in total, independent of the number of observers.
 
-If the application needs the viewshed itself and not just its size, the
-kernel writes one byte per target instead; the walk is unchanged.
+Should the application need the viewshed itself, and not merely its size,
+the kernel can write one byte per target instead; the walk is unchanged.
 
-The CPU version runs the same \code{los\_ray} under an OpenMP loop over
-target rows. The schedule is \code{dynamic} with a chunk of 8 rows, because
-rows near the observer finish sooner than rows hidden behind a ridge and a
-static partition would leave threads idle.
+The CPU version runs the same \code{los\_ray} inside an OpenMP loop over the
+target rows. We use a \code{dynamic} schedule with a chunk of 8 rows, since
+rows near the observer finish sooner than rows hidden behind a ridge, and a
+static partition would leave some threads idle.
 
 \lstinputlisting[style=cuda, linerange={109-125}]{\benchsrc/los.cpp}
 
 \section{The test terrain and the work it implies}
 \label{ch16:sec:work}
 
-The benchmark builds its own elevation model, so that the suite has no data
-files: integer value noise on a lattice of 64-cell pitch, interpolated
-bilinearly, with heights between 100 and 1600 and a roughness of up to two
-units added per cell. The generator uses only the suite's 64-bit mixer and
-integer division, so the terrain is identical on every machine. Four
-observers are placed at pseudo-random cells, each on a 30-unit mast.
+So that the suite needs no data files, the benchmark builds its own
+elevation model. It uses integer value noise on a lattice of 64-cell pitch,
+interpolated bilinearly, with heights between 100 and 1600 and a roughness
+of up to two units added to each cell. Since the generator uses only the
+suite's 64-bit mixer and integer division, the terrain is identical on every
+machine. Four observers are placed at pseudo-random cells, each on a
+30-unit mast.
 
-The terrain is hilly, and the consequence shows in the program's own
+The terrain is hilly, and the consequence is visible in the program's own
 report:
 \begin{lstlisting}[style=text]
 los: 4 observers, 2.22% of cells visible, 135.1 steps/ray
 \end{lstlisting}
 Of the $4\times2048^2 = 16{,}777{,}216$ rays, only 2.22\,\% reach their
-target. The average ray examines 135.1 samples before it is blocked or
-arrives, for a total of $2.266\times10^9$ steps. A walk without early exit
-would take several times as many: for an observer at the center of the
-grid, the mean of $\max(|\Delta x|,|\Delta y|)$ over all targets is two
-thirds of the half-width, about 683 steps, and it is larger for any other
-observer position. The early exit is thus the most effective optimization
-in the program, and it is one that makes the work data dependent. We report
-rates in steps per second, counted by the kernel itself, so that the figures
-remain comparable when the terrain or the observers change.
+target. The average ray examines 135.1 samples before it is either blocked
+or arrives, giving a total of $2.266\times10^9$ steps. A walk without the
+early exit would take several times as many; for an observer at the center
+of the grid the mean of $\max(|\Delta x|,|\Delta y|)$ over all targets is two
+thirds of the half-width, about 683 steps, and it is larger still for any
+other observer position. Thus the early exit is the most effective
+optimization in the program, and it is also the one which makes the work
+data dependent. For this reason we report rates in steps per second, as
+counted by the kernel itself, so that the figures remain comparable when the
+terrain or the observers change.
 
 \section{Measurements}
 
-Figure~\ref{fig:los} and Table~\ref{tab:los} give the results for the
-standard problem. All eleven device configurations, and the extra thread
-counts that we ran, return the same pair of numbers: 371{,}765 visible cells
-and $2.266263\times10^9$ steps. The check value that the suite compares
-across machines (Appendix~\ref{app:reproduce}) has a spread of exactly zero
-over all runs.
+The results for the standard problem are given in Figure~\ref{fig:los} and
+Table~\ref{tab:los}. All eleven device configurations, as well as the extra
+thread counts which we ran, return the same pair of numbers, namely
+371{,}765 visible cells and $2.266263\times10^9$ steps. The check value which
+the suite compares across machines (Appendix~\ref{app:reproduce}) thus has a
+spread of exactly zero over all runs.
 
 \benchfig{los}{Line of sight on a $2048\times2048$ terrain with four
-observers: ray-walk rate in $10^9$ terrain samples per second.}
+observers; ray-walk rate in $10^9$ terrain samples per second.}
 
 \benchtab{los}{Line of sight, $2048\times2048$ cells, four observers
-($2.266\times10^9$ steps). The last column is the speed-up over one thread
-of the same machine; for a GPU, over one thread of its host.}
+($2.266\times10^9$ steps). The last column gives the speed-up over one
+thread of the same machine, and for a GPU, over one thread of its host.}
 
 \begin{measured}
 \begin{itemize}\setlength{\itemsep}{0pt}
-\item The \GB\ GPU walks the 16.8 million rays in 7.22\,ms,
-  $314\times10^9$ steps per second. That is 652 times one A725 thread of the
-  same chip (4.71\,s) and 27.5 times all 20 CPU threads (199\,ms).
-\item The \TX\ GPU needs 298\,ms; the \GB\ GPU is 41 times faster. The
-  Tegra's GPU is in turn 37 times faster than one of its own Cortex-A57
-  cores (11.1\,s) and 18 times faster than the four together (5.36\,s).
-\item The two-socket Xeon scales by 20.2 on 24 threads (4.79\,s to
-  238\,ms); the \GB\ CPU by 23.7 on 20 threads. The one-thread \GB\ row
-  ran on a slow Cortex-A725 core, which is why the speed-up exceeds the
-  thread count. Pinned to a Cortex-X925 core the one-thread run takes
-  1.81\,s (Appendix~\ref{app:machines}, Table~\ref{tab:appA-x925}); against
-  it the 20 threads gain 9.1 and the GPU 250.
-\item The MacBook was running other jobs during its measurement (load
-  average about 40); its times are upper bounds on what the machine needs.
+\item The \GB\ GPU walks the 16.8 million rays in 7.22\,ms, or
+  $314\times10^9$ steps per second; this is 652 times one A725 thread of the
+  same chip (4.71\,s), and 27.5 times all 20 CPU threads (199\,ms).
+\item The \TX\ GPU needs 298\,ms, so the \GB\ GPU is 41 times faster. The
+  Tegra's GPU, in turn, is 37 times faster than one of its own Cortex-A57
+  cores (11.1\,s) and 18 times faster than all four together (5.36\,s).
+\item The two-socket Xeon scales by 20.2 on 24 threads (from 4.79\,s to
+  238\,ms), and the \GB\ CPU by 23.7 on 20 threads. Since the one-thread
+  \GB\ row ran on a slow Cortex-A725 core, the speed-up exceeds the thread
+  count. When pinned to a Cortex-X925 core, the one-thread run takes
+  1.81\,s (Appendix~\ref{app:machines}, Table~\ref{tab:appA-x925}); measured
+  against it, the 20 threads gain 9.1 and the GPU 250.
+\item The MacBook was running other jobs during its measurement (with a load
+  average of about 40), so its times are upper bounds on what the machine
+  actually needs.
 \end{itemize}
 \end{measured}
 
-\paragraph{Why the GPU does well here.} Nothing in the kernel is friendly
-to a vectorizing compiler: the loop length depends on the data, each
+\paragraph{Why the GPU does well here.} Nothing in this kernel is friendly
+to a vectorizing compiler; the loop length depends on the data, each
 iteration has two data-dependent branches, and the memory access is a gather
-along a slanted line. On the CPUs the walk runs as scalar code, one ray per
-core at a time. The GPU does not need the loop to vectorize; it runs
-thousands of scalar threads side by side and absorbs the differing ray
-lengths by masking. The 8\,MB terrain is also smaller than the 24\,MB L2
-cache that the device query reports for the \GB\
-(Appendix~\ref{app:machines}).
+along a slanted line. On the CPUs, therefore, the walk runs as scalar code,
+one ray per core at a time. The GPU, on the other hand, does not need the
+loop to vectorize at all; it runs thousands of scalar threads side by side
+and absorbs the differing ray lengths by masking. Moreover, the 8\,MB terrain
+is smaller than the 24\,MB L2 cache which the device query reports for the
+\GB\ (Appendix~\ref{app:machines}).
 
-\paragraph{More observers.} With the terrain on the device, more observers
-cost only more launches. We repeated the run with 64 observers on the \GB\
-(Table~\ref{tab:scale}): the GPU takes 94.6\,ms against 2.55\,s for 20 CPU
-threads, a factor of 27.0, at $290\times10^9$ steps per second. The rate is
-within 8\,\% of the four-observer run, so at 7\,ms the launch and copy
-overheads already do not matter much.
+\paragraph{More observers.} Once the terrain is on the device, additional
+observers cost only additional launches. We repeated the run with 64
+observers on the \GB\ (Table~\ref{tab:scale}); the GPU takes 94.6\,ms
+against 2.55\,s for 20 CPU threads, a factor of 27.0, at $290\times10^9$
+steps per second. Since this rate is within 8\,\% of the four-observer run,
+we can conclude that at 7\,ms the launch and copy overheads already matter
+very little.
 
 \section{A lost update found by the check}
 
-The first complete run of the suite reported that one configuration out of
-eleven disagreed: the four-thread CPU run on the Jetson~TX2 counted
-328{,}169 visible cells instead of 371{,}765, and fewer steps as well. (The
-numbers of the wrong run are from our notes; its output was overwritten by
-the corrected run and is not in \code{data/raw}.) The
-one-thread run on the same machine, and all runs elsewhere, were correct.
+When we made the first complete run of the suite, one configuration out of
+eleven disagreed with the others; the four-thread CPU run on the Jetson~TX2
+counted 328{,}169 visible cells instead of 371{,}765, and fewer steps as
+well. (The numbers of the wrong run are taken from our notes, since its
+output was overwritten by the corrected run and is not in \code{data/raw}.)
+The one-thread run on the same machine, and all the runs elsewhere, were
+correct.
 
-Lower counts on more threads are the signature of lost updates. The loop in
-question was an OpenMP \code{parallel for} with
+Lower counts on more threads are the typical signature of lost updates. The
+loop in question was an OpenMP \code{parallel for} with
 \code{reduction(+ : vis, work)}, placed inside a C++ lambda (the timing
 harness calls each kernel through one), with \code{vis} and \code{work}
-captured by reference from the enclosing function:
+captured by reference from the enclosing function, as shown below.
 \begin{lstlisting}[style=cuda]
 unsigned long long vis = 0, work = 0;     // in main()
 t = best_of(2, [&] {
@@ -349,61 +364,66 @@ t = best_of(2, [&] {
   }
 });
 \end{lstlisting}
-Built with g++~7.5, the system compiler of the TX2's Ubuntu~18.04, this
-program lost additions when run on more than one thread. The same source
-built with g++~8.5 (Xeon), g++~13.3 (\GB) and Apple clang~21 (MacBook)
-returned the common result at every thread count. We did not inspect the
-generated code, so we describe the symptom and not the cause.
+When built with g++~7.5, the system compiler of the TX2's Ubuntu~18.04, this
+program lost additions whenever it ran on more than one thread. The same
+source built with g++~8.5 (Xeon), g++~13.3 (\GB) and Apple clang~21
+(MacBook) returned the common result at every thread count. Since we did
+not inspect the generated code, we can only describe the symptom, and not
+its cause.
 
-The repair is in the listing of the previous section: the reduction
-variables \code{v} and \code{w} are ordinary locals of the lambda and are
-copied to the captured variables after the loop. With this change the TX2
-returns the common result on 1, 2 and 4 threads.
+The repair can be seen in the listing of the previous section; the
+reduction variables \code{v} and \code{w} are now ordinary locals of the
+lambda, and they are copied to the captured variables after the loop. With
+this change the TX2 returns the common result on 1, 2 and 4 threads.
 
-We keep the episode in the book for two reasons. First, the error was
-found only because the kernel computes a checkable integer result and
+I have kept this episode in the book for two reasons. First, the error was
+found only because the kernel computes a checkable integer result, and
 because that result was compared across machines; the time of the wrong run
-(5.24\,s) was plausible, and without the check it would have gone into a
-table. Second, old boards carry old compilers. The TX2 cannot be moved past
-this toolchain without leaving the vendor's supported software
-(Chapter~\ref{ch:environment}), so code meant for it has to be tested on it.
+(5.24\,s) looked perfectly plausible, and without the check it would have
+found its way into a table. Second, old boards come with old compilers.
+The TX2 cannot be moved past this toolchain without leaving the vendor's
+supported software (Chapter~\ref{ch:environment}), and code meant for it
+must therefore be tested on it.
 
 \section{Watershed and visibility-index analysis}
 
-The original chapter went one step beyond the single viewshed and computed
-what it called the watershed of the terrain: the visibility of every cell
-from every other, summarized as a visibility index per cell. Cells with a
-high index are ridge lines and summits; cells with a low index are valley
-floors.
+In the original chapter we went one step beyond the single viewshed, and
+computed what we called the watershed of the terrain, that is, the
+visibility of every cell from every other cell, summarized as a visibility
+index per cell. Cells with a high index lie on ridge lines and summits,
+whereas cells with a low index are valley floors.
 
-On the GPU this is the same kernel under a larger loop: every cell takes a
-turn as the observer, and the per-thread result is accumulated into an
-$n\times n$ array of counts in place of the per-block counters. The cost is
-the obstacle. A full index for $n=2048$ needs $n^2 = 4.2$ million viewsheds.
-We measured $94.6\,\text{ms}/64 = 1.48$\,ms per viewshed on the \GB; the
-product is about 6200 seconds. This is arithmetic from one measured number,
-not a measurement: we did not run the watershed analysis, and the average
-ray length for other observers will differ from that of our 64.
+On the GPU this is the same kernel inside a larger loop; every cell takes
+its turn as the observer, and the per-thread result is accumulated into an
+$n\times n$ array of counts in place of the per-block counters. The obstacle
+is the cost. A full index for $n=2048$ requires $n^2 = 4.2$ million
+viewsheds, and since we measured $94.6\,\text{ms}/64 = 1.48$\,ms per
+viewshed on the \GB, the product comes to about 6200 seconds. Note that this
+figure is arithmetic based on one measured number, and is not itself a
+measurement; we did not run the watershed analysis, and the average ray
+length for other observers will differ from that of our 64.
 
-Practical systems cut the cost in ways that carry over directly: a zone of
-visual influence (rays longer than a radius $R$ are not walked), a coarse
-sample of observers, or the sweep algorithms that propagate the horizon
-angle outward ring by ring and visit each cell once per observer. The last
-is no longer one independent task per target; on the GPU it would be a
-wavefront, one launch per ring. We have not written it.
+Practical systems reduce this cost in ways which carry over directly to the
+GPU: a zone of visual influence (rays longer than a radius $R$ are not
+walked), a coarse sample of observers, or the sweep algorithms which
+propagate the horizon angle outward ring by ring and visit each cell once
+per observer. The last of these is no longer one independent task per
+target; on the GPU it would become a wavefront, with one launch per ring.
+We have not written it.
 
-The original's \emph{shielding} idea also has a counterpart. There, a tile
-of terrain was skipped for an observer when a higher tile lay in between,
-which saved a DMA transfer. Here the data is already on the device, and the
-early exit gives each ray the same saving at a finer grain.
+The \emph{shielding} idea of the original chapter also has a counterpart
+here. On the Cell, a tile of terrain was skipped for an observer when a
+higher tile lay in between, which saved a DMA transfer. On the GPU the data
+is already on the device, and the early exit gives each ray the same saving
+at a finer grain.
 
 \section{Conclusion}
 
-Line of sight is a problem with little arithmetic and much control flow: a
-short integer loop, a data-dependent exit, and scattered reads. The Cell
-version needed a hand-built four-way SIMD walk and a tiling scheme to fit
-the local store. The GPU version is a function of 34 lines shared verbatim
-with the CPU program, plus a ten-line kernel. On the \GB\ it examines
-$3\times10^{11}$ terrain samples per second, 27 times the rate of the
-twenty CPU cores next to it, and it returns the same count as every other
-machine we tried.
+Line of sight is a problem with little arithmetic and a great deal of
+control flow; it consists of a short integer loop with a data-dependent exit
+and scattered reads. The Cell version needed a hand-built four-way SIMD walk,
+and a tiling scheme to fit into the local store. The GPU version, in
+contrast, is a function of 34 lines shared verbatim with the CPU program,
+plus a ten-line kernel. On the \GB\ it examines $3\times10^{11}$ terrain
+samples per second, 27 times the rate of the twenty CPU cores sitting next to
+it, and it returns the same count as every other machine we have tried.

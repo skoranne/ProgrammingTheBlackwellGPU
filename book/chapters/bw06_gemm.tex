@@ -6,41 +6,43 @@
 
 Matrix multiplication is the one kernel for which every generation of NVIDIA
 hardware since Volta has added a dedicated unit, a dedicated data path or a
-dedicated instruction, and it is the kernel on which the mechanisms of the
+dedicated instruction, and it is also the kernel on which the mechanisms of the
 previous chapters of this part come together: the TMA engine and mbarriers of
 Chapter~\ref{ch:bwdata}, the tensor cores and number formats of
 Chapter~\ref{ch:bwtensor}, the layouts of Chapter~\ref{ch:cute} and the tile
-view of Chapter~\ref{ch:tile}. This chapter builds a fast GEMM twice. First we
-follow, kernel by kernel, the four-part series in which Modular wrote a BF16
-matrix multiplication for the datacenter Blackwell B200 (sm\_100a) and took it
-from 5.6~TFLOP/s to slightly above cuBLAS. We cannot run that code: the
-tcgen05 instructions and the tensor memory it relies on do not exist on our
-GB10 (sm\_121a). So we explain it from the series, the CUTLASS~4.7 tcgen05
-guide and the PTX ISA, and show the instructions in a kernel that we compile
-for sm\_100a and disassemble. Then we take the same road on the GB10 with the
-hardware it does have (warp-level \code{mma.sync}, TMA, mbarriers, clusters):
-a sequence of CUDA C++ kernels that starts from the naive and tiled kernels of
-\code{src/bench/matmul.cpp} (1.9 and 2.5~TFLOP/s at $n=1536$ in
-\code{data/summary.txt}) and ends at the speed of cuBLAS for FP16 and FP8
-inputs. Every kernel is checked against cuBLAS, timed at $n=2048$, 4096 and
-8192, and the important ones are profiled with Nsight Compute.
+view of Chapter~\ref{ch:tile}. In this chapter we build a fast GEMM twice.
+First we follow, kernel by kernel, the four-part series in which Modular wrote
+a BF16 matrix multiplication for the datacenter Blackwell B200 (sm\_100a) and
+took it from 5.6~TFLOP/s to slightly above cuBLAS. We cannot run that code,
+since the tcgen05 instructions and the tensor memory on which it relies do not
+exist on our GB10 (sm\_121a); instead we explain it from the series, the
+CUTLASS~4.7 tcgen05 guide and the PTX ISA, and we show the instructions in a
+kernel which we compile for sm\_100a and disassemble. We then take the same
+road on the GB10 with the hardware it does have (warp-level \code{mma.sync},
+TMA, mbarriers, clusters). This is a sequence of CUDA C++ kernels which starts
+from the naive and tiled kernels of \code{src/bench/matmul.cpp} (1.9 and
+2.5~TFLOP/s at $n=1536$ in \code{data/summary.txt}) and ends at the speed of
+cuBLAS for FP16 and FP8 inputs. Every kernel is checked against cuBLAS and
+timed at $n=2048$, 4096 and 8192, and the important ones are profiled with
+Nsight Compute.
 
 \begin{cellnote}
-The Cell's SGEMM on the SPEs was the reference program for the processor, and
-its structure is the one this chapter arrives at. Each SPE fetched blocks of
-$A$ and $B$ from main memory into its 256~KB local store with DMA commands, put
-the commands of one block in a tag group, and waited on the tag group only
-when it needed that block, while it computed on the previous one: double
-buffering, with the tag group as the completion signal. The 128 registers of
-128 bits held a micro-tile of $C$ so that each word brought into the
-registers fed several fused multiply-adds. On Blackwell the DMA engine is the
-TMA unit, the tag group is an mbarrier with a transaction count, the local
-store is shared memory, and the micro-tile lives in registers
+The Cell's SGEMM on the SPEs was the reference program for that processor, and
+its structure is the one at which this chapter arrives. Each SPE fetched blocks
+of $A$ and $B$ from main memory into its 256~KB local store with DMA commands,
+put the commands of one block in a tag group, and waited on the tag group only
+when it needed that block, computing on the previous one in the meantime; this
+is double buffering, with the tag group as the completion signal. The 128
+registers of 128 bits held a micro-tile of $C$, so that each word brought into
+the registers fed several fused multiply-adds. On Blackwell the DMA engine
+becomes the TMA unit, the tag group an mbarrier with a transaction count, and
+the local store shared memory, while the micro-tile lives in registers
 (\code{mma.sync}) or, on the datacenter parts, in a separate tensor memory.
-A mailbox, the SPE's way of telling the PPE that a block was done, has its
-counterpart in the ``empty'' barriers by which consumer warps release a
-pipeline stage to a producer warp. What has no Cell counterpart is the tensor
-core itself: one instruction that multiplies whole matrix tiles.
+The mailbox, which was the SPE's way of telling the PPE that a block was done,
+has its counterpart in the ``empty'' barriers by which consumer warps release
+a pipeline stage to a producer warp. The one thing which has no Cell
+counterpart is the tensor core itself, a single instruction which multiplies
+whole matrix tiles.
 \end{cellnote}
 
 \section{The problem, the measure and the two machines}
@@ -48,29 +50,30 @@ core itself: one instruction that multiplies whole matrix tiles.
 
 We compute $C = AB$ for $n\times n$ matrices. A matrix product of $M\times K$
 by $K\times N$ performs $MNK$ multiply-adds, which by convention count as
-$2MNK$ floating-point operations; all rates in this chapter are
-$2n^3/t$. The naive kernel reads $2n$ values for each of the $n^2$ outputs.
-Every faster kernel in this chapter does one thing to avoid that: it computes
-a \emph{tile} of $C$ with several threads, stages the panels of $A$ and $B$ it
-needs in a faster memory, and reuses each staged value many times. If a block
-of threads computes a $B_M\times B_N$ tile of $C$ and walks over $K$ in steps of
-$B_K$, each step loads $(B_M+B_N)B_K$ elements and performs $2B_MB_NB_K$
-operations, so the intensity at the level where the tile is loaded is
+$2MNK$ floating-point operations, and so all the rates in this chapter are
+$2n^3/t$. The naive kernel reads $2n$ values for each of the $n^2$ outputs,
+and every faster kernel in this chapter avoids that in the same manner: it
+computes a \emph{tile} of $C$ with several threads, stages the panels of $A$
+and $B$ which it needs in a faster memory, and reuses each staged value many
+times. If a block of threads computes a $B_M\times B_N$ tile of $C$ and walks
+over $K$ in steps of $B_K$, each step loads $(B_M+B_N)B_K$ elements and
+performs $2B_MB_NB_K$ operations, so that the intensity at the level where the
+tile is loaded is
 \begin{equation}
 I_{\text{tile}} = \frac{2B_MB_N}{(B_M+B_N)\,b}\ \ \text{flop/byte},
 \label{eq:bw06-intensity}
 \end{equation}
-with $b$ bytes per element. The $16\times16$ FP32 tiles of
+with $b$ bytes per element. Thus the $16\times16$ FP32 tiles of
 \code{matmul.cpp} give $I=4$, the $128\times128$ FP16 tiles of our tensor-core
-kernels $I=64$, and the $256\times256$ BF16 tile of a 2-SM MMA on the B200
-$I=128$. Over the whole product, a kernel with $B_M\times B_N$ tiles moves
-$n^3(1/B_M+1/B_N)\,b$ bytes from the L2 cache (or from DRAM, when the cache does
-not hold the panels) into the SMs. The next levels repeat the argument: a warp
-reuses what it reads from shared memory over its warp tile, a thread over its
-register micro-tile, and a tensor-core instruction over its
-$16\times8\times16$ (\code{mma.sync}) or up to $256\times256\times16$
-(\code{tcgen05.mma} on two SMs) operation. Figure~\ref{fig:bw06-hierarchy} shows
-the hierarchy for our GB10 kernels.
+kernels give $I=64$, and the $256\times256$ BF16 tile of a 2-SM MMA on the B200
+gives $I=128$. Over the whole product, a kernel with $B_M\times B_N$ tiles moves
+$n^3(1/B_M+1/B_N)\,b$ bytes from the L2 cache (or from DRAM, when the cache
+does not hold the panels) into the SMs. The same argument is repeated at each
+of the next levels: a warp reuses what it reads from shared memory over its
+warp tile, a thread reuses its register micro-tile, and a tensor-core
+instruction reuses its operands over its $16\times8\times16$ (\code{mma.sync})
+or up to $256\times256\times16$ (\code{tcgen05.mma} on two SMs) operation.
+Figure~\ref{fig:bw06-hierarchy} shows this hierarchy for our GB10 kernels.
 
 \begin{figure}[tbp]
 \centering
@@ -116,53 +119,54 @@ the hierarchy for our GB10 kernels.
   \draw[flow, accent] (92,24) -- (112,10);
 \end{tikzpicture}
 \caption{The tiling hierarchy of the GB10 tensor-core kernels of
-Section~\ref{sec:bw06-gb10}: the grid of thread blocks covers $C$; a block
-computes a $128\times128$ tile with eight warps; each warp a $64\times32$ tile
-made of $4\times4$ tiles of $16\times8$, each the output of one
-\code{mma.sync.m16n8k16} per 16 values of $K$. Inside one MMA tile (drawn
+Section~\ref{sec:bw06-gb10}. The grid of thread blocks covers $C$; a block
+computes a $128\times128$ tile with eight warps, and each warp a $64\times32$
+tile made of $4\times4$ tiles of $16\times8$, each of which is the output of one
+\code{mma.sync.m16n8k16} per 16 values of $K$. Inside one MMA tile (drawn as
 $16\times8$ cells, one cell per value), lane $\ell$ holds the four FP32 values
-of rows $\lfloor\ell/4\rfloor$ and $\lfloor\ell/4\rfloor+8$, columns
+of rows $\lfloor\ell/4\rfloor$ and $\lfloor\ell/4\rfloor+8$ in columns
 $2(\ell\bmod4)$ and $2(\ell\bmod 4)+1$.}
 \label{fig:bw06-hierarchy}
 \end{figure}
 
-The two machines differ in almost every number that matters here, and the
-numbers must not be mixed. For the \textbf{B200} (datacenter Blackwell, compute
-capability 10.0, sm\_100a) we use what the sources state. Modular gives 148
-SMs with four tensor cores each, 228~KB of combined L1 and shared memory per
-SM, 64K registers per SM, 256~KB of tensor memory (TMEM) per SM, a 192~MB L2
-and 7.672~TB/s of HBM bandwidth, and quotes a theoretical peak of
-2250~TFLOP/s without naming the precision. NVIDIA's Blackwell tuning guide
+The two machines differ in almost every number which matters here, and we
+must be careful never to mix those numbers. For the \textbf{B200} (datacenter
+Blackwell, compute capability 10.0, sm\_100a) we use what the sources state.
+Modular gives 148 SMs with four tensor cores each, 228~KB of combined L1 and
+shared memory per SM, 64K registers per SM, 256~KB of tensor memory (TMEM) per
+SM, a 192~MB L2 and 7.672~TB/s of HBM bandwidth, and quotes a theoretical peak
+of 2250~TFLOP/s without naming the precision. NVIDIA's Blackwell tuning guide
 gives 228~KB of shared memory per SM and at most 227~KB per thread block for
-compute capability 10.0, and states the L2 of the GB200 as 126~MB, a different
-figure from Modular's for the B200; we leave both as the sources give them.
-For the \textbf{GB10} (compute capability 12.1, sm\_121a) the numbers are
-ours or NVIDIA's for the DGX Spark: 48 SMs of 128 FP32 cores at 2.418~GHz
-(device query), hence a peak of $6144\times2\times2.418\ \text{GHz}=29.7$~TFLOP/s
-in FP32; 24~MB of L2; LPDDR5X on a 256-bit interface that NVIDIA rates at
-273~GB/s, of which the STREAM triad and scale kernels of
-Chapter~\ref{ch:memory} reach 239 and 247~GB/s. The tuning guide's figures
-for compute capability 12.0 (it has none for 12.1) are 128~KB of shared
-memory per SM, 99~KB per block and 48 resident warps per SM. NVIDIA states
-``up to 1 PFLOP'' of FP4 for the DGX Spark and adds in a footnote that the
-figure uses sparsity; it publishes no dense FP4, FP8, FP16 or BF16 tensor
-peak for the GB10, and we will not derive one. The tensor-core ceilings in our
-plots are therefore the highest rates we measured, marked as such.
+compute capability 10.0, and it states the L2 of the GB200 as 126~MB, which is
+a different figure from Modular's for the B200; we leave both as the sources
+give them. For the \textbf{GB10} (compute capability 12.1, sm\_121a) the
+numbers are either ours or NVIDIA's for the DGX Spark. It has 48 SMs of 128
+FP32 cores at 2.418~GHz (device query), and hence a peak of
+$6144\times2\times2.418\ \text{GHz}=29.7$~TFLOP/s in FP32; it has 24~MB of L2;
+and it has LPDDR5X on a 256-bit interface which NVIDIA rates at 273~GB/s, of
+which the STREAM triad and scale kernels of Chapter~\ref{ch:memory} reach 239
+and 247~GB/s. The tuning guide's figures for compute capability 12.0 (it has
+none for 12.1) are 128~KB of shared memory per SM, 99~KB per block and 48
+resident warps per SM. NVIDIA states ``up to 1 PFLOP'' of FP4 for the DGX
+Spark, adding in a footnote that the figure uses sparsity; however, it
+publishes no dense FP4, FP8, FP16 or BF16 tensor peak for the GB10, and we
+shall not derive one. The tensor-core ceilings in our plots are therefore the
+highest rates we measured, and they are marked as such.
 
-Table~\ref{tab:bw06-roadmap} lays the two progressions side by side. The
-left column is Modular's, with their B200 numbers. The right column is ours.
-They do not match step for step, because the mechanisms do not: the B200
-moves its accumulators out of the registers into TMEM and lets one thread
-drive the tensor cores, while on the GB10 every warp still issues its own
-\code{mma.sync} and holds its accumulators in registers.
+Table~\ref{tab:bw06-roadmap} places the two progressions side by side, with
+Modular's kernels and their B200 numbers in the left column and ours in the
+right. They do not match step for step, because the mechanisms do not: the
+B200 moves its accumulators out of the registers into TMEM and lets a single
+thread drive the tensor cores, whereas on the GB10 every warp still issues its
+own \code{mma.sync} and holds its accumulators in registers.
 
 \begin{table}[tbp]
 \centering\footnotesize\setlength{\tabcolsep}{3pt}
-\caption{The two progressions of this chapter. Left: the kernels of Modular's
-series on the B200 (BF16 in, FP32 accumulate, $4096^3$), with the rates that
-Modular reports. Right: our kernels on the GB10 (FP32 for steps 0--3, FP16 for
-4--6, FP8 for 7; FP32 accumulation throughout), with the best rate we measured
-at $n=4096$ (Table~\ref{tab:bw06-results} has all sizes).}
+\caption{The two progressions of this chapter. On the left, the kernels of
+Modular's series on the B200 (BF16 in, FP32 accumulate, $4096^3$), with the
+rates which Modular reports; on the right, our kernels on the GB10 (FP32 for
+steps 0--3, FP16 for 4--6, FP8 for 7; FP32 accumulation throughout), with the
+best rate we measured at $n=4096$ (Table~\ref{tab:bw06-results} has all sizes).}
 \label{tab:bw06-roadmap}
 \begin{tabular}{@{}rlr@{\quad}rlr@{}}
 \toprule
@@ -190,40 +194,41 @@ at $n=4096$ (Table~\ref{tab:bw06-results} has all sizes).}
 \label{sec:bw06-modular}
 
 Modular's series \emph{Matrix multiplication on NVIDIA's Blackwell} (four
-parts, August--September 2025) writes the kernels in Mojo, but every step is a
-choice of hardware mechanism that a CUDA C++ or CUTLASS kernel makes the same
-way, and that is how we describe them. The problem is $M=N=K=4096$ in BF16
-with FP32 accumulation; $B$ is stored as $N\times K$ (both operands
-$K$-contiguous, the ``TN'' layout that tensor cores read most easily). All
-rates in this section are Modular's measurements on their B200; we did not
-reproduce them. Their final table and their text differ in one place, which
-we note where it occurs.
+parts, August--September 2025) writes the kernels in Mojo; but since every
+step is a choice of hardware mechanism which a CUDA C++ or CUTLASS kernel
+makes in the same way, that is how we shall describe them. The problem is
+$M=N=K=4096$ in BF16 with FP32 accumulation, and $B$ is stored as $N\times K$
+(both operands $K$-contiguous, the ``TN'' layout which tensor cores read most
+easily). All the rates in this section are Modular's measurements on their
+B200, and we did not reproduce them. Their final table and their text differ
+in one place, which we note where it occurs.
 
 \subsection{Three generations of tensor-core issue}
 \label{sec:bw06-gens}
 
-Before following the kernels, it helps to see what changed in the
-tensor-core instruction itself across the three generations that this chapter
-touches (Figure~\ref{fig:bw06-gens}). On Ampere (sm\_80), and still on the GB10,
+Before we follow the kernels, it helps to see what changed in the tensor-core
+instruction itself across the three generations which this chapter touches
+(Figure~\ref{fig:bw06-gens}). On Ampere (sm\_80), and still on the GB10,
 \code{mma.sync} is a warp instruction: 32 threads each contribute a register
-fragment of $A$ and $B$ and receive four FP32 values of a $16\times8$ result, so
-a warp that wants a $64\times32$ tile issues 16 instructions per 16 values of $K$
-and keeps 64 accumulator registers per thread. Hopper (sm\_90a) introduced
-\code{wgmma}: a \emph{warpgroup} of four warps issues one asynchronous
-instruction of up to $64\times256\times16$, $B$ (and optionally $A$) is read
-directly from shared memory through a descriptor, and the accumulator is
-spread over the registers of the 128 threads, up to 128 FP32 registers each
-for $N=256$. Datacenter Blackwell (sm\_100a) moves the last piece:
-\code{tcgen05.mma} is issued by one thread, reads both operands from shared
-memory (or $A$ from tensor memory), and accumulates into tensor memory, so a
-$128\times256$ FP32 accumulator costs no registers at all and the issuing warp
-is free to do something else. Modular's part~1 names the consequence: on Hopper
-the register file had to hold the accumulators of the MMA consumers, which
-limited tile sizes and competed with everything else the warps needed; on the
-B200 the epilogue and the MMA are decoupled through TMEM. The GB10, although a
-Blackwell chip, has only the first of the three forms (the probe of
-Chapter~\ref{ch:bwtensor} found neither \code{wgmma} nor \code{tcgen05} for
-sm\_121a), extended to FP8, FP6 and block-scaled FP4 operands.
+fragment of $A$ and $B$ and receive four FP32 values of a $16\times8$ result,
+so that a warp which wants a $64\times32$ tile issues 16 instructions per 16
+values of $K$ and keeps 64 accumulator registers per thread. Hopper (sm\_90a)
+introduced \code{wgmma}, in which a \emph{warpgroup} of four warps issues one
+asynchronous instruction of up to $64\times256\times16$; $B$ (and optionally
+$A$) is read directly from shared memory through a descriptor, and the
+accumulator is spread over the registers of the 128 threads, up to 128 FP32
+registers each for $N=256$. Datacenter Blackwell (sm\_100a) moves the last
+piece. Its \code{tcgen05.mma} is issued by one thread, reads both operands
+from shared memory (or $A$ from tensor memory) and accumulates into tensor
+memory, so that a $128\times256$ FP32 accumulator costs no registers at all and
+the issuing warp is free to do something else. Modular's part~1 names the
+consequence: on Hopper the register file had to hold the accumulators of the
+MMA consumers, which limited the tile sizes and competed with everything else
+the warps needed, whereas on the B200 the epilogue and the MMA are decoupled
+through TMEM. The GB10, although it is a Blackwell chip, has only the first of
+the three forms (the probe of Chapter~\ref{ch:bwtensor} found neither
+\code{wgmma} nor \code{tcgen05} for sm\_121a), extended to FP8, FP6 and
+block-scaled FP4 operands.
 
 \begin{figure}[tbp]
 \centering
@@ -244,42 +249,42 @@ sm\_121a), extended to FP8, FP6 and block-scaled FP4 operands.
   }
   \draw[flow] (40,26) -- (44,26); \draw[flow] (84,26) -- (88,26);
 \end{tikzpicture}
-\caption{Three generations of tensor-core instructions: who issues them, the
-largest shape of one instruction (16-bit inputs), where the operands come from
-and where the accumulator lives. The GB10 (sm\_121a) has the first form only.
-Sources: PTX ISA; Modular, part~1.}
+\caption{Three generations of tensor-core instructions, showing who issues
+them, the largest shape of one instruction (16-bit inputs), where the operands
+come from and where the accumulator lives. The GB10 (sm\_121a) has only the
+first form. Sources: PTX ISA; Modular, part~1.}
 \label{fig:bw06-gens}
 \end{figure}
 
 \subsection{Kernel 1: the baseline}
 
-The first kernel is the one of Chapter~\ref{ch:exec}: one thread per element
-of $C$, a dot product over $K$, no tiling and no tensor cores. It reaches
-5.6~TFLOP/s, about 0.3\% of cuBLAS, which Modular measures at about
-1763~TFLOP/s. Our naive kernel on the GB10 is the same program; the ratio
-of the two baseline rates says little, since both are limited by memory
-traffic that the caches partly absorb.
+The first kernel is the one we wrote in Chapter~\ref{ch:exec}, with one thread
+per element of $C$ computing a dot product over $K$, and with neither tiling
+nor tensor cores. It reaches 5.6~TFLOP/s, which is about 0.3\% of cuBLAS
+(Modular measures cuBLAS at about 1763~TFLOP/s). Our naive kernel on the GB10
+is the same program; however, the ratio of the two baseline rates says little,
+since both are limited by memory traffic which the caches partly absorb.
 
 \subsection{Kernel 2: TMA, \code{tcgen05.mma} and tensor memory}
 \label{sec:bw06-k2}
 
-The second kernel replaces the inner loop with the three Blackwell mechanisms
+The second kernel replaces the inner loop with all three Blackwell mechanisms
 at once, and Figure~\ref{fig:bw06-tcgen05-path} follows one $64\times64$ tile
 through them. A tensor map built on the host (Chapter~\ref{ch:bwdata})
-describes $A$ and $B$; one elected thread tells an mbarrier how many bytes to
+describes $A$ and $B$. One elected thread tells an mbarrier how many bytes to
 expect and issues two TMA loads, which copy a $64\times64$ BF16 tile of each
-operand into shared memory and count their bytes down on the barrier. All
-threads wait on the barrier. Then a single thread issues
-\code{tcgen05.mma}. Its operands are not registers: $A$ and $B$ are named by
-64-bit \emph{shared-memory descriptors} that give their address, the byte
-distances between the $8\times16$-byte ``core matrices'' and the swizzle mode,
-and the accumulator $D$ is named by an address in \emph{tensor memory}.
-Because the instruction's $K$ is fixed at 32 bytes (16 BF16 values), a
-$B_K=64$ tile takes four MMAs; the first of a tile is issued with the
-``accumulate'' input off so that it overwrites $D$. The MMA is asynchronous:
-\code{tcgen05.commit} makes a second mbarrier fire when all MMAs issued so far
-by that thread have completed. After the last $K$ step, the warps copy $D$
-out of tensor memory with \code{tcgen05.ld}, convert and store it.
+operand into shared memory and count their bytes down on the barrier, while
+all the threads wait on that barrier. Then a single thread issues
+\code{tcgen05.mma}. Note that its operands are not registers: $A$ and $B$ are
+named by 64-bit \emph{shared-memory descriptors}, which give their address,
+the byte distances between the $8\times16$-byte ``core matrices'' and the
+swizzle mode, and the accumulator $D$ is named by an address in \emph{tensor
+memory}. Since the instruction's $K$ is fixed at 32 bytes (16 BF16 values), a
+$B_K=64$ tile takes four MMAs, the first of which is issued with the
+``accumulate'' input off so that it overwrites $D$. The MMA is asynchronous;
+\code{tcgen05.commit} makes a second mbarrier fire when all the MMAs issued so
+far by that thread have completed. After the last $K$ step the warps copy $D$
+out of tensor memory with \code{tcgen05.ld}, convert it and store it.
 
 \begin{figure}[tbp]
 \centering
@@ -304,28 +309,29 @@ out of tensor memory with \code{tcgen05.ld}, convert and store it.
   \node[note, below=1.5mm of rf, text width=34mm] {warp $w$ of a warpgroup reads\\only lanes $32w..32w{+}31$};
 \end{tikzpicture}
 \caption{The data path of a GEMM tile on datacenter Blackwell (sm\_100a; not
-present on the GB10). Loads go from global memory through the TMA unit into
-shared memory, the tensor cores read both operands from shared memory through
-descriptors and accumulate into tensor memory, and the epilogue warps copy the
-accumulators to registers and out. Two mbarriers order the asynchronous
-steps. Sources: Modular, part~2; PTX ISA, section ``Tensor Memory''.}
+present on the GB10). The loads go from global memory through the TMA unit
+into shared memory; the tensor cores read both operands from shared memory
+through descriptors and accumulate into tensor memory; and the epilogue warps
+copy the accumulators to registers and out. Two mbarriers order the
+asynchronous steps. Sources: Modular, part~2; PTX ISA, section ``Tensor
+Memory''.}
 \label{fig:bw06-tcgen05-path}
 \end{figure}
 
 The PTX ISA describes tensor memory as a two-dimensional array per CTA of 128
-\emph{lanes} (rows) by 512 \emph{columns} of 32-bit cells; an address is
-$\text{lane}\ll16\,|\,\text{column}$. One warp allocates it with
-\code{tcgen05.alloc}, in units of 32 columns and a power of two of them, all 128
-lanes at once, and the kernel must free it with \code{tcgen05.dealloc} before
-it exits. The four warps of a warpgroup share it by lanes: warp $w$ (counted
-within its warpgroup) may load and store only lanes $32w$ to $32w+31$, while
-every warp can reach every column. A $128\times N$ FP32 accumulator therefore
-occupies $N$ columns, row $i$ of $D$ sitting in lane $i$, and an epilogue
-needs four warps to read it (Figure~\ref{fig:bw06-tmem}). Modular's part~2
-allocates all 512 columns with one warp and passes the base address to the
-others through shared memory, and reads the tile with \code{tcgen05.ld} in the
-``16 data paths, 256 bits, repeated $B_N/8$ times'' form, which leaves each
-thread with 32 FP32 values.
+\emph{lanes} (rows) by 512 \emph{columns} of 32-bit cells, in which an address
+is $\text{lane}\ll16\,|\,\text{column}$. A single warp allocates it with
+\code{tcgen05.alloc}, in units of 32 columns and a power of two of them, all
+128 lanes at once, and the kernel must free it with \code{tcgen05.dealloc}
+before it exits. The four warps of a warpgroup share it by lanes: warp $w$
+(counted within its warpgroup) may load and store only lanes $32w$ to
+$32w+31$, although every warp can reach every column. Thus a $128\times N$ FP32
+accumulator occupies $N$ columns, with row $i$ of $D$ sitting in lane $i$, and
+an epilogue needs four warps to read it (Figure~\ref{fig:bw06-tmem}). Modular's
+part~2 allocates all 512 columns with one warp and passes the base address to
+the others through shared memory; it then reads the tile with
+\code{tcgen05.ld} in the ``16 data paths, 256 bits, repeated $B_N/8$ times''
+form, which leaves each thread with 32 FP32 values.
 
 \begin{figure}[tbp]
 \centering
@@ -346,31 +352,31 @@ thread with 32 FP32 values.
   \node[font=\scriptsize] at (256,-22) {column (32-bit cells); allocation unit 32 columns};
   \draw[decorate, decoration={brace, amplitude=3pt}] (516,128) -- (516,0) node[midway, right=3pt, font=\tiny] {128 lanes};
 \end{tikzpicture}
-\caption{Tensor memory of one CTA on sm\_100a: $128\times512$ cells of 32 bits
-(256~KB). A $128\times256$ FP32 accumulator fills half of it; the other half
-holds a second accumulator, so that the epilogue can drain one while the MMAs
-fill the other (Modular's kernel 8). Each warp of the epilogue warpgroup may
-access only its quarter of the lanes. Source: PTX ISA, sections
+\caption{Tensor memory of one CTA on sm\_100a, with $128\times512$ cells of 32
+bits (256~KB). A $128\times256$ FP32 accumulator fills half of it, and the other
+half holds a second accumulator, so that the epilogue can drain one while the
+MMAs fill the other (Modular's kernel 8). Each warp of the epilogue warpgroup
+may access only its own quarter of the lanes. Source: PTX ISA, sections
 ``Tensor Memory'' and ``Access restrictions''.}
 \label{fig:bw06-tmem}
 \end{figure}
 
-The instruction descriptor, the 32-bit operand that names the shape and the
-types of the MMA, is documented in the PTX ISA; for \code{kind::f16} it holds
-the type of $D$ (bits 4--5), of $A$ and $B$ (7--9 and 10--12), negation and
-transposition bits for $A$ and $B$ (13--16), $N/8$ in bits 17--22 and $M/16$ in
-bits 24--28. The shared-memory descriptor holds the start address, the leading
-and stride byte offsets (each shifted right by four), a fixed field, a base
-offset used when a swizzle pattern does not start on its natural boundary, and
-the swizzle mode in bits 61--63 (none, 128-byte with 32-byte atoms, 128-, 64-
-or 32-byte). With these two descriptors a single thread specifies a
-$128\times256\times16$ product, the largest single-CTA shape for
-\code{kind::f16}; the ISA lists $M\in\{64,128\}$ and $N$ from 8 to 256 in
+The instruction descriptor, which is the 32-bit operand naming the shape and
+the types of the MMA, is documented in the PTX ISA. For \code{kind::f16} it
+holds the type of $D$ (bits 4--5), the types of $A$ and $B$ (7--9 and 10--12),
+the negation and transposition bits for $A$ and $B$ (13--16), $N/8$ in bits
+17--22 and $M/16$ in bits 24--28. The shared-memory descriptor holds the start
+address, the leading and stride byte offsets (each shifted right by four), a
+fixed field, a base offset which is used when a swizzle pattern does not start
+on its natural boundary, and the swizzle mode in bits 61--63 (none, 128-byte
+with 32-byte atoms, 128-, 64- or 32-byte). With these two descriptors a single
+thread specifies a $128\times256\times16$ product, the largest single-CTA shape
+for \code{kind::f16}; the ISA lists $M\in\{64,128\}$ and $N$ from 8 to 256 in
 steps of 8 for one CTA, and $M\in\{128,256\}$ with $N$ in steps of 16 for a
-pair of CTAs. Listing~\ref{lst:bw06-tcgen05} is the core of a one-tile kernel
-that we wrote with these instructions; it compiles for sm\_100a, ptxas
-rejects it for sm\_121a (``Instruction 'tcgen05.alloc' not supported''), and
-we never ran it.
+pair of CTAs. Listing~\ref{lst:bw06-tcgen05} shows the core of a one-tile
+kernel which we wrote with these instructions. It compiles for sm\_100a, but
+ptxas rejects it for sm\_121a (``Instruction 'tcgen05.alloc' not
+supported''), and so we never ran it.
 
 \begin{lstlisting}[style=cuda, basicstyle=\ttfamily\scriptsize, caption={The
 tcgen05 core of \code{src/bw/bw06\_tcgen05\_sm100a.cu} (compile-only; one
@@ -391,18 +397,18 @@ asm volatile("tcgen05.ld.sync.aligned.32x32b.x8.b32 {%0,%1,%2,%3,%4,%5,%6,%7}, [
              : ... : "r"(tmem + ((warp * 32) << 16) + c));   // lanes 32w.., column c
 \end{lstlisting}
 
-\noindent The SASS that \code{cuobjdump} prints for the sm\_100a cubin (file
+\noindent The SASS which \code{cuobjdump} prints for the sm\_100a cubin (file
 \code{bw06\_tcgen05\_sm100a.sass} in \code{artifacts/gb10/bw}) shows the new
-instruction families directly: \code{UTCATOMSWS.FIND\_AND\_SET} for the allocation,
-\code{UTCHMMA} for each MMA, printed as
+instruction families directly: \code{UTCATOMSWS.FIND\_AND\_SET} for the
+allocation, and \code{UTCHMMA} for each MMA, which is printed as
 \begin{center}\small\code{UTCHMMA gdesc[UR8], gdesc[UR20], tmem[UR6], tmem[UR12], idesc[UR13]}\end{center}
-(the operands are uniform registers holding descriptors and TMEM
-addresses), \code{UTCBAR} for the commit and \code{LDTM.x8} for the loads
-from tensor memory. None of these opcodes appears in the SASS of our GB10
-binaries.
+(here the operands are uniform registers holding descriptors and TMEM
+addresses), together with \code{UTCBAR} for the commit and \code{LDTM.x8} for
+the loads from tensor memory. None of these opcodes appears in the SASS of our
+GB10 binaries.
 
-Kernel~2 runs at 155.0~TFLOP/s, 28 times the baseline and 8.8\% of cuBLAS.
-Modular explains why it is not faster: the tile is loaded with eight
+Kernel~2 runs at 155.0~TFLOP/s, which is 28 times the baseline and 8.8\% of
+cuBLAS. Modular explains why it is not faster. The tile is loaded with eight
 TMA copies, because without swizzling the descriptor's canonical layout covers
 only 16 bytes of $K$ per copy, and the rows of each core matrix fall into the
 same shared-memory banks.
@@ -411,20 +417,21 @@ same shared-memory banks.
 \label{sec:bw06-k3}
 
 Shared memory has 32 banks of 4 bytes. A tile row of 64 BF16 values is 128
-bytes, exactly one pass over the banks, so in an unswizzled tile the same
-16-byte column of eight consecutive rows sits in the same four banks, and any
-access that reads a column of 16-byte chunks (the core matrix of an MMA, or
-an \code{ldmatrix} on the GB10) is an eight-way conflict. The 128-byte swizzle
-mode of the TMA unit stores chunk $c$ of row $r$ at chunk position $c\oplus(r
-\bmod 8)$, as in Figure~\ref{fig:bw06-swizzle}; in terms of byte addresses
-inside a 1024-byte-aligned block, bits 4--6 are XORed with bits 7--9, which
-CuTe writes as \code{Swizzle<3,4,3>} (Chapter~\ref{ch:cute}). Both the TMA
-tensor map and the MMA descriptors are told the same mode, and the hardware
-applies it on the write and undoes it on the read. In Modular's kernel this
-also lets one TMA copy fill the whole $64\times64$ tile. The rate goes to
-288.3~TFLOP/s in the text of part~2 and to 295.6~TFLOP/s in the final table
-of part~4; either way the bank conflicts had been costing about half of the
-time.
+bytes long, exactly one pass over the banks, so that in an unswizzled tile the
+same 16-byte column of eight consecutive rows sits in the same four banks, and
+any access which reads a column of 16-byte chunks (the core matrix of an MMA,
+or an \code{ldmatrix} on the GB10) suffers an eight-way conflict. The 128-byte
+swizzle mode of the TMA unit stores chunk $c$ of row $r$ at chunk position
+$c\oplus(r
+\bmod 8)$, as shown in Figure~\ref{fig:bw06-swizzle}; in terms of byte
+addresses inside a 1024-byte-aligned block, bits 4--6 are XORed with bits
+7--9, which CuTe writes as \code{Swizzle<3,4,3>} (Chapter~\ref{ch:cute}). Both
+the TMA tensor map and the MMA descriptors are told the same mode, and the
+hardware applies it on the write and undoes it on the read. In Modular's
+kernel this also lets a single TMA copy fill the whole $64\times64$ tile. The
+rate goes to 288.3~TFLOP/s in the text of part~2 and to 295.6~TFLOP/s in the
+final table of part~4; either way, the bank conflicts had been costing about
+half of the time.
 
 \begin{figure}[tbp]
 \centering
@@ -451,54 +458,56 @@ time.
   \node[align=center, font=\scriptsize] at (13.6,-9) {128-byte swizzle:\\chunk $c$ of row $r$ at position $c\oplus(r\bmod8)$};
 \end{tikzpicture}
 \caption{A tile with 128-byte rows (64 BF16 or FP16 values, 128 FP8 values) in
-shared memory, as $8\times8$ chunks of 16 bytes; the number in each cell is the
-logical chunk $c$ stored at that position, ``b'' the banks of the column.
-Left: chunk 0 of all eight rows sits in banks 0--3, so reading one 16-byte
-column of the tile is an eight-way bank conflict. Right: the 128-byte swizzle
-that TMA and the tensor cores apply spreads chunk 0 (red) over all 32 banks.}
+shared memory, drawn as $8\times8$ chunks of 16 bytes; the number in each cell
+is the logical chunk $c$ stored at that position, and ``b'' marks the banks of
+the column. On the left, chunk 0 of all eight rows sits in banks 0--3, so that
+reading one 16-byte column of the tile is an eight-way bank conflict. On the
+right, the 128-byte swizzle which TMA and the tensor cores apply spreads chunk
+0 (red) over all 32 banks.}
 \label{fig:bw06-swizzle}
 \end{figure}
 
 \subsection{Kernel 4: the epilogue through shared memory}
 
-The fourth kernel changes only the way $C$ leaves the SM. Instead of each
-thread storing its FP32 values to global memory, the warps convert them to
-BF16, write them to shared memory with \code{stmatrix} (which stores up to four
-$8\times16$-byte core matrices per instruction, the store counterpart of
-\code{ldmatrix}), make the writes visible to the TMA unit with a proxy fence,
-and one thread issues a TMA store of the whole tile. The swizzle again keeps
-\code{stmatrix} free of conflicts. The result is 293.6~TFLOP/s, within the
-noise of kernel~3 (the text of part~2 calls it 0.7\% slower than kernel~3,
-which holds against the 295.6 of the final table and not against the 288.3 of
-the same text). The point of the step is structural: an epilogue that goes
-through shared memory and a TMA store can later run concurrently with the next
-tile's MMAs. Modular's profile at this stage shows both compute and memory
-throughput low: the kernel is still waiting on global memory, because each
-block loads one stage, waits, computes and loads again.
+The fourth kernel changes only the way in which $C$ leaves the SM. Instead of
+each thread storing its FP32 values to global memory, the warps convert them
+to BF16 and write them to shared memory with \code{stmatrix} (the store
+counterpart of \code{ldmatrix}, which stores up to four $8\times16$-byte core
+matrices per instruction); they then make the writes visible to the TMA unit
+with a proxy fence, and one thread issues a TMA store of the whole tile. Once
+again the swizzle keeps \code{stmatrix} free of conflicts. The result is
+293.6~TFLOP/s, within the noise of kernel~3 (the text of part~2 calls it 0.7\%
+slower than kernel~3, which holds against the 295.6 of the final table but not
+against the 288.3 of the same text). The value of this step is structural,
+since an epilogue which goes through shared memory and a TMA store can later
+run concurrently with the MMAs of the next tile. Modular's profile at this
+stage shows both compute and memory throughput to be low; the kernel is still
+waiting on global memory, because each block loads one stage, waits, computes
+and then loads again.
 
 \subsection{Kernel 5: clusters, multicast and the 2-SM MMA}
 \label{sec:bw06-k5}
 
 Kernel~5 groups the CTAs into clusters (Chapter~\ref{ch:bwdata}) and uses two
-mechanisms that exist only for clusters. The first is TMA multicast: CTAs of a
-cluster that need the same tile of $A$ (because they compute tiles of $C$ in
-the same row) each load a part of it, and the TMA unit writes every part into
-the shared memory of all the CTAs named in a 16-bit mask, so that the tile
-crosses the L2-to-SM network once per cluster instead of once per CTA.
-Modular states the cluster limit as 16 CTAs, one mask bit each; the tuning
-guide calls 8 the portable maximum and 16 the non-portable one on the B200.
-The second mechanism is the 2-SM MMA, \code{tcgen05.mma.cta\_group::2}
-(Figure~\ref{fig:bw06-2sm}). Two CTAs of a cluster, on two SMs, form a pair;
-the even one is the leader. An MMA of $M=256$ is split so that each CTA holds
-128 rows of $A$ and its half of the accumulator in its own TMEM, and each CTA
-loads half of the $B$ tile; the leader alone issues the MMA, which reads $A$
-from each CTA's own shared memory and the two halves of $B$ from both, and
-writes each half of $D$ into the TMEM of the CTA that owns those rows. Each
-SM thus stores and moves only half of $B$, for a $256\times256\times16$
-product. Modular illustrates the scheme with four CTAs in a $2\times2$
-cluster, each computing a $128\times128$ tile; the kernel reaches
-360.2~TFLOP/s, about 20\% of cuBLAS: the copies are fewer and smaller, but
-the kernel still waits for each of them.
+mechanisms which exist only for clusters. The first of these is TMA multicast.
+The CTAs of a cluster which need the same tile of $A$ (because they compute
+tiles of $C$ in the same row) each load a part of it, and the TMA unit writes
+every part into the shared memory of all the CTAs named in a 16-bit mask, so
+that the tile crosses the L2-to-SM network once per cluster instead of once
+per CTA. Modular states the cluster limit as 16 CTAs, one mask bit each,
+whereas the tuning guide calls 8 the portable maximum and 16 the non-portable
+one on the B200. The second mechanism is the 2-SM MMA,
+\code{tcgen05.mma.cta\_group::2} (Figure~\ref{fig:bw06-2sm}). Two CTAs of a
+cluster, on two SMs, form a pair, of which the even one is the leader. An MMA
+of $M=256$ is split so that each CTA holds 128 rows of $A$ and its half of the
+accumulator in its own TMEM, and each CTA loads half of the $B$ tile. The
+leader alone issues the MMA, which reads $A$ from each CTA's own shared memory
+and the two halves of $B$ from both, and writes each half of $D$ into the TMEM
+of the CTA which owns those rows. Each SM thus stores and moves only half of
+$B$, for a $256\times256\times16$ product. Modular illustrates the scheme with
+four CTAs in a $2\times2$ cluster, each computing a $128\times128$ tile. The
+kernel reaches 360.2~TFLOP/s, about 20\% of cuBLAS; the copies are now fewer
+and smaller, but the kernel still waits for each one of them.
 
 \begin{figure}[tbp]
 \centering
@@ -516,12 +525,12 @@ the kernel still waits for each of them.
   \draw[flow] (a0) -- (mma); \draw[flow] (b0) -- (mma); \draw[flow] (b1) -- (mma); \draw[flow] (a1) -- (mma);
   \draw[flow, gpudark] (mma) -- (t0); \draw[flow, gpudark] (mma) -- (t1);
 \end{tikzpicture}
-\caption{The 2-SM MMA of datacenter Blackwell (not on the GB10): a pair of
-CTAs on two SMs computes a $256\times256$ tile. Each CTA holds its 128 rows of
-$A$ and half of the 256 columns of $B$ in its own shared memory; the leader
-issues one MMA that reads all four pieces and writes each half of $D$ to the
-TMEM of the CTA that owns those rows. Sources: Modular, part~3; PTX ISA,
-table ``Various combinations of .kind and shapes''.}
+\caption{The 2-SM MMA of datacenter Blackwell (not on the GB10), in which a
+pair of CTAs on two SMs computes a $256\times256$ tile. Each CTA holds its 128
+rows of $A$ and half of the 256 columns of $B$ in its own shared memory, and
+the leader issues one MMA which reads all four pieces and writes each half of
+$D$ to the TMEM of the CTA which owns those rows. Sources: Modular, part~3; PTX
+ISA, table ``Various combinations of .kind and shapes''.}
 \label{fig:bw06-2sm}
 \end{figure}
 
@@ -529,20 +538,22 @@ table ``Various combinations of .kind and shapes''.}
 \label{sec:bw06-k6}
 
 The large step of the series comes from overlapping the loads with the MMAs,
-and Modular does it the way CUTLASS does on Hopper and Blackwell: a circular
-buffer of five stages in shared memory and \emph{warp specialization}, in which
-different warps of the CTA run different programs. One warp is the TMA
-producer: for stage $s$ it waits until the stage is free, sets the expected
-byte count and issues the loads. One warp is the MMA issuer: it waits until
-stage $s$ is full, issues the MMAs on it and lets their completion free the
-stage (\code{tcgen05.commit} on the stage's ``empty'' barrier). Four warps
-are the epilogue: they wait until the whole accumulator of a tile is
-complete, then drain it. Three sets of mbarriers carry the hand-offs, and
+and Modular does it in the way CUTLASS does on Hopper and Blackwell, with a
+circular buffer of five stages in shared memory and \emph{warp
+specialization}, in which different warps of the CTA run different programs.
+One warp is the TMA producer; for stage $s$ it waits until the stage is free,
+sets the expected byte count and issues the loads. Another warp is the MMA
+issuer, which waits until stage $s$ is full, issues the MMAs on it and lets
+their completion free the stage (\code{tcgen05.commit} on the stage's
+``empty'' barrier). Four further warps form the epilogue; they wait until the
+whole accumulator of a tile is complete and then drain it. Three sets of
+mbarriers carry the hand-offs between these roles, and
 Figure~\ref{fig:bw06-ws-b200} shows the resulting schedule. With the
 $256\times256\times16$ 2-SM MMA a stage holds 16~KB of $A$ and 16~KB of $B$ per
-CTA; five stages are 160~KB, and a 64~KB tile of $C$ for the epilogue fills
-the rest of the 227~KB. Kernel~6 reaches 1429.6~TFLOP/s, 81\% of cuBLAS:
-four times kernel~5, from the same instructions issued in a different order.
+CTA, so five stages take 160~KB, and a 64~KB tile of $C$ for the epilogue fills
+the rest of the 227~KB. Kernel~6 reaches 1429.6~TFLOP/s, or 81\% of cuBLAS;
+this is four times kernel~5, obtained from the same instructions issued in a
+different order.
 
 \begin{figure}[tbp]
 \centering
@@ -564,59 +575,60 @@ four times kernel~5, from the same instructions issued in a different order.
   \draw[fill=gpu!40] (11.8,0.1) rectangle ++(3.3,0.8) node[midway] {drain tile $t$, acc.\ 1};
   \draw[->, thick] (0,-0.25) -- (15.2,-0.25) node[right, font=\scriptsize] {time};
 \end{tikzpicture}
-\caption{Warp-specialized schedule of Modular's kernels 6--8 on the B200,
-drawn after the series' description (durations illustrative, not measured).
-L$k$: the TMA loads of $K$-step $k$ into stage $k\bmod 5$, issued once the
-stage's ``empty'' barrier has fired; M$k$: the MMAs of step $k$, issued by one
-thread after ``full''[$k\bmod5$] (the white sliver is the issue), whose commit
-frees the stage. The producer runs up to five steps ahead; from kernel~8 on,
-the epilogue drains a finished accumulator while the next tile accumulates
-into the second half of TMEM.}
+\caption{The warp-specialized schedule of Modular's kernels 6--8 on the B200,
+drawn after the series' description (the durations are illustrative, not
+measured). L$k$ denotes the TMA loads of $K$-step $k$ into stage $k\bmod 5$,
+issued once the stage's ``empty'' barrier has fired; M$k$ denotes the MMAs of
+step $k$, issued by one thread after ``full''[$k\bmod5$] (the white sliver is
+the issue), whose commit frees the stage. The producer runs up to five steps
+ahead; from kernel~8 on, the epilogue drains a finished accumulator while the
+next tile accumulates into the second half of TMEM.}
 \label{fig:bw06-ws-b200}
 \end{figure}
 
 \subsection{Kernel 7: a double-buffered epilogue}
 
-With the main loop overlapped, the epilogue becomes the visible cost. Kernel~7
-drains the accumulator in slices of 32 columns ($256/32=8$ slices per tile)
-through two small output buffers in shared memory: while one buffer is being
-written out by a TMA store, the warps fill the other; \code{commit\_group} and
-\code{wait\_group 1} keep one store in flight. The two buffers take 16~KB
-instead of the 64~KB of a full $C$ tile, which leaves room for more pipeline
-stages. The gain is about 64~TFLOP/s, to 1493.0 (85\% of cuBLAS).
+Once the main loop is overlapped, the epilogue becomes the visible cost.
+Kernel~7 drains the accumulator in slices of 32 columns ($256/32=8$ slices per
+tile) through two small output buffers in shared memory; while one buffer is
+being written out by a TMA store the warps fill the other, and
+\code{commit\_group} and \code{wait\_group 1} keep one store in flight. The two
+buffers take 16~KB instead of the 64~KB of a full $C$ tile, which leaves room
+for more pipeline stages. The gain is about 64~TFLOP/s, bringing the rate to
+1493.0 (85\% of cuBLAS).
 
 \subsection{Kernel 8: a persistent kernel with cluster launch control}
 \label{sec:bw06-k8}
 
-Two costs remain at this point, by Modular's analysis: every new CTA
-initializes its barriers, allocates TMEM and fills its pipeline from empty,
+By Modular's analysis two costs remain at this point. Every new CTA
+initializes its barriers, allocates TMEM and fills its pipeline from empty;
 and the epilogue of one tile does not overlap with the MMAs of the next. A
-\emph{persistent} kernel removes both: it launches one CTA (here one cluster)
-per SM and lets each loop over output tiles. On Hopper the loop is a software
-tile scheduler, a fixed formula from CTA index and iteration to tile, which
-assumes that every SM is available to this kernel. Blackwell adds
-\emph{cluster launch control} (CLC): a scheduler warp asks the hardware, with
-\code{clusterlaunchcontrol.try\_cancel}, to cancel a cluster that has been
-launched but has not started, and receives its coordinates (16 bytes,
-multicast into the shared memory of all CTAs of the cluster) to process
-itself. Tiles thus go to whichever SMs are free, also when another kernel
-occupies some of them. Modular pipelines the CLC responses over two slots so
-that the next tile's coordinates arrive while the current tile computes, and
-splits TMEM into two 256-column accumulators (Figure~\ref{fig:bw06-tmem}) with
-an \code{accum\_full}/\code{accum\_empty} barrier pair, so that the epilogue
-drains tile $t$ while the MMAs fill tile $t+1$. This kernel reaches
-1772.9~TFLOP/s at $4096^3$, 100.6\% of cuBLAS; at $8192^3$ Modular reports
-about 90\% of cuBLAS.
+\emph{persistent} kernel removes both, by launching one CTA (here one cluster)
+per SM and letting each of them loop over output tiles. On Hopper the loop is
+a software tile scheduler, a fixed formula from CTA index and iteration to
+tile, which assumes that every SM is available to this kernel. Blackwell adds
+\emph{cluster launch control} (CLC), in which a scheduler warp asks the
+hardware, with \code{clusterlaunchcontrol.try\_cancel}, to cancel a cluster
+which has been launched but has not yet started, and receives its coordinates
+(16 bytes, multicast into the shared memory of all CTAs of the cluster) to
+process itself. Tiles thus go to whichever SMs are free, even when another
+kernel occupies some of them. Modular pipelines the CLC responses over two
+slots, so that the coordinates of the next tile arrive while the current tile
+computes, and splits TMEM into two 256-column accumulators
+(Figure~\ref{fig:bw06-tmem}) with an \code{accum\_full}/\code{accum\_empty}
+barrier pair, so that the epilogue drains tile $t$ while the MMAs fill tile
+$t+1$. This kernel reaches 1772.9~TFLOP/s at $4096^3$, 100.6\% of cuBLAS; at
+$8192^3$ Modular reports about 90\% of cuBLAS.
 
 Listing~\ref{lst:bw06-k8} condenses the structure of kernel~8 as we read it
 from the series, in CUDA-like pseudo-code with the barrier names of
-Table~\ref{tab:bw06-k8bars}; it is our summary, not Modular's code (which is
-Mojo), and it omits the cluster pairing of the 2-SM MMA. What the listing makes
-visible is that no warp ever waits for a warp of another role except through
-an mbarrier, and that each role has exactly one kind of resource to wait for:
-the producer for free stages, the MMA warp for full stages and a free
-accumulator, the epilogue for a full accumulator, and the scheduler for a free
-response slot.
+Table~\ref{tab:bw06-k8bars}. It is our own summary rather than Modular's code
+(which is in Mojo), and it omits the cluster pairing of the 2-SM MMA. The
+listing makes two things visible. No warp ever waits for a warp of another
+role except through an mbarrier, and each role has exactly one kind of
+resource to wait for: the producer waits for free stages, the MMA warp for
+full stages and a free accumulator, the epilogue for a full accumulator, and
+the scheduler for a free response slot.
 
 \begin{lstlisting}[style=cuda, basicstyle=\ttfamily\scriptsize, caption={The
 roles of a persistent warp-specialized GEMM in the style of Modular's kernel~8
@@ -662,22 +674,23 @@ barrier & completed by & waited on by\\
 \subsection{Kernel 9: the order of the tiles}
 
 The last step does not change a single instruction of the tile computation,
-only the order in which tiles are handed out: instead of sweeping a row of
-tiles of $C$ before moving to the next row, the scheduler walks a few tiles
+only the order in which the tiles are handed out. Instead of sweeping a row of
+tiles of $C$ before moving on to the next row, the scheduler walks a few tiles
 along one dimension before advancing in the other, so that the tiles in
 flight at the same time share panels of $A$ and $B$ in the L2 cache. Modular
-illustrates the gain with a wave of nine SMs over a $6\times5$ grid of
-cluster tiles and gives no separate rate for the step. We will need exactly
-this technique on the GB10, and measure it there
-(Section~\ref{sec:bw06-step6}, Figure~\ref{fig:bw06-raster}).
+illustrates the gain with a wave of nine SMs over a $6\times5$ grid of cluster
+tiles, and gives no separate rate for the step. We shall need exactly this
+technique on the GB10, and we measure it there (Section~\ref{sec:bw06-step6},
+Figure~\ref{fig:bw06-raster}).
 
-Figure~\ref{fig:bw06-modular-chart} collects the rates. Two steps carry most
-of the gain: the move to TMA and tensor cores (28$\times$) and the
-warp-specialized pipeline (4$\times$). The swizzle doubles the rate; the
-remaining steps each add between 5 and 20\%. Modular closes with production
-shapes: for the Gemma~3~27B shape $512\times8192\times5376$ an MMA tile of
-$256\times224$ instead of $256\times256$ makes 148 CTAs, one per SM of the B200,
-and an autotuner chooses such parameters per shape.
+Figure~\ref{fig:bw06-modular-chart} collects the rates. It is interesting to
+observe that two steps carry most of the gain, namely the move to TMA and
+tensor cores (28$\times$) and the warp-specialized pipeline (4$\times$). The
+swizzle doubles the rate, and the remaining steps each add between 5 and 20\%.
+Modular closes the series with production shapes: for the Gemma~3~27B shape
+$512\times8192\times5376$, an MMA tile of $256\times224$ instead of $256\times256$
+makes 148 CTAs, one per SM of the B200, and an autotuner chooses such
+parameters for each shape.
 
 \begin{figure}[tbp]
 \centering
@@ -695,40 +708,40 @@ and an autotuner chooses such parameters per shape.
 \node[font=\tiny, accent, anchor=south west] at (axis cs:k1,4000) {dashed: 2250, the peak quoted by Modular};
 \end{axis}
 \end{tikzpicture}
-\caption{Modular's BF16 GEMM progression on the B200 at $4096^3$, rates as
-reported in part~4 of the series (kernel~9 has no separate rate; the cuBLAS
-bar is the figure of part~1). Not measured by us.}
+\caption{Modular's BF16 GEMM progression on the B200 at $4096^3$, with the
+rates as reported in part~4 of the series (kernel~9 has no separate rate, and
+the cuBLAS bar is the figure of part~1). These were not measured by us.}
 \label{fig:bw06-modular-chart}
 \end{figure}
 
 \subsection{NVFP4 on the B200}
 \label{sec:bw06-nvfp4}
 
-Modular's series stops at BF16; it does not treat FP8 or FP4. The block-scaled
-formats of Chapter~\ref{ch:bwtensor} enter the same data path with two
-changes, which we take from the PTX ISA and the CUTLASS~4.7 tcgen05 guide.
-First, the MMA kind changes: \code{kind::mxf4nvf4} multiplies E2M1 (FP4)
-operands with a scale factor per block of $K$, either an UE8M0 scale per 32
-values (MXFP4, \code{block32}) or an UE4M3 scale per 16 values (NVFP4,
-\code{block16}); \code{kind::mxf8f6f4} does the same for FP8, FP6 and FP4
+Modular's series stops at BF16 and does not treat FP8 or FP4. The
+block-scaled formats of Chapter~\ref{ch:bwtensor} enter the same data path
+with two changes, which we take from the PTX ISA and the CUTLASS~4.7 tcgen05
+guide. First, the MMA kind changes. \code{kind::mxf4nvf4} multiplies E2M1
+(FP4) operands with a scale factor per block of $K$, either an UE8M0 scale per
+32 values (MXFP4, \code{block32}) or an UE4M3 scale per 16 values (NVFP4,
+\code{block16}), and \code{kind::mxf8f6f4} does the same for FP8, FP6 and FP4
 operands with UE8M0 scales per 32 values. The dense shapes are
-$128\times N\times64$ for one CTA and up to $256\times N\times64$ for a pair,
-so the $K$ of one instruction is again 32 bytes of operand. Second, the scale
-factors are a third and fourth operand that must be in tensor memory when the
-MMA runs: they arrive in shared memory by TMA with the operands (the
-pipeline's expected byte count includes them) and are copied to TMEM with
-\code{tcgen05.cp} before the MMA, which then names them by TMEM address
-(Figure~\ref{fig:bw06-nvfp4}). CUTLASS's DSL hides the layouts behind
-\code{make\_smem\_layout\_sfa}/\code{sfb} and the corresponding TMEM layout
-functions. We have no B200 measurement of an NVFP4 GEMM to report.
+$128\times N\times64$ for one CTA and up to $256\times N\times64$ for a pair, so
+that the $K$ of one instruction is again 32 bytes of operand. Second, the scale
+factors become a third and a fourth operand, which must be in tensor memory
+when the MMA runs. They arrive in shared memory by TMA together with the
+operands (the pipeline's expected byte count includes them), and they are
+copied to TMEM with \code{tcgen05.cp} before the MMA, which then names them by
+TMEM address (Figure~\ref{fig:bw06-nvfp4}). CUTLASS's DSL hides these layouts
+behind \code{make\_smem\_layout\_sfa}/\code{sfb} and the corresponding TMEM
+layout functions. We have no B200 measurement of an NVFP4 GEMM to report.
 
 On the GB10 the block-scaled formats exist in a different form. The feature
 probe of Chapter~\ref{ch:bwtensor} shows that
 \code{mma.sync.aligned.m16n8k64.row.col.kind::mxf4nvf4.block\_scale} with UE4M3
-scales compiles for sm\_121a (and not for sm\_100a): the warp-level MMA takes
-its scales from registers instead of tensor memory. We did not build an FP4
-GEMM in this chapter; the FP8 step of Section~\ref{sec:bw06-step7} is as far
-as our measurements go.
+scales compiles for sm\_121a (though not for sm\_100a), so that the warp-level
+MMA takes its scales from registers rather than from tensor memory. We did not
+build an FP4 GEMM in this chapter; the FP8 step of
+Section~\ref{sec:bw06-step7} is as far as our measurements go.
 
 \begin{figure}[tbp]
 \centering
@@ -756,10 +769,10 @@ as our measurements go.
   \draw[bus] (t) -- (m);
 \end{tikzpicture}
 \caption{NVFP4 block scaling on datacenter Blackwell. Each run of 16 E2M1
-values along $K$ shares one UE4M3 scale, so a 32-byte $K$ step of an operand
-row carries four scales. The scale factors travel with the operands by TMA,
-are copied from shared to tensor memory with \code{tcgen05.cp} and are named
-by TMEM address in the MMA. Sources: PTX ISA, ``Block Scaling for
+values along $K$ shares one UE4M3 scale, so that a 32-byte $K$ step of an
+operand row carries four scales. The scale factors travel with the operands by
+TMA, are copied from shared to tensor memory with \code{tcgen05.cp}, and are
+named by TMEM address in the MMA. Sources: PTX ISA, ``Block Scaling for
 tcgen05.mma''; CUTLASS~4.7 tcgen05 guide.}
 \label{fig:bw06-nvfp4}
 \end{figure}
@@ -770,41 +783,42 @@ tcgen05.mma''; CUTLASS~4.7 tcgen05 guide.}
 
 The GB10 has the TMA unit, mbarriers with transaction counts, thread-block
 clusters and warp-level tensor-core instructions for FP16, BF16, FP8 and
-block-scaled FP4, but no \code{tcgen05}, no tensor memory and no Hopper
-\code{wgmma} (feature probe of Chapter~\ref{ch:bwtensor}). The tensor-core
-instruction available to us is the one introduced with Ampere,
-\code{mma.sync}: all 32 threads of a warp issue it together, each supplying a
-fragment of $A$ and $B$ in registers and receiving a fragment of $C$ in
-registers. Our progression therefore follows the order in which these
-techniques entered CUDA kernels from Volta to Hopper, and borrows from
-Modular's series the two steps that carry over: the swizzled TMA pipeline with
-warp specialization, and the order of the tiles.
+block-scaled FP4; however, it has no \code{tcgen05}, no tensor memory and no
+Hopper \code{wgmma} (feature probe of Chapter~\ref{ch:bwtensor}). The
+tensor-core instruction available to us is therefore the one introduced with
+Ampere, \code{mma.sync}, which all 32 threads of a warp issue together, each
+supplying a fragment of $A$ and $B$ in registers and receiving a fragment of
+$C$ in registers. Our progression thus follows the order in which these
+techniques entered CUDA kernels from Volta to Hopper, and it borrows from
+Modular's series the two steps which carry over, the swizzled TMA pipeline
+with warp specialization and the order of the tiles.
 
 \subsection{The test harness and the conditions}
 \label{sec:bw06-harness}
 
-All kernels are in three headers under \code{src/bw/}:
+All the kernels are in three headers under \code{src/bw/}:
 \code{bw06\_sgemm\_kernels.cuh} (steps 0--3, FP32 on the CUDA cores, all
-matrices row-major), \code{bw06\_mma\_kernels.cuh} (steps 4--7, tensor cores,
-$A$ row-major $M\times K$ and $B$ stored $N\times K$, output FP32) and the
-driver \code{bw06\_gemm.cu}, which takes a kernel name and $n$, fills $A$ and
-$B$ with deterministic values in $[-1,1)$, computes the reference with cuBLAS
-(\code{cublasSgemm}, or \code{cublasGemmEx} with FP16 or BF16 inputs and FP32
-compute and output), runs the kernel once to warm up and five more times,
+matrices row-major) and \code{bw06\_mma\_kernels.cuh} (steps 4--7, tensor
+cores, $A$ row-major $M\times K$ and $B$ stored $N\times K$, output FP32), with
+the driver \code{bw06\_gemm.cu}. The driver takes a kernel name and $n$, fills
+$A$ and $B$ with deterministic values in $[-1,1)$, computes the reference with
+cuBLAS (\code{cublasSgemm}, or \code{cublasGemmEx} with FP16 or BF16 inputs and
+FP32 compute and output), runs the kernel once to warm up and five more times,
 and prints the fastest time, the rate and the normwise relative error
 $\max|C-C_{\text{ref}}|/\max|C_{\text{ref}}|$ together with
 $\max|C_{\text{ref}}|$ (so that two zero matrices cannot pass). For FP8 the
-reference is the FP16 cuBLAS product of the same values: every E4M3 value is
-exactly representable in FP16. The FP8 comparison point for speed is cuBLASLt
-with E4M3 inputs and FP32 output. \code{bw06\_run.sh} builds with
-\code{nvcc -O3 -arch=sm\_121a} (CUDA 13.0) and runs every kernel at every
-size as a separate process, three rounds per session; we ran two sessions
-and report the fastest of the six rounds. Before the first timed run, every kernel ran at $n=256$ under
-\code{compute-sanitizer --tool memcheck} with no errors, and the pipelined
-ones also under \code{racecheck} with no hazards.
+reference is the FP16 cuBLAS product of the same values, since every E4M3
+value is exactly representable in FP16, and the FP8 comparison point for speed
+is cuBLASLt with E4M3 inputs and FP32 output. The script \code{bw06\_run.sh}
+builds with \code{nvcc -O3 -arch=sm\_121a} (CUDA 13.0) and runs every kernel at
+every size as a separate process, three rounds per session; we ran two
+sessions and report the fastest of the six rounds. Before the first timed run
+every kernel ran at $n=256$ under \code{compute-sanitizer --tool memcheck}
+without errors, and the pipelined ones also ran under \code{racecheck} without
+hazards.
 
-The whole experiment is four commands on the GB10, run in a scratch
-directory that holds the \code{src/bw/bw06\_*} files, and one in the
+The whole experiment consists of four commands on the GB10, run in a scratch
+directory which holds the \code{src/bw/bw06\_*} files, and one in the
 repository:
 \begin{lstlisting}[style=shell]
 ROUNDS=3 MC=1 OUT=bw06_results.txt ./bw06_run.sh     # build, all kernels, 3 sizes,
@@ -815,50 +829,50 @@ ROUNDS=3 OUT=bw06_results2.txt ./bw06_run.sh         # second session
 python3 src/bw/bw06_tables.py                        # (repository root) tables, figures
 \end{lstlisting}
 
-The GB10 was shared while we measured. During the two sessions (25
-November 2026, 15:13--15:21 and 15:27--15:34) the GPU also ran, at various
-times, a long computation holding 40~GB of device memory, two PyTorch
-processes, Julia sessions and other programs; \code{nvidia-smi} reported 15
-to 93\% utilization from those processes at the start of the rounds, and the
-SM clock at 2.50--2.51~GHz (the logs \code{bw06\_results.txt} and
-\code{bw06\_results2.txt} in \code{artifacts/gb10/bw} record them). Rates in this
-section are therefore lower bounds for an idle machine, and differences of
-10--20\% between neighbouring steps are within the run-to-run spread; the
-large steps are not. The same contention explains why the cuBLAS SGEMM
-figures below (\RcublassA, \RcublassB\ and \RcublassC~TFLOP/s at $n=2048$,
-4096, 8192) are lower than the 16.7--19.8~TFLOP/s of \code{data/summary.txt}.
-All results agree with cuBLAS to a normwise relative error of at most
-$2\times10^{-6}$ (FP32) and $10^{-7}$ (FP8 against the FP16 reference); at
-$n\ge4096$ several kernels reproduce cuBLAS bit for bit, because each output is
-then accumulated in the same order, one fused multiply-add (or one MMA) per
-step of $K$, by both programs.
+I should warn you that the GB10 was shared while we measured. During the two
+sessions (25 November 2026, 15:13--15:21 and 15:27--15:34) the GPU also ran,
+at various times, a long computation holding 40~GB of device memory, two
+PyTorch processes, Julia sessions and other programs; \code{nvidia-smi}
+reported 15 to 93\% utilization from those processes at the start of the
+rounds, and the SM clock at 2.50--2.51~GHz (the logs \code{bw06\_results.txt}
+and \code{bw06\_results2.txt} in \code{artifacts/gb10/bw} record them). The
+rates in this section are therefore lower bounds for an idle machine, and
+differences of 10--20\% between neighboring steps are within the run-to-run
+spread, although the large steps are not. The same contention explains why the
+cuBLAS SGEMM figures below (\RcublassA, \RcublassB\ and \RcublassC~TFLOP/s at
+$n=2048$, 4096, 8192) are lower than the 16.7--19.8~TFLOP/s of
+\code{data/summary.txt}. All the results agree with cuBLAS to a normwise
+relative error of at most $2\times10^{-6}$ (FP32) and $10^{-7}$ (FP8 against the
+FP16 reference). At $n\ge4096$ several kernels even reproduce cuBLAS bit for
+bit, because each output is then accumulated in the same order by both
+programs, one fused multiply-add (or one MMA) per step of $K$.
 
 \subsection{Step 0: the book's naive and tiled kernels}
 
-The starting points are copied unchanged from \code{src/bench/matmul.cpp}:
-\code{sg0\_naive} (one thread per element) and \code{sg0\_tiled} ($16\times16$
-tiles of $A$ and $B$ in shared memory, one output per thread). They reach
-\RnaiveA\ and \RtiledA~TFLOP/s at $n=2048$ and fall to about 1~TFLOP/s at
-$n=8192$, where the panels no longer fit in the 24~MB L2 cache and the
-traffic of $n^3(1/16+1/16)\cdot4$ bytes $=0.5n^3$ bytes for the tiled kernel
-must come from DRAM: at 243~GB/s that alone bounds it to
-$2n^3/(0.5n^3/243\,\text{GB/s})\approx1$~TFLOP/s. The inner loop of the tiled
-kernel performs two shared-memory loads per fused multiply-add, so even with
-all data on chip it is bound by the shared-memory bandwidth long before the
-FP32 units are busy.
+The starting points are copied unchanged from \code{src/bench/matmul.cpp}.
+They are \code{sg0\_naive} (one thread per element) and \code{sg0\_tiled}
+($16\times16$ tiles of $A$ and $B$ in shared memory, one output per thread),
+which reach \RnaiveA\ and \RtiledA~TFLOP/s at $n=2048$ and fall to about
+1~TFLOP/s at $n=8192$. At that size the panels no longer fit in the 24~MB L2
+cache, and the traffic of $n^3(1/16+1/16)\cdot4$ bytes $=0.5n^3$ bytes for the
+tiled kernel must come from DRAM; at 243~GB/s that alone bounds it to
+$2n^3/(0.5n^3/243\,\text{GB/s})\approx1$~TFLOP/s. Note also that the inner loop
+of the tiled kernel performs two shared-memory loads per fused multiply-add,
+so that even with all the data on chip it is bound by the shared-memory
+bandwidth long before the FP32 units are busy.
 
 \subsection{Step 1: register blocking}
 
-The first step changes what one thread computes. In \code{sg1\_regblock}
-a block of 256 threads computes a $64\times64$ tile, and each thread a
-$4\times4$ micro-tile held in 16 registers (Figure~\ref{fig:bw06-regtile}). For
-each $k$ in the shared tile, the thread loads four values of $A$ and four of
-$B$ from shared memory and performs 16 fused multiply-adds: 0.5 loads per
-operation instead of 2. The micro-tile is strided (rows $t_y+16i$, columns
-$t_x+16j$) so that the 16 threads of a half-warp that share a row read
-consecutive words of $B$ (no bank conflict) and the same word of $A$ (a
-broadcast). The rate rises to \RregA~TFLOP/s at $n=2048$, three times
-the tiled kernel.
+The first step changes what a single thread computes. In
+\code{sg1\_regblock} a block of 256 threads computes a $64\times64$ tile, and
+each thread a $4\times4$ micro-tile held in 16 registers
+(Figure~\ref{fig:bw06-regtile}). For each $k$ in the shared tile the thread
+loads four values of $A$ and four of $B$ from shared memory and performs 16
+fused multiply-adds, which is 0.5 loads per operation instead of 2. The
+micro-tile is strided (rows $t_y+16i$, columns $t_x+16j$), so that the 16
+threads of a half-warp which share a row read consecutive words of $B$ (no
+bank conflict) and the same word of $A$ (a broadcast). The rate rises to
+\RregA~TFLOP/s at $n=2048$, three times that of the tiled kernel.
 
 \begin{figure}[tbp]
 \centering
@@ -886,11 +900,11 @@ the tiled kernel.
     \node[note, anchor=west, align=left] at (66,80) {two \code{float4}\\reads of each\\per $k$};
   \end{scope}
 \end{tikzpicture}
-\caption{Register blocking on the CUDA cores. Left (step 1): each of 256
-threads computes 16 strided outputs of a $64\times64$ tile; per $k$ it reads 4
-values of $A_s$ and 4 of $B_s$ and performs 16 FMAs. Right (step 2): each thread
-computes an $8\times8$ micro-tile in four $4\times4$ pieces of a
-$128\times128$ tile; $A$ is stored transposed in shared memory, so that the
+\caption{Register blocking on the CUDA cores. On the left (step 1), each of 256
+threads computes 16 strided outputs of a $64\times64$ tile, and for each $k$ it
+reads 4 values of $A_s$ and 4 of $B_s$ and performs 16 FMAs. On the right (step
+2), each thread computes an $8\times8$ micro-tile in four $4\times4$ pieces of a
+$128\times128$ tile; since $A$ is stored transposed in shared memory, the
 thread's 8 values of $A$ and 8 values of $B$ for one $k$ are four \code{float4}
 reads, for 64 FMAs.}
 \label{fig:bw06-regtile}
@@ -898,37 +912,39 @@ reads, for 64 FMAs.}
 
 \subsection{Step 2: wider loads and a transposed tile}
 
-\code{sg2\_vec} is the classic structure of a fast SIMT SGEMM, the one of
-CUTLASS's \code{simt\_sgemm} kernel with a $128\times128\times8$ tile: a $128\times128$ tile with
-$B_K=8$, 256 threads, an $8\times8$ micro-tile per thread
-(Figure~\ref{fig:bw06-regtile}, right). Three changes go with it. Global
-loads are \code{float4}: each thread fetches 16 bytes of $A$ and 16 of $B$ per
-tile step, coalesced. $A$ is written to shared memory transposed
-($A_s[k][m]$), so that the eight values of $A$ a thread needs for one $k$ are
-contiguous and, like those of $B$, can be read with two \code{float4} loads;
-four floats of padding per row (132 instead of 128) keep the transposing
-stores free of two-way conflicts. And $C$ leaves as \code{float4} stores. Per $k$ the
-thread now does 64 FMAs for four 16-byte shared loads. The kernel uses 123
-registers per thread (ptxas). At $n=2048$ it reaches \RvecA~TFLOP/s,
-\RvecOverCuA\% of cuBLAS SGEMM measured in the same round, and about half of
-the 29.7~TFLOP/s FP32 peak. Section~\ref{sec:bw06-ncu} shows with Nsight Compute
-what changed between steps 1 and 2.
+The kernel \code{sg2\_vec} has the classic structure of a fast SIMT SGEMM, that
+of CUTLASS's \code{simt\_sgemm} kernel with a $128\times128\times8$ tile: a
+$128\times128$ tile with $B_K=8$, 256 threads, and an $8\times8$ micro-tile per
+thread (Figure~\ref{fig:bw06-regtile}, right). Three changes go with it. The
+global loads are \code{float4}, so that each thread fetches 16 bytes of $A$ and
+16 of $B$ per tile step, coalesced. $A$ is written to shared memory transposed
+($A_s[k][m]$), so that the eight values of $A$ which a thread needs for one $k$
+are contiguous and can, like those of $B$, be read with two \code{float4}
+loads; four floats of padding per row (132 instead of 128) keep the
+transposing stores free of two-way conflicts. Finally, $C$ leaves as
+\code{float4} stores. For each $k$ the thread now does 64 FMAs for four 16-byte
+shared loads. The kernel uses 123 registers per thread (ptxas), and at
+$n=2048$ it reaches \RvecA~TFLOP/s, which is \RvecOverCuA\% of the cuBLAS SGEMM
+measured in the same round and about half of the 29.7~TFLOP/s FP32 peak. In
+Section~\ref{sec:bw06-ncu} we use Nsight Compute to show what changed between
+steps 1 and 2.
 
 \subsection{Step 3: asynchronous copies in a three-stage pipeline}
 \label{sec:bw06-step3}
 
-Steps 1 and 2 load a tile, synchronize, compute on it and synchronize again;
-while a block waits for its loads, only the other blocks resident on the SM
-keep the FP32 units busy. \code{sg3\_cpasync} overlaps the two in each block
-with \code{cp.async}, the Ampere instruction that copies 4, 8 or 16 bytes
-from global to shared memory without passing through registers. The block
-keeps three stages of $A_s$ and $B_s$: in the prologue it issues the copies
-for tiles 0 and 1 and closes each set with \code{cp.async.commit\_group}; in
-iteration $k_t$ it waits until at most one group is still in flight
-(\code{cp.async.wait\_group 1}), synchronizes, issues the copies for tile
-$k_t+2$ into the stage that iteration $k_t-1$ has just finished with, and
-computes on tile $k_t$ (Figure~\ref{fig:bw06-pipeline}). The transposed copy of
-$A$ costs four 4-byte \code{cp.async} per thread; $B$ is one 16-byte copy.
+Steps 1 and 2 load a tile, synchronize, compute on it and synchronize again,
+and while a block waits for its loads only the other blocks resident on the SM
+keep the FP32 units busy. \code{sg3\_cpasync} overlaps the two within each
+block by means of \code{cp.async}, the Ampere instruction which copies 4, 8 or
+16 bytes from global to shared memory without passing through registers. The
+block keeps three stages of $A_s$ and $B_s$. In the prologue it issues the
+copies for tiles 0 and 1 and closes each set with
+\code{cp.async.commit\_group}; in iteration $k_t$ it waits until at most one
+group is still in flight (\code{cp.async.wait\_group 1}), synchronizes, issues
+the copies for tile $k_t+2$ into the stage which iteration $k_t-1$ has just
+finished with, and computes on tile $k_t$ (Figure~\ref{fig:bw06-pipeline}). The
+transposed copy of $A$ costs four 4-byte \code{cp.async} per thread, while $B$
+is a single 16-byte copy.
 
 \begin{figure}[tbp]
 \centering
@@ -960,49 +976,50 @@ $A$ costs four 4-byte \code{cp.async} per thread; $B$ is one 16-byte copy.
 \end{tikzpicture}
 \caption{Synchronous staging (top) against a three-stage \code{cp.async}
 pipeline (bottom) in one thread block. With the pipeline, the copies for tile
-$k_t+2$ are in flight while the block computes on tile $k_t$; a block waits
-only if a copy takes longer than two tiles of computation. Durations
+$k_t+2$ are in flight while the block computes on tile $k_t$, and a block waits
+only if a copy takes longer than two tiles of computation. The durations are
 illustrative.}
 \label{fig:bw06-pipeline}
 \end{figure}
 
-The measured effect on the FP32 kernel is nil: \RcpasyncA~TFLOP/s at
-$n=2048$ against \RvecA\ for step~2. The reason is occupancy. Step~2 already
-has two resident blocks of eight warps per SM (123 registers per thread allow
-two blocks of 256 threads in the 64K-register file), and while one block waits
-at its barrier for loads, the other computes; the SM's warp schedulers hide
-the latency across blocks as well as the pipeline does within one. The
-pipeline matters when a block must be large and alone on its SM, which is the
-case for the tensor-core kernels from step~5 on. Where step~3 does gain is at
-$n=4096$ once the tiles are visited in a better order (\code{cpswz},
-\RcpswzB~TFLOP/s against \RcpasyncB), for the reason explained in
-Section~\ref{sec:bw06-step6}.
+The measured effect on the FP32 kernel, however, is nil:
+\RcpasyncA~TFLOP/s at $n=2048$ against \RvecA\ for step~2. The reason is
+occupancy. Step~2 already has two resident blocks of eight warps per SM (123
+registers per thread allow two blocks of 256 threads in the 64K-register file),
+and while one block waits at its barrier for loads the other computes; thus the
+SM's warp schedulers hide the latency across blocks as well as the pipeline
+does within one block. The pipeline matters when a block must be large and
+alone on its SM, which is the case for the tensor-core kernels from step~5
+on. Where step~3 does gain is at $n=4096$, once the tiles are visited in a
+better order (\code{cpswz}, \RcpswzB~TFLOP/s against \RcpasyncB), for the reason
+explained in Section~\ref{sec:bw06-step6}.
 
 \subsection{Step 4: tensor cores with \code{mma.sync} and \code{ldmatrix}}
 \label{sec:bw06-step4}
 
-From here on the inputs are FP16 (or BF16 or FP8) and the accumulation stays
-FP32. \code{mma\_cpasync<KIND>} keeps the $128\times128$ block tile and the
-\code{cp.async} pipeline (four stages of 64 bytes of $K$ per row, 16~KB per
-stage) and gives the arithmetic to the tensor cores. The eight warps form a
+From here on the inputs are FP16 (or BF16 or FP8), while the accumulation
+stays in FP32. \code{mma\_cpasync<KIND>} keeps the $128\times128$ block tile and
+the \code{cp.async} pipeline (four stages of 64 bytes of $K$ per row, 16~KB per
+stage) and hands the arithmetic to the tensor cores. The eight warps form a
 $2\times4$ grid with warp tiles of $64\times32$, each made of $4\times4$
 \code{mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32} tiles
-(Figure~\ref{fig:bw06-hierarchy}); per 16 values of $K$ a warp issues 16 MMAs
-and holds 64 FP32 accumulators per thread. The fragments that \code{mma.sync}
-expects are fixed by the PTX ISA (Figure~\ref{fig:bw06-fragment}): lane $\ell$,
-with group $g=\lfloor\ell/4\rfloor$ and thread-in-group $t=\ell\bmod4$, holds
-$A$ elements of rows $g$ and $g+8$, columns $2t,2t+1$ and $2t+8,2t+9$ (four
-32-bit registers of two FP16 each), and $B$ elements of column $g$, rows
-$2t,2t+1$ and $2t+8,2t+9$ (two registers). Loading those scattered pairs with
-ordinary shared-memory loads would take eight instructions per fragment.
-\code{ldmatrix.x4} does it in one: each of the 32 lanes supplies the address
-of one 16-byte row of one of four $8\times8$ matrices, and the hardware
-distributes the data so that every lane receives exactly its fragment. The
-row addresses of one \code{ldmatrix} lie in the same 16-byte column of eight
-consecutive tile rows, the access pattern that Figure~\ref{fig:bw06-swizzle}
-showed to be an eight-way bank conflict; the kernel stores its 64-byte rows
-with chunk $c$ of row $r$ at position $c\oplus(\lfloor r/2\rfloor\bmod4)$, a
-64-byte analogue of the 128-byte swizzle that it applies itself in the
+(Figure~\ref{fig:bw06-hierarchy}); for every 16 values of $K$ a warp issues 16
+MMAs, and it holds 64 FP32 accumulators per thread. The fragments which
+\code{mma.sync} expects are fixed by the PTX ISA
+(Figure~\ref{fig:bw06-fragment}). Lane $\ell$, with group $g=\lfloor\ell/4\rfloor$
+and thread-in-group $t=\ell\bmod4$, holds the $A$ elements of rows $g$ and $g+8$,
+columns $2t,2t+1$ and $2t+8,2t+9$ (four 32-bit registers of two FP16 each), and
+the $B$ elements of column $g$, rows $2t,2t+1$ and $2t+8,2t+9$ (two
+registers). Loading those scattered pairs with ordinary shared-memory loads
+would take eight instructions per fragment, whereas \code{ldmatrix.x4} does it
+in one: each of the 32 lanes supplies the address of one 16-byte row of one of
+four $8\times8$ matrices, and the hardware distributes the data so that every
+lane receives exactly its own fragment. The row addresses of one
+\code{ldmatrix} lie in the same 16-byte column of eight consecutive tile rows,
+which is the access pattern that Figure~\ref{fig:bw06-swizzle} showed to be an
+eight-way bank conflict. The kernel therefore stores its 64-byte rows with
+chunk $c$ of row $r$ at position $c\oplus(\lfloor r/2\rfloor\bmod4)$, a 64-byte
+analogue of the 128-byte swizzle which it applies itself in the
 \code{cp.async} addresses.
 
 \begin{figure}[tbp]
@@ -1051,30 +1068,31 @@ with chunk $c$ of row $r$ at position $c\oplus(\lfloor r/2\rfloor\bmod4)$, a
       byte layout is identical.};
   \end{scope}
 \end{tikzpicture}
-\caption{Register fragments of \code{mma.sync.m16n8k16} with FP16 operands
-(after the PTX ISA). Each 32-bit register holds two adjacent FP16 values; the
-shading of $A$ distinguishes the four registers $a_0..a_3$. One
-\code{ldmatrix.x4} loads the whole $A$ fragment (four $8\times8$ matrices); one
-more loads the $B$ fragments of two neighbouring $n8$ tiles.}
+\caption{The register fragments of \code{mma.sync.m16n8k16} with FP16 operands
+(after the PTX ISA). Each 32-bit register holds two adjacent FP16 values, and
+the shading of $A$ distinguishes the four registers $a_0..a_3$. One
+\code{ldmatrix.x4} loads the whole $A$ fragment (four $8\times8$ matrices), and
+one more loads the $B$ fragments of two neighboring $n8$ tiles.}
 \label{fig:bw06-fragment}
 \end{figure}
 
 The step from FP32 SIMT to FP16 tensor cores multiplies the rate by almost
-four at $n=2048$: \RcpfA~TFLOP/s for FP16 and \RcpbA\ for BF16 (the two
-instructions run at the same rate). At $n=4096$ and 8192 the same kernel
-falls to \RcpfB\ and \RcpfC~TFLOP/s, well below cuBLAS (\RcuhB\ and
-\RcuhC): something other than the arithmetic limits it at large sizes, and
-it is not the pipeline, as the next step shows.
+four at $n=2048$, giving \RcpfA~TFLOP/s for FP16 and \RcpbA\ for BF16 (the two
+instructions run at the same rate). At $n=4096$ and 8192, however, the same
+kernel falls to \RcpfB\ and \RcpfC~TFLOP/s, well below cuBLAS (\RcuhB\ and
+\RcuhC). Something other than the arithmetic limits it at the large sizes, and
+as the next step shows, it is not the pipeline.
 
-Listing~\ref{lst:bw06-kstep} is the inner step that all tensor-core kernels
-of this chapter share, and the SASS that ptxas makes of it for sm\_121a
-(\code{artifacts/gb10/bw/bw06\_mma\_tma\_swz\_f16.sass}) is a direct
-translation: \code{LDSM.16.M88.4} for each \code{ldmatrix.x4},
+Listing~\ref{lst:bw06-kstep} shows the inner step which all the tensor-core
+kernels of this chapter share. The SASS which ptxas makes of it for
+sm\_121a is a direct translation
+(\code{artifacts/gb10/bw/bw06\_mma\_tma\_swz\_f16.sass}). It has
+\code{LDSM.16.M88.4} for each \code{ldmatrix.x4},
 \code{HMMA.16816.F32} for each FP16 MMA (\code{QMMA.16832.F32.E4M3.E4M3} in the
 FP8 instantiation), and \code{LOP3.LUT ... 0x78}, a three-input XOR, for the
-swizzled addresses. Per stage of the TMA kernel a warp executes 24
-\code{LDSM} and 64 \code{HMMA}; the whole block, 512 MMAs of $16\times8\times16$
-on 32~KB of operands.
+swizzled addresses. For each stage of the TMA kernel a warp executes 24
+\code{LDSM} and 64 \code{HMMA}, and the whole block executes 512 MMAs of
+$16\times8\times16$ on 32~KB of operands.
 
 \begin{lstlisting}[style=cuda, basicstyle=\ttfamily\scriptsize, caption={One
 32-byte $K$ step of a warp (\code{warp\_kstep} in
@@ -1111,24 +1129,24 @@ LOP3.LUT R15, R15, 0x7, R0, 0x78, !PT ;              // swizzle: XOR of chunk an
 \subsection{Step 5: TMA, mbarriers and a producer warp}
 \label{sec:bw06-step5}
 
-\code{mma\_tma<KIND>} replaces the \code{cp.async} copies, which every
-thread of the block issues, by TMA loads that one thread issues, and
-reorganizes the block in the way of Modular's kernel~6, within what the GB10
-allows. The block has nine warps. Warp~8 is the producer: one of its threads
-loops over the $K$ tiles and, for stage $s=k_t\bmod 3$, waits until the
+The kernel \code{mma\_tma<KIND>} replaces the \code{cp.async} copies, which
+every thread of the block issues, by TMA loads which a single thread issues,
+and it reorganizes the block in the manner of Modular's kernel~6, within what
+the GB10 allows. The block has nine warps. Warp~8 is the producer: one of its
+threads loops over the $K$ tiles and, for stage $s=k_t\bmod 3$, waits until the
 stage is empty, tells the stage's \code{full} mbarrier to expect 32~KB, and
 issues two \code{cp.async.bulk.tensor.2d} loads of $128\times128$-byte boxes
 (64 FP16 or 128 FP8 values of $K$ for 128 rows of $A$ and of $B$). Warps 0--7
-are the consumers: they wait on \code{full[s]}, run the MMAs of the stage
+are the consumers. They wait on \code{full[s]}, run the MMAs of the stage
 exactly as in step~4, and then one lane of each warp arrives on
 \code{empty[s]}, whose count is 8 (Figure~\ref{fig:bw06-mbarrier}). The tensor
 map asks the TMA unit for the 128-byte swizzle of
-Figure~\ref{fig:bw06-swizzle}, so the \code{ldmatrix} addresses use
-$c\oplus(r\bmod8)$, and the three stages of 32~KB take 96~KB of the 99~KB a
-block may have. Unlike Modular's kernel, our consumers both issue the MMAs and
-own the accumulators, because \code{mma.sync} needs the whole warp and keeps
-$C$ in its registers; there is no separate MMA warp and no TMEM to hand the
-accumulators to an epilogue.
+Figure~\ref{fig:bw06-swizzle}, so that the \code{ldmatrix} addresses use
+$c\oplus(r\bmod8)$, and the three stages of 32~KB take 96~KB of the 99~KB which a
+block may have. Unlike in Modular's kernel, our consumers both issue the MMAs
+and own the accumulators, since \code{mma.sync} needs the whole warp and keeps
+$C$ in its registers; there is thus no separate MMA warp, and no TMEM through
+which to hand the accumulators to an epilogue.
 
 \begin{lstlisting}[style=cuda, basicstyle=\ttfamily\scriptsize, caption={The
 producer and consumer loops of \code{mma\_tma} in
@@ -1157,28 +1175,29 @@ for (int kt = 0; kt < KT; kt++) {                 // 8 consumer warps
 }
 \end{lstlisting}
 
-The parities in Listing~\ref{lst:bw06-tma} follow from how an mbarrier
-counts. Each barrier has a current phase; it completes the phase when its
-pending arrival count and its transaction count both reach zero, and then
-starts the next phase with the arrival count reset to its initial value.
+The parities in Listing~\ref{lst:bw06-tma} follow from the way an mbarrier
+counts. Each barrier has a current phase, which it completes when its pending
+arrival count and its transaction count both reach zero; it then starts the
+next phase with the arrival count reset to its initial value.
 \code{mbarrier.try\_wait.parity p} returns true once the phase with parity $p$
-has completed. Stage $s$ is used by the $K$ tiles $k_t=s, s+3, s+6,\dots$, so
-the $j$-th use of the stage ($j=\lfloor k_t/3\rfloor$) is phase $j$ of
+has completed. Stage $s$ is used by the $K$ tiles $k_t=s, s+3, s+6,\dots$, so the
+$j$-th use of the stage ($j=\lfloor k_t/3\rfloor$) is phase $j$ of
 \code{full[s]}, and the consumers wait for parity $j\bmod2$. The producer's
 $j$-th refill ($j\ge1$) needs the consumers' release of use $j-1$, which is
-phase $j-1$ of \code{empty[s]}: parity $(j-1)\bmod 2=(j+1)\bmod2$, the
-expression in the listing. Table~\ref{tab:bw06-phases} lists the first
-uses. Because a parity distinguishes only two consecutive phases, the
-protocol is correct only if no barrier can run two phases ahead of a waiter;
-here the producer cannot, since it waits on \code{empty[s]} before every
-refill, and the consumers cannot, since a stage is not refilled before all
-eight have released it.
+phase $j-1$ of \code{empty[s]}, with parity $(j-1)\bmod 2=(j+1)\bmod2$, the
+expression in the listing. Table~\ref{tab:bw06-phases} lists the first uses.
+Since a parity distinguishes only two consecutive phases, the protocol is
+correct only if no barrier can run two phases ahead of a waiter. Here the
+producer cannot do so, because it waits on \code{empty[s]} before every refill,
+and neither can the consumers, because a stage is not refilled before all
+eight of them have released it.
 
 \begin{table}[tbp]
 \centering\small
-\caption{Barrier phases in the three-stage pipeline of step 5: for each $K$
-tile, the stage it uses, the parity the consumers wait for on \code{full[s]},
-and the parity the producer waits for on \code{empty[s]} before loading it.}
+\caption{Barrier phases in the three-stage pipeline of step 5. For each $K$
+tile the table gives the stage it uses, the parity for which the consumers wait
+on \code{full[s]}, and the parity for which the producer waits on
+\code{empty[s]} before loading it.}
 \label{tab:bw06-phases}
 \begin{tabular}{@{}lrrrrrrrr@{}}
 \toprule
@@ -1221,21 +1240,21 @@ producer waits \code{empty[s]}, parity & -- & -- & -- & 0 & 0 & 0 & 1 & 1\\
     red: the eighth consumer arrival completes \code{empty[s]}, and the producer refills the stage.};
 \end{tikzpicture}
 \caption{The producer--consumer protocol of step 5 with three stages. The
-producer fills the three stages at once, then refills stage $s$ as soon as all
-eight consumer warps have arrived on \code{empty[s]}; the consumers start on
-stage $s$ when the TMA unit's byte count completes \code{full[s]}. Each
+producer fills all three stages at once, and then refills stage $s$ as soon as
+all eight consumer warps have arrived on \code{empty[s]}; the consumers start
+on stage $s$ when the TMA unit's byte count completes \code{full[s]}. Each
 barrier alternates between phases 0 and 1, which is why the waits pass
-$\lfloor k_t/3\rfloor \bmod 2$ as the parity. Durations illustrative.}
+$\lfloor k_t/3\rfloor \bmod 2$ as the parity. The durations are illustrative.}
 \label{fig:bw06-mbarrier}
 \end{figure}
 
-The tensor maps are built once on the host (Listing~\ref{lst:bw06-map}).
-The innermost dimension is $K$; the box is 128 bytes of $K$ by 128 rows,
-which is the largest inner extent the 128-byte swizzle accepts; the L2
-promotion hint asks the memory system to fetch 256-byte lines for these
-reads. For the cluster kernel of step~5b the box has 64 rows. The kernel
-receives the maps as \code{\_\_grid\_constant\_\_ const CUtensorMap}
-parameters, so the TMA unit reads them from the kernel's parameter space.
+The tensor maps are built once on the host (Listing~\ref{lst:bw06-map}). The
+innermost dimension is $K$, and the box is 128 bytes of $K$ by 128 rows, which
+is the largest inner extent that the 128-byte swizzle accepts; the L2
+promotion hint asks the memory system to fetch 256-byte lines for these reads.
+For the cluster kernel of step~5b the box has 64 rows. The kernel receives the
+maps as \code{\_\_grid\_constant\_\_ const CUtensorMap} parameters, so that the
+TMA unit reads them from the kernel's parameter space.
 
 \begin{lstlisting}[style=cuda, basicstyle=\ttfamily\scriptsize, caption={Host
 side: the 2-D tensor map of a row-major \code{rows}$\times$\code{K} operand
@@ -1254,37 +1273,38 @@ cuTensorMapEncodeTiled(&m, dt, 2, ptr, dims, strides, box, es, CU_TENSOR_MAP_INT
 \end{lstlisting}
 
 At $n=2048$ the TMA kernel reaches \RtmafA~TFLOP/s (FP16) and \RtmabA\ (BF16),
-as fast as cuBLAS in the same round (\RcuhA\ and \RcubfA); at $n=4096$ and
-8192 it stays at \RtmafB\ and \RtmafC~TFLOP/s against cuBLAS's \RcuhB\ and
-\RcuhC. The pipeline has removed the latency of the copies, and yet the large
-problems are three times slower than cuBLAS. Both observations point to the
-same limit, which is not inside the block at all.
+as fast as cuBLAS in the same round (\RcuhA\ and \RcubfA). At $n=4096$ and 8192,
+however, it stays at \RtmafB\ and \RtmafC~TFLOP/s against cuBLAS's \RcuhB\ and
+\RcuhC. Thus the pipeline has removed the latency of the copies, and yet the
+large problems are still three times slower than cuBLAS. Both observations
+point to the same limit, and that limit is not inside the block at all.
 
 \subsection{Step 5b: clusters and TMA multicast, measured}
 \label{sec:bw06-step5b}
 
-The natural next step from Modular's kernel~5 is the one part of it that the
-GB10 compiles: clusters with TMA multicast. \code{mma\_tma\_mc<KIND>} launches
-the kernel of step~5 in clusters of two CTAs that compute neighbouring tiles
-in the same row of $C$ and therefore need the same tile of $A$. Each CTA loads
-one half (64 rows) of it with
+The natural next step from Modular's kernel~5 is the one part of it which the
+GB10 compiles, namely clusters with TMA multicast. \code{mma\_tma\_mc<KIND>}
+launches the kernel of step~5 in clusters of two CTAs which compute
+neighboring tiles in the same row of $C$, and which therefore need the same
+tile of $A$. Each CTA loads one half (64 rows) of that tile with
 \code{cp.async.bulk.tensor.2d...multicast::cluster} and mask \code{0b11}, so
-that both halves land in both CTAs and complete both \code{full} barriers;
-the $B$ tile is loaded as before. Because the peer now writes into a CTA's
+that both halves land in both CTAs and complete both \code{full} barriers,
+while the $B$ tile is loaded as before. Since the peer now writes into a CTA's
 stage, a stage may be refilled only when the consumers of \emph{both} CTAs have
-released it: every consumer warp arrives on its own \code{empty[s]} and, through
-\code{mapa} and \code{mbarrier.arrive.release.cluster.shared::cluster}, on the
-peer's, so each \code{empty} barrier counts 16 arrivals; cluster barriers
-after the initialization and before the exit keep a CTA from signalling a peer
-whose barriers do not exist yet or no longer exist.
+released it. Every consumer warp therefore arrives on its own \code{empty[s]}
+and also, through \code{mapa} and
+\code{mbarrier.arrive.release.cluster.shared::cluster}, on the peer's, so that
+each \code{empty} barrier counts 16 arrivals; cluster barriers after the
+initialization and before the exit keep a CTA from signaling a peer whose
+barriers do not yet exist or no longer exist.
 
-The kernel is correct (it passes memcheck and matches cuBLAS) and absurdly
-slow: 1.7~s for one $1024^3$ product that the plain TMA kernel does in
-52~$\mu$s. ptxas warns while compiling that \code{.multicast::cluster}
+The kernel is correct (it passes memcheck and matches cuBLAS), but it is
+absurdly slow, taking 1.7~s for one $1024^3$ product which the plain TMA kernel
+does in 52~$\mu$s. While compiling, ptxas warns that \code{.multicast::cluster}
 ``should be used on .target sm\_90a/sm\_100a/...'' and is ``expected to have
-substantially reduced performance'' on others, and the SASS shows how much
-reduced. Where a plain TMA load becomes one \code{UTMALDG.2D} instruction, the
-multicast load becomes a test and a call:
+substantially reduced performance'' on others, and the SASS shows us just how
+much reduced. Where a plain TMA load becomes a single \code{UTMALDG.2D}
+instruction, the multicast load becomes a test and a call:
 
 \begin{lstlisting}[style=asm, caption={SASS for sm\_121a of a multicast TMA
 load in \code{bw06\_mcprobe} (excerpt of \code{bw06\_mcprobe\_sass.txt}; \code{cuobjdump -sass}). The relocation
@@ -1302,27 +1322,27 @@ is an external symbol of the cubin (\code{cuobjdump -elf}); a plain TMA load
 whose destination is in another CTA's shared memory calls a sibling,
 \code{...\_tile\_unicast}. The microbenchmark \code{bw06\_mcprobe.cu} times one
 8~KB box per load, with one thread per CTA in a cluster of two
-(Table~\ref{tab:bw06-mcprobe}): a plain TMA load and its wait take about 850
-SM cycles (0.34~$\mu$s); a multicast load takes 40 to 85~\emph{milli}seconds,
-about $10^8$ cycles, five orders of magnitude more, and the cycle counter
-of CTA~0 shows the same cost when the mask names only the issuing CTA (the
-compiled test in Listing~\ref{lst:bw06-mcsass} did not take the hardware path
-in our launches). We
-do not know what the routine does in that time, and NVIDIA does not document
-it; the measurement says only that multicast on the GB10 is a software
-emulation, not a hardware path, and that a GEMM must not use it here. The
-control kernel \code{cl\_f16}, which keeps the cluster launch, the doubled
-\code{empty} barriers and the remote arrivals but loads both halves of $A$
-with plain TMA, runs at \RclfA~TFLOP/s at $n=2048$ against \RtmafA\ for step~5:
-the cluster protocol itself works at hardware speed, and costs some 20\%
-because each stage now waits for the slower of two CTAs.
+(Table~\ref{tab:bw06-mcprobe}). A plain TMA load and its wait take about 850 SM
+cycles (0.34~$\mu$s), whereas a multicast load takes 40 to 85~\emph{milli}seconds,
+about $10^8$ cycles, which is five orders of magnitude more; and the cycle
+counter of CTA~0 shows the same cost when the mask names only the issuing CTA
+(the compiled test in Listing~\ref{lst:bw06-mcsass} did not take the hardware
+path in our launches). We do not know what the routine does in that time, and
+NVIDIA does not document it. The measurement tells us only that multicast on
+the GB10 is a software emulation rather than a hardware path, and that a GEMM
+must not use it here. The control kernel \code{cl\_f16}, which keeps the
+cluster launch, the doubled \code{empty} barriers and the remote arrivals but
+loads both halves of $A$ with plain TMA, runs at \RclfA~TFLOP/s at $n=2048$
+against \RtmafA\ for step~5. The cluster protocol itself therefore works at
+hardware speed, and costs some 20\% because each stage now waits for the
+slower of two CTAs.
 
 \begin{table}[tbp]
 \centering\small
-\caption{TMA loads with and without multicast on the GB10 (sm\_121a), one
-8~KB box per load, cluster of two CTAs, \code{bw06\_mcprobe}; and the GEMM of
-step~5 without cluster, in a cluster without multicast, and with multicast of
-$A$. Ranges over the runs of
+\caption{TMA loads with and without multicast on the GB10 (sm\_121a), with one
+8~KB box per load in a cluster of two CTAs (\code{bw06\_mcprobe}); and the GEMM
+of step~5 without a cluster, in a cluster without multicast, and with
+multicast of $A$. The ranges are over the runs of
 \code{artifacts/gb10/bw/bw06\_results*.txt}.}
 \label{tab:bw06-mcprobe}
 \begin{tabular}{@{}lrr@{}}
@@ -1346,20 +1366,20 @@ GEMM, FP16, $n=1024$ & time & TFLOP/s\\
 \label{sec:bw06-step6}
 
 Steps 4 and 5 run three times slower at $n=4096$ than at 2048, and the cause
-is visible without a profiler once we ask which tiles run at the same time.
-The TMA kernel needs 97~KB of shared memory and 130 registers per thread for
-288 threads, so exactly one block fits on an SM (Nsight Compute: block limit 1
-from both registers and shared memory, 18.75\% theoretical occupancy); 48
-blocks run at once. The hardware starts blocks roughly in the order of their
-linear index, $x$ fastest. With \code{blockIdx.x} along $N$, the first wave
-at $n=4096$ covers row 0 of the $32\times32$ grid of tiles and half of row 1
-(Figure~\ref{fig:bw06-raster}, left): it reads two row panels of $A$ (2~MB in
-FP16) but all 32 column panels of $B$ (32~MB), more than the 24~MB of L2, and
-every following wave reads all of $B$ again. The kernel streams $B$ from DRAM
-once per row of tiles, $32\times32$~MB~$=1$~GB at $n=4096$, which at
-240~GB/s takes 4.3~ms, the time we measure (4.4~ms). At $n=2048$ the whole
-of $B$ is 8~MB and stays in L2, which is why the same kernel matched cuBLAS
-there.
+becomes visible without a profiler once we ask which tiles run at the same
+time. The TMA kernel needs 97~KB of shared memory and 130 registers per thread
+for 288 threads, so that exactly one block fits on an SM (Nsight Compute
+reports a block limit of 1 from both registers and shared memory, and 18.75\%
+theoretical occupancy), and 48 blocks run at once. The hardware starts blocks
+roughly in the order of their linear index, $x$ fastest. With
+\code{blockIdx.x} along $N$, the first wave at $n=4096$ covers row 0 of the
+$32\times32$ grid of tiles and half of row 1 (Figure~\ref{fig:bw06-raster},
+left); it reads two row panels of $A$ (2~MB in FP16) but all 32 column panels
+of $B$ (32~MB), which is more than the 24~MB of L2, and every following wave
+reads all of $B$ again. The kernel thus streams $B$ from DRAM once per row of
+tiles, $32\times32$~MB~$=1$~GB at $n=4096$, which at 240~GB/s takes 4.3~ms;
+this is the time we measure (4.4~ms). At $n=2048$ the whole of $B$ is only
+8~MB and stays in L2, which is why the same kernel matched cuBLAS there.
 
 \begin{figure}[tbp]
 \centering
@@ -1382,50 +1402,51 @@ there.
   \node[align=center, font=\tiny, anchor=north, text width=44mm] at (16,-5.5) {wave 0 reads $A$: 2 panels (2 MB),\\$B$: 32 panels (32 MB) $>$ L2 (24 MB)};
   \node[align=center, font=\tiny, anchor=north, text width=44mm] at (56,-5.5) {wave 0 reads $A$: 8 panels (8 MB),\\$B$: 6 panels (6 MB)};
 \end{tikzpicture}
-\caption{Which output tiles run together on the GB10 with one block per SM.
-Left: in row-major block order a wave spans one and a half rows of tiles and
-needs every column panel of $B$; the panels do not fit in L2 and are re-read
-from DRAM by every wave. Right: with \code{tile\_coords<true>} (groups of
-$G=8$ tile rows) a wave covers an $8\times6$ patch whose 14~MB of panels stay
-in L2. The same idea is Modular's kernel~9.}
+\caption{The output tiles which run together on the GB10 with one block per SM.
+On the left, in row-major block order, a wave spans one and a half rows of
+tiles and needs every column panel of $B$; the panels do not fit in L2 and are
+re-read from DRAM by every wave. On the right, with \code{tile\_coords<true>}
+(groups of $G=8$ tile rows), a wave covers an $8\times6$ patch whose 14~MB of
+panels stay in L2. The same idea is Modular's kernel~9.}
 \label{fig:bw06-raster}
 \end{figure}
 
-The remedy is Modular's kernel~9, and the one Triton calls grouped ordering:
-remap the linear block index so that consecutive blocks walk down $G$ rows of
-tiles before moving to the next column. \code{tile\_coords<true>} in
+The remedy is Modular's kernel~9, which Triton calls grouped ordering: we remap
+the linear block index so that consecutive blocks walk down $G$ rows of tiles
+before moving to the next column. \code{tile\_coords<true>} in
 \code{bw06\_common.cuh} computes, from $p=$\code{blockIdx.y}$\cdot$\code{gridDim.x}$+$\code{blockIdx.x},
 the group $\lfloor p/(G\,n_N)\rfloor$, and inside it
 $b_M = Gg + (p \bmod Gn_N)\bmod G$ and $b_N = \lfloor (p\bmod Gn_N)/G\rfloor$.
 With $G=8$ a wave of 48 blocks covers $8\times6$ tiles and needs 14~MB of
-panels. Nothing else in the kernel changes. The FP16 rate at $n=4096$ goes
-from \RtmafB\ to \RswzfB~TFLOP/s and at 8192 from \RtmafC\ to \RswzfC,
-equal to cuBLAS in the same rounds (\RcuhB\ and \RcuhC); BF16 behaves the
-same (\RswzbB\ and \RswzbC). Nsight Compute counts the difference: the L2 hit
-rate rises from 64\% to 91\% and the L2 misses at $n=4096$ fall from 0.81 to
-0.21~GB (Table~\ref{tab:bw06-ncu}). Applied to the FP32 pipeline of step~3
-the same remapping (\code{cpswz}) raises $n=4096$ from \RcpasyncB\ to
+panels, and nothing else in the kernel changes. The FP16 rate at $n=4096$
+goes from \RtmafB\ to \RswzfB~TFLOP/s, and at 8192 from \RtmafC\ to \RswzfC,
+equal to cuBLAS in the same rounds (\RcuhB\ and \RcuhC); BF16 behaves in the
+same way (\RswzbB\ and \RswzbC). Nsight Compute counts the difference for us:
+the L2 hit rate rises from 64\% to 91\%, and the L2 misses at $n=4096$ fall
+from 0.81 to 0.21~GB (Table~\ref{tab:bw06-ncu}). Applied to the FP32 pipeline
+of step~3, the same remapping (\code{cpswz}) raises $n=4096$ from \RcpasyncB\ to
 \RcpswzB~TFLOP/s.
 
-The explanation makes a prediction that a size sweep can test. If the
-row-major kernels fall off when one wave's column panels of $B$, that is all
-of $B$, no longer fit in L2, the FP16 kernel should drop where $2n^2$ bytes
-pass about 24~MB ($n\approx3500$) and the FP8 kernel, whose $B$ is half as
-large, where $n^2$ bytes do ($n\approx5000$); the grouped kernels should not
-drop at all. \code{src/bw/bw06\_sizes.sh} ran the TMA kernels, with and without
-grouping, and the cuBLAS references at 13 sizes from 1024 to 8192, two rounds,
-in a later and somewhat quieter session (Figure~\ref{fig:bw06-sizes}). The
-FP16 kernel holds 62~TFLOP/s at $n=3072$ ($B$: 18~MB) and falls to 32 at 3584
-(25.7~MB); the FP8 kernel holds 133 at $n=4096$ (16~MB) and falls to 68 at
-4608 (21~MB). Both cliffs lie where $B$ passes 18--21~MB, a little below the
-24~MB of L2, which also holds the panels of $A$, the lines of $C$ on their
-way out, and the data of the other processes. The grouped kernels follow
-cuBLAS across the whole range, with dips at a few sizes (4608 and 6144 for
-FP16, 6144 for FP8) that cuBLAS shows at other sizes; we did not find their
-cause, and the shared GPU makes single points unreliable. In this session the
-FP8 kernel reached \SizesSwzeC~TFLOP/s at $n=8192$, against \SizesCueC\ for
-cuBLASLt, the highest FP8 rates we measured; at that size the FP16 kernel
-reached \SizesSwzfC\ against cuBLAS's \SizesCuhC.
+This explanation makes a prediction which a size sweep can test. If the
+row-major kernels fall off when the column panels of $B$ needed by one wave
+(that is, all of $B$) no longer fit in L2, then the FP16 kernel should drop
+where $2n^2$ bytes pass about 24~MB ($n\approx3500$), and the FP8 kernel, whose
+$B$ is half as large, where $n^2$ bytes do ($n\approx5000$); the grouped
+kernels should not drop at all. \code{src/bw/bw06\_sizes.sh} ran the TMA
+kernels, with and without grouping, together with the cuBLAS references at 13
+sizes from 1024 to 8192, two rounds each, in a later and somewhat quieter
+session (Figure~\ref{fig:bw06-sizes}). The FP16 kernel holds 62~TFLOP/s at
+$n=3072$ ($B$: 18~MB) and falls to 32 at 3584 (25.7~MB), while the FP8 kernel
+holds 133 at $n=4096$ (16~MB) and falls to 68 at 4608 (21~MB). Both cliffs lie
+where $B$ passes 18--21~MB, a little below the 24~MB of L2, which must also
+hold the panels of $A$, the lines of $C$ on their way out, and the data of the
+other processes. The grouped kernels follow cuBLAS across the whole range,
+with dips at a few sizes (4608 and 6144 for FP16, 6144 for FP8) which cuBLAS
+shows at other sizes; we did not find their cause, and the shared GPU makes
+single points unreliable. In this session the FP8 kernel reached
+\SizesSwzeC~TFLOP/s at $n=8192$, against \SizesCueC\ for cuBLASLt, which are the
+highest FP8 rates we measured; at that size the FP16 kernel reached
+\SizesSwzfC\ against cuBLAS's \SizesCuhC.
 
 \begin{figure}[tbp]
 \centering
@@ -1449,9 +1470,10 @@ reached \SizesSwzfC\ against cuBLAS's \SizesCuhC.
 \end{axis}
 \end{tikzpicture}
 \caption{Rate against $n$ on the GB10 (best of two rounds, \code{bw06\_sizes.txt}).
-Dashed: TMA kernels in row-major tile order; solid: grouped order; grey:
-cuBLAS. The vertical lines mark where the whole of $B$ reaches the 24~MB of L2;
-the row-major kernels fall off just before them, the grouped ones do not.}
+The dashed lines are the TMA kernels in row-major tile order, the solid lines
+the grouped order, and the grey lines cuBLAS. The vertical lines mark where the
+whole of $B$ reaches the 24~MB of L2; the row-major kernels fall off just
+before them, whereas the grouped ones do not.}
 \label{fig:bw06-sizes}
 \end{figure}
 
@@ -1463,52 +1485,55 @@ The last step changes the data type. The instruction
 multiplies a $16\times32$ E4M3 tile by a $32\times8$ one into the same
 $16\times8$ FP32 accumulator. Its fragments hold four E4M3 values per 32-bit
 register, and lane $\ell$ holds the bytes $4t..4t+3$ of rows $g$ and $g+8$
-(and $16+4t..16+4t+3$), exactly the bytes that hold the FP16 elements $2t,2t+1$
-in the \code{m16n8k16} fragments (Figure~\ref{fig:bw06-fragment}). So the FP8
-kernel is the FP16 kernel with a different instruction: the same
-\code{ldmatrix} addresses, the same 128-byte rows (now 128 values of $K$ per
-stage instead of 64), the same TMA boxes with an \code{UINT8} element type. The
-template parameter \code{KIND} of \code{mma\_tma} selects the instruction, and
-nothing else in the source differs.
+(and $16+4t..16+4t+3$), which are exactly the bytes that hold the FP16 elements
+$2t,2t+1$ in the \code{m16n8k16} fragments (Figure~\ref{fig:bw06-fragment}).
+The FP8 kernel is therefore the FP16 kernel with a different instruction: it
+has the same \code{ldmatrix} addresses, the same 128-byte rows (now 128 values
+of $K$ per stage instead of 64), and the same TMA boxes with an \code{UINT8}
+element type. The template parameter \code{KIND} of \code{mma\_tma} selects the
+instruction, and nothing else in the source differs.
 
-The error column of Table~\ref{tab:bw06-results} measures only the
-arithmetic: the reference multiplies the same quantized values, so the
-difference comes from the order in which products are added and from the
+Note that the error column of Table~\ref{tab:bw06-results} measures only the
+arithmetic. The reference multiplies the same quantized values, so the
+difference comes from the order in which the products are added and from the
 precision of the tensor core's internal accumulation. It does not measure what
 quantizing $A$ and $B$ to E4M3 costs, which for our values in $[-1,1)$ is a
-relative error of up to $2^{-4}$ per input element for normal values (more for the subnormal ones near zero); Chapter~\ref{ch:bwtensor}
-treats that side, with per-tensor and per-block scaling.
+relative error of up to $2^{-4}$ per input element for normal values (and more
+for the subnormal ones near zero); Chapter~\ref{ch:bwtensor} treats that side
+of the matter, with per-tensor and per-block scaling.
 
 The FP8 kernel with grouped order reaches \RswzeA, \RswzeB\ and
 \RswzeC~TFLOP/s at the three sizes, against cuBLASLt's \RcueA, \RcueB\ and
-\RcueC: equal within the spread at all three sizes. (In the first session of
-three rounds cuBLASLt reached only 122~TFLOP/s at $n=8192$ and 155 in the
-second, while our kernel stayed at 160--162; the variation is the shared
-GPU's, not the library's.) The ratio of FP8 to FP16 is 1.7--2.5 depending on
-the size; a factor of two is what halving the bytes per operand and
-doubling the $K$ per instruction allow if the tensor pipe's FP8 rate is twice
-its FP16 rate, which NVIDIA does not state for this chip. Without grouping the
-FP8 kernels are fast at $n=4096$ (\RtmaeB), because $B$ in FP8 is 16~MB and
-fits in L2, and collapse at $n=8192$ (\RtmaeC), where it is 64~MB: the
-tile-order effect moves to twice the size when the element is half as large.
+\RcueC, which is equal within the spread at all three sizes. (In the first
+session of three rounds cuBLASLt reached only 122~TFLOP/s at $n=8192$, and 155
+in the second, while our kernel stayed at 160--162; the variation is due to
+the shared GPU rather than the library.) The ratio of FP8 to FP16 is 1.7--2.5,
+depending on the size. A factor of two is what halving the bytes per operand
+and doubling the $K$ per instruction allow if the tensor pipe's FP8 rate is
+twice its FP16 rate, which NVIDIA does not state for this chip. Without
+grouping the FP8 kernels are fast at $n=4096$ (\RtmaeB), because $B$ in FP8 is
+16~MB and fits in L2, and they collapse at $n=8192$ (\RtmaeC), where it is
+64~MB; thus the tile-order effect moves to twice the size when the element is
+half as large.
 
 \subsection{Resources and waves}
 \label{sec:bw06-waves}
 
 Table~\ref{tab:bw06-budget} collects what each kernel asks of an SM, from the
-ptxas report and Nsight Compute's launch statistics. Two numbers explain much
-of the behaviour seen so far. The FP32 kernels from step~2 on run two blocks
-per SM, which is why the \code{cp.async} pipeline of step~3 had nothing left to
-hide. The tensor-core kernels run one block per SM, limited at the same time
-by registers (130 per thread, 288 threads) and by shared memory (97~KB of the
-99~KB per block); one block of nine warps is 18.75\% occupancy, and it is enough
-because the TMA pipeline, not the warp scheduler, hides the memory latency.
+ptxas report and from Nsight Compute's launch statistics. Two numbers explain
+much of the behavior we have seen so far. The FP32 kernels from step~2 on run
+two blocks per SM, which is why the \code{cp.async} pipeline of step~3 had
+nothing left to hide. The tensor-core kernels run one block per SM, limited
+simultaneously by registers (130 per thread, 288 threads) and by shared
+memory (97~KB of the 99~KB per block). One block of nine warps is 18.75\%
+occupancy, and it is enough because the memory latency is hidden by the TMA
+pipeline rather than by the warp scheduler.
 
 \begin{table}[tbp]
 \centering\small
-\caption{Resources per block of the GB10 kernels (ptxas \code{-v}, Nsight
-Compute launch statistics; GB10 limits per SM: 64K registers, 128~KB shared
-memory of which 99~KB per block, 48 warps).}
+\caption{The resources per block of the GB10 kernels (ptxas \code{-v}, Nsight
+Compute launch statistics). The GB10 limits per SM are 64K registers, 128~KB
+of shared memory of which 99~KB per block, and 48 warps.}
 \label{tab:bw06-budget}
 \begin{tabular}{@{}lrrrrrr@{}}
 \toprule
@@ -1525,48 +1550,50 @@ kernel & block tile & threads & regs/thread & smem/block & stages & blocks/SM\\
 \end{table}
 
 With one block per SM, a problem of $T$ tiles runs in $\lceil T/48\rceil$
-\emph{waves}, and a last wave that is only partly filled leaves SMs idle. At
-$n=2048$ there are $16^2=256$ tiles, 5.33 waves: the sixth wave occupies 16 of
-the 48 SMs, so at best $5.33/6=89\%$ of the machine is used over the run. At
-$n=4096$ (1024 tiles, 21.33 waves) the loss is 1.5\%, at $n=8192$ (85.3 waves)
-0.4\%. This \emph{wave quantization} is the effect Modular's part~4 addresses
-for the Gemma shape by changing the MMA tile from $256\times256$ to
-$256\times224$, which turns 128 CTAs into 148, one per SM of the B200; a
-persistent kernel with a tile scheduler handles it by giving the idle SMs a
-share of split tiles. Our kernels do neither; the 11\% lost at $n=2048$ is part
-of why the step-5 kernel's best rate there (\RtmafA~TFLOP/s) is below its rate
-at $n=4096$ once the tile order is fixed (\RswzfB).
+\emph{waves}, and a last wave which is only partly filled leaves SMs idle. At
+$n=2048$ there are $16^2=256$ tiles, or 5.33 waves; the sixth wave occupies 16
+of the 48 SMs, so that at best $5.33/6=89\%$ of the machine is used over the
+run. At $n=4096$ (1024 tiles, 21.33 waves) the loss is 1.5\%, and at $n=8192$
+(85.3 waves) it is 0.4\%. This \emph{wave quantization} is the effect which
+Modular's part~4 addresses for the Gemma shape by changing the MMA tile from
+$256\times256$ to $256\times224$, turning 128 CTAs into 148, one per SM of the
+B200; a persistent kernel with a tile scheduler handles it instead by giving
+the idle SMs a share of split tiles. Our kernels do neither, and the 11\% lost
+at $n=2048$ is part of the reason why the step-5 kernel's best rate there
+(\RtmafA~TFLOP/s) is below its rate at $n=4096$ once the tile order is fixed
+(\RswzfB).
 
-The output side is simple in our kernels. Each warp writes its accumulators
-directly from registers as \code{float2} stores: the four lanes of a group
-write 32 contiguous bytes of a row, eight groups cover eight rows, so one
-store instruction writes eight 32-byte segments. $C$ is written once, but in
-FP32 it is as large as $A$ and $B$ together in FP16, so at $n=2048$, where the
-operands stay in L2, writing $C$ is half of the traffic that must reach DRAM;
-an epilogue that converted to BF16 and wrote through shared memory and TMA, as
-in Modular's kernel~4, would halve it (Exercise~5).
+The output side of our kernels is simple. Each warp writes its accumulators
+directly from registers as \code{float2} stores; the four lanes of a group
+write 32 contiguous bytes of a row, and eight groups cover eight rows, so one
+store instruction writes eight 32-byte segments. $C$ is written only once, but
+in FP32 it is as large as $A$ and $B$ together in FP16, so that at $n=2048$,
+where the operands stay in L2, writing $C$ is half of the traffic which must
+reach DRAM. An epilogue which converted to BF16 and wrote through shared memory
+and TMA, as in Modular's kernel~4, would halve it (Exercise~5).
 
 \subsection{All results}
 \label{sec:bw06-results}
 
 Table~\ref{tab:bw06-results} lists the best rate of every kernel at every
-size, with the largest relative error found against cuBLAS, and
+size, together with the largest relative error found against cuBLAS, and
 Figure~\ref{fig:bw06-steps} draws the progression. The FP32 steps go from
-\RnaiveA\ to \RvecA~TFLOP/s at $n=2048$, a factor of ten, by changing only
-where the data sits (registers, wide loads, transposed tiles); the tensor
-cores add a factor of four to five with FP16 inputs; the tile order adds a
-factor of three at large sizes and FP8 almost another two. Our best FP16
+\RnaiveA\ to \RvecA~TFLOP/s at $n=2048$, a factor of ten, merely by changing
+where the data sits (registers, wide loads, transposed tiles). The tensor
+cores then add a factor of four to five with FP16 inputs, the tile order adds a
+factor of three at large sizes, and FP8 adds almost another two. Our best FP16
 kernel and cuBLAS are within the run-to-run spread of each other at all three
 sizes, and so are our FP8 kernel and cuBLASLt.
 
 \input{artifacts/gb10/bw/bw06_tab_results.tex}
 \begin{table}[tbp]
 \centering\small
-\caption{Best rate in TFLOP/s of every GB10 kernel (fastest of six rounds of
-five timed runs; GPU shared with other users, Section~\ref{sec:bw06-harness}),
-and the largest normwise relative error against the cuBLAS result over the
-three sizes. FP8 is checked against the FP16 cuBLAS product of the same
-values. Measured on the GB10 (spark-bc08), CUDA 13.0, \code{-arch=sm\_121a}.}
+\caption{The best rate in TFLOP/s of every GB10 kernel (fastest of six rounds
+of five timed runs, on a GPU shared with other users,
+Section~\ref{sec:bw06-harness}), and the largest normwise relative error
+against the cuBLAS result over the three sizes. FP8 is checked against the
+FP16 cuBLAS product of the same values. Measured on the GB10 (spark-bc08),
+CUDA 13.0, \code{-arch=sm\_121a}.}
 \label{tab:bw06-results}
 \begin{tabular}{@{}cllrrrl@{}}
 \toprule
@@ -1599,31 +1626,33 @@ step & kernel & inputs & $n=2048$ & 4096 & 8192 & max.\ rel.\ error\\
 \draw[black!60, densely dotted] (axis cs:7,\RcueB) -- (axis cs:7,\RcueB) node[above, font=\tiny] {cuBLASLt};
 \end{axis}
 \end{tikzpicture}
-\caption{The GB10 progression, best rate per step and size (steps 0--3 FP32
-on the CUDA cores, 4--6 FP16 on the tensor cores, 7 FP8). The dotted lines are
-cuBLAS at $n=4096$ for the matching precision, the dashed line the FP32 peak at
-the device-query clock. Data of Table~\ref{tab:bw06-results}.}
+\caption{The GB10 progression, with the best rate per step and size (steps 0--3
+FP32 on the CUDA cores, 4--6 FP16 on the tensor cores, 7 FP8). The dotted lines
+are cuBLAS at $n=4096$ for the matching precision, and the dashed line is the
+FP32 peak at the device-query clock. The data are those of
+Table~\ref{tab:bw06-results}.}
 \label{fig:bw06-steps}
 \end{figure}
 
 The CUTLASS profiler runs kept in \code{\textasciitilde/SYSTEM\_INFORMATION/CUTLASS\_PROFILER*.md}
-on the GB10 (earlier sessions, not repeated for this chapter) give a third
-reference (Table~\ref{tab:bw06-cutlass}). All the kernels the profiler ran
-there belong to the Ampere family: \code{cutlass\_simt\_*} on the CUDA cores
-and \code{cutlass\_tensorop\_*} built on \code{mma.sync} (\code{s16816} names
-the $16\times8\times16$ shape with FP32 accumulation, \code{h16816} with FP16
-accumulation); none uses TMA, FP8 or an sm\_120-specific kernel. Our step-5
-kernel at $n=1024$ (39--41~TFLOP/s, Table~\ref{tab:bw06-mcprobe}) is in the
-range of CUTLASS's FP16 kernel with the same instruction, and our best FP32
-kernel (\RvecA~TFLOP/s at $n=2048$ under contention) is below CUTLASS's SIMT
-SGEMM at the larger size, which ran on a quiet machine.
+on the GB10 (from earlier sessions, and not repeated for this chapter) give a
+third reference (Table~\ref{tab:bw06-cutlass}). All the kernels which the
+profiler ran there belong to the Ampere family, \code{cutlass\_simt\_*} on the
+CUDA cores and \code{cutlass\_tensorop\_*} built on \code{mma.sync}
+(\code{s16816} names the $16\times8\times16$ shape with FP32 accumulation,
+\code{h16816} the same with FP16 accumulation); none of them uses TMA, FP8 or
+an sm\_120-specific kernel. Our step-5 kernel at $n=1024$ (39--41~TFLOP/s,
+Table~\ref{tab:bw06-mcprobe}) is in the range of CUTLASS's FP16 kernel with
+the same instruction, while our best FP32 kernel (\RvecA~TFLOP/s at $n=2048$
+under contention) is below CUTLASS's SIMT SGEMM at the larger size, which ran
+on a quiet machine.
 
 \begin{table}[tbp]
 \centering\small
-\caption{Best CUTLASS profiler results per operation class on the GB10, from
-the earlier profiler logs on spark-bc08 (\code{CUTLASS\_PROFILER.md}, all at
-$1024^3$, best of the four operand layouts; \code{CUTLASS\_PROFILER\_FEB2026.md}
-for the larger SGEMM). Not measured by us in this chapter.}
+\caption{The best CUTLASS profiler results per operation class on the GB10,
+from the earlier profiler logs on spark-bc08 (\code{CUTLASS\_PROFILER.md}, all
+at $1024^3$, best of the four operand layouts; \code{CUTLASS\_PROFILER\_FEB2026.md}
+for the larger SGEMM). These were not measured by us in this chapter.}
 \label{tab:bw06-cutlass}
 \begin{tabular}{@{}llr@{}}
 \toprule
@@ -1651,28 +1680,29 @@ ncu --section SpeedOfLight --section LaunchStats --section Occupancy \
     --section WarpStateStats --section InstructionStats --section SchedulerStats \
     --launch-skip 1 --launch-count 1 -k regex:mma_tma ./bw06_gemm swz_f16 4096 1
 \end{lstlisting}
-\noindent and, for every kernel, a short metric list (the kernel duration,
-the L2 traffic \code{lts\_\_t\_bytes} and the L2 misses
-\code{lts\_\_t\_sectors\_lookup\_miss}) with \code{--clock-control none}. Two properties of the GB10 shape what the
-reports can say. The DRAM counters (\code{dram\_\_bytes\_read.sum} and its
-relatives) report ``n/a'' on this unified-memory chip, so we use the L2 misses,
-counted in 32-byte sectors, as the traffic to memory; they are a lower bound,
-since sectors fetched by promotion are counted separately. And because other
-contexts shared the GPU, the durations and the ``SM frequency'' that
-\code{ncu} derives from them (between 0.44 and 2.1~GHz in our reports, with
-clocks locked to base) include time slices of other processes; we read only
-per-cycle and per-instruction quantities from the section reports.
-Table~\ref{tab:bw06-ncu} collects them, and the reports are in
+\noindent and, for every kernel, with a short list of metrics (the kernel
+duration, the L2 traffic \code{lts\_\_t\_bytes} and the L2 misses
+\code{lts\_\_t\_sectors\_lookup\_miss}) under \code{--clock-control none}. Two
+properties of the GB10 limit what the reports can tell us. First, the DRAM
+counters (\code{dram\_\_bytes\_read.sum} and its relatives) report ``n/a'' on
+this unified-memory chip, so we use the L2 misses, counted in 32-byte sectors,
+as the traffic to memory; these are a lower bound, since sectors fetched by
+promotion are counted separately. Second, because other contexts shared the
+GPU, the durations and the ``SM frequency'' which \code{ncu} derives from them
+(between 0.44 and 2.1~GHz in our reports, with clocks locked to base) include
+time slices of other processes, and so we read only per-cycle and
+per-instruction quantities from the section reports.
+Table~\ref{tab:bw06-ncu} collects them, and the reports themselves are in
 \code{artifacts/gb10/bw/bw06\_ncu\_*.txt}.
 
 \begin{table}[tbp]
 \centering\small
-\caption{Nsight Compute on the GB10, $n=4096$ (\code{bw06\_ncu\_*.txt},
-\code{bw06\_ncu\_metrics.txt}): registers per thread, achieved occupancy, warp
-cycles per issued instruction, L2 hit rate, L2 traffic and L2 misses for the
-whole product, the most utilized pipeline as the tool reports it and the
-largest stall reason (share of the cycles between two issued instructions,
-or cycles per instruction).}
+\caption{Nsight Compute on the GB10 at $n=4096$ (\code{bw06\_ncu\_*.txt},
+\code{bw06\_ncu\_metrics.txt}): the registers per thread, the achieved
+occupancy, the warp cycles per issued instruction, the L2 hit rate, the L2
+traffic and L2 misses for the whole product, the most utilized pipeline as the
+tool reports it, and the largest stall reason (as a share of the cycles between
+two issued instructions, or as cycles per instruction).}
 \label{tab:bw06-ncu}
 \footnotesize\setlength{\tabcolsep}{3pt}
 \begin{tabular}{@{}lrrrrrrl@{}}
@@ -1694,68 +1724,70 @@ kernel (step) & regs & occ. & cyc./ & L2 & L2 & L2 & top pipe; largest stall\\
 \paragraph{Steps 1 $\to$ 2: the shared-memory pipe.} In
 \code{sg1\_regblock} the warps spend half of their cycles stalled because the
 MIO queue, which feeds the shared-memory unit, is full, and the L1/shared
-throughput is at 91\% of its peak: every FMA needs half a shared-memory load,
-and the loads are 4 bytes wide. \code{sg2\_vec} performs a quarter as many
-shared-memory instructions per FMA (16-byte loads, $8\times8$ micro-tile); the
-MIO stall disappears, the cycles between two instructions of a warp drop from
-21.9 to 7.6, and the FMA pipe becomes the most utilized one at 45.5\%. Half of
-the FP32 peak is what remains, with 33\% occupancy (two blocks per SM, limited
-by 123 registers per thread). The L2 columns show
+throughput is at 91\% of its peak; every FMA needs half a shared-memory load,
+and the loads are only 4 bytes wide. \code{sg2\_vec} performs a quarter as many
+shared-memory instructions per FMA (16-byte loads, $8\times8$ micro-tile), and
+so the MIO stall disappears, the cycles between two instructions of a warp drop
+from 21.9 to 7.6, and the FMA pipe becomes the most utilized one at 45.5\%.
+What remains is half of the FP32 peak, with 33\% occupancy (two blocks per SM,
+limited by 123 registers per thread). The L2 columns show
 Equation~(\ref{eq:bw06-intensity}) at work: dividing $2n^3$ by the L2 traffic
 gives 3.6, 14.6, 31.2 and 60.8~flop per L2 byte for the $16\times16$,
 $64\times64$ and $128\times128$ FP32 tiles and the $128\times128$ FP16 tile,
 against the predicted 4, 16, 32 and 64.
 
-Why the FP32 kernel stops at half of the peak is also in the report. Per
-step of $k$ a thread of \code{sg2\_vec} issues 64 FFMA and four 16-byte
-shared loads, plus the loop and address arithmetic; ptxas schedules them
-well enough that a warp issues every 7.6 cycles, but with 16 warps per SM
-(four per scheduler) that is an issue rate of about 0.5 instructions per cycle
-and scheduler, of which only part are FFMA. The FMA pipe is busy 45.5\% of the
-time. Chapter~\ref{ch:bwchip} measured the GB10's FP32 throughput with a
-kernel that does nothing but independent FMAs and reached about 123 of the
-128 FP32 lanes per SM per clock (\code{bw01\_chip\_ncu\_tput\_summary.txt}); a GEMM can get closer only with more independent FMAs in
-flight per scheduler, which means more warps (fewer registers per thread) or
-more instruction-level parallelism per warp, the trade-off CUTLASS's
-\code{simt\_sgemm} kernels tune with their warp shapes. cuBLAS SGEMM, about
-10\% above our kernel, has found a little more of it.
+The report also tells us why the FP32 kernel stops at half of the peak. For
+each step of $k$ a thread of \code{sg2\_vec} issues 64 FFMA and four 16-byte
+shared loads, plus the loop and address arithmetic. ptxas schedules them well
+enough that a warp issues every 7.6 cycles; but with 16 warps per SM (four per
+scheduler) that is an issue rate of about 0.5 instructions per cycle and
+scheduler, of which only a part are FFMA, and the FMA pipe is busy 45.5\% of
+the time. In Chapter~\ref{ch:bwchip} we measured the GB10's FP32 throughput
+with a kernel which does nothing but independent FMAs, and reached about 123 of
+the 128 FP32 lanes per SM per clock
+(\code{bw01\_chip\_ncu\_tput\_summary.txt}). A GEMM can get closer to that only
+with more independent FMAs in flight per scheduler, which means either more
+warps (fewer registers per thread) or more instruction-level parallelism per
+warp; this is the trade-off which CUTLASS's \code{simt\_sgemm} kernels tune
+with their warp shapes. cuBLAS SGEMM, about 10\% above our kernel, has found a
+little more of it.
 
 \paragraph{Steps 4 $\to$ 5: from waiting for loads to waiting for data.}
 \code{mma\_cpasync} issues an instruction only every 34 cycles per warp, the
 tensor pipe is nearly idle, and the dominant stall is the scoreboard wait on
-the L1TEX unit: the \code{cp.async} copies and \code{ldmatrix} reads have not
-completed. With TMA (step~5) the consumers no longer issue copies at all and
-the largest stall becomes ``branch resolving'', which here is the
-\code{mbarrier.try\_wait} loop by which a consumer warp spins until its stage
-is full. The tensor pipe is used 22.6\% of the time. Both kernels move the same
-2.3~GB through L2 and miss on the same 0.81~GB: they are waiting for the same
-memory traffic, organized differently.
+the L1TEX unit, meaning that the \code{cp.async} copies and the \code{ldmatrix}
+reads have not completed. With TMA (step~5) the consumers no longer issue
+copies at all, and the largest stall becomes ``branch resolving'', which here
+is the \code{mbarrier.try\_wait} loop in which a consumer warp spins until its
+stage is full. The tensor pipe is used 22.6\% of the time. Both kernels move
+the same 2.3~GB through L2 and miss on the same 0.81~GB; they are, in effect,
+waiting for the same memory traffic, organized differently.
 
 \paragraph{Steps 5 $\to$ 6: the DRAM traffic.} Grouped order changes neither
-the instructions nor the L2 traffic (2.22~GB), only where it is served: the L2
-hit rate goes from 64\% to 91\%, the misses fall to a quarter (0.21~GB, 1.6
-times the 128~MB of $A$, $B$ and $C$ that must cross at least once), and the
-tensor pipe rises to 73.8\% utilization. The largest stall is now a fixed-latency
-dependency (the MMA results feeding the next MMA of the same accumulator),
-which the tool itself describes as typical of an already well-optimized
-kernel. The occupancy of 18.6\% (nine warps on 48 slots) did not have to rise
-for this: one block per SM with a TMA pipeline keeps the tensor pipe busy
-three quarters of the time.
+the instructions nor the L2 traffic (2.22~GB), only where that traffic is
+served. The L2 hit rate goes from 64\% to 91\%, the misses fall to a quarter
+(0.21~GB, which is 1.6 times the 128~MB of $A$, $B$ and $C$ that must cross at
+least once), and the tensor pipe rises to 73.8\% utilization. The largest stall
+is now a fixed-latency dependency (the MMA results feeding the next MMA of the
+same accumulator), which the tool itself describes as typical of an already
+well-optimized kernel. Note that the occupancy of 18.6\% (nine warps on 48
+slots) did not have to rise for this; one block per SM with a TMA pipeline
+keeps the tensor pipe busy three quarters of the time.
 
 \subsection{The GB10 roofline}
 \label{sec:bw06-roofline}
 
-Figure~\ref{fig:bw06-roofline} places each kernel on a roofline of the GB10. The
-horizontal axis is the intensity with respect to memory: $2n^3$ divided by the
-bytes that missed in L2 at $n=4096$ (Table~\ref{tab:bw06-ncu} and
-\code{bw06\_roofline.tex}). The vertical axis is the best rate at $n=4096$
+Figure~\ref{fig:bw06-roofline} places each kernel on a roofline of the GB10.
+The horizontal axis is the intensity with respect to memory, $2n^3$ divided by
+the bytes which missed in L2 at $n=4096$ (Table~\ref{tab:bw06-ncu} and
+\code{bw06\_roofline.tex}), and the vertical axis is the best rate at $n=4096$
 from Table~\ref{tab:bw06-results}. The slanted roof is the measured memory
 bandwidth (243~GB/s, the mean of the triad and scale results); NVIDIA's
 273~GB/s interface rate would lie 12\% above it. The FP32 roof is the
-29.7~TFLOP/s of the device query. For the tensor cores NVIDIA publishes no
-dense peak for the GB10, so the two upper lines are the highest rates we
-measured with FP16/BF16 and with FP8 inputs (any kernel, any size): they are
-floors of the unknown peaks, not peaks.
+29.7~TFLOP/s of the device query. Since NVIDIA publishes no dense tensor-core
+peak for the GB10, the two upper lines are the highest rates we measured with
+FP16/BF16 and with FP8 inputs (any kernel, any size); they are floors of the
+unknown peaks rather than peaks.
 
 \begin{figure}[tbp]
 \centering
@@ -1789,48 +1821,50 @@ floors of the unknown peaks, not peaks.
 \node[font=\tiny, anchor=north] at (axis cs:1332.91,154.23) {7, grouped};
 \end{axis}
 \end{tikzpicture}
-\caption{Roofline of the GB10 with every kernel of the progression at
-$n=4096$: circles FP32 (steps 0--3), squares FP16 (4--6), triangles FP8 (7).
-Intensity from the L2 misses counted by Nsight Compute, rate from
-Table~\ref{tab:bw06-results}. The dotted line is NVIDIA's 273~GB/s. The tensor
-lines are our highest measurements, not vendor peaks.}
+\caption{A roofline of the GB10 with every kernel of the progression at
+$n=4096$: circles are FP32 (steps 0--3), squares FP16 (4--6) and triangles FP8
+(7). The intensity comes from the L2 misses counted by Nsight Compute, and the
+rate from Table~\ref{tab:bw06-results}. The dotted line is NVIDIA's 273~GB/s.
+The tensor lines are our highest measurements, not vendor peaks.}
 \label{fig:bw06-roofline}
 \end{figure}
 
-The plot sorts the steps into two kinds. Register blocking, wider loads and
-the tile order move a kernel to the right: the same arithmetic with fewer
-bytes from memory. The tensor cores and FP8 move it up: the same bytes with a
-faster arithmetic unit. Steps 4 and 5 sit far to the right of the memory roof's
-knee for FP32 and yet near the slanted roof's extension: at 0.8~GB per
-product they need 180~GB/s to reach the rate we measured, most of what the
-memory delivers to a GPU that other processes also use. Only after step~6
-does the FP16 kernel sit at its tensor line, and only FP8 with grouping gets
-close to its own.
+The plot sorts the steps into two kinds. Register blocking, wider loads and the
+tile order move a kernel to the right, doing the same arithmetic with fewer
+bytes from memory; the tensor cores and FP8 move it up, processing the same
+bytes with a faster arithmetic unit. Steps 4 and 5 sit far to the right of the
+knee of the memory roof for FP32, and yet near the extension of the slanted
+roof. At 0.8~GB per product they need 180~GB/s to reach the rate we measured,
+which is most of what the memory delivers to a GPU that other processes also
+use. Only after step~6 does the FP16 kernel sit at its tensor line, and only
+FP8 with grouping gets close to its own.
 
 %=========================================================================
 \section{What carries over from the B200 to the GB10}
 \label{sec:bw06-carry}
 
 Table~\ref{tab:bw06-carry} sets the mechanisms of the two progressions side by
-side. Three ideas transfer unchanged: the 128-byte swizzle (the GB10's TMA unit
-applies it, and \code{ldmatrix} needs it for the same bank reason that the
-B200's MMA descriptors do), a multistage TMA pipeline with full and empty
-mbarriers and a producer warp, and the order of the tiles. Two do not exist on
-the GB10: tensor memory with single-thread MMA issue, and the 2-SM MMA; their
-absence is why our consumers must be whole warps that own their accumulators
-in registers, and why the epilogue cannot overlap the next tile's MMAs without
-spending registers on a second accumulator set. One exists only on paper: TMA
-multicast compiles for sm\_121a and is emulated in software at five orders of
-magnitude of cost. Cluster launch control, which Modular's kernel~8 uses for
-its persistent schedule, is examined on the GB10 in Chapter~\ref{ch:bwdata};
-our kernels are not persistent, and at one block per SM with 21 waves the
-launch cost that persistence removes is a small part of the run time.
+side, and it is worth summarizing what it shows. Three ideas transfer
+unchanged: the 128-byte swizzle (the GB10's TMA unit applies it, and
+\code{ldmatrix} needs it for the same bank reason as the B200's MMA descriptors
+do), a multistage TMA pipeline with full and empty mbarriers and a producer
+warp, and the order of the tiles. Two mechanisms do not exist on the GB10 at
+all, namely tensor memory with single-thread MMA issue and the 2-SM MMA. Their
+absence is why our consumers must be whole warps which own their accumulators
+in registers, and why the epilogue cannot overlap the MMAs of the next tile
+without spending registers on a second accumulator set. One mechanism exists
+only on paper: TMA multicast compiles for sm\_121a, but it is emulated in
+software at a cost of five orders of magnitude. Cluster launch control, which
+Modular's kernel~8 uses for its persistent schedule, is examined on the GB10
+in Chapter~\ref{ch:bwdata}; our kernels are not persistent, and at one block
+per SM with 21 waves the launch cost which persistence removes is a small part
+of the run time.
 
 \begin{table}[tbp]
 \centering\small
 \caption{GEMM mechanisms on datacenter Blackwell (B200, sm\_100a) and on the
-GB10 (sm\_121a). ``Yes'' in the GB10 column means that we used it in this
-chapter and measured it.}
+GB10 (sm\_121a). A ``yes'' in the GB10 column means that we used the mechanism
+in this chapter and measured it.}
 \label{tab:bw06-carry}
 \begin{tabular}{@{}p{38mm}p{40mm}p{48mm}@{}}
 \toprule
@@ -1856,35 +1890,36 @@ block-scaled FP4 & \code{tcgen05.mma ...mxf4nvf4}, scales in TMEM & \code{mma.sy
 
 \begin{enumerate}
 \item A fast GEMM is a hierarchy of tiles, and Equation~(\ref{eq:bw06-intensity})
-  predicts the traffic at each level: the L2 traffic Nsight Compute counted on
-  the GB10 matches $2B_MB_N/((B_M+B_N)b)$ to within 10\% for all four tile shapes
-  we used.
-\item On the B200 Modular's BF16 kernel went from 5.6 to 1772.9~TFLOP/s in eight
-  steps; the two large ones were the move to TMA with \code{tcgen05.mma}
-  ($28\times$) and the warp-specialized five-stage pipeline ($4\times$), the
+  predicts the traffic at each level of it; the L2 traffic which Nsight Compute
+  counted on the GB10 matches $2B_MB_N/((B_M+B_N)b)$ to within 10\% for all four
+  tile shapes we used.
+\item On the B200, Modular's BF16 kernel went from 5.6 to 1772.9~TFLOP/s in eight
+  steps. The two large steps were the move to TMA with \code{tcgen05.mma}
+  ($28\times$) and the warp-specialized five-stage pipeline ($4\times$); the
   others were the swizzle, the 2-SM MMA, a double-buffered epilogue and a
-  persistent kernel with cluster launch control (Modular's numbers).
+  persistent kernel with cluster launch control (these are Modular's numbers).
 \item Datacenter Blackwell takes the accumulator out of the registers into
-  256~KB of tensor memory per SM and lets one thread issue
-  $128\times256\times16$ MMAs; the GB10 has neither, and its kernels use the
+  256~KB of tensor memory per SM, and lets a single thread issue
+  $128\times256\times16$ MMAs. The GB10 has neither, so its kernels use the
   Ampere-style \code{mma.sync} with register accumulators.
-\item On the GB10 register blocking and 16-byte loads take an FP32 kernel from
-  about 1.5 to 15~TFLOP/s by removing the shared-memory bottleneck (stalls on
+\item On the GB10, register blocking and 16-byte loads take an FP32 kernel from
+  about 1.5 to 15~TFLOP/s by removing the shared-memory bottleneck (the stalls on
   the full MIO queue, half of all cycles in step~1, are no longer the leading
-  stall in step~2); a \code{cp.async} pipeline adds nothing when two
+  stall in step~2), while a \code{cp.async} pipeline adds nothing when two
   blocks per SM already hide the latency.
-\item FP16 tensor cores with \code{ldmatrix}, then TMA with mbarriers and a
-  producer warp, reach cuBLAS at $n=2048$; at larger sizes the kernel is limited
-  by DRAM because row-major tile order re-reads all of $B$ every wave.
+\item FP16 tensor cores with \code{ldmatrix}, followed by TMA with mbarriers and
+  a producer warp, reach cuBLAS at $n=2048$. At larger sizes the kernel is
+  limited by DRAM, because the row-major tile order re-reads all of $B$ in every
+  wave.
 \item Grouped tile order (Modular's kernel~9) raises the L2 hit rate from 64 to
-  91\% and the FP16 rate at $n=4096$ by a factor of 2.9, to cuBLAS's level; with
-  FP8 \code{mma.sync.m16n8k32}, whose fragments have the FP16 byte layout, the
-  same kernel matches cuBLASLt (up to 192~TFLOP/s against 199 at $n=8192$).
-\item TMA multicast compiles for sm\_121a but each load calls a driver routine
-  and takes tens of milliseconds; clusters without multicast run at hardware
-  speed.
-\item The GB10 was shared during all measurements; rates are lower bounds,
-  and only per-cycle profiler metrics are free of the contention.
+  91\% and the FP16 rate at $n=4096$ by a factor of 2.9, to the level of cuBLAS.
+  With FP8 \code{mma.sync.m16n8k32}, whose fragments have the FP16 byte layout,
+  the same kernel matches cuBLASLt (up to 192~TFLOP/s against 199 at $n=8192$).
+\item TMA multicast compiles for sm\_121a, but each load calls a driver routine
+  and takes tens of milliseconds; clusters without multicast, on the other
+  hand, run at hardware speed.
+\item The GB10 was shared during all our measurements, so the rates are lower
+  bounds, and only the per-cycle profiler metrics are free of the contention.
 \end{enumerate}
 
 \section*{Exercises}
@@ -1894,33 +1929,36 @@ block-scaled FP4 & \code{tcgen05.mma ...mxf4nvf4}, scales in TMEM & \code{mma.sy
 \item Run \code{src/bw/bw06\_run.sh} on an idle GB10 and compare the FP32 steps
   with \code{data/summary.txt}. How much of the gap between our \code{sg2\_vec}
   and cuBLAS SGEMM in Table~\ref{tab:bw06-results} remains?
-\item Change \code{GROUP\_M} in \code{tile\_coords} to 2, 4, 16 and 32 and
+\item Change \code{GROUP\_M} in \code{tile\_coords} to 2, 4, 16 and 32, and
   measure \code{swz\_f16} and \code{swz\_fp8} at $n=8192$. Predict from the panel
-  sizes (Figure~\ref{fig:bw06-raster}) which values keep a wave's panels inside
-  24~MB, and check with \code{lts\_\_t\_sectors\_lookup\_miss.sum}.
-\item \code{mma\_tma} uses three stages because 96~KB is all a block can have.
-  Rewrite it for a $128\times64$ block tile with five stages and compare. Which
-  of the two keeps the tensor pipe busier, and why
+  sizes (Figure~\ref{fig:bw06-raster}) which values keep the panels of a wave
+  inside 24~MB, and check your prediction with
+  \code{lts\_\_t\_sectors\_lookup\_miss.sum}.
+\item \code{mma\_tma} uses three stages because 96~KB is all that a block can
+  have. Rewrite it for a $128\times64$ block tile with five stages and compare
+  the two. Which of them keeps the tensor pipe busier, and why
   (Table~\ref{tab:bw06-ncu})?
-\item Give \code{mma\_tma} a second accumulator set and make it persistent: 48
-  blocks that loop over tiles in grouped order, the producer warp running ahead
-  into the next tile. Does overlapping the epilogue with the next tile's first
-  stages pay on the GB10, where registers and not TMEM must hold both sets?
+\item Give \code{mma\_tma} a second accumulator set and make it persistent, with
+  48 blocks which loop over the tiles in grouped order and the producer warp
+  running ahead into the next tile. Does overlapping the epilogue with the first
+  stages of the next tile pay on the GB10, where registers rather than TMEM must
+  hold both sets?
 \item Replace the global stores of \code{warp\_store} by \code{stmatrix} into a
   swizzled shared tile and a TMA store (\code{cp.async.bulk.tensor} from shared to
   global), as in Modular's kernel~4, and convert the output to BF16. Measure the
-  effect at $n=2048$, where the epilogue is the largest share of the time.
+  effect at $n=2048$, where the epilogue takes the largest share of the time.
 \item Extend \code{bw06\_mcprobe.cu} to time \code{cp.async.bulk.tensor} into
   the \emph{peer's} shared memory without multicast (the \code{\_tile\_unicast}
-  routine of Listing~\ref{lst:bw06-mcsass}) and a distributed-shared-memory copy
-  with \code{ld.shared::cluster}. Which cluster features of the GB10 are hardware?
+  routine of Listing~\ref{lst:bw06-mcsass}), and a distributed-shared-memory copy
+  with \code{ld.shared::cluster}. Which of the cluster features of the GB10 are
+  implemented in hardware?
 \item Using the FP4 \code{mma.sync ... kind::mxf4nvf4.block\_scale} instruction
-  that the feature probe of Chapter~\ref{ch:bwtensor} compiled, build an NVFP4
+  which the feature probe of Chapter~\ref{ch:bwtensor} compiled, build an NVFP4
   version of \code{mma\_tma} with UE4M3 scales per 16 values, check it against a
-  dequantized FP16 product, and compare its rate with step~7.
+  dequantized FP16 product, and compare its rate with that of step~7.
 \item Compile \code{src/bw/bw06\_tcgen05\_sm100a.cu} for sm\_100a and find in the
-  SASS the four \code{UTCHMMA} of one $K$ tile. Change the instruction descriptor
-  to $N=128$ and see which field of the SASS changes.
+  SASS the four \code{UTCHMMA} of one $K$ tile. Then change the instruction
+  descriptor to $N=128$, and observe which field of the SASS changes.
 \end{enumerate}
 
 \section*{Sources}

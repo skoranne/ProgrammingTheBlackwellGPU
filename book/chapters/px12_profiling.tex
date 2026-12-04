@@ -1,31 +1,34 @@
 \chapter{Measuring What the GPU Does: A Profiling Session}\label{ch:profiling}
 
-Until this chapter the book has measured GPU programs from the outside, with a
-clock around a kernel launch. That says how long something took, not why.
-NVIDIA's two profilers answer the second question at two levels. Nsight
-Systems (\code{nsys}) records what happened over time in a whole program: every
-CUDA call, every kernel, every copy, with start times and durations. Nsight
-Compute (\code{ncu}) takes one kernel at a time, replays it many times while
-reading the hardware counters of the streaming multiprocessors and the memory
-system, and reports where the cycles went. This chapter is a working session
-with both tools on the Gold-sequence programs of Chapter~\ref{ch:gold}. It
-starts from an observation that needs explaining: the plain CUDA kernel was
-three times slower than the code \code{nvc++} generated from one ISO C++
-call. It ends with a kernel 13 times faster than the one it started with.
-Every command is in \code{src/gold/gold\_profile.sh}; every log, report and
-trace it produced is in \code{book/artifacts/gb10/gold\_prof/}, and the
-figures are drawn from those files by \code{book/data/gold\_prof.py}.
+Until this chapter we have measured GPU programs from the outside, with a
+clock wrapped around a kernel launch; such a measurement tells us how long
+something took, but it cannot tell us why. NVIDIA provides two profilers which
+answer the second question at two different levels. Nsight Systems
+(\code{nsys}) records what happened over time in a whole program, that is,
+every CUDA call, every kernel and every copy, each with its start time and
+duration. Nsight Compute (\code{ncu}), on the other hand, takes one kernel at a
+time, replays it many times while it reads the hardware counters of the
+streaming multiprocessors and of the memory system, and reports where the
+cycles went. In this chapter we conduct a working session with both tools on
+the Gold-sequence programs of Chapter~\ref{ch:gold}. We start from an
+observation which I could not explain at first, namely that the plain CUDA
+kernel was three times slower than the code \code{nvc++} generated from a single
+ISO C++ call, and we finish with a kernel 13 times faster than the one we
+started with. Every command we use is in \code{src/gold/gold\_profile.sh}; every
+log, report and trace it produced is in \code{book/artifacts/gb10/gold\_prof/},
+and the figures are drawn from those files by \code{book/data/gold\_prof.py}.
 
 \begin{cellnote}
-The Cell's performance tools were a cycle-accurate SPU simulator
-(\code{systemsim}), the \code{spu\_timing} static pipeline annotator that
-printed the dual-issue schedule of an SPU assembly file, and counters read
-through \code{cellperfctr}. Chapter~15 of the original book used them with
-\code{gprof} and FDPR-Pro. The static annotator has no GPU equivalent:
-NVIDIA does not publish SASS latencies (Chapter~\ref{ch:sass}). The
-counter-based tools do: Nsight Compute is the descendant of reading a
-performance monitor while the program runs, with the difference that the GPU
-has hundreds of counters and the tool replays a kernel to read them all.
+On the Cell the performance tools were a cycle-accurate SPU simulator
+(\code{systemsim}), the \code{spu\_timing} static pipeline annotator, which
+printed the dual-issue schedule of an SPU assembly file, and the counters read
+through \code{cellperfctr}; in Chapter~15 of the original book I used them
+together with \code{gprof} and FDPR-Pro. The static annotator has no GPU
+equivalent, since NVIDIA does not publish SASS latencies
+(Chapter~\ref{ch:sass}). The counter-based tools, however, do have one. Nsight
+Compute is a descendant of reading a performance monitor while the program
+runs, the difference being that the GPU has hundreds of counters, and the tool
+replays a kernel in order to read them all.
 \end{cellnote}
 
 \section{Two tools, two questions}
@@ -51,37 +54,38 @@ timeline shows to matter.}
 \label{fig:prof-tools}
 \end{figure}
 
-Both tools run without a graphical interface. \code{nsys profile} writes a
-report file (\code{.nsys-rep}) and, with \code{--stats=true}, prints summary
-tables; \code{nsys stats} extracts any table as text or CSV later, and the
-report can be opened in the Nsight Systems GUI on another machine.
-\code{ncu} prints its sections as text, or writes an \code{.ncu-rep} for its
-GUI. Neither needed root on the \GB{} (both ship with CUDA~13.0 in
-\code{/usr/local/cuda/bin}). On the Jetson TX2 the CUDA~10.2 profiler
-\code{nvprof} refused to collect anything for an unprivileged user
-(\code{ERR\_NVGPUCTRPERM}, \code{artifacts/tx2/px12\_nvprof\_sort.txt}); its
-counters need a setting that only an administrator can change.
-\code{tegrastats} still works there and shows the GPU load
-(\code{GR3D\_FREQ 99\%} while a kernel runs,
+Both tools can be run without a graphical interface. \code{nsys profile} writes
+a report file (\code{.nsys-rep}) and, when given \code{--stats=true}, also
+prints summary tables; \code{nsys stats} can extract any of these tables later
+as text or CSV, and the report itself can be opened in the Nsight Systems GUI
+on another machine. Similarly, \code{ncu} prints its sections as text, or
+writes an \code{.ncu-rep} for its own GUI. Neither tool needed root on the
+\GB{} (both ship with CUDA~13.0 in \code{/usr/local/cuda/bin}). On the Jetson
+TX2, however, the CUDA~10.2 profiler \code{nvprof} refused to collect anything
+for an unprivileged user (\code{ERR\_NVGPUCTRPERM},
+\code{artifacts/tx2/px12\_nvprof\_sort.txt}), since its counters need a setting
+which only an administrator can change. \code{tegrastats} still works on that
+board and shows the GPU load (\code{GR3D\_FREQ 99\%} while a kernel runs,
 \code{artifacts/tx2/px12\_tegrastats\_apsp.txt}).
 
 \paragraph{The machine was shared.} During this session two or three PyTorch
-training processes and a language-model server were resident on the \GB's GPU.
-The profiling script records the GPU's tenants before every step
-(\code{conditions.txt}). Nsight Systems traces only the process it starts, so
-the time other contexts took shows up as kernels that last longer than they
-should and as variation between repetitions; Nsight Compute serializes its
-replays but cannot keep other processes off the GPU between them. We read the
-results with that in mind: per-cycle ratios (instructions per cycle, stall
-cycles per instruction) are robust, durations are not.
+training processes and a language-model server were resident on the \GB's GPU,
+and the profiling script recorded the GPU's tenants before every step
+(\code{conditions.txt}). Since Nsight Systems traces only the process it
+starts, the time taken by other contexts shows up as kernels which last longer
+than they should, and as variation between repetitions; Nsight Compute
+serializes its own replays, but it cannot keep other processes off the GPU
+between them. We shall read the results with this in mind: the per-cycle
+ratios (instructions per cycle, stall cycles per instruction) are robust, while
+the durations are not.
 
 \section{Nsight Systems: the whole run}
 \label{sec:prof-nsys}
 
 \subsection{Recording a trace}
 
-The first step traces each of the four language versions, $n = 10$, five
-repetitions:
+As a first step we trace each of the four language versions, with $n = 10$ and
+five repetitions:
 
 \begin{lstlisting}[style=shell]
 nsys profile -f true -t cuda,osrt \
@@ -89,40 +93,44 @@ nsys profile -f true -t cuda,osrt \
      -o cuda_v0 --stats=true ../bin/gold_gpu 10 5 > cuda_v0.stats.txt
 \end{lstlisting}
 
-\code{-t cuda,osrt} traces the CUDA runtime and driver calls and the operating
-system's runtime functions (\code{pthread}, \code{poll}, \code{mmap}); the two
-page-fault options ask for unified-memory migration events, which matter for
-programs that use managed memory. The overhead is small: the five kernels of
-the CUDA program took 816--827~ms each under the tracer, inside the range of
-untraced runs (Table~\ref{tab:gold-spread}).
+The option \code{-t cuda,osrt} traces the CUDA runtime and driver calls as well
+as the operating system's runtime functions (\code{pthread}, \code{poll},
+\code{mmap}); the two page-fault options ask for unified-memory migration
+events, which matter for programs that use managed memory. The overhead of the
+tracer is small; the five kernels of the CUDA program took 816--827~ms each
+under it, which is inside the range of the untraced runs
+(Table~\ref{tab:gold-spread}).
 
 \subsection{Reading the summary}
 
-The summary of the CUDA program, cut to its three most useful tables (the
-excerpt \code{clean\_cuda\_v0.txt} is made by \code{gold\_prof.py} from
-\code{cuda\_v0.stats.txt} by dropping the tables that are empty for this
+Below is the summary of the CUDA program, cut down to its three most useful
+tables (the excerpt \code{clean\_cuda\_v0.txt} is made by \code{gold\_prof.py}
+from \code{cuda\_v0.stats.txt} by dropping the tables which are empty for this
 program):
 
 \lstinputlisting[style=text, basicstyle=\ttfamily\tiny]{artifacts/gb10/gold_prof/clean_cuda_v0.txt}
 
-Three things to read in it.
+There are three things to observe in it.
 
 \begin{itemize}
 \item \emph{API time is waiting time.} \code{cudaMemcpy} takes 87.6\% of the
-  time spent in CUDA calls, 828~ms per call (median), although it copies five
-  numbers. The copy of the result is synchronous and waits for the kernel
-  before it: the API summary shows where the host waited, not what the GPU did.
-  \code{cudaLaunchKernel} costs 4~$\mu$s at the median.
-\item \emph{The kernel table is the GPU's view.} Five instances of
-  \code{gold\_k}, 816.8 to 827.3~ms. The GPU time is all in this one kernel.
+  time spent in CUDA calls, 828~ms per call (median), even though it copies
+  only five numbers. The copy of the result is synchronous and therefore waits
+  for the kernel launched before it; thus the API summary shows where the host
+  waited, rather than what the GPU did. \code{cudaLaunchKernel} costs 4~$\mu$s
+  at the median.
+\item \emph{The kernel table is the GPU's view.} It lists five instances of
+  \code{gold\_k}, taking 816.8 to 827.3~ms, and all of the GPU time is spent in
+  this one kernel.
 \item \emph{Copies do not matter here.} The upload of the family took
-  31~$\mu$s; the five downloads 4.5--7.4~$\mu$s each.
+  31~$\mu$s, and the five downloads took 4.5--7.4~$\mu$s each.
 \end{itemize}
 
-The first \code{cudaMalloc} took 581~ms. That is not an allocation: it is the
-creation of the CUDA context, which the runtime does lazily at the first call
-(on an idle \GB{} context creation took 0.185~s,
-\code{artifacts/gb10/firstlaunch.txt}; this session's machine was not idle).
+The first \code{cudaMalloc} took 581~ms. This is not really an allocation; it
+is the creation of the CUDA context, which the runtime performs lazily at the
+first call (on an idle \GB{} context creation took 0.185~s,
+\code{artifacts/gb10/firstlaunch.txt}, but the machine in this session was not
+idle).
 
 \subsection{Four languages, four call patterns}
 
@@ -131,27 +139,29 @@ runtimes drive the same GPU (\code{clean\_stdpar.txt},
 \code{clean\_fortran.txt}, \code{clean\_julia.txt}):
 
 \begin{itemize}
-\item \emph{ISO C++ (\code{nvc++ -stdpar}).} Ten kernel launches for five
-  repetitions: each \code{transform\_reduce} is a
+\item \emph{ISO C++ (\code{nvc++ -stdpar}).} There are ten kernel launches for
+  five repetitions, since each \code{transform\_reduce} becomes a
   \code{cub::DeviceReduceKernel} (296--368~ms) followed by a
-  \code{DeviceReduceSingleTileKernel} (3--5~$\mu$s) that combines the per-block
-  partial results. The host waits in \code{cudaStreamSynchronize}. One
-  \code{cuMemAllocManaged} shows that the result lives in managed memory.
-\item \emph{Fortran (\code{nvfortran -stdpar}).} The same two-kernel pattern
-  with the compiler's own names: \code{gold\_147\_gpu} (644--706~ms, after
-  line 147 of the source) and \code{gold\_147\_gpu\_\_red} (8--9~$\mu$s). The
-  program uses the driver API directly (\code{cuLaunchKernel},
-  \code{cuStreamSynchronize}), loads its device code with one
-  \code{cuModuleLoadDataEx} (4.8~ms), and makes no copies at all: the array of
-  sequences is in managed memory and the GPU reads it where it is.
-\item \emph{Julia (CUDA.jl).} Two \code{cuModuleLoadDataEx} calls (25.8~ms
-  and 0.55~ms): modules that did not exist before the program ran, the PTX
-  that Julia's compiler generated for the two reduction kernels. Allocations
-  come from a stream-ordered memory pool (\code{cuMemAllocFromPoolAsync}),
-  launches use \code{cuLaunchKernelEx}, and the host waits on events
-  (\code{cuEventSynchronize}). Both kernels are named
-  \code{gpu\_ordered\_kernel\_}: CUDA.jl's \code{mapreduce} is written with
-  KernelAbstractions.jl.
+  \code{DeviceReduceSingleTileKernel} (3--5~$\mu$s) which combines the
+  per-block partial results. The host waits in \code{cudaStreamSynchronize},
+  and a single \code{cuMemAllocManaged} tells us that the result lives in
+  managed memory.
+\item \emph{Fortran (\code{nvfortran -stdpar}).} We see the same two-kernel
+  pattern, with the compiler's own names: \code{gold\_147\_gpu} (644--706~ms,
+  named after line 147 of the source) and \code{gold\_147\_gpu\_\_red}
+  (8--9~$\mu$s). The program uses the driver API directly
+  (\code{cuLaunchKernel}, \code{cuStreamSynchronize}), loads its device code
+  with one \code{cuModuleLoadDataEx} (4.8~ms), and makes no copies at all,
+  because the array of sequences is in managed memory and the GPU reads it
+  where it is.
+\item \emph{Julia (CUDA.jl).} Here we find two \code{cuModuleLoadDataEx} calls
+  (25.8~ms and 0.55~ms), loading modules which did not exist before the program
+  ran, namely the PTX that Julia's compiler generated for the two reduction
+  kernels. Allocations come from a stream-ordered memory pool
+  (\code{cuMemAllocFromPoolAsync}), launches use \code{cuLaunchKernelEx}, and
+  the host waits on events (\code{cuEventSynchronize}). Both kernels are named
+  \code{gpu\_ordered\_kernel\_}, since CUDA.jl's \code{mapreduce} is written
+  with KernelAbstractions.jl.
 \end{itemize}
 
 \begin{table}[tbp]
@@ -172,18 +182,19 @@ version with the range over the traced repetitions.}
 \end{figure}
 
 Table~\ref{tab:nsys-kernels} and Figure~\ref{fig:nsys-kernels} collect the
-kernel durations. On the GPU, not just by the wall clock, the CUB kernel
-generated from one ISO C++ call takes 307~ms (median) against 824~ms for the
-hand-written kernel. That is the observation to explain.
+kernel durations. Measured on the GPU itself, and not merely by the wall
+clock, the CUB kernel generated from one ISO C++ call takes 307~ms (median),
+whereas the hand-written kernel takes 824~ms. This is the observation we have
+to explain.
 
 \subsection{Timelines}
 
-The trace keeps every event, so the run can be drawn to scale.
-\code{nsys stats -f csv -r cuda\_gpu\_trace -o g\_julia julia.sqlite} writes
-one line per kernel or copy with its start and duration
-(\code{g\_*\_cuda\_gpu\_trace.csv}); \code{-r cuda\_api\_trace} does the same
-for API calls. Figure~\ref{fig:nsys-julia} is the Julia run drawn from those
-two files.
+Since the trace keeps every event, the whole run can be drawn to scale. The
+command \code{nsys stats -f csv -r cuda\_gpu\_trace -o g\_julia julia.sqlite}
+writes one line per kernel or copy, with its start and duration
+(\code{g\_*\_cuda\_gpu\_trace.csv}), and \code{-r cuda\_api\_trace} does the
+same for the API calls. Figure~\ref{fig:nsys-julia} shows the Julia run drawn
+from these two files.
 
 \begin{figure}[tbp]
 \centering
@@ -196,22 +207,22 @@ the first kernel the GPU is idle while Julia compiles the reduction for
 \label{fig:nsys-julia}
 \end{figure}
 
-The picture shows the just-in-time compiler at work: the data reach the device
-almost at once, then the GPU waits about 1.8~s while Julia infers types,
-generates LLVM IR and PTX, and loads the module; after that the six kernel
-pairs follow each other with only the event wait between them. The
-first-call cost of Chapter~\ref{ch:juliajit} appears here as a gap in a
-timeline. (The first CUDA call itself came about 8~s after the trace started,
-the time to start Julia and load CUDA.jl, which happens before any CUDA
-activity.)
+In the picture we can watch the just-in-time compiler at work. The data reach
+the device almost at once; the GPU then waits about 1.8~s while Julia infers
+types, generates LLVM IR and PTX, and loads the module, after which the six
+kernel pairs follow each other with only the event wait between them. Thus the
+first-call cost which we discussed in Chapter~\ref{ch:juliajit} appears here as
+a gap in a timeline. (The first CUDA call itself came about 8~s after the
+trace started; this is the time needed to start Julia and load CUDA.jl, which
+happens before any CUDA activity.)
 
 \section{Nsight Compute: why one kernel is slow}
 \label{sec:prof-ncu}
 
 \subsection{The first report}
 
-Nsight Compute profiles chosen kernels. We ask for eight sections and the
-second launch of \code{gold\_k} (the first is warm-up):
+Nsight Compute profiles only the kernels we choose. We ask for eight sections,
+and for the second launch of \code{gold\_k} (the first one is a warm-up):
 
 \begin{lstlisting}[style=shell]
 ncu --section SpeedOfLight --section LaunchStats --section Occupancy \
@@ -221,60 +232,61 @@ ncu --section SpeedOfLight --section LaunchStats --section Occupancy \
 \end{lstlisting}
 
 The first section, \emph{GPU Speed Of Light}, compares the kernel with the
-peak of the device:
+peak capability of the device:
 
 \lstinputlisting[style=text, basicstyle=\ttfamily\tiny, firstline=9, lastline=21]{artifacts/gb10/gold_prof/ncu_cuda_v0.txt}
 
-Compute (SM) throughput 7.6\%, memory throughput 76\%: by the tool's own
-classification this kernel is limited by memory, although it reads only
-270~KB of data that sits in the L2 cache (hit rate 98.7\%) and does nothing
-but integer arithmetic. The \emph{Warp State} section says what the warps were
-doing:
+The compute (SM) throughput is 7.6\% and the memory throughput 76\%, so by the
+tool's own classification this kernel is limited by memory, although it reads
+only 270~KB of data, which sits in the L2 cache (hit rate 98.7\%), and does
+nothing but integer arithmetic. The \emph{Warp State} section tells us what the
+warps were doing:
 
 \lstinputlisting[style=text, basicstyle=\ttfamily\tiny, firstline=82, lastline=112]{artifacts/gb10/gold_prof/ncu_cuda_v0.txt}
 
-On average 121 cycles pass between two instructions of a warp. Of those, 75.7
+On average 121 cycles pass between two instructions of a warp. Of these, 75.7
 cycles are spent waiting for data from the L1/texture unit (a ``scoreboard''
-dependency: the next instruction needs a register that a load has not yet
-filled), and 41.9 waiting because the queue of the load/store unit is full.
-The scheduler section adds that only 0.11 warps per scheduler are ready in an
-average cycle, so each scheduler issues once every 13 cycles. The kernel issues
-more load instructions than the memory pipeline can accept, and then waits for
-them.
+dependency, in which the next instruction needs a register that a load has not
+yet filled), and 41.9 are spent waiting because the queue of the load/store
+unit is full. The scheduler section adds that only 0.11 warps per scheduler
+are ready in an average cycle, so that each scheduler issues an instruction
+only once every 13 cycles. In other words, the kernel issues more load
+instructions than the memory pipeline can accept, and then it waits for them.
 
 \subsection{Reading the cause off the source}
 
-Which loads? Each thread handles the pair $(a, b) =
-(\lfloor p/K \rfloor, p \bmod K)$ for its index $p$. Consecutive threads of a
-warp therefore have the same $a$ and consecutive $b$. For each of the 1023
-shifts and each of the 16 words, a thread reads one word of $a$ (the same
-address in all 32 lanes: one cache line, broadcast) and two words of $b$ (32
-different sequences, $W_2 \cdot 8 = 264$ bytes apart: 32 different cache
-lines). The second kind is the problem. Every warp-level load of $b$ is 32
-separate L1 requests, and there are $2 \times 16 \times 1023$ of them per thread.
-The hit rate in L1 is 67\% and in L2 99\%: the data are close, but the number
-of requests saturates the load/store path.
+Which loads are responsible? Each thread handles the pair $(a, b) =
+(\lfloor p/K \rfloor, p \bmod K)$ for its index $p$, and consecutive threads
+of a warp therefore have the same $a$ and consecutive values of $b$. For each
+of the 1023 shifts and each of the 16 words, a thread reads one word of $a$
+(the same address in all 32 lanes, hence one cache line, broadcast) and two
+words of $b$ (from 32 different sequences, $W_2 \cdot 8 = 264$ bytes apart,
+hence 32 different cache lines). It is the second kind of load which causes the
+trouble. Every warp-level load of $b$ becomes 32 separate L1 requests, and
+there are $2 \times 16 \times 1023$ of them per thread. The hit rate is 67\% in
+L1 and 99\% in L2; thus the data are close by, but the sheer number of
+requests saturates the load/store path.
 
 \subsection{Two changes}
 
-We tried two changes, in the order a programmer would think of them
-(\code{src/gold/gold\_opt.cu}).
+We tried two changes, in the order in which a programmer would probably think
+of them (\code{src/gold/gold\_opt.cu}).
 
-\paragraph{v1: registers.} Make the number of words a template parameter, so
-that the compiler can unroll the word loop and keep the 16 words of $a$ in
-registers instead of reloading them for every shift. This removes the loads of
-$a$, which were broadcasts and cheap. The profiler (Table~\ref{tab:ncu-gold})
-shows instructions per cycle rising from 0.30 to 0.37 and stall cycles per
-instruction falling from 121 to 96; the kernel took 504--569~ms in the trace
-instead of 817--827~ms. Better, but the warps still wait on memory: the loads
-of $b$ are untouched.
+\paragraph{v1: registers.} We make the number of words a template parameter,
+so that the compiler can unroll the word loop and keep the 16 words of $a$ in
+registers, instead of reloading them for every shift. This removes the loads
+of $a$, which were broadcasts and therefore cheap. The profiler
+(Table~\ref{tab:ncu-gold}) shows the instructions per cycle rising from 0.30 to
+0.37, and the stall cycles per instruction falling from 121 to 96; in the trace
+the kernel took 504--569~ms instead of 817--827~ms. This is better, but the
+warps still wait on memory, since the loads of $b$ are untouched.
 
-\paragraph{v2: share $b$.} Turn the mapping around. One block handles one
-sequence $b$ and 128 different $a$. The block first copies the 33 doubled
-words of $b$ into shared memory; every thread then loads its own $a$ into
-registers once and computes all 1023 shifts, reading the window of $b$ from
-shared memory, where all lanes of a warp read the same address in the same
-cycle:
+\paragraph{v2: share $b$.} Here we turn the mapping around, so that one block
+handles one sequence $b$ and 128 different values of $a$. The block first
+copies the 33 doubled words of $b$ into shared memory; every thread then loads
+its own $a$ into registers once, and computes all 1023 shifts while reading the
+window of $b$ from shared memory, where all lanes of a warp read the same
+address in the same cycle:
 
 \lstinputlisting[style=cuda, linerange={70-93}]{../src/gold/gold_opt.cu}
 
@@ -287,15 +299,16 @@ durations are not comparable; the per-cycle rows are.}
 \input{data/tab_ncu_gold.tex}
 \end{table}
 
-The profile of v2 (Table~\ref{tab:ncu-gold}, third column) is that of a
-different kind of kernel: compute (SM) throughput 78.8\%, memory throughput
-39\%, 3.07 instructions per cycle per SM, 9.8 cycles between instructions of a
-warp, 3.3 warps ready per scheduler. The kernel is now limited by the
-arithmetic it has to do. It executes about the same number of instructions as
-v0 ($8.9\times10^9$ against $9.3\times10^9$): the gain is not fewer
-instructions but ten times fewer cycles spent waiting between them. The only
-remaining stall that the tool reports is that warps are ready but not chosen,
-which it calls a sign of sufficient parallelism.
+The profile of v2 (Table~\ref{tab:ncu-gold}, third column) is that of an
+altogether different kind of kernel, with a compute (SM) throughput of 78.8\%,
+a memory throughput of 39\%, 3.07 instructions per cycle per SM, 9.8 cycles
+between instructions of a warp, and 3.3 warps ready per scheduler. The kernel
+is now limited by the arithmetic it has to do. It is interesting to observe
+that it executes about the same number of instructions as v0
+($8.9\times10^9$ against $9.3\times10^9$); the gain comes from spending ten
+times fewer cycles waiting between instructions, rather than from executing
+fewer of them. The only stall which the tool still reports is that warps are
+ready but not chosen, which it calls a sign of sufficient parallelism.
 
 \begin{figure}[tbp]
 \centering
@@ -308,10 +321,11 @@ of each version. Drawn from \code{g\_opt\_cuda\_gpu\_trace.csv}.}
 \end{figure}
 
 Figure~\ref{fig:nsys-opt} shows the result on a timeline, and
-Table~\ref{tab:gold-opt} on the three GPUs of the book. The fastest runs of
-v2 were 12.9 times faster than v0 on the \GB, 14.4 times on the Tegra~X2 and
-10.8 times on the Quadro K600. The change is not specific to Blackwell: on
-every generation the same load pattern was the bottleneck.
+Table~\ref{tab:gold-opt} shows it on the three GPUs of the book. The fastest
+runs of v2 were 12.9 times faster than v0 on the \GB, 14.4 times faster on the
+Tegra~X2, and 10.8 times faster on the Quadro K600. Note that the change is in
+no way specific to Blackwell; on every generation of GPU the same load pattern
+was the bottleneck.
 
 \begin{table}[tbp]
 \centering\small
@@ -322,30 +336,30 @@ every generation the same load pattern was the bottleneck.
 
 \subsection{And the generated kernels?}
 
-The profiler answers the question we started with as well
-(Table~\ref{tab:ncu-gold}). The CUB kernel that \code{nvc++} made from
+The profiler also answers the question with which we started
+(Table~\ref{tab:ncu-gold}). The CUB kernel which \code{nvc++} made from
 \code{transform\_reduce} has an L1 hit rate of 88\% against 67\% for v0, 0.85
 instructions per cycle against 0.30, and 28 stall cycles per instruction
 against 121. It runs 720 blocks of 256 threads, each thread working through
-about six pairs in a loop, at 49\% occupancy. We did not trace CUB's code path
-to the point of saying exactly which access pattern produces the better hit
-rate; what the counters establish is that the generated kernel waits on memory
-far less than our first kernel, and much more than v2. The Fortran kernel
-executes $15.1\times10^9$ instructions, 1.6 times as many as v0: its compiler
-report (Chapter~\ref{ch:gold}) says that \code{pair\_counts} was called, not
-inlined, and that its result array \code{v} lives in local memory. Its memory
-behaviour is that of v0 (L1 hit 67\%, 42 stall cycles per instruction).
+about six pairs in a loop, at 49\% occupancy. I did not trace CUB's code path
+far enough to say exactly which access pattern produces the better hit rate;
+what the counters do establish is that the generated kernel waits on memory
+far less than our first kernel, though much more than v2. The Fortran kernel
+executes $15.1\times10^9$ instructions, 1.6 times as many as v0; its compiler
+report (Chapter~\ref{ch:gold}) says that \code{pair\_counts} was called rather
+than inlined, and that its result array \code{v} lives in local memory. Its
+memory behavior is that of v0 (L1 hit 67\%, 42 stall cycles per instruction).
 
 \section{The suite under Nsight Compute}
 \label{sec:prof-suite}
 
 Earlier in the project the thirteen kernels of the benchmark suite were
-profiled the same way, one launch each, while the GPU ran at 2.14~GHz
-(Table~\ref{tab:ncu-suite}; reports \code{artifacts/gb10/ncu\_*.txt} and
-\code{px12\_ncu\_*.txt}). A second set taken with \code{--set full}
-(\code{px12\_ncufull\_*.txt}) is not used: its SM clock varied between 0.25
-and 2.14~GHz and some of its occupancy figures exceed 100\%, signs that other
-work interfered with the replays.
+profiled in the same way, one launch each, while the GPU ran at 2.14~GHz
+(Table~\ref{tab:ncu-suite}; the reports are \code{artifacts/gb10/ncu\_*.txt}
+and \code{px12\_ncu\_*.txt}). A second set, taken with \code{--set full}
+(\code{px12\_ncufull\_*.txt}), is not used here, since its SM clock varied
+between 0.25 and 2.14~GHz and some of its occupancy figures exceed 100\%, both
+signs that other work interfered with the replays.
 
 \begin{table}[tbp]
 \centering\small
@@ -355,115 +369,120 @@ problem sizes). Compute and memory throughput are percentages of peak.}
 \input{data/tab_ncu_suite.tex}
 \end{table}
 
-The table sorts the kernels into the classes that Chapter~\ref{ch:optimization}
-argued for from wall-clock times, now with counter evidence:
+The table sorts the kernels into the classes which
+Chapter~\ref{ch:optimization} argued for from wall-clock times, but now we have
+the evidence of the counters:
 
 \begin{itemize}
 \item \emph{Compute-bound}: Collatz (93\% compute), merit (85\%), $\pi$
-  (77\%), SAR (99\%), line of sight (69\%). For $\pi$ the bound is the
-  double-precision unit (Chapter~\ref{ch:math}).
+  (77\%), SAR (99\%) and line of sight (69\%). For $\pi$ the bound is set by
+  the double-precision unit (Chapter~\ref{ch:math}).
 \item \emph{Both at once}: the two matrix multiplies (93--94\% compute and
-  memory), where the L1/shared path is as busy as the arithmetic.
+  memory), in which the L1/shared path is as busy as the arithmetic.
 \item \emph{Neither}: triad (4.7\% compute, 11.7\% memory in the tool's
-  metric) and lower (14\% and 46\%), although the triad moves 239~GB/s by the
-  wall clock. The ``memory throughput'' of the Speed-of-Light section is the
-  utilization of the busiest memory unit relative to its own peak, not the
-  fraction of DRAM bandwidth; for a streaming kernel on this machine the
-  relevant number is the wall-clock bandwidth.
-\item \emph{Starved}: \code{fplan} at 4.2\% occupancy (2048 annealing chains
-  are 32 blocks of 64 threads for 48 SMs: most SMs have nothing to do) and
-  \code{pdf} at 25\%.
+  metric) and lower (14\% and 46\%), even though the triad moves 239~GB/s by
+  the wall clock. The ``memory throughput'' of the Speed-of-Light section is
+  the utilization of the busiest memory unit relative to its own peak, and not
+  the fraction of DRAM bandwidth used; for a streaming kernel on this machine
+  the relevant number remains the wall-clock bandwidth.
+\item \emph{Starved}: \code{fplan} at 4.2\% occupancy (its 2048 annealing
+  chains make 32 blocks of 64 threads for 48 SMs, so most SMs have nothing to
+  do) and \code{pdf} at 25\%.
 \item \emph{Short kernels}: one bitonic pass (137~$\mu$s) and one
-  Floyd--Warshall pivot (94~$\mu$s). For these programs the question is the
-  launch sequence, which is a question for Nsight Systems.
+  Floyd--Warshall pivot (94~$\mu$s). For these programs what matters is the
+  launch sequence, and that is a question for Nsight Systems.
 \end{itemize}
 
-\paragraph{Launch-bound or device-bound?} Chapter~\ref{ch:optimization}
+\paragraph{Launch-bound or device-bound?} In Chapter~\ref{ch:optimization} we
 attributed part of the cost of the sort (253 launches per run) and of
-Floyd--Warshall (2048 launches) to launch overhead. The traces say otherwise
-(\code{artifacts/gb10/px12\_nsys\_timeline\_sort.txt}): in each repetition of
-the sort the host issued its 253 launches in 1.1--1.2~ms (median 3.1~$\mu$s per
-call), while the GPU was busy for 14.3--15.2~ms. Launches run ahead of the
-device; by the middle of a repetition the queue holds launches that will
-start more than 7~ms later. Both programs are device-bound: the time is in
-the kernels, each of which is too short to fill the GPU.
+Floyd--Warshall (2048 launches) to launch overhead. The traces, however, say
+otherwise (\code{artifacts/gb10/px12\_nsys\_timeline\_sort.txt}). In each
+repetition of the sort the host issued its 253 launches in 1.1--1.2~ms (median
+3.1~$\mu$s per call), while the GPU was busy for 14.3--15.2~ms. The launches
+thus run ahead of the device, and by the middle of a repetition the queue holds
+launches which will start more than 7~ms later. Both programs are therefore
+device-bound; the time is spent in the kernels, each of which is too short to
+fill the GPU.
 
 \section{Other counters}
 \label{sec:prof-other}
 
-\code{nvidia-smi} samples device-wide figures while anything runs:
-utilization, clocks and power (\code{artifacts/gb10/px12\_nvidia\_smi.txt}:
-96\% utilization at 21.8~W and 2528~MHz with another tenant's work on the
-device). During this session the profiling script recorded 43--54~W and
-2476--2496~MHz with the training jobs running (\code{conditions.txt}).
-Utilization in \code{nvidia-smi} is the fraction of time any kernel was
-resident, not how well it used the SMs; Table~\ref{tab:ncu-suite} is the
-measure of that. On the CPU side \code{perf} is installed on the \GB{} but
-\code{/proc/sys/kernel/perf\_event\_paranoid} is 4, which denies hardware
-counters to unprivileged users (\code{artifacts/gb10/px12\_perf.txt}).
+While anything runs, \code{nvidia-smi} samples device-wide figures such as
+utilization, clocks and power (\code{artifacts/gb10/px12\_nvidia\_smi.txt}
+shows 96\% utilization at 21.8~W and 2528~MHz with another tenant's work on
+the device). During this session the profiling script recorded 43--54~W and
+2476--2496~MHz while the training jobs were running (\code{conditions.txt}).
+Note that utilization in \code{nvidia-smi} is the fraction of time during which
+any kernel was resident; it says nothing about how well that kernel used the
+SMs, and for that Table~\ref{tab:ncu-suite} is the proper measure. On the CPU
+side \code{perf} is installed on the \GB{}, but
+\code{/proc/sys/kernel/perf\_event\_paranoid} is set to 4, which denies the
+hardware counters to unprivileged users (\code{artifacts/gb10/px12\_perf.txt}).
 
 \section{A method}
 \label{sec:prof-method}
 
-The session suggests an order of work.
+From this session I would suggest the following order of work.
 
 \begin{enumerate}
-\item Time the program from outside, several times, and note what else runs
-  on the machine.
-\item Run Nsight Systems on the whole program. Find where the GPU is busy, where
-  it is idle (compilation, copies, the host), and whether the host or the
-  device is the bottleneck. Read the API table as waiting time.
-\item Pick the kernel that dominates and run Nsight Compute on one launch of
-  it. Read Speed of Light first (compute- or memory-bound, or neither), then
-  occupancy and launch statistics (is the device full?), then warp state
-  statistics (what are the warps waiting for?).
+\item Time the program from the outside, several times, and note what else is
+  running on the machine.
+\item Run Nsight Systems on the whole program. Find where the GPU is busy and
+  where it is idle (compilation, copies, the host), and whether the host or
+  the device is the bottleneck. Read the API table as waiting time.
+\item Pick the kernel which dominates, and run Nsight Compute on one launch of
+  it. Read the Speed of Light section first (compute-bound, memory-bound, or
+  neither), then the occupancy and launch statistics (is the device full?),
+  and then the warp state statistics (what are the warps waiting for?).
 \item Map the dominant stall back to the source: which loads, from which
-  threads, with which addresses. In this session it was the pattern of
-  addresses across the lanes of a warp, which no counter names directly but
-  every counter pointed to.
-\item Change one thing, profile again, and compare per-cycle metrics, not
-  durations, when the machine is shared.
+  threads, with which addresses. In this session the culprit was the pattern
+  of addresses across the lanes of a warp, which no counter names directly but
+  to which every counter pointed.
+\item Change one thing at a time, profile again, and, when the machine is
+  shared, compare the per-cycle metrics rather than the durations.
 \end{enumerate}
 
 \section{Summary}
 
 \begin{enumerate}
 \item Nsight Systems and Nsight Compute run from the command line on the \GB{}
-  without root; \code{nvprof} on the Jetson TX2 does not collect counters for
-  an unprivileged user.
+  without root, whereas \code{nvprof} on the Jetson TX2 does not collect
+  counters for an unprivileged user.
 \item The Nsight Systems summary shows where the host waited and which kernels
-  ran; its traces, exported as CSV, give timelines to scale. In this session
-  they showed the GPU idle for 1.8~s while Julia compiled its kernels, and the
-  sort and Floyd--Warshall programs to be device-bound, not launch-bound.
-\item Nsight Compute explained why the first CUDA Gold kernel was slow: 92\%
-  of scheduler cycles without an eligible warp, the warps waiting on L1 loads
-  of 32 different sequences per warp instruction.
+  ran, and its traces, exported as CSV, give timelines drawn to scale. In this
+  session they showed the GPU idle for 1.8~s while Julia compiled its kernels,
+  and they showed the sort and Floyd--Warshall programs to be device-bound
+  rather than launch-bound.
+\item Nsight Compute explained why the first CUDA Gold kernel was slow: in
+  92\% of scheduler cycles there was no eligible warp, because the warps were
+  waiting on L1 loads from 32 different sequences per warp instruction.
 \item Sharing the sequence $b$ across a block through shared memory made the
   kernel compute-bound (IPC 0.30 $\to$ 3.07) and 12.9 times faster on the
-  \GB; the same change gave 14.4 times on the Tegra~X2 and 10.8 times on the
+  \GB; the same change gave a factor of 14.4 on the Tegra~X2 and 10.8 on the
   Quadro K600.
-\item On a shared GPU, durations under the profiler vary with the other
-  tenants and with the clock; per-cycle metrics are the ones to compare.
+\item On a shared GPU the durations measured under the profiler vary with the
+  other tenants and with the clock, so the per-cycle metrics are the ones to
+  compare.
 \end{enumerate}
 
 \section{Exercises}
 
 \begin{enumerate}
-\item Profile \code{gold\_opt} with \code{--section SourceCounters} and find
-  the source line of v0 with the most stall samples.
-\item Run v2 with blocks of 64, 256 and 512 threads and explain the change in
+\item Profile \code{gold\_opt} with \code{--section SourceCounters}, and find
+  the source line of v0 which has the most stall samples.
+\item Run v2 with blocks of 64, 256 and 512 threads, and explain the change in
   occupancy and IPC.
-\item For $n = 11$ v2 uses 93 registers per thread
-  (\code{artifacts/gb10/gold\_opt\_ptxas.txt}). What occupancy does that
-  allow on the \GB? Measure it, and try \code{\_\_launch\_bounds\_\_} to
-  trade registers for occupancy.
+\item For $n = 11$, v2 uses 93 registers per thread
+  (\code{artifacts/gb10/gold\_opt\_ptxas.txt}). What occupancy does this allow
+  on the \GB? Measure it; then, in order to trade registers for occupancy,
+  try \code{\_\_launch\_bounds\_\_}.
 \item Open \code{julia.nsys-rep} in the Nsight Systems GUI and find the
   \code{cuModuleLoadDataEx} calls on the timeline. Then call the Julia
-  \code{mapreduce} twice in one session and show that the second call has no
-  module load.
+  \code{mapreduce} twice in one session, and show that the second call does
+  not load a module.
 \item Build \code{gold\_f\_gpu} and \code{gold\_stdpar\_gpu} with
-  \code{-gpu=mem:separate}, trace them, and find the copies that managed
-  memory removed.
-\item Repeat Table~\ref{tab:ncu-gold} on an idle \GB{} and check which rows
-  change.
+  \code{-gpu=mem:separate}, trace them, and find the copies which managed
+  memory had removed.
+\item Repeat Table~\ref{tab:ncu-gold} on an idle \GB{}, and check which of its
+  rows change.
 \end{enumerate}

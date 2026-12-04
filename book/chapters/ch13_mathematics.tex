@@ -1,20 +1,22 @@
 \chapter{Computational Mathematics on the GPU}
 \label{ch:math}
 
-This chapter collects the numerical building blocks that the case studies of
-Part~III rely on: numerical integration (the calculation of $\pi$), least
-squares line fitting, the representation and evaluation of polynomials,
-Boolean functions as bit vectors, dense matrix multiplication, and the
-solution of equations in one complex variable. Two of them, the $\pi$ kernel
-and the matrix product, are measured on all four machines; the others are
-described and mapped onto the same two patterns.
+Although the purpose of computing is insight and not numbers\footnote{Attributed to Richard W.\ Hamming.}, a good deal
+of that insight has first to be computed. In this chapter we collect the
+numerical building blocks on which the case studies of Part~III rely, namely
+numerical integration (the calculation of $\pi$), least squares line
+fitting, the representation and evaluation of polynomials, Boolean functions
+as bit vectors, dense matrix multiplication, and the solution of equations
+in one complex variable. Two of them, the $\pi$ kernel and the matrix
+product, are measured on all four machines; the others we describe and map
+onto the same two patterns.
 
 \begin{cellnote}
-In the Cell book this chapter was written around the SPU's four-wide single
-precision vector registers: every algorithm was first stated in Lisp and then
-recast with \code{vec\_float4} intrinsics, and double precision was the weak
-spot of the first Cell (the PowerXCell~8i repaired it). On the GPU the roles
-are the following.
+In the Cell book this chapter was written around the four-wide single
+precision vector registers of the SPU. Every algorithm was first stated in
+Lisp and then recast with \code{vec\_float4} intrinsics, and double
+precision was the weak spot of the first Cell (the PowerXCell~8i repaired
+it). On the GPU the roles change as follows.
 \begin{itemize}\setlength{\itemsep}{1pt}
 \item \emph{SIMD across four lanes} becomes \emph{one thread per element or
   per chunk}; the scalar function is written once (\code{HD}, that is
@@ -25,59 +27,63 @@ are the following.
 \item \emph{Local store blocking} of matrices becomes \emph{tiles in shared
   memory}.
 \item \emph{The SDK BLAS on the SPEs} becomes cuBLAS (Chapter~\ref{ch:libraries}).
-\item \emph{Slow double precision} survives the change of architecture: it is
-  the one place in this chapter where the \GB{} GPU does not clearly beat its
-  own CPU.
+\item \emph{Slow double precision} survives the change of architecture; it
+  is the one place in this chapter where the \GB{} GPU does not clearly beat
+  its own CPU.
 \end{itemize}
 \end{cellnote}
 
 \section{Introduction}
 
-Most published GPU work, like most published Cell work before it, is in single
-precision: image processing, signal processing, dense linear algebra and, more
-recently, neural networks, which have moved further down to 16- and 8-bit
-formats. Computational mathematics does not always have that freedom. A
-quadrature rule with half a billion points, a least squares fit over a long
-record, or the winding number of a function around a contour all accumulate
-rounding error, and the natural type is \code{double}. We therefore measure
-one kernel in each precision. The $\pi$ kernel is double precision and
-dominated by a division; the matrix product is single precision and dominated
-by multiply-adds. They mark the two ends of what the hardware of
-Chapter~\ref{ch:gpu} offers.
+Most published GPU work, like most published Cell work before it, is done in
+single precision; image processing, signal processing, dense linear algebra
+and, more recently, neural networks (which have moved further down, to 16-
+and 8-bit formats) all fall into this category. Computational mathematics
+does not always have that freedom. A quadrature rule with half a billion
+points, a least squares fit over a long record, or the winding number of a
+function around a contour will each accumulate rounding error, and the
+natural type for them is \code{double}. We therefore measure one kernel in
+each precision. The $\pi$ kernel is in double precision and is dominated by
+a division, whereas the matrix product is in single precision and is
+dominated by multiply-adds; between them they mark the two ends of what the
+hardware of Chapter~\ref{ch:gpu} has to offer.
 
-A second theme is reproducibility. A numerical result that differs between
-the CPU and the GPU is hard to debug, so each kernel prints a check value and
-the aggregation script compares it across every device. How the summation is
-organized decides whether the comparison can be exact.
+A second theme of this chapter is reproducibility. A numerical result which
+differs between the CPU and the GPU is hard to debug, so each kernel prints a
+check value, and the aggregation script compares that value across every
+device. As we shall see, the way in which the summation is organized decides
+whether the comparison can be exact.
 
 \section{Calculating $\pi$}
 \label{ch13:sec:pi}
 
 The original chapter estimated $\pi$ by throwing random points into a square
-and counting those that fall inside the inscribed circle. That method is
-still the first parallel program many people write, and the repository has a
-Fortran version of it with OpenMP (\code{src/Chapter2/calculatepi.f90}). Its
-error decreases only as $1/\sqrt{n}$, and its result depends on the random
-number generator and on how the stream is split between threads, which makes
-it a poor check value. We use a deterministic rule instead:
+and counting those which fall inside the inscribed circle. That method is
+still the first parallel program which many people write, and the
+repository has a Fortran version of it with OpenMP
+(\code{src/Chapter2/calculatepi.f90}). However, its error decreases only as
+$1/\sqrt{n}$, and its result depends both on the random number generator and
+on how the stream is split between threads, which makes it a poor check
+value. We use a deterministic rule instead:
 \begin{equation}
   \pi = \int_0^1 \frac{4}{1+x^2}\,dx \;\approx\;
   h \sum_{i=0}^{n-1} \frac{4}{1 + x_i^2},
   \qquad x_i = (i + \tfrac12)\,h,\quad h = \frac1n .
   \label{ch13:eq:pi}
 \end{equation}
-The midpoint rule has error $O(h^2)$, so with $n = 2^{29}$ points the
+Since the midpoint rule has error $O(h^2)$, with $n = 2^{29}$ points the
 truncation error is far below the rounding error of the sum.
 
 \subsection{Chunks}
 
-The sum in (\ref{ch13:eq:pi}) is a reduction, and a reduction is where CPU and
-GPU programs usually part ways: OpenMP adds the terms in one order per
-thread, a GPU reduction adds them in a tree. We remove the difference by
-fixing the order in the algorithm. The index range is cut into chunks of
-$2^{14}$ points. One chunk is summed left to right by one function,
-\code{chunk\_sum}; the chunk sums are stored in an array; the host adds that
-array left to right. Figure~\ref{ch13:fig:chunks} shows the arrangement.
+The sum in (\ref{ch13:eq:pi}) is a reduction, and it is usually at a
+reduction that CPU and GPU programs part ways; OpenMP adds the terms in one
+order per thread, while a GPU reduction adds them in a tree. We remove the
+difference by fixing the order in the algorithm itself. The index range is
+cut into chunks of $2^{14}$ points, each chunk is summed left to right by one
+function, \code{chunk\_sum}, and the chunk sums are stored in an array which
+the host then adds, again left to right. Figure~\ref{ch13:fig:chunks} shows
+the arrangement.
 
 \lstinputlisting[style=cuda, linerange={6-23}]{\benchsrc/pi.cpp}
 
@@ -108,22 +114,24 @@ algorithm, not by the scheduler, so all devices can produce the same bits.}
 \end{figure}
 
 On the CPU the loop over chunks is an OpenMP \code{parallel for} with a
-static schedule; on the GPU it is a grid of blocks of 128 threads. With
-$n = 2^{29}$ there are $32768$ chunks, so the device array is 256\,kB and the
-copy back to the host is negligible. It is included in the GPU time.
+static schedule, and on the GPU it is a grid of blocks of 128 threads. With
+$n = 2^{29}$ there are $32768$ chunks, so the device array is only 256\,kB and
+the copy back to the host is negligible; we nevertheless include it in the
+GPU time.
 
 \begin{measured}[Measured: one result on eleven configurations]
 Every CPU run (one thread and all threads on four machines) and every GPU run
 printed $\pi \approx 3.141592653589804$, an error of $1.07\times10^{-14}$,
 and the check values are identical to the last bit (relative spread $0$ over
-the 11 runs in \code{data/summary.txt}). The builds did not produce
-equivalent code: \code{nvcc} contracts $1 + x\cdot x$ into a fused
+the 11 runs in \code{data/summary.txt}). Note that the builds did not
+produce equivalent code. \code{nvcc} contracts $1 + x\cdot x$ into a fused
 multiply-add (\code{fma.rn.f64} in the PTX,
-\code{artifacts/gb10/pi\_sm121.ptx}), and a build with \code{-fmad=false}
-prints the identical value 3.141592653589804
-(\code{artifacts/gb10/px04\_pi\_fmad.txt}). Different code gave the same
-result for this input. That is an observation about these builds, not a
-guarantee; Chapter~\ref{ch:geometry} returns to the question.
+\code{artifacts/gb10/pi\_sm121.ptx}), and yet a build with
+\code{-fmad=false} prints the identical value 3.141592653589804
+(\code{artifacts/gb10/px04\_pi\_fmad.txt}); different code gave the same
+result for this input. I regard this as an observation about these builds
+rather than a guarantee, and Chapter~\ref{ch:geometry} returns to the
+question.
 \end{measured}
 
 \subsection{Results}
@@ -134,78 +142,81 @@ Rate in $10^9$ integrand evaluations per second.}
 \benchtab{pi}{The $\pi$ kernel. The last column is the speed-up over one
 thread of the same machine (for a GPU: over one thread of its host).}
 
-Figure~\ref{fig:pi} and Table~\ref{tab:pi} show the least flattering picture
-of the GPUs in the whole suite. The \GB{} GPU evaluates $14.5\times10^9$
-points per second, but 20 threads of the CPU beside it reach
-$12.1\times10^9$: 37.1\,ms against 44.2\,ms. The Quadro K600
-($0.61\times10^9$) is eight times slower than the 24 threads of the Xeon it
-is plugged into ($4.94\times10^9$). Only on the Jetson does the GPU win
-clearly, $0.72\times10^9$ against $0.23\times10^9$ for four Cortex-A57
-threads, and that says as much about the A57 as about the GPU: one A57
-thread manages $0.067\times10^9$ points per second, thirteen times fewer than
-one Cortex-A725 thread of the \GB{} and 28 times fewer than one Cortex-X925
-thread.
+Figure~\ref{fig:pi} and Table~\ref{tab:pi} give the least flattering
+picture of the GPUs in the whole suite. The \GB{} GPU evaluates
+$14.5\times10^9$ points per second, but the 20 threads of the CPU beside it
+reach $12.1\times10^9$, that is 37.1\,ms against 44.2\,ms. The Quadro K600
+($0.61\times10^9$) is eight times slower than the 24 threads of the Xeon
+into which it is plugged ($4.94\times10^9$). Only on the Jetson does the GPU
+win clearly, with $0.72\times10^9$ against $0.23\times10^9$ for four
+Cortex-A57 threads, and even that says as much about the A57 as about the
+GPU; one A57 thread manages $0.067\times10^9$ points per second, thirteen
+times fewer than one Cortex-A725 thread of the \GB{} and 28 times fewer than
+one Cortex-X925 thread.
 
 At a larger size the order flips. With $2^{34}$ points
 (Table~\ref{tab:scale} in Appendix~\ref{app:machines}) the \GB{} GPU needs
-1.05\,s and the 20 CPU threads 920\,ms. The GPU rate is essentially
-unchanged ($16.3\times10^9$ against $14.5\times10^9$ points per second), so
-the GPU was not held back by launch overhead at the small size. The CPU rate
-rises by 54\% (12.1 to $18.7\times10^9$ points per second) between a 44\,ms
-and a 0.92\,s run. We have not established why: OpenMP thread start-up
-costs microseconds and cannot explain it, and host performance counters
-were not available to us (Chapter~\ref{ch:cpu}).
+1.05\,s and the 20 CPU threads 920\,ms. Since the GPU rate is essentially
+unchanged ($16.3\times10^9$ against $14.5\times10^9$ points per second), the
+GPU was evidently not held back by launch overhead at the small size. The
+CPU rate, on the other hand, rises by 54\% (12.1 to $18.7\times10^9$ points
+per second) between a 44\,ms and a 0.92\,s run, and I have not been able to
+establish why. OpenMP thread start-up costs microseconds and cannot explain
+it, and host performance counters were not available to us
+(Chapter~\ref{ch:cpu}).
 
-The reason is in the inner loop: one double precision division per point,
-with nothing to hide it behind. Nsight Compute confirms it: FP64 is the
-busiest pipeline (72.5\%), the kernel reaches 56\% of the FP64 peak (the
-FP32:FP64 ratio of the device is 64:1), and it executes 8 fused and 4 other
-FP64 instructions per point, because the division is expanded into a
-reciprocal estimate (\code{MUFU.RCP64H}) refined by \code{DFMA} Newton
-steps. Of the 70.1 cycles between two instructions of a warp, 49.1 are
-spent waiting for the result of such a special-function operation, and
-memory throughput is 0.01\%. The launch fills only 0.44
-of a wave (42\% achieved occupancy), but the $2^{34}$ run, with $2^{20}$
-threads, is only 12\% faster, which confirms the FP64 bound. The kernel touches no memory, so the
-240\,GB/s of Chapter~\ref{ch:memory} are of no use, and the work of a thread
-is a chain of $2^{14}$ divisions and additions. Compare the single precision
-matrix product later in this chapter, where the same GPU is 17 times faster
-than the same 20 threads with a kernel we wrote ourselves and 147 times
-faster with cuBLAS. We did not measure a single precision variant of the
-$\pi$ kernel; it would need a different rule, because $2^{29}$ single
-precision terms cannot be summed this way to any useful accuracy.
+Why is the GPU so modest here? The answer lies in the inner loop, which
+performs one double precision division per point with nothing to hide it
+behind. Nsight Compute confirms this. FP64 is the busiest pipeline (72.5\%),
+the kernel reaches 56\% of the FP64 peak (the FP32:FP64 ratio of the device
+is 64:1), and it executes 8 fused and 4 other FP64 instructions per point,
+since the division is expanded into a reciprocal estimate
+(\code{MUFU.RCP64H}) refined by \code{DFMA} Newton steps. Of the 70.1 cycles
+between two instructions of a warp, 49.1 are spent waiting for the result of
+such a special-function operation, while memory throughput is 0.01\%. The
+launch fills only 0.44 of a wave (42\% achieved occupancy), but the $2^{34}$
+run, with $2^{20}$ threads, is only 12\% faster, which confirms that the
+kernel is bound by FP64. As the kernel touches no memory, the 240\,GB/s of
+Chapter~\ref{ch:memory} are of no use to it, and the work of each thread is a
+chain of $2^{14}$ divisions and additions. Compare this with the single
+precision matrix product later in this chapter, where the same GPU is 17
+times faster than the same 20 threads with a kernel we wrote ourselves, and
+147 times faster with cuBLAS. We did not measure a single precision variant
+of the $\pi$ kernel; it would need a different rule, since $2^{29}$ single
+precision terms cannot be summed in this way to any useful accuracy.
 
-The practical conclusions are the ones the Cell book drew for the first SPE:
-keep double precision for the places that need it; when a double precision
-kernel is dominated by division, expect a GPU of this class to be comparable
-to a good multicore CPU, not an order of magnitude ahead; and measure before
-porting.
+The practical conclusions are the same as those the Cell book drew for the
+first SPE. Keep double precision for the places which need it; when a double
+precision kernel is dominated by division, expect a GPU of this class to be
+comparable to a good multicore CPU rather than an order of magnitude ahead
+of it; and, above all, measure before porting.
 
 \subsection{The same kernel in ISO languages}
 
-Chapter~\ref{ch:iso} writes this kernel as a Fortran \code{do concurrent}
-with \code{reduce}, as a C++ \code{std::transform\_reduce}, and as a Julia
-\code{mapreduce}. On the \GB{} the Fortran and C++ versions take 33.0\,ms and
-33.2\,ms on the GPU, against the 37.1\,ms of the CUDA kernel above. The
-compiler's own reduction is slightly faster than our chunked one, at the
-price of an unspecified summation order: the GPU and multicore builds of the
-Fortran program print values that differ in the 14th decimal.
+In Chapter~\ref{ch:iso} we write this kernel as a Fortran
+\code{do concurrent} with \code{reduce}, as a C++
+\code{std::transform\_reduce}, and as a Julia \code{mapreduce}. On the \GB{}
+the Fortran and C++ versions take 33.0\,ms and 33.2\,ms on the GPU, against
+the 37.1\,ms of the CUDA kernel above. Thus the compiler's own reduction is
+slightly faster than our chunked one, but at the price of an unspecified
+summation order, and indeed the GPU and multicore builds of the Fortran
+program print values which differ in the 14th decimal.
 
 \section{Line fitting}
 
-Given $n$ samples $(x_i, y_i)$ the least squares line $y = a + b\,x$ follows
-from four sums:
+Given $n$ samples $(x_i, y_i)$, the least squares line $y = a + b\,x$
+follows from four sums:
 \begin{equation}
   b = \frac{n\,S_{xy} - S_x S_y}{n\,S_{xx} - S_x^2}, \qquad
   a = \frac{S_y - b\,S_x}{n},
   \label{ch13:eq:fit}
 \end{equation}
 with $S_x = \sum x_i$, $S_y = \sum y_i$, $S_{xx} = \sum x_i^2$,
-$S_{xy} = \sum x_i y_i$. On the SPU the sums were vector accumulators
-updated four samples at a time. On the GPU they are one reduction that
-carries a small structure, and the chunk scheme of
-Section~\ref{ch13:sec:pi} applies unchanged: a thread walks its chunk and
-writes one record of partial sums, and the host combines the records.
+$S_{xy} = \sum x_i y_i$. On the SPU the sums were vector accumulators,
+updated four samples at a time. On the GPU they become a single reduction
+which carries a small structure, and the chunk scheme of
+Section~\ref{ch13:sec:pi} applies unchanged; each thread walks its chunk and
+writes one record of partial sums, and the host then combines the records.
 
 \begin{lstlisting}[style=cuda]
 struct Sums { double sx, sy, sxx, sxy; };
@@ -221,34 +232,37 @@ HD static inline Sums chunk_fit(const float *x, const float *y,
 }
 \end{lstlisting}
 
-Two remarks. First, the data may be single precision while the sums are
-double; this costs little, because there is no division in the loop, and it
-protects the difference $n S_{xx} - S_x^2$ in (\ref{ch13:eq:fit}), which
-cancels badly when the $x_i$ are far from zero. Subtracting the mean of $x$
-first is better still. Second, unlike the $\pi$ kernel this loop reads
-memory: 8 bytes per sample and nothing else. We did not run this kernel. Its
-cost model is that of the triad of Chapter~\ref{ch:memory}: once the
-per-sample arithmetic is this light, we expect the rate to be set by memory
-bandwidth on the CPU and on the GPU alike.
+I should make two remarks about this code. First, the data may be in single
+precision while the sums are in double; this costs little, as there is no
+division in the loop, and it protects the difference $n S_{xx} - S_x^2$ in
+(\ref{ch13:eq:fit}), which cancels badly when the $x_i$ are far from zero
+(subtracting the mean of $x$ first is better still). Second, unlike the
+$\pi$ kernel this loop reads memory, 8 bytes per sample and nothing else. We
+did not run this kernel, but its cost model is that of the triad of
+Chapter~\ref{ch:memory}; once the per-sample arithmetic is as light as this,
+we expect the rate to be set by memory bandwidth on the CPU and on the GPU
+alike.
 
-Fitting many short lines at once (one per pixel of an image stack, one per
-sliding window of a signal) is the more common GPU use. Then each thread owns
-one complete fit and no cross-thread reduction is needed at all.
+The more common use on a GPU is to fit many short lines at once, one per
+pixel of an image stack, say, or one per sliding window of a signal. In that
+case each thread owns one complete fit, and no cross-thread reduction is
+needed at all.
 
 \section{Representing monomials and polynomials}
 
-The original chapter motivated multivariate polynomials with algebraic
-geometry: the kinematic equations of a robot arm, the implicit form of a
-parametric curve in CAD, and Gr\"obner basis computations that eliminate
-variables from such systems. The data structure is the same in all of them.
-A monomial $c\,x_0^{e_0} x_1^{e_1}\cdots x_{k-1}^{e_{k-1}}$ is a coefficient
-and an exponent vector; a polynomial is a list of monomials kept sorted in a
-monomial order (lexicographic, or graded by total degree).
+The original chapter motivated multivariate polynomials with examples from
+algebraic geometry, such as the kinematic equations of a robot arm, the
+implicit form of a parametric curve in CAD, and the Gr\"obner basis
+computations which eliminate variables from such systems. In all of them the
+data structure is the same. A monomial
+$c\,x_0^{e_0} x_1^{e_1}\cdots x_{k-1}^{e_{k-1}}$ is a coefficient together
+with an exponent vector, and a polynomial is a list of monomials kept sorted
+in some monomial order (lexicographic, or graded by total degree).
 
 For the SPU the exponent vector was packed into one 128-bit register, 16
-variables of 8 bits each, so that multiplying two monomials was one vector
+variables of 8 bits each, so that multiplying two monomials took one vector
 addition and comparing them one vector compare. The same packing serves the
-GPU, with two 64-bit words in place of the register:
+GPU equally well, with two 64-bit words in place of the register:
 
 \begin{lstlisting}[style=cuda]
 struct Mono { uint64_t e[2]; };            // 16 exponents, 8 bits each
@@ -265,18 +279,18 @@ HD static inline bool mono_less(Mono a, Mono b, int da, int db) {
 
 The additions do not carry between fields as long as no exponent exceeds
 255, which the caller has to guarantee. A polynomial is then stored as a
-structure of arrays: one array of coefficients, one of packed exponents, one
-of total degrees. Chapter~\ref{ch:geometry} explains why this layout, and not
-an array of monomial structures, is the one to use on a GPU.
+structure of arrays, with one array of coefficients, one of packed exponents
+and one of total degrees; Chapter~\ref{ch:geometry} explains why this layout,
+rather than an array of monomial structures, is the one to use on a GPU.
 
-What parallelizes is the product of two polynomials with $p$ and $q$ terms:
-the $p\,q$ monomial products are independent (one thread each), and
-collecting like terms is a sort by exponent followed by a reduction over
-equal keys. The sort is the expensive part; Chapter~\ref{ch:basic} measures
-our bitonic network at $260\times10^6$ keys per second on the \GB{} for
-$2^{22}$ 32-bit keys. Gr\"obner basis algorithms as a whole are irregular
-and dominated by exact rational or modular arithmetic; we did not port one
-and make no claim about them.
+The operation which parallelizes well is the product of two polynomials with
+$p$ and $q$ terms. The $p\,q$ monomial products are independent (one thread
+each), and collecting like terms amounts to a sort by exponent followed by a
+reduction over equal keys. The sort is the expensive part, and
+Chapter~\ref{ch:basic} measures our bitonic network at $260\times10^6$ keys
+per second on the \GB{} for $2^{22}$ 32-bit keys. Gr\"obner basis algorithms
+as a whole, however, are irregular and dominated by exact rational or modular
+arithmetic; we did not port one, and I make no claim about them.
 
 \section{Evaluating polynomials}
 
@@ -285,10 +299,11 @@ and make no claim about them.
 A univariate polynomial $p(x) = \sum_{k=0}^{d} a_k x^k$ is evaluated with
 $d$ multiplications and $d$ additions by Horner's rule,
 $p(x) = (\cdots(a_d x + a_{d-1})x + \cdots)x + a_0$. The recurrence is
-sequential in $k$, so one evaluation does not parallelize, but nobody
-evaluates a polynomial once. With a million arguments the parallel loop is
-over the points: one GPU thread runs the whole Horner recurrence for its
-$x$, and each step is a single multiply-add.
+sequential in $k$, so a single evaluation does not parallelize; but then
+nobody evaluates a polynomial only once. With a million arguments the
+parallel loop runs over the points, so that one GPU thread carries out the
+whole Horner recurrence for its own $x$, and each step is a single
+multiply-add.
 
 \begin{lstlisting}[style=cuda]
 HD static inline float horner(const float *a, int d, float x) {
@@ -298,125 +313,130 @@ HD static inline float horner(const float *a, int d, float x) {
 }
 \end{lstlisting}
 
-The coefficients are shared by all threads and are read-only, so a small
-device array that stays in the cache is enough. The structure of this
+Since the coefficients are shared by all threads and are read-only, a small
+device array which stays in the cache is sufficient. The structure of this
 kernel, a short dependent recurrence per thread over a read-only table, is
-that of the matched filter of Chapter~\ref{ch:sar}, where each output sample
-is a 256-term complex sum. The measurements of that chapter are the best
-guide we have, since we did not time polynomial evaluation separately.
+the same as that of the matched filter of Chapter~\ref{ch:sar}, where each
+output sample is a 256-term complex sum. As we did not time polynomial
+evaluation separately, the measurements of that chapter are the best guide
+we have.
 
 \subsection{Fixed step}
 
 When the arguments are equidistant, $x_j = x_0 + j\,\delta$, the SPU version
-exploited the regularity. A classical way to do so is forward differences:
-after $d+1$ start values each further value costs $d$ additions and no
-multiplication. On a GPU this is the wrong trade. Forward differences make
-point $j$ depend on point $j-1$, which destroys the independence between
-threads, and rounding errors accumulate along the run. With a multiply-add
-per coefficient available, the direct evaluation at $x_0 + j\,\delta$ in
-thread $j$ is the better choice. The fixed step still matters, for a
-different reason: the argument is computed from the thread index, so the
-kernel has no input array to read, exactly as in the $\pi$ kernel.
-Section~\ref{ch13:sec:complex} uses this to sample a function along a
-contour.
+exploited the regularity. A classical way of doing so is by forward
+differences, where after $d+1$ start values each further value costs $d$
+additions and no multiplication. On a GPU, however, this is the wrong
+trade. Forward differences make point $j$ depend on point $j-1$, which
+destroys the independence between threads, and rounding errors accumulate
+along the run. With a multiply-add per coefficient available, direct
+evaluation at $x_0 + j\,\delta$ in thread $j$ is the better choice. The fixed
+step still matters, but for a different reason: since the argument is
+computed from the thread index, the kernel has no input array to read,
+exactly as in the $\pi$ kernel. In Section~\ref{ch13:sec:complex} we use this
+to sample a function along a contour.
 
 \subsection{Parallel evaluation of one polynomial}
 
 For a single argument and a very high degree, Estrin's scheme rearranges
-Horner's rule into a tree: pair the coefficients as $a_{2k} + a_{2k+1}x$,
-then combine pairs with $x^2$, quadruples with $x^4$, and so on. The depth is
-$\lceil\log_2 (d+1)\rceil$ instead of $d$. On a superscalar CPU or within a
-SIMD register this shortens the dependency chain; across GPU threads it is
-only worth a launch for very high degrees. It is the same up-sweep as a
-parallel reduction, with the multiplier squared at each level.
+Horner's rule into a tree. We pair the coefficients as $a_{2k} + a_{2k+1}x$,
+then combine pairs with $x^2$, quadruples with $x^4$, and so on, so that the
+depth is $\lceil\log_2 (d+1)\rceil$ instead of $d$. On a superscalar CPU, or
+within a SIMD register, this shortens the dependency chain; across GPU
+threads it is worth a launch only for very high degrees. It is in fact the
+same up-sweep as in a parallel reduction, with the multiplier squared at
+each level.
 
 \subsection{An iteration with data-dependent length}
 
-The original illustrated parallel polynomial evaluation with the Mandelbrot
-set: iterate $z \leftarrow z^2 + c$ from $z = 0$ and record after how many
-steps $|z|$ exceeds 2. Every point $c$ of the image is independent, and the
-number of iterations varies from one to the iteration limit between
-neighboring pixels. That variation is the real lesson of the example. In a
-SIMD register all four lanes iterate until the slowest one finishes; in a
-GPU warp all 32 threads do. We did not measure a Mandelbrot kernel because
-the suite already contains a cleaner instance of the same behavior: the
-Collatz kernel of Chapter~\ref{ch:basic}, an integer iteration whose length
-varies between 0 and 704 steps for start values below $2^{24}$. There the
-\GB{} GPU performs $395\times10^9$ steps per second, 20 times the rate of
-its 20 CPU threads, so divergence within a warp is a cost but not a
-prohibitive one. Chapter~\ref{ch:optimization} discusses it further.
+The original chapter illustrated parallel polynomial evaluation with the
+Mandelbrot set, in which we iterate $z \leftarrow z^2 + c$ from $z = 0$ and
+record after how many steps $|z|$ exceeds 2. Every point $c$ of the image is
+independent, and the number of iterations varies, between neighboring
+pixels, from one to the iteration limit. This variation is the real lesson
+of the example: in a SIMD register all four lanes iterate until the slowest
+one finishes, and in a GPU warp all 32 threads do the same. We did not
+measure a Mandelbrot kernel, since the suite already contains a cleaner
+instance of this behavior in the Collatz kernel of Chapter~\ref{ch:basic},
+an integer iteration whose length varies between 0 and 704 steps for start
+values below $2^{24}$. There the \GB{} GPU performs $395\times10^9$ steps
+per second, 20 times the rate of its 20 CPU threads, so that divergence
+within a warp is a cost, but not a prohibitive one; we discuss it further in
+Chapter~\ref{ch:optimization}.
 
 \section{Evaluating Boolean functions}
 
-When the coefficients and variables are restricted to $\{0,1\}$ a monomial
-is a product of literals and can be stored as two bit masks: the variables
-that must be 1 and the variables that must be 0. For
+When the coefficients and variables are restricted to $\{0,1\}$, a monomial
+is a product of literals and can be stored as two bit masks, one for the
+variables which must be 1 and one for the variables which must be 0. For
 $f(x_0,x_1,x_2) = x_0\bar{x}_1x_2 + \bar{x}_0x_1\bar{x}_2$ the two monomials
 are $(\texttt{101},\texttt{010})$ and $(\texttt{010},\texttt{101})$. An
 assignment $x$, itself a bit vector, satisfies a monomial when
 \code{(x \& pos) == pos} and \code{(x \& neg) == 0}.
 
-There are two ways to use 64-bit words here, and they should not be
-confused. The representation above uses one word per \emph{assignment} and
-tests the variables in parallel. The other, bit-parallel simulation, uses
-one word per \emph{variable} and carries 64 assignments at once, so that an
-AND gate is one \code{\&} for 64 input patterns. The second form is the one
-that scales, and it is the engine of the power estimation kernel of
-Chapter~\ref{ch:power}, which follows each word of 64 patterns through
-16384 gates in one thread and reaches $1853\times10^9$ gate-pattern
-evaluations per second on the \GB{} GPU. The population count that turns a
-result word into a probability is the intrinsic \code{\_\_popcll} on the
-device; the merit factor kernel of Chapter~\ref{ch:basic} is built on it.
+There are two ways of using 64-bit words here, and the reader should take
+care not to confuse them. The representation above uses one word per
+\emph{assignment} and tests the variables in parallel. The other,
+bit-parallel simulation, uses one word per \emph{variable} and carries 64
+assignments at once, so that an AND gate becomes one \code{\&} for 64 input
+patterns. It is the second form which scales, and it is the engine of the
+power estimation kernel of Chapter~\ref{ch:power}, which follows each word of
+64 patterns through 16384 gates in one thread and reaches $1853\times10^9$
+gate-pattern evaluations per second on the \GB{} GPU. The population count
+which turns a result word into a probability is the intrinsic
+\code{\_\_popcll} on the device, and the merit factor kernel of
+Chapter~\ref{ch:basic} is built upon it.
 
 \section{Parallel matrix functions}
 \label{ch13:sec:matmul}
 
 For matrices the advice of the original chapter was to use the SDK, and that
-advice stands: Chapter~\ref{ch:libraries} lists what cuBLAS, cuSOLVER and
-cuSPARSE provide. We nevertheless write the matrix product by hand, twice,
-because it is the standard example for the memory hierarchy of the device
-and because the gap between our kernels and the library is itself a
+advice still stands; Chapter~\ref{ch:libraries} lists what cuBLAS, cuSOLVER
+and cuSPARSE provide. We nevertheless write the matrix product by hand, and
+twice over, since it is the standard example for the memory hierarchy of the
+device and since the gap between our kernels and the library is itself a
 measurement worth having. The problem is $C = A\,B$ for $n\times n$ single
-precision matrices in row-major storage, $n = 1536$; it costs $2n^3 =
+precision matrices in row-major storage, with $n = 1536$, and it costs $2n^3 =
 7.25\times10^9$ floating point operations.
 
 \subsection{CPU reference}
 
-The CPU version orders the loops $i$, $k$, $j$. The innermost loop then
-runs along a row of $B$ and a row of $C$ with unit stride and vectorizes;
-the outer loop over rows of $C$ is parallel.
+The CPU version orders the loops as $i$, $k$, $j$. The innermost loop then
+runs along a row of $B$ and a row of $C$ with unit stride, and vectorizes,
+while the outer loop over the rows of $C$ is parallel.
 
 \lstinputlisting[style=cuda, linerange={88-98}]{\benchsrc/matmul.cpp}
 
-It is not blocked for the cache and it is not a tuned BLAS; no CPU BLAS was
-measured. It is what a careful programmer writes in ten lines, which is the
-fair comparison for the ten-line GPU kernels that follow.
+This loop nest is neither blocked for the cache nor a tuned BLAS, and no CPU
+BLAS was measured. It is what a careful programmer writes in ten lines, and
+as such it is the fair comparison for the ten-line GPU kernels which follow.
 
 \subsection{One thread per element}
 
-The first GPU kernel assigns one thread to each element of $C$ and lets it
+Our first GPU kernel assigns one thread to each element of $C$ and lets it
 compute the inner product of a row of $A$ and a column of $B$:
 
 \lstinputlisting[style=cuda, linerange={11-18}]{\benchsrc/matmul.cpp}
 
-Each thread performs $2n$ loads from global memory. Per thread the column
-of $B$ is read with stride $n$, but the hardware sees the accesses of a
-warp: the 16 threads of a block row have consecutive $j$, so for each $k$
-they read \code{B[k*n+j]} as one contiguous 64-byte segment, and
-\code{A[i*n+k]} is the same address for all of them, a broadcast. The loads
-are coalesced.
+Each thread performs $2n$ loads from global memory. Seen from a single
+thread the column of $B$ is read with stride $n$, but the hardware sees the
+accesses of a whole warp. The 16 threads of a block row have consecutive
+$j$, so for each $k$ they read \code{B[k*n+j]} as one contiguous 64-byte
+segment, while \code{A[i*n+k]} is the same address for all of them, that is,
+a broadcast. The loads are therefore coalesced.
 
 \subsection{Tiles in shared memory}
 
-The second kernel is the classical tiled product. A block of $16\times16$
-threads owns a $16\times16$ tile of $C$. For each of the $n/16$ steps it
-copies one tile of $A$ and one tile of $B$ into shared memory, every thread
-loading exactly one element of each, and then every thread accumulates 16
-products from shared memory (Figure~\ref{ch13:fig:tiles}). A thread now
-makes $2n/16$ global loads instead of $2n$; the other operands come from the
-block's 2\,kB of shared memory. This is the GPU form of what the Cell book
-did with the SPE local store: bring a block into fast private memory, use
-every element many times, move on.
+The second kernel is the classical tiled product, in which a block of
+$16\times16$ threads owns a $16\times16$ tile of $C$. For each of the $n/16$
+steps the block copies one tile of $A$ and one tile of $B$ into shared
+memory, every thread loading exactly one element of each, and then every
+thread accumulates 16 products from shared memory
+(Figure~\ref{ch13:fig:tiles}). A thread now makes $2n/16$ global loads
+instead of $2n$, and the remaining operands come from the block's 2\,kB of
+shared memory. This is the GPU form of what the Cell book did with the SPE
+local store, where we brought a block into fast private memory, used every
+element of it many times, and moved on.
 
 \lstinputlisting[style=cuda, linerange={20-34}]{\benchsrc/matmul.cpp}
 
@@ -465,13 +485,13 @@ block then read their 32 operands from there.}
 \end{figure}
 
 The kernel requires $n$ to be a multiple of 16, which is why the benchmark
-uses 1536 and 8192. The two \code{\_\_syncthreads()} calls are both needed:
-the first so that no thread reads a tile before it is complete, the second
-so that no thread overwrites it while another is still reading.
+uses 1536 and 8192. Note that both \code{\_\_syncthreads()} calls are
+needed; the first ensures that no thread reads a tile before it is complete,
+and the second that no thread overwrites it while another is still reading.
 
 \subsection{The library}
 
-The third variant is one call:
+The third variant consists of a single call:
 
 \begin{lstlisting}[style=cuda]
 // row-major C = A*B is column-major C' = B'*A'
@@ -479,10 +499,10 @@ cublasSgemm(hd, CUBLAS_OP_N, CUBLAS_OP_N, n, n, n, &one, dB, n, dA, n,
             &zero, dC, n);
 \end{lstlisting}
 
-cuBLAS, like the Fortran BLAS it descends from, stores matrices by columns.
-Our arrays are stored by rows, so what cuBLAS sees in \code{dA} is $A^T$.
-Since $C^T = B^T A^T$, passing the operands in swapped order yields the
-row-major product without any transposition or copy.
+cuBLAS, like the Fortran BLAS from which it descends, stores matrices by
+columns. Our arrays are stored by rows, so what cuBLAS sees in \code{dA} is
+in fact $A^T$. Since $C^T = B^T A^T$, passing the operands in swapped order
+yields the row-major product without any transposition or copy.
 
 \subsection{Results}
 
@@ -494,57 +514,60 @@ GPU variants are the naive kernel, the tiled kernel and cuBLAS
 point operations).}
 
 Figure~\ref{fig:matmul} spans four orders of magnitude, from 2\,GFLOP/s for
-one Cortex-A57 thread to 16\,738\,GFLOP/s for cuBLAS on the \GB{}. We read
-it in three steps.
+one Cortex-A57 thread to 16\,738\,GFLOP/s for cuBLAS on the \GB{}, and we
+shall read it in three steps.
 
 \emph{CPUs.} One Cortex-A725 thread of the \GB{}'s CPU (15.2\,GFLOP/s) and
-one of the much older Xeon (13.0) are close; an X925 thread reaches 22.0.
-With all threads the Xeon is ahead, 250 against 114\,GFLOP/s, and it scales
-better: 19.2 times on 24 cores against 7.5 times on 20 (5.2 relative to an
-X925 thread). Ten of the \GB{}'s cores are the smaller Cortex-A725, and a
-static schedule gives them the same share of rows as the big cores
-(Chapter~\ref{ch:foundations} shows the scaling curve). The MacBook figures
-(5.96 and 36.5\,GFLOP/s) were taken on a heavily loaded machine and are
-lower bounds.
+one thread of the much older Xeon (13.0) are close, while an X925 thread
+reaches 22.0. With all threads the Xeon is ahead, at 250 against
+114\,GFLOP/s, and it also scales better: 19.2 times on 24 cores against 7.5
+times on 20 (5.2 relative to an X925 thread). Note that ten of the
+\GB{}'s cores are the smaller Cortex-A725, and a static schedule gives them
+the same share of rows as the big cores (Chapter~\ref{ch:foundations} shows
+the scaling curve). The MacBook figures (5.96 and 36.5\,GFLOP/s) were taken
+on a heavily loaded machine and should be read as lower bounds.
 
 \emph{Our GPU kernels.} The naive kernel reaches 8.0, 19.0 and
-1914\,GFLOP/s on the K600, the \TX{} and the \GB{}; tiling raises that to
-22.3, 57.6 and 2532. On the two small GPUs shared memory is worth a factor
-of 2.8 and 3.0. On the \GB{} it is worth 1.32. The device query of the
-\GB{} reports a 24\,MB second-level cache (Appendix~\ref{app:machines}),
-against 512\,kB on the \TX{}, and the three matrices of this problem occupy
-28\,MB. Nsight Compute shows that the naive kernel's reads are indeed
-served from cache, but mostly from the L1 of each SM: L1/TEX hit rate
-87.6\%, L2 hit rate 92.2\%, L1/TEX throughput 91.6\% against 29.2\% for
-the L2. The naive kernel is limited by L1 throughput. The tiled kernel moves
-that traffic to shared memory (L1/TEX throughput 79.4\%) and its warps
-stall 23.7 cycles per instruction waiting for the shared-memory pipe. At $n = 8192$, where the matrices take 805\,MB, both kernels slow
-down on the \GB{}, to 1279 and 1572\,GFLOP/s, and the benefit of tiling
-stays small at 1.23. Chapter~\ref{ch:optimization} takes this up.
+1914\,GFLOP/s on the K600, the \TX{} and the \GB{}, and tiling raises these
+to 22.3, 57.6 and 2532. On the two small GPUs shared memory is worth a
+factor of 2.8 and 3.0 respectively, whereas on the \GB{} it is worth only
+1.32. The device query of the \GB{} reports a 24\,MB second-level cache
+(Appendix~\ref{app:machines}), against 512\,kB on the \TX{}, and the three
+matrices of this problem occupy 28\,MB. Nsight Compute shows that the naive
+kernel's reads are indeed served from cache, though mostly from the L1 of
+each SM, with an L1/TEX hit rate of 87.6\%, an L2 hit rate of 92.2\%, and
+L1/TEX throughput at 91.6\% against 29.2\% for the L2; the naive kernel is
+thus limited by L1 throughput. The tiled kernel moves that traffic to shared
+memory (L1/TEX throughput 79.4\%), and its warps stall 23.7 cycles per
+instruction waiting for the shared-memory pipe. At $n = 8192$, where the
+matrices take 805\,MB, both kernels slow down on the \GB{}, to 1279 and
+1572\,GFLOP/s, and the benefit of tiling remains small at 1.23. We take this
+up again in Chapter~\ref{ch:optimization}.
 
-\emph{The library.} cuBLAS delivers 162, 523 and 16\,738\,GFLOP/s, that is
+\emph{The library.} cuBLAS delivers 162, 523 and 16\,738\,GFLOP/s, which is
 7.3, 9.1 and 6.6 times our tiled kernel. At $n = 8192$ on the \GB{} it
 reaches 19\,825\,GFLOP/s, 12.6 times the tiled kernel and 314 times the 20
 CPU threads running our loop nest (17.4\,s against 55.5\,ms). A tuned
-\code{GEMM} uses tiles matched to the device, keeps operands in registers,
-and keeps several accumulators live at once; none of this is in our 15
-lines. The 0.43\,ms that the \GB{} needs at $n = 1536$ is short enough to be
-sensitive to launch latency and timer resolution; the $n = 8192$ figure is
-the more robust one.
+\code{GEMM} uses tiles matched to the device, keeps its operands in
+registers, and keeps several accumulators live at once; none of this is
+present in our 15 lines. The 0.43\,ms which the \GB{} needs at $n = 1536$ is
+short enough to be sensitive to launch latency and timer resolution, so I
+regard the $n = 8192$ figure as the more trustworthy of the two.
 
 \begin{measured}[Measured: agreement of the results]
 The check value (a sampled sum of squares of $C$) agrees over all 29 runs of
-this kernel to a relative spread of $1.2\times10^{-8}$. Every CPU run and the
-naive and tiled kernels on every GPU print the same value; each adds the $n$
-products of an element in the order $k = 0,\ldots,n-1$. cuBLAS on the K600
-and the \TX{} prints it too. Only cuBLAS on the \GB{} differs, in the ninth
-digit, as single precision allows: it adds the products in its own order.
+this kernel to a relative spread of $1.2\times10^{-8}$. Every CPU run, and
+the naive and tiled kernels on every GPU, print the same value, since each
+adds the $n$ products of an element in the order $k = 0,\ldots,n-1$; cuBLAS
+on the K600 and the \TX{} prints it too. Only cuBLAS on the \GB{} differs,
+in the ninth digit, as single precision allows, because it adds the products
+in an order of its own.
 \end{measured}
 
 The matrix product through Fortran's \code{matmul} intrinsic and through
-Julia's \code{mul!} is measured in Chapter~\ref{ch:iso}. In brief: Julia
-reaches cuBLAS speed (0.60\,ms); the Fortran intrinsic runs at host speed
-(0.116\,s) unless the source uses \code{cutensorex} and the build adds
+Julia's \code{mul!} is measured in Chapter~\ref{ch:iso}. Briefly, Julia
+reaches cuBLAS speed (0.60\,ms), while the Fortran intrinsic runs at host
+speed (0.116\,s) unless the source uses \code{cutensorex} and the build adds
 \code{-cuda -cudalib=cutensor,curand}, in which case it takes 0.42 to
 0.51\,ms.
 
@@ -552,8 +575,9 @@ reaches cuBLAS speed (0.60\,ms); the Fortran intrinsic runs at host speed
 \label{ch13:sec:complex}
 
 The longest section of the original chapter built a root finder for
-analytic functions $f(z)$ on the SPU. We keep its mathematics and restate
-its parallel structure; we did not implement or measure it on the GPU.
+analytic functions $f(z)$ on the SPU. In this section we keep its
+mathematics and restate its parallel structure for the GPU; I should say at
+the outset, however, that we did not implement or measure it there.
 
 \subsection{The argument principle}
 
@@ -564,17 +588,18 @@ on $\Gamma$, the number of zeros inside, counted with multiplicity, is
     = \frac{1}{2\pi}\,\Delta_\Gamma \arg f(z),
   \label{ch13:eq:arg}
 \end{equation}
-the number of times the image curve $f(\Gamma)$ winds around the origin.
-The right-hand form needs no derivative: sample $f$ at points $z_0, z_1,
-\ldots$ along $\Gamma$ and add up the changes of the argument from one
-sample to the next. As long as consecutive samples never differ in argument
-by $\pi$ or more, the sum is exactly $2\pi N$.
+which is the number of times the image curve $f(\Gamma)$ winds around the
+origin. The right-hand form needs no derivative. We sample $f$ at points $z_0, z_1,
+\ldots$ along $\Gamma$ and add up the changes of the argument from
+one sample to the next; as long as consecutive samples never differ in
+argument by $\pi$ or more, the sum is exactly $2\pi N$.
 
-The root finder is a quadtree search over a rectangle
-(Figure~\ref{ch13:fig:contour}). Compute $N$ for the rectangle. If $N = 0$,
-discard it. If the rectangle is smaller than the required tolerance, report
-its center as a zero of multiplicity $N$. Otherwise cut it into four and
-recurse; a few Newton steps can polish each reported zero.
+The root finder is then a quadtree search over a rectangle
+(Figure~\ref{ch13:fig:contour}). We compute $N$ for the rectangle and, if
+$N = 0$, discard it. If the rectangle is smaller than the required
+tolerance, we report its center as a zero of multiplicity $N$; otherwise we
+cut it into four and recurse. A few Newton steps can afterwards polish each
+reported zero.
 
 \begin{figure}[tbp]
 \centering
@@ -611,94 +636,101 @@ subdivided. The image curve is schematic.}
 
 \subsection{Where the parallelism is}
 
-There are three levels, and they map onto the GPU differently from how they
-mapped onto the SPEs.
+The parallelism exists at three levels, and they map onto the GPU
+differently from the way they mapped onto the SPEs.
 
 \begin{enumerate}
 \item \emph{Samples along one contour.} The points are equidistant on each
-  edge, so sample $j$ is computed from its index (the fixed-step case of the
-  previous section), and each sample is an independent evaluation of $f$.
-  One thread per sample; no input array.
+  edge, so sample $j$ can be computed from its index (the fixed-step case of
+  the previous section), and each sample is an independent evaluation of
+  $f$. We therefore use one thread per sample, with no input array.
 \item \emph{The sum of argument changes.} Each change depends on two
-  consecutive samples, so thread $j$ evaluates $f(z_j)$ and $f(z_{j+1})$, or
-  reads its neighbor's value from a first pass, and the changes are added by
-  a reduction. This is the chunked sum of the $\pi$ kernel once more.
+  consecutive samples, so thread $j$ either evaluates both $f(z_j)$ and
+  $f(z_{j+1})$ or reads its neighbor's value from a first pass, and the
+  changes are added by a reduction. This is once more the chunked sum of the
+  $\pi$ kernel.
 \item \emph{Rectangles of one quadtree level.} All boxes at the same depth
-  are independent. On the Cell, boxes were work items handed to the SPEs.
-  On the GPU one launch processes all boxes of a level: a two-dimensional
-  grid with the box index in one dimension and the sample index in the
-  other, exactly as the SAR kernel of Chapter~\ref{ch:sar} uses the range
-  line and the sample. The host then compacts the list of boxes with $N>0$
-  and launches the next level.
+  are independent. On the Cell the boxes were work items handed to the
+  SPEs, whereas on the GPU a single launch processes all boxes of a level,
+  using a two-dimensional grid with the box index in one dimension and the
+  sample index in the other, exactly as the SAR kernel of
+  Chapter~\ref{ch:sar} uses the range line and the sample. The host then
+  compacts the list of boxes with $N>0$ and launches the next level.
 \end{enumerate}
 
-The number of boxes with $N > 0$ at any level is bounded by the number of
-zeros, so the levels stay small and the work per level is (boxes) $\times$
+Since the number of boxes with $N > 0$ at any level is bounded by the number
+of zeros, the levels stay small, and the work per level is (boxes) $\times$
 (samples per box). The host round trip per level costs one launch and one
-small copy; Chapter~\ref{ch:optimization} puts a synchronized launch at
+small copy, and Chapter~\ref{ch:optimization} puts a synchronized launch at
 4.9\,$\mu$s on the \GB{} and 135\,$\mu$s on the \TX{}.
 
 \subsection{Complex arithmetic and the argument}
 
-Our kernels do not rely on a complex type inside device code: a complex
-number is a pair of \code{float} or \code{double} and the operations are
-written out, as in \code{mf\_point} of \code{sar.cpp}. Elementary functions
-follow from the real ones: $e^{x+iy} = e^x(\cos y + i \sin y)$,
-$\sin(x+iy) = \sin x\cosh y + i\cos x\sinh y$, and so on.
+Our kernels do not rely on a complex type inside device code. A complex
+number is simply a pair of \code{float} or \code{double}, and the operations
+are written out by hand, as in \code{mf\_point} of \code{sar.cpp}. The
+elementary functions follow from the real ones, for instance
+$e^{x+iy} = e^x(\cos y + i \sin y)$ and
+$\sin(x+iy) = \sin x\cosh y + i\cos x\sinh y$.
 
-Two numerical points from the original carry over.
+Two numerical points from the original chapter carry over to the GPU.
 
-The argument change between consecutive samples should not be computed as
-the difference of two \code{atan2} values, which needs unwrapping at the
-branch cut. Compute instead the argument of the quotient,
+The first is that the argument change between consecutive samples should
+not be computed as the difference of two \code{atan2} values, which would
+need unwrapping at the branch cut. We compute instead the argument of the
+quotient,
 \begin{equation}
   \Delta_j = \arg\bigl(f(z_{j+1})\,\overline{f(z_j)}\bigr) \in (-\pi, \pi],
 \end{equation}
-which is one complex multiplication and one \code{atan2}, and is correct
-without unwrapping whenever the true change is below $\pi$ in magnitude.
-A cheaper variant counts only quadrant crossings of $f(z_j)$ with integer
-arithmetic and falls back to \code{atan2} when a step skips a quadrant.
+which costs one complex multiplication and one \code{atan2}, and is correct
+without unwrapping whenever the true change is below $\pi$ in magnitude. A
+cheaper variant counts only the quadrant crossings of $f(z_j)$, using
+integer arithmetic, and falls back to \code{atan2} when a step skips a
+quadrant.
 
-The sampling density must be adapted. If two consecutive samples differ in
-argument by more than a safe bound (say $\pi/2$), the edge is resampled at
-twice the density. A zero lying on or very near $\Gamma$ shows up as
-$|f(z_j)|$ collapsing; the usual remedy is to shift the box boundary
-slightly and retry. Both decisions are taken on the host from one flag per
-box that the kernel returns along with $N$.
+The second point is that the sampling density must be adapted. If two
+consecutive samples differ in argument by more than a safe bound (say
+$\pi/2$), the edge is resampled at twice the density. A zero lying on or
+very near $\Gamma$ shows up as a collapse of $|f(z_j)|$, and the usual
+remedy is to shift the box boundary slightly and try again. Both decisions
+are taken on the host, from one flag per box which the kernel returns along
+with $N$.
 
 \subsection{Precision and reproducibility}
 
-The count $N$ is an integer obtained by rounding a floating point sum, which
-makes this algorithm more tolerant of rounding differences between devices
-than most: a CPU and a GPU run may disagree in the last bits of the sum and
-still agree on every $N$, and hence on the whole search tree. The
-transcendental functions are the weak point. Unlike \code{sqrt} and the
+The count $N$ is an integer obtained by rounding a floating point sum, and
+this makes the algorithm more tolerant of rounding differences between
+devices than most; a CPU run and a GPU run may disagree in the last bits of
+the sum and still agree on every $N$, and hence on the whole search tree.
+The transcendental functions are the weak point. Unlike \code{sqrt} and the
 four arithmetic operations, \code{sin}, \code{exp} and \code{atan2} are not
-required to be correctly rounded and differ between math libraries. In the
-SAR kernel the chirp is generated with \code{cos} and \code{sin} on each
-host, and the check values agree across machines to $4\times10^{-10}$ and
-not exactly. The math library is not the cause, however: the \GB{} GPU run
-uses the chirp computed by the \GB{} host and agrees exactly with the Mac,
-Xeon and TX2 runs; only the CPU runs on the \GB{} differ, so the difference
-lies in the code that \code{g++}~13.3 generates for the filter loop on
-that host. For the final Newton polish double precision is appropriate,
-and the $\pi$ measurements earlier in this chapter show what that costs.
+required to be correctly rounded, and they differ between math libraries. In
+the SAR kernel the chirp is generated with \code{cos} and \code{sin} on each
+host, and the check values agree across machines to $4\times10^{-10}$, but
+not exactly. It is interesting to observe that the math library is not the
+cause. The \GB{} GPU run uses the chirp computed by the \GB{} host and agrees
+exactly with the Mac, Xeon and TX2 runs; only the CPU runs on the \GB{}
+differ, so the difference must lie in the code which \code{g++}~13.3
+generates for the filter loop on that host. For the final Newton polish
+double precision is appropriate, and the $\pi$ measurements earlier in this
+chapter show what that costs.
 
 \section{Conclusions}
 
-Two measured kernels frame the chapter. In single precision, with a regular
-memory access pattern and a library to call, the \GB{} GPU delivers close to
-20\,TFLOP/s on a matrix product, more than 300 times what 20 CPU threads
-achieve with a straightforward loop nest. In double precision, with a
-division in the inner loop and no memory traffic, the same GPU is level with
-those 20 threads. Everything else in the chapter lies between the two: line
-fitting and polynomial evaluation are reductions and recurrences over
-independent items, monomial arithmetic is integer work on packed words, and
-the complex root finder is a tree of small, independent sampling problems.
+This chapter has been framed by two measured kernels. In single precision,
+with a regular memory access pattern and a library to call, the \GB{} GPU
+delivers close to 20\,TFLOP/s on a matrix product, more than 300 times what
+20 CPU threads achieve with a straightforward loop nest. In double
+precision, with a division in the inner loop and no memory traffic, the same
+GPU is merely level with those 20 threads. Everything else in the chapter
+lies between these two extremes; line fitting and polynomial evaluation are
+reductions and recurrences over independent items, monomial arithmetic is
+integer work on packed words, and the complex root finder is a tree of
+small, independent sampling problems.
 
-The organizing device throughout was to write the per-item function once,
-for host and device, and to fix the order of every reduction in the
-algorithm itself. That is what allowed us to state that eleven
-configurations of four machines compute the same $\pi$ to the last bit. The
-next chapter applies the same discipline to geometric predicates, where a
-single wrong bit changes an answer from inside to outside.
+Throughout the chapter we have written the per-item function once, for host
+and device alike, and fixed the order of every reduction in the algorithm
+itself. It is this discipline which allowed us to state that eleven
+configurations of four machines compute the same $\pi$ to the last bit. In
+the next chapter we apply it to geometric predicates, where a single wrong
+bit can change an answer from inside to outside.

@@ -1,0 +1,243 @@
+== probes (GPU state at start of each run)
+  df_cudf.log            tiny     27.6 us  bw   43.2 GB/s  load ['22.42', '21.31', '21.88']
+  df_cudf_b.log          tiny     11.3 us  bw   39.3 GB/s  load ['11.89', '17.01', '17.98']
+  df_cudfpandas.log      tiny     45.9 us  bw  126.1 GB/s  load ['17.53', '16.88', '19.06']
+  df_cudfpandas_b.log    tiny     13.5 us  bw  149.8 GB/s  load ['12.16', '16.90', '17.93']
+  df_pandas.log          tiny     14.4 us  bw  150.0 GB/s  load ['31.19', '23.63', '21.16']
+  graph_big.log          tiny      8.9 us  bw  217.3 GB/s  load ['14.05', '15.29', '17.23']
+  graph_s14.log          tiny     14.0 us  bw  223.5 GB/s  load ['20.29', '20.74', '21.62']
+  graph_s16.log          tiny      8.8 us  bw  202.9 GB/s  load ['13.47', '16.11', '19.04']
+  graph_s18.log          tiny      8.4 us  bw  203.9 GB/s  load ['21.06', '16.88', '18.21']
+  kvikio.log             tiny      8.5 us  bw  221.9 GB/s  load ['11.03', '17.76', '18.26']
+  ml_a.log               tiny     14.7 us  bw  192.3 GB/s  load ['16.91', '25.42', '29.62']
+  ml_accel.log           tiny     13.3 us  bw   15.9 GB/s  load ['15.17', '18.67', '23.73']
+  ml_rf.log              tiny      8.6 us  bw  202.7 GB/s  load ['22.74', '24.73', '27.47']
+  ml_umap.log            tiny     14.8 us  bw  199.7 GB/s  load ['16.84', '26.41', '28.11']
+  rmm.log                tiny      8.6 us  bw  218.5 GB/s  load ['20.38', '22.84', '19.70']
+  vs_faiss.log           tiny      8.6 us  bw  219.8 GB/s  load ['10.58', '11.63', '13.64']
+  vs_faiss10.log         tiny      8.6 us  bw  196.3 GB/s  load ['25.71', '23.42', '18.60']
+  vs_gpu.log             tiny     14.5 us  bw  212.1 GB/s  load ['10.34', '11.95', '14.01']
+  vs_hnsw.log            tiny      8.5 us  bw  211.3 GB/s  load ['24.27', '22.97', '19.28']
+== dataframe ops: min seconds (median)
+    1000000 arith    | pandas          0.0037 (   0.0040) chk=499281392.9857744 | cudf            0.0027 (   0.0028) x   1.4 chk=499281392.9857744 | pandas+cudf.    0.0026 (   0.0030) x   1.4 chk=499281392.9857744
+    1000000 filter   | pandas          0.0068 (   0.0070) chk=250624 | cudf            0.0032 (   0.0033) x   2.1 chk=250624 | pandas+cudf.    0.0025 (   0.0029) x   2.7 chk=250624
+    1000000 groupby  | pandas          0.0334 (   0.0337) chk=10000 | cudf            0.0037 (   0.0037) x   9.1 chk=10000 | pandas+cudf.    0.0070 (   0.0075) x   4.8 chk=10000
+    1000000 join     | pandas          0.0548 (   0.0565) chk=1000000 | cudf            0.0090 (   0.0093) x   6.1 chk=1000000 | pandas+cudf.    0.0108 (   0.0126) x   5.1 chk=1000000
+    1000000 make     | pandas          0.0768 (   0.0768) chk=None | cudf            0.1081 (   0.1081) x   0.7 chk=None | pandas+cudf.    0.0761 (   0.0761) x   1.0 chk=None
+    1000000 sort     | pandas          0.5130 (   0.5259) chk=1000000 | cudf            0.0141 (   0.0142) x  36.4 chk=1000000 | pandas+cudf.    0.0117 (   0.0123) x  43.9 chk=1000000
+    1000000 string   | pandas          0.0727 (   0.0730) chk=10028129 | cudf            0.0015 (   0.0015) x  49.6 chk=10028129 | pandas+cudf.    0.0037 (   0.0037) x  19.7 chk=10028129
+   10000000 arith    | pandas          0.0219 (   0.0228) chk=4994957829.805172 | cudf            0.0141 (   0.0145) x   1.6 chk=4994957829.805172 | pandas+cudf.    0.0072 (   0.0073) x   3.1 chk=4994957829.805172
+   10000000 filter   | pandas          0.0489 (   0.0521) chk=2499607 | cudf            0.0200 (   0.0202) x   2.4 chk=2499607 | pandas+cudf.    0.0096 (   0.0099) x   5.1 chk=2499607
+   10000000 groupby  | pandas          0.1760 (   0.1790) chk=100000 | cudf            0.0233 (   0.0235) x   7.6 chk=100000 | pandas+cudf.    0.0217 (   0.0232) x   8.1 chk=100000
+   10000000 join     | pandas          0.4297 (   0.4511) chk=10000000 | cudf            0.0572 (   0.0586) x   7.5 chk=10000000 | pandas+cudf.    0.0626 (   0.0642) x   6.9 chk=10000000
+   10000000 make     | pandas          0.3349 (   0.3349) chk=None | cudf            0.2780 (   0.2780) x   1.2 chk=None | pandas+cudf.    0.1675 (   0.1675) x   2.0 chk=None
+   10000000 sort     | pandas          5.9827 (   6.0038) chk=10000000 | cudf            0.1716 (   0.1736) x  34.9 chk=10000000 | pandas+cudf.    0.1668 (   0.1690) x  35.9 chk=10000000
+   10000000 string   | pandas          0.5463 (   0.5535) chk=100279624 | cudf            0.0066 (   0.0067) x  83.3 chk=100279624 | pandas+cudf.    0.0056 (   0.0063) x  98.3 chk=100279624
+   30000000 arith    | pandas          0.0622 (   0.0626) chk=14984337401.112396 | cudf            0.0374 (   0.0383) x   1.7 chk=14984337401.112396 | pandas+cudf.    0.0159 (   0.0164) x   3.9 chk=14984337401.112396
+   30000000 filter   | pandas          0.1429 (   0.1452) chk=7498947 | cudf            0.0516 (   0.0532) x   2.8 chk=7498947 | pandas+cudf.    0.0245 (   0.0246) x   5.8 chk=7498947
+   30000000 groupby  | pandas          0.6764 (   0.6934) chk=300000 | cudf            0.0679 (   0.0706) x  10.0 chk=300000 | pandas+cudf.    0.0661 (   0.0666) x  10.2 chk=300000
+   30000000 join     | pandas          0.6413 (   0.6823) chk=30000000 | cudf            0.1572 (   0.1631) x   4.1 chk=30000000 | pandas+cudf.    0.1748 (   0.1754) x   3.7 chk=30000000
+   30000000 make     | pandas          3.1188 (   3.1188) chk=None | cudf            0.7041 (   0.7041) x   4.4 chk=None | pandas+cudf.    0.5257 (   0.5257) x   5.9 chk=None
+   30000000 sort     | pandas         21.5122 (  21.6315) chk=30000000 | cudf            0.5439 (   0.5513) x  39.5 chk=30000000 | pandas+cudf.    0.5448 (   0.5478) x  39.5 chk=30000000
+   30000000 string   | pandas          1.5925 (   1.6290) chk=300839846 | cudf            0.0162 (   0.0164) x  98.3 chk=300839846 | pandas+cudf.    0.0121 (   0.0126) x 131.5 chk=300839846
+== ML: min seconds (median) check
+  kmeans  cuml                 100000    0.0104 (   0.0114) chk=[582.54384, 16]
+  kmeans  sklearn              100000    0.1483 (   0.1780) chk=[582.5492, 20]
+  kmeans  cuml                1000000    0.1041 (   0.1057) chk=[566.488832, 19]
+  kmeans  sklearn             1000000    0.8792 (   0.9317) chk=[566.47424, 20]
+  kmeans  cuml                4000000    0.2506 (   0.2542) chk=[609.467456, 10]
+  kmeans  sklearn             4000000    2.8120 (   2.9218) chk=[609.444992, 20]
+  pca     cuml                1000000    0.1130 (   0.1508) chk=0.7115288972854614
+  pca     sklearn             1000000    0.4258 (   0.6060) chk=0.7112435102462769
+  knn     cuml                 500000    0.1953 (   0.1985) chk=1.0
+  knn     sklearn              500000    5.0787 (   5.8326) chk=1.0
+  kmeans  sklearn+accel       1000000    0.1312 (   0.1436) chk=[566.486784, 17]
+  pca     sklearn+accel       1000000    0.3771 (   0.3783) chk=0.7115288972854614
+  rf      sklearn+accel        200000    3.3814 (   3.4791) chk=0.9754
+  knn     sklearn+accel        500000    0.2273 (   0.2277) chk=1.0
+  rf      cuml                 200000    3.1128 (   3.3514) chk=0.9754
+  rf      sklearn              200000   13.1490 (  16.1565) chk=0.97488
+  umap    cuml                  30000    0.1755 (   0.1932) chk=0.9575327332395687
+  umap    umap-learn            30000    3.0282 (   3.2423) chk=0.9579852816288259
+== graph
+  scale 20 n=646359 m=15701255 gen=0.320 build=0.844
+  scale 22 n=2396260 m=64157392 gen=0.865 build=3.163
+  scale 14 n=12482 m=213238 gen=0.166 build=0.110
+  scale 14 networkx build 0.24 s
+  scale 14 pagerank nx-cugraph(first) 0.3049
+  scale 16 n=46755 m=909995 gen=0.120 build=0.105
+  scale 16 networkx build 1.99 s
+  scale 16 pagerank nx-cugraph(first) 1.4422
+  scale 18 n=173741 m=3806240 gen=0.164 build=0.240
+  scale 18 networkx build 10.68 s
+  scale 18 pagerank nx-cugraph(first) 8.7568
+  pagerank cugraph     s20 m= 15701255    0.0366 (   0.0388)     428.6 Medges/s chk=0.002103860955685377
+  bfs      cugraph     s20 m= 15701255    0.0328 (   0.0358)     478.7 Medges/s chk=[645957, 4]
+  sssp     cugraph     s20 m= 15701255    0.1947 (   0.2024)      80.7 Medges/s chk=1.9646520614624023
+  louvain  cugraph     s20 m= 15701255   23.5206 (  24.7011)       0.7 Medges/s chk=[0.08143721520900726, 298]
+  pagerank cugraph     s22 m= 64157392    0.1529 (   0.1576)     419.6 Medges/s chk=0.0012680459767580032
+  bfs      cugraph     s22 m= 64157392    0.0946 (   0.0995)     678.4 Medges/s chk=[2394820, 5]
+  sssp     cugraph     s22 m= 64157392    0.5630 (   0.5881)     113.9 Medges/s chk=2.347883939743042
+  louvain  cugraph     s22 m= 64157392   26.0008 (  32.2520)       2.5 Medges/s chk=[0.07294486463069916, 977]
+  pagerank cugraph     s14 m=   213238    0.0016 (   0.0016)     134.4 Medges/s chk=0.009365775622427464
+  pagerank networkx    s14 m=   213238    0.2462 (   0.2489)       0.9 Medges/s chk=0.009449339002235255
+  pagerank nx-cugraph  s14 m=   213238    0.0118 (   0.0119)      18.0 Medges/s chk=0.009449339002235269
+  bfs      cugraph     s14 m=   213238    0.0022 (   0.0024)      96.9 Medges/s chk=[12474, 3]
+  bfs      networkx    s14 m=   213238    0.0380 (   0.0398)       5.6 Medges/s chk=[12474, 3]
+  bfs      nx-cugraph  s14 m=   213238    0.0081 (   0.0081)      26.5 Medges/s chk=[12474, 3]
+  sssp     cugraph     s14 m=   213238    0.0135 (   0.0135)      15.8 Medges/s chk=1.6929514408111572
+  sssp     networkx    s14 m=   213238    0.1879 (   0.1922)       1.1 Medges/s chk=1.6929514966905117
+  louvain  cugraph     s14 m=   213238    0.1764 (   0.1775)       1.2 Medges/s chk=[0.11372438818216324, 47]
+  louvain  networkx    s14 m=   213238    3.1798 (   3.2396)       0.1 Medges/s chk=[0.11611830373289139, 27]
+  pagerank cugraph     s16 m=   909995    0.0025 (   0.0032)     369.7 Medges/s chk=0.005579119082540274
+  pagerank networkx    s16 m=   909995    1.6143 (   1.6276)       0.6 Medges/s chk=0.005515986596485661
+  pagerank nx-cugraph  s16 m=   909995    0.0415 (   0.0423)      22.0 Medges/s chk=0.0055159865964856955
+  bfs      cugraph     s16 m=   909995    0.0053 (   0.0061)     172.8 Medges/s chk=[46735, 5]
+  bfs      networkx    s16 m=   909995    0.3089 (   0.3179)       2.9 Medges/s chk=[46735, 5]
+  bfs      nx-cugraph  s16 m=   909995    0.0289 (   0.0297)      31.5 Medges/s chk=[46735, 5]
+  sssp     cugraph     s16 m=   909995    0.0292 (   0.0304)      31.1 Medges/s chk=1.8128869533538818
+  sssp     networkx    s16 m=   909995    1.4707 (   1.4748)       0.6 Medges/s chk=1.8128868926432915
+  louvain  cugraph     s16 m=   909995    0.6350 (   0.6420)       1.4 Medges/s chk=[0.1020331084728241, 51]
+  louvain  networkx    s16 m=   909995   25.9230 (  26.2552)       0.0 Medges/s chk=[0.10248774104402249, 37]
+  pagerank cugraph     s18 m=  3806240    0.0097 (   0.0104)     392.8 Medges/s chk=0.0033776629716157913
+  pagerank networkx    s18 m=  3806240    9.2688 (  12.3522)       0.4 Medges/s chk=0.003592325747828822
+  pagerank nx-cugraph  s18 m=  3806240    0.1494 (   0.1580)      25.5 Medges/s chk=0.0035923257478288188
+  bfs      cugraph     s18 m=  3806240    0.0094 (   0.0107)     403.9 Medges/s chk=[173633, 4]
+  bfs      networkx    s18 m=  3806240    1.8451 (   2.0880)       2.1 Medges/s chk=[173633, 4]
+  bfs      nx-cugraph  s18 m=  3806240    0.1007 (   0.1027)      37.8 Medges/s chk=[173633, 4]
+  sssp     cugraph     s18 m=  3806240    0.0618 (   0.0677)      61.6 Medges/s chk=2.2724149227142334
+  sssp     networkx    s18 m=  3806240    7.9546 (   8.2876)       0.5 Medges/s chk=2.272414789069444
+  louvain  cugraph     s18 m=  3806240    4.3228 (   4.4569)       0.9 Medges/s chk=[0.09146043658256531, 104]
+== vector search
+  search vs_faiss.log   faiss-flat           exact  recall 1.0000 QPS          183 t=54.5617 (57.1777)
+  build  vs_faiss.log   faiss-ivfpq             11.666 (   11.666) n=1
+  search vs_faiss.log   faiss-ivfpq          8      recall 0.8583 QPS        20984 t=0.4765 (0.5558)
+  search vs_faiss.log   faiss-ivfpq          16     recall 0.8936 QPS        11058 t=0.9043 (0.9795)
+  search vs_faiss.log   faiss-ivfpq          32     recall 0.9173 QPS         5816 t=1.7194 (1.7274)
+  search vs_faiss.log   faiss-ivfpq          64     recall 0.9269 QPS         3159 t=3.1652 (3.2237)
+  search vs_faiss.log   faiss-ivfpq          128    recall 0.9284 QPS         1837 t=5.4422 (5.8953)
+  search vs_faiss10.log faiss-flat           exact  recall 1.0000 QPS          867 t=11.5354 (12.5945)
+  build  vs_faiss10.log faiss-ivfpq              7.118 (    7.118) n=1
+  search vs_faiss10.log faiss-ivfpq          8      recall 0.8583 QPS        18411 t=0.5431 (0.5761)
+  search vs_faiss10.log faiss-ivfpq          16     recall 0.8936 QPS         9622 t=1.0393 (1.0886)
+  search vs_faiss10.log faiss-ivfpq          32     recall 0.9173 QPS         5437 t=1.8393 (1.9165)
+  search vs_faiss10.log faiss-ivfpq          64     recall 0.9269 QPS         2854 t=3.5043 (3.7220)
+  search vs_faiss10.log faiss-ivfpq          128    recall 0.9284 QPS         1803 t=5.5454 (5.7781)
+  build  vs_gpu.log     cuvs-bruteforce          0.003 (    0.003) n=5
+  search vs_gpu.log     cuvs-bruteforce      exact  recall 1.0000 QPS        13587 t=0.7360 (0.7418)
+  build  vs_gpu.log     cuvs-ivfpq               9.248 (    9.831) n=5
+  search vs_gpu.log     cuvs-ivfpq           8      recall 0.3583 QPS       360061 t=0.0278 (0.0281)
+  search vs_gpu.log     cuvs-ivfpq+refine4   8      recall 0.3676 QPS        57583 t=0.1737 (0.1743)
+  search vs_gpu.log     cuvs-ivfpq           16     recall 0.4581 QPS       200410 t=0.0499 (0.0509)
+  search vs_gpu.log     cuvs-ivfpq+refine4   16     recall 0.4683 QPS        50538 t=0.1979 (0.1987)
+  search vs_gpu.log     cuvs-ivfpq           32     recall 0.5777 QPS       106033 t=0.0943 (0.0959)
+  search vs_gpu.log     cuvs-ivfpq+refine4   32     recall 0.5904 QPS        40725 t=0.2455 (0.2472)
+  search vs_gpu.log     cuvs-ivfpq           64     recall 0.7086 QPS        55058 t=0.1816 (0.1837)
+  search vs_gpu.log     cuvs-ivfpq+refine4   64     recall 0.7281 QPS        29288 t=0.3414 (0.3436)
+  search vs_gpu.log     cuvs-ivfpq           128    recall 0.8221 QPS        28031 t=0.3567 (0.3597)
+  search vs_gpu.log     cuvs-ivfpq+refine4   128    recall 0.8587 QPS        18725 t=0.5340 (0.5378)
+  build  vs_gpu.log     cuvs-cagra               2.209 (    2.459) n=5
+  search vs_gpu.log     cuvs-cagra           16     recall 0.5276 QPS       645862 t=0.0155 (0.0163)
+  search vs_gpu.log     cuvs-cagra           32     recall 0.7611 QPS       396540 t=0.0252 (0.0255)
+  search vs_gpu.log     cuvs-cagra           64     recall 0.9127 QPS       218310 t=0.0458 (0.0462)
+  search vs_gpu.log     cuvs-cagra           128    recall 0.9761 QPS       115894 t=0.0863 (0.0870)
+  search vs_gpu.log     cuvs-cagra           256    recall 0.9952 QPS        64188 t=0.1558 (0.1573)
+  latency cuvs-cagra 64 min 2406 us med 2487 us
+  build  vs_hnsw.log    hnswlib                 71.046 (   71.046) n=1
+  search vs_hnsw.log    hnswlib              16     recall 0.6260 QPS        79061 t=0.1265 (0.1295)
+  search vs_hnsw.log    hnswlib              32     recall 0.8248 QPS        50135 t=0.1995 (0.2090)
+  search vs_hnsw.log    hnswlib              64     recall 0.9419 QPS        35469 t=0.2819 (0.2937)
+  search vs_hnsw.log    hnswlib              128    recall 0.9876 QPS        24634 t=0.4059 (0.4247)
+  search vs_hnsw.log    hnswlib              256    recall 0.9988 QPS        18437 t=0.5424 (0.5444)
+  latency hnswlib 64 min 145 us med 213 us
+== RMM
+  {"kind": "rmm", "mr": "cuda", "alloc_us_per_pair_min": 684.454, "df_s_min": 0.238, "df_s_med": 0.261, "cagra1_us_min": 2197.107, "cagra1_us_med": 2214.94, "rounds": 5}
+  {"kind": "rmm", "mr": "pool", "alloc_us_per_pair_min": 2.104, "df_s_min": 0.143, "df_s_med": 0.143, "cagra1_us_min": 1879.488, "cagra1_us_med": 1965.69, "rounds": 5}
+  {"kind": "rmm", "mr": "async", "alloc_us_per_pair_min": 11.371, "df_s_min": 0.163, "df_s_med": 0.165, "cagra1_us_min": 1979.778, "cagra1_us_med": 2327.748, "rounds": 5}
+  {"kind": "rmm", "mr": "managed", "alloc_us_per_pair_min": 7.908, "df_s_min": 0.637, "df_s_med": 0.719, "cagra1_us_min": 2219.403, "cagra1_us_med": 2259.972, "rounds": 5}
+  {"kind": "rmm", "mr": "managed+pool", "alloc_us_per_pair_min": 2.085, "df_s_min": 0.448, "df_s_med": 0.469, "cagra1_us_min": 2159.97, "cagra1_us_med": 2453.637, "rounds": 5}
+  {"kind": "rmm", "mr": "system", "alloc_us_per_pair_min": 4.078, "df_s_min": 4.637, "df_s_med": 4.897, "cagra1_us_min": 2125.434, "cagra1_us_med": 2443.478, "rounds": 5}
+== I/O
+  {"kind": "gds", "is_gds_available": false, "allow_compat_mode": true, "compat_mode": "2", "libcufile": [1, 20]}
+  posix-write                 3.57 GB/s  min 0.601 s med 0.695 s
+  kvikio-write                5.92 GB/s  min 0.363 s med 0.403 s
+  kvikio-read-t1-cold         8.93 GB/s  min 0.241 s med 0.256 s
+  kvikio-read-t1-warm         9.28 GB/s  min 0.231 s med 0.269 s
+  kvikio-read-t4-cold        14.76 GB/s  min 0.146 s med 0.146 s
+  kvikio-read-t4-warm        14.79 GB/s  min 0.145 s med 0.146 s
+  kvikio-read-t8-cold        14.80 GB/s  min 0.145 s med 0.145 s
+  kvikio-read-t8-warm        14.80 GB/s  min 0.145 s med 0.146 s
+  kvikio-read-t16-cold       14.15 GB/s  min 0.152 s med 0.153 s
+  kvikio-read-t16-warm       14.11 GB/s  min 0.152 s med 0.153 s
+  posix-read-cold             1.20 GB/s  min 1.784 s med 1.940 s
+  posix-read-warm             8.19 GB/s  min 0.262 s med 0.265 s
+  {"kind": "parquet_file", "rows": 20000000, "bytes": 451484065}
+  parquet pandas-cold  min 0.444 s med 0.504 s
+  parquet pandas-warm  min 0.121 s med 0.162 s
+  parquet cudf-cold    min 0.329 s med 0.335 s
+  parquet cudf-warm    min 0.116 s med 0.125 s
+
+== dataframe table of the text (df_cudf_b, df_cudfpandas_b, df_pandas)
+== dataframe ops: min seconds (median)
+    1000000 arith    | pandas          0.0037 (   0.0040) chk=499281392.9857744 | cudf            0.0027 (   0.0028) x   1.4 chk=499281392.9857744 | pandas+cudf.    0.0026 (   0.0030) x   1.4 chk=499281392.9857744
+    1000000 filter   | pandas          0.0068 (   0.0070) chk=250624 | cudf            0.0032 (   0.0033) x   2.1 chk=250624 | pandas+cudf.    0.0025 (   0.0029) x   2.7 chk=250624
+    1000000 groupby  | pandas          0.0334 (   0.0337) chk=10000 | cudf            0.0037 (   0.0037) x   9.1 chk=10000 | pandas+cudf.    0.0070 (   0.0075) x   4.8 chk=10000
+    1000000 join     | pandas          0.0548 (   0.0565) chk=1000000 | cudf            0.0090 (   0.0093) x   6.1 chk=1000000 | pandas+cudf.    0.0108 (   0.0126) x   5.1 chk=1000000
+    1000000 make     | pandas          0.0768 (   0.0768) chk=None | cudf            0.1081 (   0.1081) x   0.7 chk=None | pandas+cudf.    0.0761 (   0.0761) x   1.0 chk=None
+    1000000 sort     | pandas          0.5130 (   0.5259) chk=1000000 | cudf            0.0141 (   0.0142) x  36.4 chk=1000000 | pandas+cudf.    0.0117 (   0.0123) x  43.9 chk=1000000
+    1000000 string   | pandas          0.0727 (   0.0730) chk=10028129 | cudf            0.0015 (   0.0015) x  49.6 chk=10028129 | pandas+cudf.    0.0037 (   0.0037) x  19.7 chk=10028129
+   10000000 arith    | pandas          0.0219 (   0.0228) chk=4994957829.805172 | cudf            0.0141 (   0.0145) x   1.6 chk=4994957829.805172 | pandas+cudf.    0.0072 (   0.0073) x   3.1 chk=4994957829.805172
+   10000000 filter   | pandas          0.0489 (   0.0521) chk=2499607 | cudf            0.0200 (   0.0202) x   2.4 chk=2499607 | pandas+cudf.    0.0096 (   0.0099) x   5.1 chk=2499607
+   10000000 groupby  | pandas          0.1760 (   0.1790) chk=100000 | cudf            0.0233 (   0.0235) x   7.6 chk=100000 | pandas+cudf.    0.0217 (   0.0232) x   8.1 chk=100000
+   10000000 join     | pandas          0.4297 (   0.4511) chk=10000000 | cudf            0.0572 (   0.0586) x   7.5 chk=10000000 | pandas+cudf.    0.0626 (   0.0642) x   6.9 chk=10000000
+   10000000 make     | pandas          0.3349 (   0.3349) chk=None | cudf            0.2780 (   0.2780) x   1.2 chk=None | pandas+cudf.    0.1675 (   0.1675) x   2.0 chk=None
+   10000000 sort     | pandas          5.9827 (   6.0038) chk=10000000 | cudf            0.1716 (   0.1736) x  34.9 chk=10000000 | pandas+cudf.    0.1668 (   0.1690) x  35.9 chk=10000000
+   10000000 string   | pandas          0.5463 (   0.5535) chk=100279624 | cudf            0.0066 (   0.0067) x  83.3 chk=100279624 | pandas+cudf.    0.0056 (   0.0063) x  98.3 chk=100279624
+   30000000 arith    | pandas          0.0622 (   0.0626) chk=14984337401.112396 | cudf            0.0374 (   0.0383) x   1.7 chk=14984337401.112396 | pandas+cudf.    0.0159 (   0.0164) x   3.9 chk=14984337401.112396
+   30000000 filter   | pandas          0.1429 (   0.1452) chk=7498947 | cudf            0.0516 (   0.0532) x   2.8 chk=7498947 | pandas+cudf.    0.0245 (   0.0246) x   5.8 chk=7498947
+   30000000 groupby  | pandas          0.6764 (   0.6934) chk=300000 | cudf            0.0679 (   0.0706) x  10.0 chk=300000 | pandas+cudf.    0.0661 (   0.0666) x  10.2 chk=300000
+   30000000 join     | pandas          0.6413 (   0.6823) chk=30000000 | cudf            0.1572 (   0.1631) x   4.1 chk=30000000 | pandas+cudf.    0.1748 (   0.1754) x   3.7 chk=30000000
+   30000000 make     | pandas          3.1188 (   3.1188) chk=None | cudf            0.7041 (   0.7041) x   4.4 chk=None | pandas+cudf.    0.5257 (   0.5257) x   5.9 chk=None
+   30000000 sort     | pandas         21.5122 (  21.6315) chk=30000000 | cudf            0.5439 (   0.5513) x  39.5 chk=30000000 | pandas+cudf.    0.5448 (   0.5478) x  39.5 chk=30000000
+   30000000 string   | pandas          1.5925 (   1.6290) chk=300839846 | cudf            0.0162 (   0.0164) x  98.3 chk=300839846 | pandas+cudf.    0.0121 (   0.0126) x 131.5 chk=300839846
+== ML: min seconds (median) check
+ GDS release version: 1.15.1.6
+ libcufile version: 2.12
+ Platform: aarch64
+ ============
+ ENVIRONMENT:
+ ============
+ =====================
+ DRIVER CONFIGURATION:
+ =====================
+ NVMe P2PDMA        : Unsupported
+ NVMe               : Unsupported
+ NVMeOF             : Unsupported
+ SCSI               : Unsupported
+ ScaleFlux CSD      : Unsupported
+ NVMesh             : Unsupported
+ DDN EXAScaler      : Unsupported
+ IBM Spectrum Scale : Unsupported
+ NFS                : Unsupported
+ BeeGFS             : Unsupported
+ ScaTeFS            : Unsupported
+ WekaFS             : Unsupported
+ Userspace RDMA     : Unsupported
+ --Mellanox PeerDirect : Disabled
+ --rdma library        : Not Loaded (libcufile_rdma.so)
+ --rdma devices        : Not configured
+ --rdma_device_status  : Up: 0 Down: 0
+ =====================
+ CUFILE CONFIGURATION:
+ =====================
+ properties.use_pci_p2pdma : false
+ properties.use_compat_mode : true
+ properties.force_compat_mode : false
+ properties.gds_rdma_write_support : true
+ properties.use_poll_mode : false
+ properties.poll_mode_max_size_kb : 4
+ properties.max_batch_io_size : 128
+ properties.max_batch_io_timeout_msecs : 5
+ properties.max_direct_io_size_kb : 16384
+ properties.max_device_cache_size_kb : 131072
+ properties.per_buffer_cache_size_kb : 1024

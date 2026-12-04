@@ -1,0 +1,680 @@
+\section{Data science: RAPIDS}\label{cudax:sec:datascience}
+
+In this section we leave the numerical libraries of the previous sections and
+turn to the libraries which NVIDIA collects under the name RAPIDS: cuDF for
+dataframes, cuML for classical machine learning, cuGraph for graph analytics,
+cuVS for vector search, and two support libraries, RMM for device memory and
+KvikIO for file input and output. Their users are, for the most part, not
+CUDA C++ programmers at all, but people who write pandas, scikit-learn and
+NetworkX in Python, and the libraries have been designed accordingly. Every
+one of them imitates the interface of a well-known CPU package, and two of
+them (\code{cudf.pandas} and \code{cuml.accel}) go so far as to slip
+underneath an unmodified program and replace the CPU package while it runs.
+I shall therefore measure them the way such a user would meet them, against
+pandas, scikit-learn, NetworkX, faiss and hnswlib running on the twenty Arm
+cores of the same \GB{}, on synthetic data which anyone can regenerate from
+the scripts in \code{src/cudax/datascience/}.
+
+\subsection{The stack on the GB10}\label{cudax:sec:datascience:stack}
+
+RAPIDS is distributed as Python wheels, and on the \GB{} every package came
+from \code{pypi.nvidia.com} in its \code{-cu13} flavor
+(Table~\ref{cudax:tab:rapids}); there is nothing to compile. The wheels carry
+their own C++ libraries (\code{libcudf}, \code{libcuml}, \code{libcugraph},
+\code{libcuvs}, \code{librmm}, \code{libkvikio}), so a C++ program can link
+against them as well, although in this section we stay with Python, as nearly
+all users do. One pitfall deserves mention at the outset. The machine also
+has CUDA~12 builds of RAPIDS, in the conda base environment and under
+\code{\textasciitilde/.local}, and Python adds the user site directory to the
+search path of every environment; without \code{PYTHONNOUSERSITE=1} (which
+\code{cudax\_env.sh} sets) an \code{import cudf} silently picks up the wrong
+build.
+
+\begin{table}[tbp]\centering\small
+\caption{The RAPIDS libraries used in this section, as installed in the
+\code{cudax} environment on the \GB{}, and the CPU packages they imitate and
+are measured against. faiss-cpu, hnswlib and umap-learn were installed into
+the environment for this section.}
+\label{cudax:tab:rapids}
+\begin{tabular}{llll}
+\toprule
+Library & Version & Imitates & CPU baseline here \\
+\midrule
+cuDF, \code{cudf.pandas} & 26.10.2 & pandas & pandas 3.0.6 \\
+cuML, \code{cuml.accel} & 26.10.0 & scikit-learn & scikit-learn 1.9.1, umap-learn 0.6.0 \\
+cuGraph, nx-cugraph & 26.10.0 & NetworkX & NetworkX 3.7 \\
+cuVS & 26.10.0 & faiss, hnswlib & faiss-cpu 1.16.0, hnswlib 0.8.0 \\
+RMM & 26.10.0 & (allocator) & --- \\
+KvikIO & 26.10.0 & POSIX I/O & Python \code{readinto} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The libraries share three conventions, and once these are understood the
+rest is mostly the API of the CPU package. First, data lives in device memory
+and stays there. A cuDF column is a device buffer, \code{df["x"].values} is a
+CuPy array, cuML estimators accept CuPy arrays and cuDF frames and return the
+same kind of object, cuGraph builds its graphs from cuDF edge lists, and cuVS
+takes any object with the \code{\_\_cuda\_array\_interface\_\_}; nothing is
+copied between libraries. Second, every allocation, in every library, goes
+through one allocator, the current memory resource of RMM, which the user may
+replace once for the whole process. Third, the work is asynchronous on a CUDA
+stream; a Python call usually returns after its kernels have been launched,
+and a timer must synchronize the device before it stops, which all our
+benchmarks do (\code{dsbench.py}). Listing~\ref{cudax:lst:tour} shows one
+short use of each library; it ran on the \GB{} as shown
+(\code{logs/tour.txt}).
+
+\lstinputlisting[style=base, language=Python, linerange={5-40},
+  caption={One use of each RAPIDS library (\code{src/cudax/datascience/tour.py}).},
+  label={cudax:lst:tour}]{../src/cudax/datascience/tour.py}
+
+The pandas, scikit-learn and NetworkX baselines need a word of explanation,
+since the comparison would be meaningless without it. pandas executes nearly
+all of its operations on one thread, and so does NetworkX, whose algorithms
+are written in pure Python over dictionaries; the exception is NetworkX's
+PageRank, which hands the iteration over to SciPy sparse matrices.
+scikit-learn uses OpenMP and BLAS for k-means, PCA and nearest neighbors, and
+\code{joblib} workers for random forests, and we gave it all twenty cores
+(\code{OMP\_NUM\_THREADS=20}, \code{n\_jobs=20}); umap-learn, faiss and
+hnswlib are multithreaded too. Polars and DuckDB were not installed and I did
+not add them, so the multithreaded dataframe engines are missing from this
+comparison, and the reader should keep this in mind when looking at the cuDF
+numbers.
+
+\begin{measured}[Measured: a shared machine]
+Every experiment ran on spark-bc08 under the GPU lock \code{gpurun.sh}, five
+rounds with the variants interleaved where they share a process, and we report
+the minimum (the median is in the logs). The \GB{} was shared throughout: an
+EDA job (about 30\,GB) and other Python processes used the GPU, and the
+1-minute load average of the twenty cores lay between 10 and 31. Each
+benchmark therefore first records the state of the GPU as the latency of a
+tiny kernel and the bandwidth of a 512\,MB copy kernel (\code{probe()} in
+\code{dsbench.py}). In the quieter runs this probe gave 8--15\,$\mu$s and
+192--224\,GB/s; during the cuDF runs it gave 39--43\,GB/s and during the
+\code{cuml.accel} run 15.9\,GB/s, so those GPU times are pessimistic, and so
+are the CPU baselines. Raw logs and the tables printed by \code{summarize.py}
+are in \code{artifacts/gb10/cudax/datascience/} (\code{logs/},
+\code{summary.txt}).
+\end{measured}
+
+\subsection{cuDF and the pandas accelerator mode}\label{cudax:sec:datascience:cudf}
+
+cuDF is a columnar dataframe library built on the memory layout of Apache
+Arrow: each column is a contiguous device buffer of values with a validity
+bitmask for nulls, and a string column is a buffer of characters with an
+array of offsets. Since this is the layout Arrow uses on the host, conversion
+to and from \code{pyarrow} and Parquet is cheap. The Python API follows pandas
+closely; \code{cudf.DataFrame}, \code{Series}, \code{groupby}, \code{merge},
+\code{sort\_values}, boolean masks and the \code{.str} accessor all behave as
+the pandas user expects. Underneath, \code{libcudf} implements each
+operation as a handful of CUDA kernels (hash tables for groupby and join,
+radix sort and merging for sorting, stream compaction for filters), most of
+them built on the CCCL algorithms.
+
+Our test table has $n$ rows and five columns: an integer key with $n/100$
+distinct values, two floating-point columns, a 32-bit integer and a string
+column drawn from 10,000 distinct values; the dimension table for the join has
+one row per key. The six operations of \code{df\_ops.py} are the following:
+
+\begin{lstlisting}[style=base, language=Python]
+"groupby": df.groupby("key").agg(sa=("a","sum"), mb=("b","mean"), xc=("c","max"))
+"join":    df.merge(dim, on="key", how="inner")
+"sort":    df.sort_values(["key", "a"])
+"filter":  df[(df["a"] > 0) & (df["b"] < 500)]
+"arith":   float((df["a"] * df["c"] + df["b"]).sum())
+"string":  int(df["s"].str.contains("77").sum()) + int(df["s"].str.len().sum())
+\end{lstlisting}
+
+The same file runs three ways: with \code{--lib pandas} on the CPU, with
+\code{--lib cudf}, which replaces the module, and as
+\code{python -m cudf.pandas df\_ops.py --lib pandas}, which does not change a
+line. In this last mode \code{cudf.pandas} installs an import hook, so that
+\code{import pandas} returns a proxy module whose objects hold either a cuDF
+or a pandas object; every call is first tried on the GPU and, if cuDF does not
+implement it or raises an exception, the data are copied to the host and
+pandas is called instead. Its profiler (\code{python -m cudf.pandas
+--profile}) reported 34 GPU calls and 0 CPU calls for our script at one
+million rows (\code{logs/cudfpandas\_profile.txt}), so here nothing fell back.
+
+\begin{table}[tbp]\centering\small
+\caption{Dataframe operations on $3\times10^{7}$ rows, and the speedup of cuDF
+over pandas at three sizes; minimum of five rounds. pandas runs on one
+thread. Logs \code{df\_pandas.log}, \code{df\_cudf\_b.log},
+\code{df\_cudfpandas\_b.log}.}
+\label{cudax:tab:cudf}
+\begin{tabular}{lrrrrrr}
+\toprule
+ & \multicolumn{3}{c}{$3\times10^7$ rows, seconds} & \multicolumn{3}{c}{cuDF speedup over pandas} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Operation & pandas & cuDF & \code{cudf.pandas} & $10^6$ & $10^7$ & $3\times10^7$ \\
+\midrule
+groupby & 0.676 & 0.0679 & 0.0661 & 9.1 & 7.6 & 10.0 \\
+join    & 0.641 & 0.157  & 0.175  & 6.1 & 7.5 & 4.1 \\
+sort    & 21.5  & 0.544  & 0.545  & 36.4 & 34.9 & 39.5 \\
+filter  & 0.143 & 0.0516 & 0.0245 & 2.1 & 2.4 & 2.8 \\
+arith   & 0.0622 & 0.0374 & 0.0159 & 1.4 & 1.6 & 1.7 \\
+string  & 1.59  & 0.0162 & 0.0121 & 49.6 & 83.3 & 98.3 \\
+\midrule
+build table & 3.12 & 0.704 & 0.526 & & & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{cudax:tab:cudf} gives the results, and three groups of operations
+stand out. The sort by two keys and the string operations gain a factor of
+35--100, and this is because pandas does them badly rather than because the
+GPU does them especially well: the two-key \code{sort\_values} runs as a
+single-threaded lexicographic sort which takes 21.5\,s for thirty million
+rows, and the string methods, although backed by Arrow arrays in pandas~3,
+still pass through a good deal of Python. The hash-based groupby and join
+gain 4--10. The filter and the arithmetic reduction, which merely stream
+through memory once, gain least (1.4--2.8 for cuDF); at a million rows the
+reduction costs 3.7\,ms in pandas and 2.7\,ms on the GPU, since there is not
+enough work to hide the fixed cost of several kernel launches from Python per
+expression. Note also that pandas builds the table, string column included,
+in 3.12\,s, whereas the GPU does it in 0.70\,s; on the \GB{} the ``transfer''
+of the NumPy columns is a copy within one physical memory.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{loglogaxis}[width=0.92\textwidth, height=6.0cm,
+  xlabel={rows}, ylabel={seconds (minimum of 5)},
+  legend columns=2, legend pos=north west, legend cell align=left,
+  legend style={font=\scriptsize}, grid=major, grid style={black!12}]
+\addplot[mark=square*, color=cpuall] coordinates {(1e6,0.5130) (1e7,5.9827) (3e7,21.5122)};
+\addlegendentry{sort, pandas}
+\addplot[mark=square*, color=gpu] coordinates {(1e6,0.0141) (1e7,0.1716) (3e7,0.5439)};
+\addlegendentry{sort, cuDF}
+\addplot[mark=*, color=cpuall, dashed] coordinates {(1e6,0.0334) (1e7,0.1760) (3e7,0.6764)};
+\addlegendentry{groupby, pandas}
+\addplot[mark=*, color=gpu, dashed] coordinates {(1e6,0.0037) (1e7,0.0233) (3e7,0.0679)};
+\addlegendentry{groupby, cuDF}
+\addplot[mark=triangle*, color=series2] coordinates {(1e6,0.0727) (1e7,0.5463) (3e7,1.5925)};
+\addlegendentry{string, pandas}
+\addplot[mark=triangle*, color=gpudark] coordinates {(1e6,0.0015) (1e7,0.0066) (3e7,0.0162)};
+\addlegendentry{string, cuDF}
+\addplot[mark=diamond*, color=series3, dotted] coordinates {(1e6,0.0037) (1e7,0.0219) (3e7,0.0622)};
+\addlegendentry{arith, pandas}
+\addplot[mark=diamond*, color=gpudark, dotted] coordinates {(1e6,0.0027) (1e7,0.0141) (3e7,0.0374)};
+\addlegendentry{arith, cuDF}
+\end{loglogaxis}
+\end{tikzpicture}
+\caption{Four of the dataframe operations against table size, pandas (one
+thread) and cuDF. The string and groupby times of cuDF grow more slowly than
+linearly up to $10^7$ rows, because at $10^6$ rows fixed costs still dominate.}
+\label{cudax:fig:cudf}
+\end{figure}
+
+Figure~\ref{cudax:fig:cudf} shows how four of the operations scale. Both
+libraries grow roughly linearly with the number of rows from $10^7$ on, so the
+ratios of Table~\ref{cudax:tab:cudf} are not an artifact of one size; below
+that, the GPU curves are flatter, since a few milliseconds of fixed cost per
+operation are a large part of the total at a million rows.
+
+It is interesting to observe that the accelerator mode is not slower than
+cuDF itself, and that for the filter and the reduction it was faster by a
+factor of two. I do not believe that \code{cudf.pandas} has a better
+implementation; rather, the two runs met the shared GPU in different states
+(39\,GB/s in the probe of the cuDF run, 150\,GB/s for \code{cudf.pandas}),
+and the bandwidth-bound operations are exactly the ones which suffer from a
+co-tenant. An earlier pair of runs (\code{df\_cudf.log},
+\code{df\_cudfpandas.log}) shows the same pattern. For the operations with
+real work, groupby, join and sort, the two agree within 12\,\%, so the proxy
+layer costs little once the data are on the device. What it does cost is
+memory. On a device which supports managed memory, as the \GB{} does,
+\code{cudf.pandas} installs a pool of managed memory sized at 80\,\% of the
+free memory at start-up, with prefetching enabled
+(\code{CUDF\_PANDAS\_RMM\_MODE} defaults to \code{managed\_pool}). On a
+machine whose GPU memory is the system memory, and which other people are
+using, that is a generous reservation; the pages are committed only when
+touched, but the environment variable is worth knowing.
+
+\subsection{cuML and the scikit-learn accelerator}\label{cudax:sec:datascience:cuml}
+
+cuML provides the classical estimators of scikit-learn behind the same
+interface: one constructs an estimator object with its hyperparameters, calls
+\code{fit} (and \code{predict}, \code{transform} or \code{kneighbors}), and
+reads fitted attributes such as \code{labels\_}, \code{inertia\_} or
+\code{explained\_variance\_ratio\_}. Inputs may be NumPy, CuPy, cuDF or
+pandas objects, and by default the output type mirrors the input type, so a
+CuPy array in gives a CuPy array out. Much of the numerical core (k-means,
+nearest neighbors) now lives in cuVS, as the error messages reveal. Like
+\code{cudf.pandas}, \code{python -m cuml.accel script.py} runs an unmodified
+scikit-learn program with the supported estimators replaced by cuML ones, and
+it too switches the process to managed memory unless one passes
+\code{--disable-uvm}.
+
+We measured five estimators (\code{ml\_bench.py}) on synthetic blobs or
+\code{make\_classification} problems in single precision;
+Table~\ref{cudax:tab:cuml} lists the sizes. To make k-means comparable, both
+libraries start from the same 64 centers and run at most 20 Lloyd
+iterations. Here I met the first pitfall: cuML's \code{KMeans} with
+\code{tol=0.0}, the obvious way to force a fixed number of iterations, aborts
+with a \code{RAFT failure} in \code{cuvs/cluster/detail/kmeans.cuh}, so we used
+\code{tol=1e-12}. Even then the two libraries stop after different numbers
+of iterations, since they test convergence differently: cuML took 16, 19 and
+10 iterations at the three sizes against scikit-learn's 20, and the table
+therefore also gives the time per iteration for the largest size.
+
+\begin{table}[tbp]\centering\small
+\caption{cuML against scikit-learn (20 threads) and umap-learn on the Arm
+CPU; fit times, minimum of five rounds. The last column is the quality check
+of each run: inertia per point, sum of explained variance ratios, test
+accuracy, agreement with exact neighbors, trustworthiness. Logs
+\code{ml\_a.log}, \code{ml\_rf.log}, \code{ml\_umap.log}, \code{ml\_accel.log}.}
+\label{cudax:tab:cuml}
+\begin{tabular}{llrrrl}
+\toprule
+Task & Size & CPU (s) & GPU (s) & ratio & check CPU / GPU \\
+\midrule
+k-means, $d=32$, $k=64$ & $10^5$ & 0.148 & 0.0104 & 14.3 & 582.549 / 582.544 \\
+ & $10^6$ & 0.879 & 0.104 & 8.4 & 566.474 / 566.489 \\
+ & $4\times10^6$ & 2.81 & 0.251 & 11.2 & 609.445 / 609.467 \\
+\quad per iteration & $4\times10^6$ & 0.141 & 0.0251 & 5.6 & \\
+PCA, $128\to16$ & $10^6$ & 0.426 & 0.113 & 3.8 & 0.71124 / 0.71153 \\
+random forest, 100 trees & $2\times10^5$ & 13.1 & 3.11 & 4.2 & 0.97488 / 0.9754 \\
+$k$-NN, brute force, $d=64$ & $5\times10^5$ & 5.08 & 0.195 & 26.0 & 1.0 / 1.0 \\
+UMAP, $d=32\to2$ & $3\times10^4$ & 3.03 & 0.176 & 17.3 & 0.9580 / 0.9575 \\
+\midrule
+\multicolumn{6}{l}{\code{python -m cuml.accel} on the unmodified scikit-learn code (GPU probe 15.9\,GB/s):} \\
+k-means & $10^6$ & 0.879 & 0.131 & 6.7 & 566.487 \\
+PCA & $10^6$ & 0.426 & 0.377 & 1.1 & 0.71153 \\
+random forest & $2\times10^5$ & 13.1 & 3.38 & 3.9 & 0.9754 \\
+$k$-NN & $5\times10^5$ & 5.08 & 0.227 & 22.3 & 1.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The results (Table~\ref{cudax:tab:cuml}) fall into two classes. The
+estimators whose work is a large matrix product, nearest neighbors and the
+assignment step of k-means, gain the most; the brute-force neighbor search
+compares $10^4$ queries with $5\times10^5$ points in 0.195\,s on the GPU and
+5.08\,s on twenty Arm cores, a factor of 26, and returns the same neighbors.
+UMAP gains a factor of 17 with the same trustworthiness, 0.958 on both. PCA,
+which forms one $128\times128$ covariance matrix and solves a tiny
+eigenproblem, gains 3.8, and the random forest 4.2. The forest deserves a
+remark, since the two implementations do not run the same algorithm: cuML
+quantizes every feature into 128 bins and evaluates splits only at the bin
+edges, whereas scikit-learn sorts and tries every threshold. On this problem
+the accuracy is unaffected (0.9754 against 0.97488), but I would check it on
+real data with many distinct values.
+
+The \code{cuml.accel} rows show what the zero-code-change route delivers. The
+estimators were indeed replaced (the checks reproduce cuML's values, not
+scikit-learn's), and k-means, the forest and the neighbor search come within
+9--26\,\% of calling cuML directly. PCA, however, was hardly faster than the
+CPU, since the accelerator receives NumPy arrays and must move them to the
+device and convert the results back on every call; for a computation as short
+as this one the conversions dominate. Moreover this run met the busiest GPU of
+all our probes, so the accelerator numbers are, if anything, too high.
+
+\subsection{cuGraph and nx-cugraph}\label{cudax:sec:datascience:cugraph}
+
+cuGraph holds a graph as a \code{cugraph.Graph} object built from a cuDF edge
+list (\code{from\_cudf\_edgelist}) and stored internally in compressed sparse
+form, the CSR representation of Chapter~\ref{ch:graphs}; vertex identifiers
+may be arbitrary and are renumbered to a dense range on construction.
+Algorithms are functions which take the graph and return a cuDF frame with
+one row per vertex: \code{pagerank} (vertex, pagerank), \code{bfs} and
+\code{sssp} (vertex, distance, predecessor), \code{louvain} (vertex,
+partition, together with the modularity). The second package, nx-cugraph, is
+a backend for NetworkX's dispatch mechanism. The NetworkX call
+\code{nx.pagerank(G, backend="cugraph")} converts the NetworkX graph to a
+device graph, caches the converted copy on the graph object, and runs the
+cuGraph algorithm; the NetworkX program is otherwise unchanged.
+
+For test graphs we used the R-MAT generator of cuGraph
+(\code{cugraph.generators.rmat}) with the Graph500 parameters
+$(a,b,c)=(0.57,0.19,0.19)$, $2^s$ vertices and $16\cdot2^s$ generated edges,
+scrambled vertex numbers, self-loops and duplicates removed, and uniform
+weights in $(0,1]$. The scales $s$ range from 14 to 22, the largest graph
+having 2,396,260 vertices and 64,157,392 undirected edges, and the search
+source is the vertex of highest degree. The results appear in
+Table~\ref{cudax:tab:cugraph} and Fig.~\ref{cudax:fig:cugraph}. As a rate we
+give undirected edges divided by the time, which for BFS is close to the
+traversed edges per second of Graph500, since almost every vertex lies in the
+giant component (2,394,820 of 2,396,260 at scale 22).
+
+\begin{table}[tbp]\centering\small
+\caption{Graph algorithms on R-MAT graphs, minimum of five rounds (three for
+NetworkX). nx-cugraph is NetworkX with \code{backend="cugraph"}, after the
+first call has converted and cached the graph; the ``ratio'' columns are
+NetworkX time over cuGraph time. Logs \code{graph\_s14.log} to
+\code{graph\_s18.log}, \code{graph\_big.log}.}
+\label{cudax:tab:cugraph}
+\begin{tabular}{lrrrrrr}
+\toprule
+ & scale 14 & scale 16 & \multicolumn{3}{c}{scale 18, seconds} & scale 22 \\
+\cmidrule(lr){4-6}
+Algorithm & ratio & ratio & NetworkX & nx-cugraph & cuGraph & cuGraph (s) \\
+\midrule
+PageRank & 154 & 646 & 9.27 & 0.149 & 0.0097 & 0.153 \\
+BFS      & 17.3 & 58.3 & 1.85 & 0.101 & 0.0094 & 0.0946 \\
+SSSP     & 13.9 & 50.4 & 7.95 & --- & 0.0618 & 0.563 \\
+Louvain  & 18.0 & 40.8 & --- & --- & 4.32 & 26.0 \\
+\bottomrule
+\end{tabular}
+\par\smallskip
+\footnotesize Scale 18: 173,741 vertices, 3,806,240 edges. NetworkX SSSP is
+Dijkstra; NetworkX Louvain was run up to scale 16 (25.9\,s there).
+\end{table}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{loglogaxis}[width=0.92\textwidth, height=6.2cm,
+  xlabel={undirected edges}, ylabel={seconds (minimum of runs)},
+  legend pos=north west, legend cell align=left, legend style={font=\scriptsize},
+  grid=major, grid style={black!12}]
+\addplot[mark=square*, color=cpuall] coordinates {(213238,0.2462) (909995,1.6143) (3806240,9.2688)};
+\addlegendentry{PageRank, NetworkX}
+\addplot[mark=*, color=cpuall, dashed] coordinates {(213238,0.0380) (909995,0.3089) (3806240,1.8451)};
+\addlegendentry{BFS, NetworkX}
+\addplot[mark=triangle*, color=series2] coordinates {(213238,0.0118) (909995,0.0415) (3806240,0.1494)};
+\addlegendentry{PageRank, nx-cugraph}
+\addplot[mark=square*, color=gpu] coordinates {(213238,0.0016) (909995,0.0025) (3806240,0.0097) (15701255,0.0366) (64157392,0.1529)};
+\addlegendentry{PageRank, cuGraph}
+\addplot[mark=*, color=gpudark, dashed] coordinates {(213238,0.0022) (909995,0.0053) (3806240,0.0094) (15701255,0.0328) (64157392,0.0946)};
+\addlegendentry{BFS, cuGraph}
+\addplot[mark=diamond*, color=series3] coordinates {(213238,0.0135) (909995,0.0292) (3806240,0.0618) (15701255,0.1947) (64157392,0.5630)};
+\addlegendentry{SSSP, cuGraph}
+\end{loglogaxis}
+\end{tikzpicture}
+\caption{Time against graph size for R-MAT scales 14--22. On the GPU the time
+grows roughly linearly from scale 18 on; below it fixed costs dominate.
+NetworkX was run up to scale 18.}
+\label{cudax:fig:cugraph}
+\end{figure}
+
+On the largest graph cuGraph's BFS takes 0.0946\,s, which is 678 million
+edges per second, and its PageRank 0.153\,s for all iterations to a tolerance
+of $10^{-6}$; below about a million edges the GPU times flatten out at a few
+milliseconds, the cost of the Python call and of the launches. Against
+NetworkX the factors are large, 196 for BFS and 955 for PageRank at scale 18,
+but they mostly measure Python, since a BFS which visits a dictionary per
+vertex cannot be fast and NetworkX is single-threaded throughout. The
+nx-cugraph column is the fair comparison for a NetworkX user. It is 18 times
+faster than NetworkX for BFS and 62 times for PageRank, but an order of
+magnitude slower than calling cuGraph directly, because the backend converts
+its result back into a Python dictionary with one entry per vertex. Moreover,
+the first call pays for the conversion of the graph, 8.76\,s at scale 18,
+which is nearly as long as building the NetworkX graph from the edge list in
+the first place (10.7\,s). The cache makes the second call cheap, but a
+program which modifies its graph between calls pays again.
+
+Louvain is the exception to this picture of easy gains. cuGraph needs 4.32\,s
+at scale 18, 23.5\,s at scale 20 and 26.0\,s at scale 22, and the modularity it
+finds on these graphs is low (0.091, 0.081 and 0.073). R-MAT graphs have no
+real community structure, so the optimizer works through many levels with
+little to merge, and I would not draw conclusions about real social graphs
+from these numbers. On the smaller graphs, where NetworkX could still be run,
+the GPU was 18--41 times faster with nearly the same modularity (0.1020
+against 0.1025 at scale 16).
+
+It is instructive to relate these numbers to the kernels of
+Chapter~\ref{ch:graphs}. There we wrote Floyd--Warshall over an adjacency
+matrix, which at $n=4096$ took 1.20\,s on the GPU and was limited by memory
+bandwidth, and we noted that we did not measure single-source shortest paths.
+cuGraph fills that gap; its SSSP traverses a 64-million-edge graph from one
+source in 0.563\,s, a graph whose adjacency matrix would have about
+$5.7\times10^{12}$ entries. The lesson is the one of that chapter, namely that
+on a GPU the representation and the algorithm must be chosen together: CSR
+with a frontier-based (BFS) or bucketed ($\Delta$-stepping) traversal for
+sparse graphs, and the dense formulation only for small, dense problems.
+
+\subsection{cuVS: vector search}\label{cudax:sec:datascience:cuvs}
+
+cuVS is the vector-search library of RAPIDS, the successor of the
+neighbor-search code in RAFT and the engine behind cuML's
+\code{NearestNeighbors}, as well as behind the GPU indexes of several vector
+databases. Its programming model is the same for every index type. A
+parameter object (\code{IndexParams}) and \code{build(params, dataset)} give
+an index; a second parameter object (\code{SearchParams}) together with
+\code{search(params, index, queries, k)} gives two device arrays, the
+distances and the neighbor indices. We used three index types.
+\code{brute\_force} computes all distances with a matrix product and keeps the
+$k$ smallest; it is exact. \code{ivf\_pq} partitions the vectors into
+\code{n\_lists} clusters by k-means and stores each vector, relative to its
+cluster center, as a product-quantized code (here 64 subspaces of 8 bits, 64
+bytes instead of 512), and a search visits the \code{n\_probes} nearest lists.
+\code{cagra} builds a $k$-nearest-neighbor graph of fixed degree (32 here) and
+searches it by a greedy walk whose breadth is set by \code{itopk\_size}; it is
+the GPU analogue of HNSW.
+
+For data we generated one million ``embeddings'' of dimension 128 from a
+mixture of 1000 Gaussian centers, plus a random rank-32 component and a little
+isotropic noise (a crude imitation of the low intrinsic dimension of real
+embeddings), and $10^4$ queries from the same distribution. The exact
+neighbors come from the brute-force search, and recall@10 is the fraction of
+them found. On the CPU we ran faiss (\code{IndexFlatL2}, and
+\code{IndexIVFPQ} with the same 1024 lists and 64 bytes per code) and hnswlib
+($M=16$, $\mathit{ef}_c=200$). All searches submit the whole batch of $10^4$
+queries at once, which is how a GPU wants to be used.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{semilogyaxis}[width=0.92\textwidth, height=6.6cm,
+  xlabel={recall@10}, ylabel={queries per second (batch of $10^4$)},
+  xmin=0.3, xmax=1.02, legend pos=south west, legend cell align=left,
+  legend style={font=\scriptsize}, grid=major, grid style={black!12}]
+\addplot[mark=*, color=gpu, thick] coordinates {(0.5276,645862) (0.7611,396540) (0.9127,218310) (0.9761,115894) (0.9952,64188)};
+\addlegendentry{cuVS CAGRA (itopk 16--256)}
+\addplot[mark=square*, color=gpudark] coordinates {(0.3583,360061) (0.4581,200410) (0.5777,106033) (0.7086,55058) (0.8221,28031)};
+\addlegendentry{cuVS IVF-PQ (probes 8--128)}
+\addplot[mark=square, color=gpudark, dashed] coordinates {(0.3676,57583) (0.4683,50538) (0.5904,40725) (0.7281,29288) (0.8587,18725)};
+\addlegendentry{cuVS IVF-PQ + refine ($4k$)}
+\addplot[mark=triangle*, color=cpuall, thick] coordinates {(0.6260,79061) (0.8248,50135) (0.9419,35469) (0.9876,24634) (0.9988,18437)};
+\addlegendentry{hnswlib, 20 threads (ef 16--256)}
+\addplot[mark=diamond*, color=series2] coordinates {(0.8583,20984) (0.8936,11058) (0.9173,5816) (0.9269,3159) (0.9284,1837)};
+\addlegendentry{faiss IVF-PQ, 20 threads}
+\addplot[only marks, mark=star, mark size=3pt, color=gpu] coordinates {(1.0,13587)};
+\addlegendentry{cuVS brute force (exact)}
+\addplot[only marks, mark=star, mark size=3pt, color=cpuall] coordinates {(1.0,867)};
+\addlegendentry{faiss flat, 10 threads (exact)}
+\end{semilogyaxis}
+\end{tikzpicture}
+\caption{Recall against throughput for $10^6$ vectors of dimension 128 and
+$10^4$ queries, minimum of five rounds. Logs \code{vs\_gpu.log},
+\code{vs\_hnsw.log}, \code{vs\_faiss.log}, \code{vs\_faiss10.log}.}
+\label{cudax:fig:cuvs}
+\end{figure}
+
+\begin{table}[tbp]\centering\small
+\caption{Index build times for $10^6\times128$ vectors, and the latency of
+one query at a time. GPU builds: minimum of five; CPU builds were run once.}
+\label{cudax:tab:cuvsbuild}
+\begin{tabular}{lrl}
+\toprule
+Index & build (s) & one query at a time \\
+\midrule
+cuVS CAGRA, degree 32 & 2.21 & 2406\,$\mu$s (itopk 64) \\
+hnswlib, $M=16$, 20 threads & 71.0 & 145\,$\mu$s (ef 64, one thread) \\
+cuVS IVF-PQ, 1024 lists & 9.25 & \\
+faiss IVF-PQ, 1024 lists, 20 / 10 threads & 11.7 / 7.12 & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Figure~\ref{cudax:fig:cuvs} is the usual recall--throughput plot, and CAGRA
+dominates it. At a recall of 0.976 it answers 115,894 queries per second,
+and at 0.995 still 64,188, while hnswlib on twenty cores reaches 24,634
+queries per second at 0.988 and 18,437 at 0.999; thus the GPU is three to
+five times faster at equal recall. It also builds its graph in 2.2\,s instead
+of 71\,s (Table~\ref{cudax:tab:cuvsbuild}), which in practice matters as much
+as the search rate when the data change. For exact search the brute-force
+kernel handles 13,587 queries per second, that is $2.56\times10^{12}$
+floating-point operations in 0.736\,s, against 867 for faiss on ten threads.
+That last number brings out a hazard of a shared machine. With twenty threads
+faiss managed only 183 queries per second, because OpenMP threads which spin
+at barriers collapse when the cores are already busy (the load average was
+above 10 during these runs), and ten threads were nearly five times faster.
+
+IVF-PQ is the surprise of this experiment, and I report it as measured. With
+the same 1024 lists and 64-byte codes faiss reaches a recall of 0.858 with 8
+probes and saturates at about 0.93, the error of the quantization, while
+cuVS reaches only 0.358 with 8 probes and 0.822 with 128. Re-ranking four times
+as many candidates with exact distances (\code{refine}) raises the recall by
+only one to four points, so the missing neighbors are not in the probed lists
+at all; the difference lies in the coarse clustering, not in the codes. I
+used the default build parameters of \code{ivf\_pq.IndexParams} apart from the
+number of lists and the code size, and did not tune them; on this synthetic
+data the graph index is the better choice in any case.
+
+The last column of Table~\ref{cudax:tab:cuvsbuild} is a warning of a
+different kind. One query at a time, CAGRA took 2.4\,ms per call from Python,
+against 145\,$\mu$s for hnswlib on a single core. A single walk through the
+graph cannot occupy a GPU, and the per-call costs of the Python layer and of
+the synchronization are paid in full; we shall see in the next subsection that
+a memory pool does not remove them. A GPU index is the right tool when queries
+arrive in batches of hundreds or more, whereas for interactive single queries
+the CPU graph index is faster. Note also that the first search of each index
+was slower than the rest, 0.118\,s against 0.028\,s for IVF-PQ with 8 probes
+and 0.054\,s against 0.016\,s for CAGRA with \code{itopk\_size} 16; the
+minimum over five rounds excludes this one-time cost, but a service should
+warm up its index before it takes traffic.
+
+\subsection{RMM: memory resources}\label{cudax:sec:datascience:rmm}
+
+All RAPIDS libraries allocate device memory through RMM, the RAPIDS Memory
+Manager. Its central abstraction is the \emph{memory resource}, an object with
+\code{allocate} and \code{deallocate} methods, and the current resource of each
+device, set by \code{rmm.mr.set\_current\_device\_resource}, is used by cuDF,
+cuML, cuGraph and cuVS alike; CuPy can be pointed at it with
+\code{rmm\_cupy\_allocator} (Listing~\ref{cudax:lst:tour}). Resources compose.
+A \code{PoolMemoryResource} sub-allocates from large blocks obtained from an
+upstream resource, \code{CudaMemoryResource} calls \code{cudaMalloc},
+\code{CudaAsyncMemoryResource} uses the stream-ordered allocator of the
+driver, \code{ManagedMemoryResource} calls \code{cudaMallocManaged}, and
+\code{SystemMemoryResource} simply calls \code{malloc}, which is legal on
+systems where the GPU can access pageable host memory, as it can on the
+\GB{}. Adaptors add statistics, logging, limits or prefetching.
+
+\code{rmm\_bench.py} measures each resource in three ways: 2000 allocations of
+64\,KiB to 64\,MiB with frees interleaved, a cuDF workload (groupby, join and
+sort of ten million rows), and single CAGRA queries.
+Table~\ref{cudax:tab:rmm} has the results.
+
+\begin{table}[tbp]\centering\small
+\caption{RMM memory resources on the \GB{}, minimum of five rounds.
+Log \code{rmm.log}.}
+\label{cudax:tab:rmm}
+\begin{tabular}{lrrr}
+\toprule
+Resource & alloc + free ($\mu$s) & cuDF workload (s) & one CAGRA query ($\mu$s) \\
+\midrule
+\code{CudaMemoryResource} & 684 & 0.238 & 2197 \\
+pool over \code{cudaMalloc} & 2.10 & 0.143 & 1879 \\
+\code{CudaAsyncMemoryResource} & 11.4 & 0.163 & 1980 \\
+\code{ManagedMemoryResource} & 7.91 & 0.637 & 2219 \\
+pool over managed & 2.09 & 0.448 & 2160 \\
+\code{SystemMemoryResource} & 4.08 & 4.64 & 2125 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A \code{cudaMalloc} and \code{cudaFree} pair costs 684\,$\mu$s on average here,
+since freeing synchronizes the device and large allocations map new pages; a
+pool brings this down to 2.1\,$\mu$s, and the cuDF workload, which allocates
+hundreds of temporaries, runs 1.7 times faster with it. This is the single
+most useful line of RAPIDS configuration, and the reason both accelerator
+modes install a pool. The stream-ordered allocator comes close without the
+need to size a pool in advance, and in my opinion it is the better default on
+a shared machine.
+
+The three resources backed by system memory tell us something about the \GB{}
+itself. Managed memory costs a factor of 2.7 on the cuDF workload (0.637
+against 0.238\,s), even though it lives in the same LPDDR5X as device memory;
+the cost is not a copy but the fault-driven page handling of the unified
+memory driver on first touch, which a pool only partly amortizes (0.448\,s).
+Plain \code{malloc} memory is about twenty times slower (4.64\,s), since every
+page is first touched by the GPU through the translation of the host's page
+tables. Thus, on the \GB{} as on a discrete GPU, the data which the GPU works
+on should be allocated as device memory or from a pool; unified memory makes
+the slower kinds of memory legal on the GPU, not fast.
+
+This bears on the question of data larger than memory. On a discrete GPU,
+cuDF and cuML use managed memory to run out of core, the driver paging between
+a small device memory and a larger host memory. On the \GB{} there is only one
+memory of 121\,GB, shared with the CPU and, in our case, with other users;
+managed memory lets a program address all of it from the GPU, but there is no
+larger memory behind it except swap. A dataset beyond the physical memory must
+therefore be processed in partitions (Parquet row groups read one at a time,
+for example, or Dask-cuDF), exactly as on a CPU. I did not try to
+oversubscribe the memory, since the machine was shared. The single CAGRA query,
+finally, costs about 2\,ms with every resource, so the latency observed in the
+previous subsection is not an allocation cost.
+
+\subsection{KvikIO and GPUDirect Storage}\label{cudax:sec:datascience:kvikio}
+
+KvikIO is a thin Python and C++ layer over cuFile, the GPUDirect Storage (GDS)
+API, which can move data between an NVMe drive and device memory by DMA
+without a bounce through host memory. Its main object is \code{CuFile}, a file
+opened for device I/O whose \code{read}, \code{write}, \code{pread} and
+\code{pwrite} accept device buffers; the \code{p} variants return futures and
+split a request into tasks (4\,MiB by default) executed by a thread pool, whose
+size is set by \code{kvikio.defaults.set("num\_threads", n)}. When GDS is
+unavailable KvikIO falls back to a \emph{compatibility mode}, in which its own
+threads read into host buffers with POSIX calls and copy to the device.
+
+On the \GB{}, GDS proper is not available. \code{gdscheck -p} reports NVMe and
+every other storage type as unsupported and \code{use\_compat\_mode : true};
+there is no \code{nvidia-fs} kernel module; and KvikIO reports
+\code{is\_gds\_available = False}, with its compatibility mode set to
+\code{AUTO} (\code{summary.txt}). On a chip whose GPU shares the memory of the
+CPU, however, the bounce buffer lies in the same memory as the destination, so
+the loss is smaller than it would be on a discrete GPU.
+
+\begin{table}[tbp]\centering\small
+\caption{Reading and writing a 2\,GiB file between NVMe and device memory,
+best of five rounds in GB/s. ``Cold'' means that the pages were dropped with
+\code{posix\_fadvise(DONTNEED)} before the read. Parquet: 20 million rows,
+4 columns, 451\,MB, snappy. Log \code{kvikio.log}.}
+\label{cudax:tab:kvikio}
+\begin{tabular}{lrr}
+\toprule
+Operation & cold & warm \\
+\midrule
+POSIX \code{readinto} + copy to device & 1.20 & 8.19 \\
+KvikIO read, 1 thread & 8.93 & 9.28 \\
+KvikIO read, 4 threads & 14.76 & 14.79 \\
+KvikIO read, 8 threads & 14.80 & 14.80 \\
+KvikIO read, 16 threads & 14.15 & 14.11 \\
+\midrule
+POSIX write from device (+ \code{sync}) & \multicolumn{2}{c}{3.57} \\
+KvikIO write (+ \code{sync}) & \multicolumn{2}{c}{5.92} \\
+\midrule
+Parquet, pandas \code{read\_parquet} (s) & 0.444 & 0.121 \\
+Parquet, cuDF \code{read\_parquet} (s) & 0.329 & 0.116 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{cudax:tab:kvikio} shows that KvikIO is well worth using even in
+compatibility mode. A plain buffered read of a cold 2\,GiB file reaches only
+1.20\,GB/s, whereas KvikIO reads at 14.8\,GB/s with four or more threads, cold
+or warm alike, and a single KvikIO thread already gets 8.93\,GB/s. That the
+cold and warm figures agree suggests that the compatibility path bypasses the
+page cache and that the drive itself delivers about 15\,GB/s; I have not
+verified this further. For Parquet the advantage is smaller, since
+decompression and decoding take most of the time: cuDF reads the 451\,MB file
+cold in 0.329\,s against 0.444\,s for pandas (which uses Arrow's
+multithreaded reader), and with the file in the page cache the two are equal.
+
+\subsection{Summary}\label{cudax:sec:datascience:summary}
+
+On the \GB{} the RAPIDS libraries install with \code{pip} and run without
+complaint, and in most cases a program written for pandas, scikit-learn or
+NetworkX can use them by changing one import, or by running under an
+accelerator module. The gains we measured on synthetic data range from none (a
+reduction over a million rows) to two orders of magnitude (string operations,
+PageRank), and the largest factors appear where the CPU package is
+single-threaded Python rather than where the GPU is at its best. Against the
+multithreaded CPU libraries the factors are more modest and more believable:
+4--26 for the cuML estimators, three to five for CAGRA against HNSW at equal
+recall, and about twelve for raw file reading. The memory resource matters a
+great deal, and on this machine unified memory is a convenience rather than a
+source of extra capacity. The pitfalls are of the familiar kind: iteration
+counts and convergence tests which differ between implementations, a
+\code{tol=0} which crashes k-means, first calls which set up kernels or
+convert graphs, single queries which cannot fill the GPU, and, on a shared
+machine, OpenMP thread counts which must be chosen with the load in mind.

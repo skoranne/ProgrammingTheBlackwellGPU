@@ -1,0 +1,16 @@
+### 2026-12-03T16:24:11-08:00 host=spark-bc08 cmd: python trt_bench.py 5
+### co-tenants before:
+1503521, /home/skoranne/.julia/juliaup/julia-1.13.4+0.aarch64.linux.gnu/bin/julia, 8320 MiB
+### load: 25.42 20.72 20.12 14/1149 1521879
+# TensorRT 11.5.0.63 net: 4 x (conv3x3 128->128 + ReLU), input 32x128x56x56, rounds 5
+Traceback (most recent call last):
+  File "/home/skoranne/cudax_bench/dense/trt_bench.py", line 46, in <module>
+    eng, tb, sz = build(dt)
+                  ^^^^^^^^^
+  File "/home/skoranne/cudax_bench/dense/trt_bench.py", line 29, in build
+    return eng, tb, len(ser)
+                    ^^^^^^^^
+TypeError: object of type 'tensorrt_bindings.tensorrt.IHostMemory' has no len()
+### co-tenants after:
+1503521, /home/skoranne/.julia/juliaup/julia-1.13.4+0.aarch64.linux.gnu/bin/julia, 8320 MiB
+### exit 1

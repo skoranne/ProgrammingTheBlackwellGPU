@@ -1,0 +1,90 @@
+% s08_conclusion: summary of the CUDA-X chapter. Every number is quoted from the
+% preceding sections, which draw it from artifacts/gb10/cudax/<family>/.
+
+\section{What we have learned about CUDA-X}
+\label{cudax:sec:conclusion}
+
+In this chapter we have used some sixty libraries on one small machine, and it
+is worth stepping back to ask what the exercise has taught us, since the
+individual numbers, interesting as they are, matter less than the pattern they
+form. I shall try to draw out that pattern here, with the caution that every
+measurement in this chapter was taken on a \GB{} shared with other users, so
+that the GPU numbers are the best of several runs and the CPU numbers are, if
+anything, pessimistic.
+
+\paragraph{Where the GPU wins by a wide margin.} The largest factors appear where
+the work is regular and the CPU baseline has to do the same arithmetic on far
+fewer lanes. CUB sorts $2^{28}$ 32-bit keys 32.9 times faster than the parallel
+C++ library on the 20 Arm cores (Section~\ref{cudax:sec:cccl}); cuSOLVER computes
+an SVD at $n=4096$ in 14.4~s against 248~s for NVPL LAPACK
+(Section~\ref{cudax:sec:dense}); a cuNLS bundle adjustment is 74 times faster than
+SciPy (Section~\ref{cudax:sec:sparse}); cuDF sorts 30 million rows 39.5 times
+faster than pandas (Section~\ref{cudax:sec:datascience}); and a tensor-network
+amplitude of a 64-qubit circuit takes 34~ms on the GPU against 3.5~s on the CPU
+(Section~\ref{cudax:sec:quantum}). The reader should note, however, that several
+of these baselines are single-threaded (pandas and NetworkX are, by design), so
+that part of the factor measures the library rather than the processor.
+
+\paragraph{Where the memory system sets the limit.} A good many of the libraries
+run at the speed of memory and no faster: CUB reductions at 228--234~GB/s, batched
+cuFFT at 222--230~GB/s, the NPP and CV-CUDA image operations at 224--228~GB/s,
+and the fused softmax kernel built from CUB block primitives at 219~GB/s. Since
+the Arm cores read the same memory, the CPU is never far behind on such work; a
+reduction at $2^{28}$ elements is only 1.85 times faster on the GPU. Thus on the
+\GB{} the case for moving a memory-bound step to the GPU rests less on raw speed
+than on keeping the data where the next, compute-bound, step will want it.
+
+\paragraph{Fusion pays more than any single library.} It is interesting to
+observe how often the decisive gain came not from a library call but from doing
+several things in one kernel. A single cuFFTDx kernel performs SAR range
+compression in 0.334~ms, against 1.008~ms for three cuFFT calls and 26.2~ms on
+the CPU (Section~\ref{cudax:sec:signal}); a cuBLASDx chain is 2.0--7.8 times faster
+than the same chain of batched cuBLAS calls; 5-qubit gate fusion makes a
+26-qubit circuit about 21 times faster; and a CUDA graph speeds up the Warp cloth
+simulation by 6.8 times (Section~\ref{cudax:sec:simulation}). The device-side
+libraries (MathDx, CUB's block primitives, \code{cuda.coop}) are therefore, in
+my opinion, the most important recent addition to the collection, since they let
+the programmer write the one kernel that a sequence of library calls cannot be.
+
+\paragraph{The GPU does not always win.} I have tried to report the cases where it
+did not with the same care as the others. On transportation LPs the dual simplex
+of HiGHS on the CPU is the fastest exact method, and cuOpt's PDLP is 1.2--7.7
+times slower (Section~\ref{cudax:sec:optimization}), whereas on the random
+packing LPs, where the CPU methods ran into the time limit, PDLP solved 2 million
+variables in 5.33~s. cuSPARSELt's 2:4 sparsity helps at 2048 and 4096 but runs at
+about half the dense speed at 8192 and above; cuDensityMat is slower than NumPy
+for small spin systems; and the line-of-sight kernel which we wrote by hand in
+Chapter~\ref{ch:los} is still faster than the general BVH query of cuBQL (7.22~ms
+against 34.3~ms). A general library has to be correct for every input, while a
+kernel written for one problem only has to be correct for that problem, and it is
+no surprise that the latter sometimes wins.
+
+\paragraph{The practical lessons.} Finally, a few lessons recur so often in the
+sections of this chapter that I would put them at the top of any checklist for a
+new CUDA-X installation:
+\begin{itemize}
+\item rebuild for the native architecture whatever you depend on, and test the
+build on every code path (AmgX);
+\item keep each family of libraries in an environment of its own, or at least
+read the version pins, since they are not always cosmetic (cuOpt's barrier solver
+needs the older cuDSS);
+\item use a memory pool: a \code{cudaMalloc} on this machine maps memory at about
+20~GB/s, which made Thrust's default sort twice as slow as CUB's, and an RMM pool
+made a cuDF workload 1.7 times faster;
+\item time the first call separately, since just-in-time compilation costs from
+milliseconds to seconds (\code{cuda.compute}, Warp, XLA) and can dominate a
+short program; and
+\item validate against an independent reference, as every experiment of this
+chapter does, because a library which returns a wrong answer quickly is of no use
+to anybody.
+\end{itemize}
+
+The \GB{}, with its unified memory, is an unusually friendly host for these
+libraries: data moves between CPU and GPU code without copies, and several of the
+Python accelerators (\code{cudf.pandas}, \code{cuml.accel}) quietly switch to
+managed memory for that reason. It is also a new chip on a less common host
+architecture, and the reader who installs CUDA-X on one should expect to meet a
+few of the rough edges described in Section~\ref{cudax:sec:install}. In my
+experience they are all surmountable, and what lies on the other side is a very
+large body of carefully tuned code which one would otherwise have to write
+oneself.
