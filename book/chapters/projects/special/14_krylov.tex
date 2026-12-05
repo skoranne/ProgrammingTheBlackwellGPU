@@ -1,0 +1,379 @@
+% Appendix F, special project 14: implicit solvers, Krylov methods and JFNK.
+\section{Implicit Solvers: Krylov Methods, Preconditioners and Newton--Krylov}\label{sp:krylov}
+
+Every explicit time integrator in this book pays for its simplicity with a stability limit,
+and for a diffusion problem that limit is severe: the step of forward Euler for the heat
+equation on a grid of spacing $h$ must satisfy $\kappa\,\Delta t \le h^2/(2d)$ in $d$ dimensions,
+so that halving $h$ costs eight times the work in two dimensions and sixteen in three. Implicit
+methods remove the limit, and in exchange they ask us to solve a large sparse linear (or
+nonlinear) system at every step. In Section~\ref{cudax:sec:sparse} we solved the symmetric
+positive-definite Poisson problem with conjugate gradients, with AmgX and with cuDSS; in this
+project we go further, to the systems which are \emph{not} symmetric (convection, upwinding,
+nonlinear terms) and which therefore need GMRES or BiCGStab, to the preconditioners which make
+them converge, and finally to the Jacobian-free Newton--Krylov method, in which the matrix is
+never formed at all. I consider this the most broadly useful of the PDE projects, since almost
+every implicit code in science and engineering has the same inner loop, and almost every one of
+them spends its time in the operations we shall write here.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A GPU library of restarted GMRES and BiCGStab with Jacobi, ILU(0) and AMG
+  preconditioners, applied to a convection--diffusion equation and, through
+  Jacobian-free Newton--Krylov, to a nonlinear elliptic problem and an implicit time step.
+\item[Builds on.] Sections~\ref{cudax:sec:sparse:cusparse}, \ref{cudax:sec:sparse:amgx} and
+  \ref{cudax:sec:sparse:poisson}; Chapter~\ref{ch:pot3d} (PCG as a bandwidth-bound loop);
+  Sections~\ref{nesl:sec:sparse} and \ref{nesl:sec:segsum} (SpMV and segmented sums in NESL);
+  Section~\ref{sp:spmv} for the matrix--vector product itself.
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] The solvers (CUDA C++ or CUDA.jl), a CPU reference, a report with
+  iteration counts, time per iteration and time to solution against grid size, Péclet number
+  and restart length, and a profile of where one GMRES iteration spends its time.
+\item[How to check.] Manufactured solutions; comparison with cuDSS on the same system; the
+  GMRES residual recurrence against the true residual; quadratic convergence of Newton.
+\item[Effort and hardware.] Four to six weeks; any recent NVIDIA GPU, with a CPU fallback
+  for all but the largest grids.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+\paragraph{Krylov subspaces.} Consider the linear system $Ax = b$ with $A$ of order $N$,
+sparse and nonsingular, and an initial guess $x_0$ with residual $r_0 = b - Ax_0$. A Krylov
+method looks for the correction in the subspace
+\[
+  \mathcal{K}_m(A, r_0) = \operatorname{span}\{r_0,\ Ar_0,\ A^2 r_0,\ \ldots,\ A^{m-1}r_0\},
+\]
+which needs nothing of $A$ but its action on a vector. This is why these methods suit the GPU:
+the expensive step is a sparse matrix--vector product (or a stencil, or a function evaluation)
+which is memory bound and perfectly data parallel, and the rest consists of dot products and
+vector updates. For a symmetric positive-definite $A$ the conjugate-gradient method of
+Listing~\ref{cudax:lst:cg} minimizes the $A$-norm of the error over $x_0 + \mathcal{K}_m$ with
+short (three-term) recurrences. For a general $A$ no method can have both short recurrences and
+such an optimality property (this is the theorem of Faber and Manteuffel), and we have to
+choose: GMRES keeps optimality and pays with growing storage, while BiCGStab keeps short
+recurrences and pays with irregular convergence.
+
+\paragraph{Arnoldi and GMRES.} The Arnoldi process builds an orthonormal basis
+$V_m = [v_1, \ldots, v_m]$ of $\mathcal{K}_m$ with $v_1 = r_0/\beta$, $\beta = \lVert r_0\rVert_2$.
+At step $j$ we form $w = Av_j$, orthogonalize it against $v_1, \ldots, v_j$, which gives the
+coefficients $h_{ij} = v_i^{T}w$, and normalize, $h_{j+1,j} = \lVert w\rVert_2$,
+$v_{j+1} = w/h_{j+1,j}$. In matrix form,
+\[
+  A V_m = V_{m+1}\bar{H}_m ,
+\]
+where $\bar{H}_m$ is the $(m+1)\times m$ upper Hessenberg matrix of the $h_{ij}$
+(Figure~\ref{sp:krylov:fig:arnoldi}). GMRES (Saad and Schultz) takes $x_m = x_0 + V_m y_m$ with
+$y_m$ chosen to minimize the residual; since
+$b - Ax_m = V_{m+1}(\beta e_1 - \bar{H}_m y_m)$ and $V_{m+1}$ has orthonormal columns,
+\[
+  y_m = \arg\min_{y}\ \lVert \beta e_1 - \bar{H}_m y \rVert_2 ,
+\]
+a small least-squares problem which we solve incrementally with one Givens rotation per step.
+The rotated right-hand side gives the residual norm $\lVert b - Ax_j\rVert_2$ at every step for
+free, so that we can stop without forming $x_j$. The price is storage and work: step $j$ needs
+all $j$ previous vectors, so that $m$ steps cost $O(mN)$ memory and $O(m^2N)$ flops for the
+orthogonalization. In practice we \emph{restart}: after $m$ steps (typically $m$ between 20
+and 100) we form $x_m$, set $x_0 \leftarrow x_m$ and begin again. GMRES($m$) may stagnate when
+$m$ is too small, and part of this project is to find out how small is too small.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=0.9mm, y=0.9mm, font=\footnotesize]
+  \draw[fill=memc] (0,0) rectangle (30,30); \node at (15,15) {$A$};
+  \node at (15,-4) {$N\times N$, sparse};
+  \draw[fill=devc] (34,0) rectangle (52,30);
+  \foreach \x in {37,40,43,46,49} \draw[black!40] (\x,0) -- (\x,30);
+  \node[fill=devc, inner sep=1pt] at (43,15) {$V_m$};
+  \node at (43,-4) {$N\times m$};
+  \node at (57,15) {\large $=$};
+  \draw[fill=devc] (62,0) rectangle (83,30);
+  \foreach \x in {65,68,71,74,77,80} \draw[black!40] (\x,0) -- (\x,30);
+  \node[fill=devc, inner sep=1pt] at (72.5,15) {$V_{m+1}$};
+  \node at (72.5,-4) {$N\times(m+1)$};
+  \draw[fill=hostc] (87,9) rectangle (105,30);
+  \fill[white] (87.2,9.2) -- (87.2,26.5) -- (102,9.2) -- cycle;
+  \draw (87,9) rectangle (105,30);
+  \node at (99,24) {$\bar{H}_m$};
+  \node[align=center] at (96,4) {$(m+1)\times m$\\Hessenberg};
+  \draw[decorate, decoration={brace, amplitude=3pt, mirror}] (34,-7) -- (83,-7)
+    node[midway, below=3pt, align=center] {tall and skinny: in device memory,\\
+    $O(mN)$ words, touched by GEMV and dot products};
+  \draw[-{Stealth[length=2mm]}, thick, black!60] (105,22) -- (111,22)
+    node[right, align=left] {tiny: Givens\\rotations on\\one thread};
+\end{tikzpicture}
+\caption{The Arnoldi relation $AV_m = V_{m+1}\bar{H}_m$ behind GMRES. The basis $V_{m+1}$ is
+large and lives in device memory; the Hessenberg matrix $\bar{H}_m$ (zero below its first
+subdiagonal, the white triangle) and its least-squares problem are tiny. One step adds a
+column to each: a sparse product $Av_j$, an orthogonalization against all previous columns,
+and a normalization.}
+\label{sp:krylov:fig:arnoldi}
+\end{figure}
+
+\paragraph{Gram--Schmidt and communication.} The orthogonalization can be done in several
+ways, and on a GPU the choice matters more than on a CPU. Modified Gram--Schmidt (MGS) computes
+$h_{ij}$ and subtracts $h_{ij}v_i$ one $i$ at a time; it is numerically the safer of the two
+simple variants, but step $j$ contains $j$ dependent dot products, that is, $j$ global
+reductions and, if the scalars come back to the host, $j$ synchronizations. Classical
+Gram--Schmidt (CGS) computes all coefficients at once, $h = V_j^{T}w$, and subtracts $V_j h$:
+two matrix--vector products with one reduction between them, at the cost of a loss of
+orthogonality which is cured by doing it twice (CGS2, ``twice is enough''). The pipelined and
+$s$-step variants of GMRES go further and reduce the number of global reductions per step to
+one or fewer. Thus the arithmetic is the same and the number of synchronizations is not, which
+is the theme of this project.
+
+\paragraph{BiCGStab.} The bi-conjugate gradient method stabilized (van der Vorst) needs two
+matrix--vector products, four or five dot products and six vector updates per iteration, and a
+fixed amount of storage (about seven vectors), whatever the number of iterations. Its residual
+does not decrease monotonically and it can break down (a division by a vanishing inner
+product), so a production code needs a restart on breakdown and a check of the true residual
+at the end.
+
+\paragraph{Preconditioning.} Krylov methods converge in few iterations when the eigenvalues
+of the operator are clustered away from the origin (for a far from normal matrix the
+eigenvalues do not tell the whole story, but the rule is a good guide), and a preconditioner
+$M \approx A$, cheap to invert, makes this so. With \emph{right} preconditioning we solve
+$AM^{-1}y = b$, $x = M^{-1}y$; GMRES then minimizes the true residual $b - Ax$, which is why I
+recommend it. We shall compare three preconditioners which are very different in their
+parallelism. Jacobi ($M = \operatorname{diag}A$) is a pointwise scaling and is useless for a
+constant diagonal, as Section~\ref{cudax:sec:sparse:cusparse} observes. Incomplete LU with zero
+fill, ILU(0), keeps the sparsity pattern of $A$ in $L$ and $U$ and is very effective for
+convection-dominated problems, but applying it means two sparse triangular solves, which are
+sequential by nature; their parallelism is given by \emph{level scheduling}, that is, by the
+depth of the dependence DAG of $L$, and on a 2D five-point grid in natural order there are
+$2g-1$ levels for $g^2$ unknowns. Algebraic multigrid (AmgX, Section~\ref{cudax:sec:sparse:amgx})
+gives an iteration count nearly independent of the grid; Section~\ref{cudax:sec:sparse:poisson}
+shows this for CG, where classical AMG held the count at 23 to 24 iterations while
+unpreconditioned CG needed 252 at $g = 128$. When the preconditioner is itself an iterative
+method (a few AMG cycles, or a few Jacobi sweeps in place of the triangular solves), it changes
+from one application to the next, and we must use \emph{flexible} GMRES (FGMRES), which stores
+the preconditioned vectors $z_j = M_j^{-1}v_j$ as well.
+
+\paragraph{Newton--Krylov without the Jacobian.} For a nonlinear system $F(u) = 0$ Newton's
+method solves $J(u_k)\,\delta = -F(u_k)$ and sets $u_{k+1} = u_k + \delta$. A Krylov solver
+needs only products $Jv$, and these can be approximated by a directional difference,
+\[
+  J(u)\,v \approx \frac{F(u + \varepsilon v) - F(u)}{\varepsilon},
+  \qquad \varepsilon = \frac{\sqrt{\epsilon_{\mathrm{mach}}}\,(1 + \lVert u\rVert)}{\lVert v\rVert},
+\]
+so that the Jacobian is never formed (Knoll and Keyes survey the many variants). The linear
+systems need not be solved exactly: the inexact Newton method stops GMRES when
+$\lVert F(u_k) + J\delta\rVert \le \eta_k\lVert F(u_k)\rVert$, and the forcing terms $\eta_k$ of
+Eisenstat and Walker are large far from the solution and small near it, which keeps the fast
+local convergence without oversolving. The preconditioner, on the other hand, does need a
+matrix, usually a simpler one: the Jacobian of a lower-order discretization, or of the diffusion
+part only, frozen for several Newton steps. Figure~\ref{sp:krylov:fig:jfnk} shows the nesting
+of the three loops.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[node distance=4mm and 16mm, font=\footnotesize]
+  \node[host, text width=30mm] (newton) {Newton step $k$:\\ evaluate $F(u_k)$, choose $\eta_k$};
+  \node[dev, text width=40mm, right=of newton] (gmres) {FGMRES($m$) on $J\delta = -F(u_k)$:\\
+     Arnoldi step $j$};
+  \node[dev, text width=40mm, below=of gmres] (prec) {$z_j = M^{-1}v_j$\\ (Jacobi, ILU(0) or AMG
+     on a frozen $M$)};
+  \node[dev, text width=40mm, below=of prec] (jv) {$Jz_j \approx [F(u_k+\varepsilon z_j) -
+     F(u_k)]/\varepsilon$\\ one residual evaluation};
+  \node[dev, text width=40mm, below=of jv] (orth) {orthogonalize (CGS2),\\ Givens rotation,
+     residual estimate};
+  \node[host, text width=30mm] (update) at (newton |- orth) {$u_{k+1} = u_k + \delta$\\
+     (line search if needed)};
+  \node[mem, text width=20mm, right=16mm of prec] (setup) {build $M$ every\\ few Newton steps};
+  \draw[flow] (newton) -- (gmres);
+  \draw[flow] (gmres) -- (prec);
+  \draw[flow] (prec) -- (jv);
+  \draw[flow] (jv) -- (orth);
+  \draw[flow] (orth.east) -- ++(5mm,0) |- node[pos=0.2, right, note] {$j<m$, not\\ converged}
+     (gmres.east);
+  \draw[flow] (orth) -- node[below, note] {$\lVert r\rVert\le\eta_k\lVert F\rVert$} (update);
+  \draw[flow] (update) -- node[left, note, text width=16mm] {$\lVert F\rVert$ not\\ small enough}
+     (newton);
+  \draw[flow, dashed] (setup) -- (prec);
+\end{tikzpicture}
+\caption{The three nested loops of Jacobian-free Newton--Krylov. The green boxes run on the
+device and are dominated by memory traffic; the Newton update and the choice of the forcing
+term $\eta_k$ involve a handful of scalars. The matrix $M$ of the preconditioner is rebuilt
+only every few Newton steps.}
+\label{sp:krylov:fig:jfnk}
+\end{figure}
+
+\projectpart{The Problem}
+
+We shall use three model problems on the unit square (and, for the last milestones, the unit
+cube), discretized with finite differences on a uniform grid of $g$ interior points per
+direction, with Dirichlet boundary conditions.
+\begin{enumerate}[itemsep=1pt]
+\item \emph{Convection--diffusion}, $-\nu\nabla^2u + \mathbf{b}\cdot\nabla u = f$ with a constant
+  or rotating velocity field $\mathbf{b}$. With central differences the matrix is an M-matrix
+  only while the cell Péclet number $\lVert\mathbf{b}\rVert_\infty h/(2\nu)$ is at most 1;
+  beyond that, use first-order upwinding of the convection term. The matrix is nonsymmetric
+  and, as $\nu \to 0$, increasingly far from normal, which is what makes it a good test of
+  GMRES against BiCGStab.
+\item \emph{The Bratu problem}, $-\nabla^2u - \lambda e^{u} = 0$ with $u = 0$ on the boundary,
+  which has solutions on the unit square for $\lambda$ below a critical value of about $6.81$;
+  the Jacobian is $-\nabla^2 - \lambda\operatorname{diag}(e^{u})$, and the Newton iteration
+  becomes harder as $\lambda$ approaches the critical value, where the Jacobian becomes singular.
+\item \emph{An implicit time step} of the nonlinear diffusion equation
+  $u_t = \nabla\cdot(k(u)\nabla u)$ with $k(u) = 1 + u^2$ (or $k(u) = u^{5/2}$, as in radiation
+  diffusion), by backward Euler: $F(u^{n+1}) = u^{n+1} - u^{n} -
+  \Delta t\,\nabla\cdot(k(u^{n+1})\nabla u^{n+1}) = 0$, with $\Delta t$ hundreds of times the
+  explicit limit.
+\end{enumerate}
+The inputs are $g$ (up to $2048$ in 2D and $192$ in 3D, or what the memory of your GPU allows),
+the physical parameters, the restart length and the tolerances; the outputs are the solution,
+the convergence history and the time spent in each kernel. The linear solves are to reach a
+relative residual of $10^{-8}$ (the tolerance of Section~\ref{cudax:sec:sparse:model}); the
+Newton iteration is to reduce $\lVert F\rVert$ by a factor of $10^{10}$.
+
+\projectpart{Formulation as Nested Data Parallelism}
+
+Most of a Krylov solver is flat data parallelism: AXPYs, dot products and a stencil. Two pieces
+are nested. The first is the sparse product, which for a general matrix is the NESL one-liner
+of Section~\ref{nesl:sec:sparse} (a sequence of rows, each a sequence of (column, value) pairs,
+reduced by a segmented sum). The second, and the more interesting, is the triangular solve of
+ILU(0). The unknowns are partitioned into levels: level 0 holds the rows of $L$ without
+off-diagonal entries, and row $i$ belongs to level $1 + \max\{\mathrm{level}(j) : L_{ij} \ne 0,\
+j<i\}$. The levels are computed once, after the factorization, by a frontier iteration exactly
+like a breadth-first search; each level is then a segment of independent rows, and the solve is
+a sequential loop over the levels of a nested-parallel operation within each.
+\begin{lstlisting}[style=nesl]
+% one level of a forward solve L x = b; rows: for each row of the
+% level its off-diagonal (column, value) pairs; ids: the row numbers
+function solve_level(x, ids, rows, d, b) =
+  let vals = {(b[i] - sum({v * x[j] : (j, v) in row})) / di
+              : i in ids; row in rows; di in d}
+  in x <- {(i, v) : i in ids; v in vals};
+
+function lsolve(levels, d, b, x) =
+  if #levels == 0 then x
+  else let (ids, rows) = levels[0];
+       in lsolve(drop(levels, 1), d, b,
+                 solve_level(x, ids, rows, {d[i] : i in ids}, b));
+\end{lstlisting}
+Flattened, each level becomes one segmented sum over the nonzeros of its rows and one scatter;
+the number of kernel launches is the number of levels, and the parallelism of each is the width
+of its level. The ratio of the two, for your matrices and orderings, decides whether the
+triangular solve on the GPU is worth having; a red--black or multicolor ordering of the grid
+reduces the number of levels to a handful, at the price of a weaker preconditioner. The same
+pattern, a reduction nested inside a parallel map, also describes the classical Gram--Schmidt
+step, \code{\{sum(\{a*b : a in v; b in w\}) : v in V\}}.
+
+\projectpart{Getting Started}
+
+Begin on the CPU, in double precision, with a matrix-free stencil for the convection--diffusion
+operator and a CSR copy of the same matrix, and check that the two give the same product to
+rounding. Write GMRES($m$) with MGS and Givens rotations, following the GMRES algorithm of
+Saad's book closely, and test it on a small dense random matrix against a direct solve before
+you trust it on the PDE. The listing below gives the shape of one restart cycle; note that the
+only operations on vectors of length $N$ are the product, the orthogonalization and the final
+update.
+\begin{lstlisting}[style=base]
+r = b - A*x;  beta = norm(r);  V[:,0] = r/beta;  g = [beta, 0, ..., 0]
+for j = 0 .. m-1
+    z      = Minv(V[:,j])            # preconditioner (right)
+    w      = A*z                     # SpMV, stencil or JFNK difference
+    h      = V[:,0:j]^T * w           # CGS: one GEMV, one reduction
+    w      = w - V[:,0:j] * h        # second GEMV
+    h2     = V[:,0:j]^T * w;  w -= V[:,0:j]*h2;  h += h2   # CGS2
+    H[0:j,j] = h;  H[j+1,j] = norm(w);  V[:,j+1] = w / H[j+1,j]
+    apply G_0..G_{j-1} to H[:,j]; form G_j; apply it to H[:,j] and g
+    if |g[j+1]| <= tol*norm(b): break       # residual for free
+y = solve(H[0:j,0:j], g[0:j])               # tiny triangular solve
+x = x + Minv(V[:,0:j] * y)                  # right preconditioning
+\end{lstlisting}
+For the GPU version, keep $V$ as one column-major $N\times(m+1)$ array, so that the two
+Gram--Schmidt products are a single \code{cublasDgemv} each (transposed and not transposed), and
+keep $\bar H$, the rotations and $g$ on the device in a small array updated by one thread,
+copying only the residual estimate to the host every few steps. Use the device pointer mode of
+cuBLAS for the dot products; Section~\ref{cudax:sec:sparse:cusparse} notes that the default host
+pointer mode synchronizes on every call, and in GMRES with MGS this means $O(m)$
+synchronizations per step instead of $O(1)$.
+
+The pitfalls are well known. GMRES with MGS in single precision loses orthogonality quickly,
+and the residual estimate $|g_{j+1}|$ then drifts away from the true residual; always compute
+the true residual at a restart. The difference step $\varepsilon$ of JFNK must be scaled with
+the norms of $u$ and $v$ as above, or the products $Jv$ will be all rounding error or all
+truncation error. ILU(0) on a strongly convective problem in a bad ordering can produce tiny
+pivots and a preconditioner worse than none; order the unknowns along the flow when you can.
+
+\projectpart{Mapping to Blackwell}
+
+Everything in one Krylov iteration is memory bound, so the roofline of the project is the
+bandwidth of the device, as it was for PCG in Chapter~\ref{ch:pot3d}. The opportunities are
+the following. \emph{Fusion}: the CGS2 step, the normalization and the next preconditioner
+application can be fused so that each column of $V$ is read once per pass rather than once per
+dot product; the block primitives of CUB (Section~\ref{cudax:sec:cccl:fused}) give the
+reductions inside such a kernel. \emph{Matrix-free operators}: the stencil form of the operator
+reads no matrix at all, and in 3D its tiles can be staged by TMA with halos shared across a
+cluster (Sections~\ref{sec:bw02-cluster} and~\ref{sec:bw02-dsmem}). \emph{Libraries}: cuSPARSE
+for the CSR product and for the triangular solves of ILU(0) (its \code{SpSV} routines analyze
+the dependences once and then solve many times), AmgX for the AMG preconditioner and for
+reference GMRES and BiCGStab solvers, and cuDSS (Section~\ref{cudax:sec:sparse:cudss}) for an
+exact solution to compare against. \emph{Lower precision}: the preconditioner need not be
+accurate, so ILU factors or AMG levels stored in FP32, or even in FP16
+(Section~\ref{sec:bw03-formats}), halve or quarter its traffic, while an outer FGMRES in FP64
+keeps the final accuracy. \emph{Graphs}: a GMRES cycle is a fixed sequence of launches, an ideal
+candidate for CUDA graphs once the host synchronizations are gone.
+
+\projectpart{Milestones}
+
+\begin{enumerate}[itemsep=1pt]
+\item CPU reference: the operator (stencil and CSR), GMRES($m$) with MGS, BiCGStab, Jacobi and
+  ILU(0), on the 2D convection--diffusion problem; iteration counts against $g$ and the Péclet
+  number.
+\item A first GPU version with cuSPARSE and cuBLAS calls only; measure the time per iteration
+  and the share of it spent in synchronization (Nsight Systems).
+\item Communication-reducing GMRES: CGS2 with GEMV, a device-side Hessenberg matrix, the device
+  pointer mode and fused kernels; compare with MGS in time and in loss of orthogonality,
+  $\lVert I - V_m^{T}V_m\rVert$.
+\item Preconditioners on the GPU: ILU(0) with level scheduling (your own and cuSPARSE), a
+  multicolor ILU(0), and AmgX inside FGMRES; time to solution against $g$ up to the largest grid.
+\item JFNK for the Bratu problem and for backward Euler of nonlinear diffusion, with
+  Eisenstat--Walker forcing terms and a frozen, Picard-linearized preconditioner.
+\item The extension to 3D with a matrix-free GPU operator, and a short report with the roofline
+  of one iteration and the fraction of peak bandwidth achieved.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Use manufactured solutions: pick a smooth $u^\ast$ (for example $u^\ast = e^{x}\sin \pi x \sin
+\pi y$), compute $f$ analytically, and check that the discretization error falls like $h^2$ (or
+like $h$ with upwinding) as $g$ grows; this checks the operator, and the solver tolerance must
+not be the limiting term. Compare each GMRES solution with cuDSS on the same matrix; compare the
+recurrence residual $|g_{j+1}|$ with the true residual at each restart; check that unrestarted
+GMRES on a small problem of order $N$ converges in at most $N$ steps (in exact arithmetic it
+must). For Newton, print $\lVert F(u_k)\rVert$ and confirm the quadratic (or, with forcing
+terms, superlinear) decrease near the solution; on the Bratu problem, continuation in $\lambda$
+should trace the lower branch of solutions smoothly towards the turning point. Finally, the
+JFNK product $Jv$ should agree with the product by the assembled Jacobian to about
+$\sqrt{\epsilon_{\mathrm{mach}}}$ relative to $\lVert Jv\rVert$.
+
+\projectpart{Extensions}
+
+\begin{itemize}[itemsep=1pt]
+\item Pipelined or $s$-step GMRES, which overlap the global reduction with the next product;
+  measure whether the overlap is visible on one GPU at all.
+\item Mixed-precision GMRES-based iterative refinement, the sparse analogue of the dense
+  refinement of Section~\ref{cudax:sec:dense:cusolver} and of the suggested project of
+  Chapter~\ref{ch:bwtensor}.
+\item JFNK for the implicit finite-volume Euler equations of Section~\ref{sp:fvm}, or for
+  nonlinear elasticity in Section~\ref{sp:fem}; the geometric multigrid of Section~\ref{sp:fdm}
+  as the preconditioner of a matrix-free Krylov solver.
+\item Fine-grained parallel ILU (Chow and Patel), which computes the incomplete factors by a few
+  fixed-point sweeps over all nonzeros at once instead of a sequential factorization.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}[itemsep=1pt]
+\item Y.~Saad, \emph{Iterative Methods for Sparse Linear Systems}, 2nd ed., SIAM, 2003
+  (Krylov methods, preconditioners, level scheduling).
+\item Y.~Saad and M.~H.~Schultz, ``GMRES: a generalized minimal residual algorithm for solving
+  nonsymmetric linear systems'', \emph{SIAM J. Sci. Stat. Comput.} 7(3), 1986;
+  H.~A.~van der Vorst, ``Bi-CGSTAB: a fast and smoothly converging variant of Bi-CG for the
+  solution of nonsymmetric linear systems'', \emph{SIAM J. Sci. Stat. Comput.} 13(2), 1992.
+\item D.~A.~Knoll and D.~E.~Keyes, ``Jacobian-free Newton--Krylov methods: a survey of
+  approaches and applications'', \emph{J. Comput. Phys.} 193(2), 2004; S.~C.~Eisenstat and
+  H.~F.~Walker, ``Choosing the forcing terms in an inexact Newton method'', \emph{SIAM J. Sci.
+  Comput.} 17(1), 1996.
+\item E.~Chow and A.~Patel, ``Fine-grained parallel incomplete LU factorization'', \emph{SIAM J.
+  Sci. Comput.} 37(2), 2015.
+\end{itemize}

@@ -1,0 +1,248 @@
+% Suggested project for Chapter 2 (The CPU side).
+\suggestedproject{An All-Pairs N-Body Code, CPU First}\label{proj:ch02_cpu}
+
+In this project we build a careful CPU baseline before we write a line of GPU
+code, which is the discipline that Chapter~\ref{ch:cpu} recommends: the CPU
+numbers are the denominators of every speed-up, and a speed-up over a poor
+baseline tells us nothing. The problem I have chosen is the gravitational
+$N$-body problem in its simplest form, in which every body attracts every other
+body and the forces are summed directly. It has the opposite character from the
+triad of the chapter. The triad does one multiply-add for every 24 bytes and
+stops scaling at a few threads, whereas the force loop does about twenty
+floating-point operations per pair on data which sits in the first-level
+cache, so that it should scale with the number of cores and reward
+vectorization. This is the kind of kernel on which the twenty Arm cores of the
+\GB{} are a parallel computer in their own right, and on which the differences
+between the Cortex-X925 and the Cortex-A725 become visible.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A vectorized, multi-threaded, cache-blocked all-pairs $N$-body
+  code on the host, measured against one thread and against the core types of
+  the machine, followed by a GPU version of the same force loop; both checked
+  by conservation of energy and momentum.
+\item[Builds on.] Chapter~\ref{ch:cpu}: the core types of
+  Table~\ref{tab:cpu-cores} and Figure~\ref{fig:cpu-topology}, vectorization,
+  the bandwidth of Table~\ref{tab:cpubw}, and the placement effects of
+  Table~\ref{tab:cpu-apsp}; Chapter~\ref{ch:gpu} for the GPU version.
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] The code; a table of interactions per second against
+  thread count and placement; a plot of the relative energy error against
+  time for two time steps; a short report comparing prediction and
+  measurement.
+\item[How to check.] Energy and momentum conservation, second-order
+  convergence of the energy error in the time step, and agreement of the
+  accelerations between versions.
+\item[Effort and hardware.] Two to three weeks; any multicore CPU (Arm cores
+  with NEON or SVE are best, but AVX2 serves as well) and any recent NVIDIA GPU
+  for the last milestones.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Consider $N$ point masses $m_j$ at positions $\mathbf r_j$ with velocities
+$\mathbf v_j$. In units with $G=1$ the acceleration of body $i$ is
+\[
+  \mathbf a_i = \sum_{j=1}^{N} m_j\,
+  \frac{\mathbf r_j-\mathbf r_i}{\left(\lVert\mathbf r_j-\mathbf r_i\rVert^2+\varepsilon^2\right)^{3/2}},
+\]
+where the \emph{softening length} $\varepsilon>0$ removes the singularity of
+close encounters (Plummer softening). Note that the term $j=i$ contributes
+exactly zero when $\varepsilon>0$, so the loop needs no test for it. Each
+step costs $N^2$ pair interactions, conventionally counted as 20
+floating-point operations each, and since the positions of all bodies occupy
+only $16N$ bytes in single precision (three coordinates and the mass), the
+loop is limited by arithmetic and not by memory once the data is in cache.
+
+For the time integration we use the leapfrog in its kick-drift-kick form,
+\[
+  \mathbf v^{n+1/2} = \mathbf v^n + \tfrac{\Delta t}{2}\,\mathbf a(\mathbf r^n),\qquad
+  \mathbf r^{n+1} = \mathbf r^n + \Delta t\,\mathbf v^{n+1/2},\qquad
+  \mathbf v^{n+1} = \mathbf v^{n+1/2} + \tfrac{\Delta t}{2}\,\mathbf a(\mathbf r^{n+1}),
+\]
+which needs one force evaluation per step (the last one is reused as the
+first of the next step). The leapfrog is second order and symplectic; its
+energy error does not grow steadily for a fixed step but oscillates within a
+band whose width scales as $\Delta t^2$. The total energy, with the potential
+which belongs to the softened force, is
+\[
+  E = \sum_i \tfrac12 m_i\lVert\mathbf v_i\rVert^2
+      - \sum_{i<j} \frac{m_i m_j}{\sqrt{\lVert\mathbf r_i-\mathbf r_j\rVert^2+\varepsilon^2}},
+\]
+and the total momentum $\sum_i m_i\mathbf v_i$ is conserved exactly in exact
+arithmetic, since the pairwise forces are equal and opposite.
+
+For initial conditions I suggest a Plummer sphere in the standard units of
+Hénon ($G=M=1$, total energy $-1/4$), in which the Plummer scale length is
+$a=3\pi/16$. A mass fraction $X$, drawn uniformly, gives the radius
+$r=a\,(X^{-2/3}-1)^{-1/2}$, and a uniform direction gives the position; the
+velocities are drawn by the rejection method of Aarseth, Hénon and Wielen.
+For a first test a cold uniform sphere (all velocities zero) is simpler still.
+Generate all random numbers with \code{mix64}, as the suite does, so that the
+CPU and GPU programs start from identical data.
+
+\projectpart{The Problem}
+
+Write a program which takes $N$ (from $2^{10}$ to $2^{17}$), $\varepsilon$,
+$\Delta t$ and a number of steps, integrates a Plummer sphere, and reports the
+interactions per second, $(N^2\cdot\text{steps})/\text{time}$, together with
+the relative energy error $|E(t)-E(0)|/|E(0)|$ and the drift of the total
+momentum. The force loop is in single precision, while the energy and
+momentum diagnostics are accumulated in double precision every few steps
+(the energy is itself an $O(N^2)$ sum, so do not compute it every step).
+The CPU version must run on one thread, on each core type alone, and on all
+cores, and must record the placement of the threads with every result.
+
+\projectpart{Getting Started}
+
+Store the bodies as a structure of arrays, \code{x}, \code{y}, \code{z},
+\code{m}, so that the inner loop over $j$ reads four unit-stride streams which
+the compiler can vectorize. The first version is short.
+
+\begin{lstlisting}[style=cuda]
+void accel(int n, const float *x, const float *y, const float *z,
+           const float *m, float *ax, float *ay, float *az, float eps2) {
+  #pragma omp parallel for schedule(static)
+  for (int i = 0; i < n; i++) {
+    float xi = x[i], yi = y[i], zi = z[i];
+    float sx = 0, sy = 0, sz = 0;
+    #pragma omp simd reduction(+ : sx, sy, sz)
+    for (int j = 0; j < n; j++) {          // j == i adds zero, no branch
+      float dx = x[j] - xi, dy = y[j] - yi, dz = z[j] - zi;
+      float d2 = dx * dx + dy * dy + dz * dz + eps2;
+      float inv = 1.0f / sqrtf(d2);
+      float s = m[j] * inv * inv * inv;
+      sx += s * dx; sy += s * dy; sz += s * dz;
+    }
+    ax[i] = sx; ay[i] = sy; az[i] = sz;
+  }
+}
+\end{lstlisting}
+
+Compile it with the flags \code{-O3}, \code{-march=native} (on Arm,
+\code{-mcpu=native}), \code{-fopenmp} and \code{-fopt-info-vec}, and read what the compiler says about the inner loop.
+Since \code{sqrtf} may set \code{errno}, GCC may refuse to vectorize it unless
+you add \code{-fno-math-errno}; find out, rather than assume, whether your
+compiler emitted vector square roots and divisions. Note that the
+reduction reorders the sums, so that the result depends slightly on the
+vector length.
+
+Once $N$ is large the $j$-stream no longer fits in the first-level cache
+(64~KiB per core on the \GB, which is 4096 bodies at 16 bytes each), and the
+loop should be blocked over $j$, as in
+Figure~\ref{proj:ch02_cpu:fig:tiles}: a tile of $B$ bodies is reused by every
+$i$ of the thread before the next tile is loaded. The accumulators then live
+in arrays indexed by $i$, rather than in registers, and you should measure
+whether that costs more than the blocking saves.
+
+The rows $i$ are independent, so the parallel loop has no barrier inside a
+force evaluation, only one at its end. Thus we expect it to scale far better
+than Floyd--Warshall did in Table~\ref{tab:cpu-apsp}. However,
+\code{schedule(static)} gives the same number of rows to an A725 as to an
+X925, and the step then takes as long as the slowest core. The chapter gives
+the A725 between 0.67 (Collatz) and 0.45 (the midpoint rule) of the speed of
+an X925, depending on the kernel; measure the ratio for your force loop, and
+use it to predict the time for \code{schedule(static)},
+\code{schedule(dynamic, 16)} and a static split proportional to speed, before
+you run them.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+  \def\S{56mm}
+  \fill[hostc] (0,0) rectangle (\S,-\S);
+  \foreach \k/\col in {0/cpuall!55, 1/cpuall!55, 2/cpuone, 3/cpuone} {
+    \fill[\col] (0,{-\k*14mm}) rectangle (\S,{-(\k+1)*14mm});
+  }
+  \fill[devc!90!black, opacity=0.55] (21mm,0) rectangle (28mm,-\S);
+  \draw[black!60, step=7mm] (0,0) grid (\S,-\S);
+  \draw[black!80, thick] (0,0) rectangle (\S,-\S);
+  \foreach \k/\lab in {0/X925, 1/X925, 2/A725, 3/A725} {
+    \node[note, anchor=east] at (-1mm,{-\k*14mm-7mm}) {thread \k\\(\lab)};
+  }
+  \node[note, anchor=south] at (\S/2,1mm) {sources $j$ (positions and masses)};
+  \node[note, anchor=south, rotate=90] at (-15mm,-\S/2) {targets $i$ (accelerations)};
+  \draw[flow] (24.5mm,3.5mm) -- (24.5mm,0.5mm);
+  \node[note, anchor=west, text width=52mm] at (62mm,-8mm) {one tile of $B$
+  sources, kept in L1 (CPU) or in shared memory (GPU) while all targets of the
+  thread or block use it};
+  \draw[black!50] (61mm,-8mm) -- (28mm,-10mm);
+  \node[note, anchor=west, text width=52mm] at (62mm,-34mm) {rows are
+  independent; with a static schedule each thread gets the same number of
+  rows, so the slower cores finish last};
+  \draw[black!50] (61mm,-34mm) -- (\S,-35mm);
+\end{tikzpicture}
+\caption{The $N\times N$ interaction matrix of the all-pairs force. Each
+thread owns a band of target rows; the source columns are processed one tile
+at a time so that a tile is reused from cache. Four threads are shown, two on
+each core type.}\label{proj:ch02_cpu:fig:tiles}
+\end{figure}
+
+\projectpart{Milestones}
+\begin{enumerate}
+\item Write the scalar reference in double precision, without OpenMP, and
+  integrate a cold sphere and a Plummer sphere of 1024 bodies; record the
+  energy error. This program is the oracle for everything that follows.
+\item Change the force loop to single precision with the structure of arrays,
+  confirm vectorization, and measure the interactions per second of one thread
+  on an X925 and on an A725 (or on whatever cores you have), with the
+  placement fixed by \code{taskset} or \code{OMP\_PLACES}.
+\item Parallelize over $i$, then block over $j$, and measure every thread
+  count from 1 to 20 for both \code{OMP\_PROC\_BIND=close} and
+  \code{spread}, with three repetitions each. Compare the scaling curve with
+  the triad curve of Figure~\ref{fig:scalingtriad}, and explain the
+  difference.
+\item Balance the load between the core types (dynamic schedule, or a static
+  split proportional to the measured speeds), and compare with your
+  prediction.
+\item Optionally, rewrite the inner loop with SVE intrinsics
+  (\code{svwhilelt\_b32} for the loop tail, \code{svrsqrte} and
+  \code{svrsqrts} for the reciprocal square root), or with AVX2 on an x86
+  machine, and quantify what the hand-written code gains over the compiler.
+\item Port the force loop to the GPU with one thread per target and tiles of
+  sources staged in shared memory (one \code{float4} per body), and compare
+  interactions per second with the best CPU version on the same machine.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Before trusting any timing, compare the accelerations of every new version
+with the double-precision reference at step zero; the relative difference
+should be of the order of the single-precision rounding error times a modest
+factor, and not more. Do not compare positions after many steps, since the
+$N$-body problem is chaotic and two correct programs which sum in different
+orders will produce trajectories which separate exponentially. Compare
+instead the conserved quantities and the statistics. The relative energy error
+should stay within a band and not drift, and halving $\Delta t$ should shrink
+that band by about a factor of four; if it does not, either the integrator is
+not the leapfrog you think it is, or $\varepsilon$ is too small for the step
+and close encounters dominate. The total momentum should stay at the level of
+rounding error, and its growth tells you how much the order of summation
+matters.
+
+\projectpart{Extensions}
+\begin{itemize}
+\item Use Newton's third law to compute each pair only once. On the CPU this
+  halves the arithmetic but makes the updates of $\mathbf a_j$ conflict
+  between threads; compare private accumulators with atomics.
+\item Replace the direct sum by a Barnes--Hut tree ($O(N\log N)$) and find the
+  $N$ at which it overtakes your best direct code on each processor.
+\item Compute the long-range force on a grid instead (particle-mesh): deposit
+  the masses, solve the Poisson equation with the multigrid of
+  Section~\ref{sp:fdm}, and interpolate the forces back to the bodies. The
+  electrostatic placer of Chapter~\ref{ch:placement} uses the same idea.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}
+\item L.~Nyland, M.~Harris and J.~Prins, ``Fast N-body simulation with
+  CUDA'', in H.~Nguyen (ed.), \emph{GPU Gems 3}, Addison-Wesley, 2007,
+  Chapter~31.
+\item S.~J. Aarseth, \emph{Gravitational N-Body Simulations: Tools and
+  Algorithms}, Cambridge University Press, 2003.
+\item S.~J. Aarseth, M.~Hénon and R.~Wielen, ``A comparison of numerical
+  methods for the study of star cluster dynamics'', \emph{Astronomy and
+  Astrophysics} 37, 183--187, 1974 (the Plummer sampling recipe).
+\item J.~Barnes and P.~Hut, ``A hierarchical $O(N\log N)$ force-calculation
+  algorithm'', \emph{Nature} 324, 446--449, 1986.
+\end{itemize}

@@ -1,0 +1,236 @@
+% Suggested project for px12_profiling.
+\suggestedproject{Profiling a Sparse Triangular Solve}\label{proj:px12_profiling}
+
+The Gold kernels of this chapter were dense and regular, and their trouble lay in
+the pattern of addresses within a warp. Many important kernels are neither dense
+nor regular, and their trouble lies elsewhere. A good example is the solution of
+a sparse triangular system $Lx = b$, which appears twice in every iteration of a
+conjugate-gradient method preconditioned by an incomplete factorization, and in
+every Gauss--Seidel sweep. Each unknown depends on some of the earlier ones, so
+the parallelism is limited by the dependences, and it is distributed very
+unevenly: thousands of independent rows at one moment, a handful at the next. In
+this project we write the classical \emph{level-scheduled} triangular solve,
+and then we use Nsight Systems and Nsight Compute, in the order of the method of
+Section~\ref{sec:prof-method}, to find out where its time goes and to make it
+faster, ending with a comparison against cuSPARSE.
+
+What makes this a profiling project, more than an algorithms project, is that
+the first version is easy to write and correct, and is slow for reasons that only
+the tools show clearly: the launch path, an under-filled device, and scattered
+reads of the solution vector.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A level-scheduled sparse lower-triangular solve in CUDA C++ (CSR),
+  improved step by step under Nsight Systems and Nsight Compute, and compared with
+  \code{cusparseSpSV}.
+\item[Builds on.] Sections~\ref{sec:prof-tools}, \ref{sec:prof-nsys},
+  \ref{sec:prof-ncu} and \ref{sec:prof-method}; Table~\ref{tab:ncu-gold} as the
+  model of a profiling table.
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] The code (analysis and solve), the \code{nsys} and \code{ncu}
+  reports of every version, and a report organized as this chapter is: the
+  observation, the counter that explains it, the change, and the new measurement.
+\item[How to check.] A CPU forward substitution with the same summation order;
+  the residual $\|Lx - b\|$; agreement with cuSPARSE; the number of levels, which
+  is known exactly for the model problems.
+\item[Effort and hardware.] Two weeks; any recent NVIDIA GPU with Nsight Systems
+  and Nsight Compute. The analysis and the CPU reference need no GPU.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Forward substitution computes, for $i = 1, \ldots, n$,
+\[
+  x_i = \frac{1}{L_{ii}}\Bigl(b_i - \sum_{j < i,\ L_{ij} \ne 0} L_{ij}\, x_j\Bigr).
+\]
+Row $i$ can be computed as soon as all the $x_j$ it uses are known, so the
+nonzeros below the diagonal define a directed acyclic graph with an edge $j \to i$
+for every $L_{ij} \ne 0$. The \emph{level} of a row is
+\[
+  \mathrm{lev}(i) = \begin{cases} 0 & \text{if row } i \text{ has no off-diagonal nonzero,}\\
+    1 + \max_{j < i,\ L_{ij} \ne 0} \mathrm{lev}(j) & \text{otherwise,} \end{cases}
+\]
+and all the rows of one level are independent of each other. Level scheduling
+solves level 0, then level 1, and so on, each level as one parallel step. Because
+$L$ is lower triangular, the levels can be computed in a single pass over the rows
+in order, in $O(\mathrm{nnz})$ time; a counting sort of the rows by level then gives
+a permutation and the start of each level.
+
+The number of levels is the length of the longest dependence chain, and it
+decides much of the performance. Consider the lower triangle of the five-point
+Laplacian (or its incomplete Cholesky factor, which has the same pattern) on an
+$m \times m$ grid numbered row by row. Point $(p, q)$ depends on $(p-1, q)$ and
+$(p, q-1)$, so its level is $p + q$: there are $2m - 1$ levels, the anti-diagonals
+of the grid, whose sizes rise from one to $m$ and fall back to one
+(Figure~\ref{proj:px12_profiling:fig:levels}). For $m = 1000$ that is 1999 levels
+averaging only about 500 rows each, far too few to fill a GPU. A different
+ordering changes this completely; red-black ordering, for instance, gives two
+levels, at the price of a weaker preconditioner. Thus the matrix, its ordering and
+the solver must be considered together.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize]
+  % grid with levels
+  \begin{scope}[x=1.05cm, y=1.0cm]
+    \foreach \p in {0,...,4} \foreach \q in {0,...,4} {
+      \pgfmathtruncatemacro{\l}{\p+\q}
+      \pgfmathtruncatemacro{\shade}{12 + 9*\l}
+      \node[draw=black!60, fill=series1!\shade, minimum size=6.5mm, inner sep=0pt]
+        at (\q, -\p) {\l};
+    }
+    \foreach \p in {0,...,4} \foreach \q in {0,...,3}
+      \draw[-{Stealth[length=1.3mm]}, black!50] (\q+0.34, -\p) -- (\q+0.66, -\p);
+    \foreach \p in {0,...,3} \foreach \q in {0,...,4}
+      \draw[-{Stealth[length=1.3mm]}, black!50] (\q, -\p-0.35) -- (\q, -\p-0.65);
+    \node[note, anchor=north] at (2, -4.45) {grid point $(p,q)$ labeled with its level $p+q$};
+  \end{scope}
+  % schematic timeline
+  \begin{scope}[shift={(6.6,-0.1)}, x=0.55cm, y=0.45cm]
+    \foreach \l/\w in {0/1,1/2,2/3,3/4,4/5,5/4,6/3,7/2,8/1} {
+      \pgfmathsetmacro{\x}{\l*1.0}
+      \fill[gpu!70] (\x, -\l) rectangle ++(0.28 + 0.05*\w, -0.8);
+      \fill[pattern=north east lines, pattern color=black!40]
+        (\x + 0.28 + 0.05*\w, -\l) rectangle (\x + 1.0, -\l - 0.8);
+      \node[anchor=east, font=\scriptsize] at (-0.1, -\l - 0.4) {level \l};
+    }
+    \draw[flow] (0, -9.4) -- (9.6, -9.4) node[right] {time};
+    \node[note, anchor=west, text width=40mm, align=left] at (0.2, -11.0)
+      {green: one small kernel per level; hatched: launch gap, device idle
+       (schematic, not measured)};
+  \end{scope}
+\end{tikzpicture}
+\caption{Level scheduling for the lower triangle of the five-point Laplacian on a
+$5 \times 5$ grid in natural order (left). Every point depends on its left and upper
+neighbors, so the levels are the anti-diagonals: $2m - 1 = 9$ levels of sizes $1,
+2, 3, 4, 5, 4, 3, 2, 1$. On the GPU (right) the simple solver launches one kernel per
+level; when the levels are small, the gaps between launches can cost more than the
+kernels themselves, which is what the Nsight Systems timeline will show.}
+\label{proj:px12_profiling:fig:levels}
+\end{figure}
+
+\projectpart{The Problem}
+
+Solve $Lx = b$ for lower-triangular $L$ in CSR form, with the diagonal stored as
+the last entry of each row, in double precision. Test matrices: the incomplete
+Cholesky factor (IC(0)) of the five-point Laplacian for $m = 256$ to $4096$ in
+natural and in red-black order, the same for the seven-point 3D Laplacian, and three
+or four lower triangles of matrices from the SuiteSparse collection with very
+different level structures (a few levels of many rows, many levels of few rows).
+Report the analysis time once and the solve time as the mean over many solves,
+since in a PCG iteration the analysis is amortized over hundreds of solves.
+
+\projectpart{Getting Started}
+
+Do the analysis on the CPU first: one pass for the levels, a counting sort for the
+permutation \code{perm} and the level starts \code{lvl\_ptr}, and a histogram of
+the level sizes (plot it; it is the first thing to know about a matrix). The first
+GPU solver launches one kernel per level, with one thread per row:
+
+\begin{lstlisting}[style=cuda]
+// Rows of level l are perm[lvl_ptr[l] .. lvl_ptr[l+1]); L(i,i) is last in row i.
+__global__ void sptrsv_level(const int* __restrict__ rowptr,
+                             const int* __restrict__ colind,
+                             const double* __restrict__ val,
+                             const int* __restrict__ perm, int begin, int end,
+                             const double* __restrict__ b, double* x) {
+  int t = begin + blockIdx.x * blockDim.x + threadIdx.x;
+  if (t >= end) return;
+  int i = perm[t];
+  int last = rowptr[i + 1] - 1;
+  double s = b[i];
+  for (int k = rowptr[i]; k < last; ++k) s -= val[k] * x[colind[k]];
+  x[i] = s / val[last];
+}
+// host: for (l = 0; l < nlev; ++l) {
+//   int nr = lvl_ptr[l+1] - lvl_ptr[l];
+//   sptrsv_level<<<(nr + 127) / 128, 128>>>(..., lvl_ptr[l], lvl_ptr[l+1], b, x); }
+\end{lstlisting}
+
+\noindent Note that \code{x} is the one array not marked \code{\_\_restrict\_\_}, since
+the kernel both reads and writes it (different elements of it); between levels, it
+is the kernel boundary which makes the values written by one level visible to the
+next. Then follow the method of the chapter. Time the solve from
+the outside. Run \code{nsys profile} on a few solves and count the kernel launches
+per solve (it must equal the number of levels), measure the gaps between them, and
+read the share of \code{cudaLaunchKernel} in the API table. Pick the kernel of the
+largest level and of a typical small level, and run \code{ncu} on both: the Launch
+Statistics and Occupancy sections will tell you how much of the device a small level
+uses, and the Memory Workload section how well the gathers of \code{x[colind[k]]}
+are served.
+
+The improvements to try, one at a time, each with a new profile:
+(a) capture the sequence of launches into a CUDA graph and replay it, which removes
+most of the per-launch host cost; (b) renumber the rows of $L$ so that each level
+is contiguous in memory, which makes the reads of \code{rowptr}, \code{val} and
+\code{colind} coalesced; (c) use one warp per row for rows with many nonzeros, with
+a warp reduction; (d) merge consecutive small levels into one launch, processed by a
+single block that synchronizes with \code{\_\_syncthreads} between levels; and (e) the
+synchronization-free approach, in which a single kernel processes all rows and each
+row waits on per-row ``ready'' flags of the rows it depends on. The last is the
+fastest in the literature for many matrices, but beware: a thread which spins on a
+flag set by a block that has not yet been scheduled will wait forever, so the order
+of rows over blocks must ensure that producers are scheduled no later than their
+consumers, and the flags must be read with atomic or volatile loads.
+
+\projectpart{Milestones}
+
+\begin{enumerate}
+\item The CPU analysis and forward substitution, the level histograms of the test
+  matrices, and a check that the 2D Laplacian gives $2m - 1$ levels.
+\item The one-kernel-per-level GPU solver, correct against the CPU; the first
+  \code{nsys} and \code{ncu} reports, and a table in the style of
+  Table~\ref{tab:ncu-gold} for a large and a small level.
+\item CUDA graphs and the contiguous renumbering; for each, the profile that
+  justifies it and the profile that shows its effect.
+\item Warp-per-row for long rows and merging of small levels; decide from the
+  histograms which matrices benefit.
+\item The comparison with \code{cusparseSpSV} (analysis and solve separately), and
+  the effect of the ordering: natural against red-black for the Laplacian, together
+  with the change in PCG iterations that the ordering causes.
+\item Optionally, the synchronization-free kernel, with the precautions above.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+If the GPU kernel accumulates the row in the same order as the CPU loop, the two
+solutions can agree bit for bit; if they do not, check whether \code{nvcc} contracted
+\code{s -= val[k]*x[...]} into an FMA where the host compiler did not (the subject of
+Chapter~\ref{ch:cxx}), and compile both sides the same way before comparing. In any
+case the relative residual $\|Lx - b\|_\infty / (\|L\|_\infty \|x\|_\infty)$ must be a
+small multiple of the unit roundoff. Every optimized version must reproduce the
+first GPU version exactly, since none of the changes alters the arithmetic of a row.
+In the profiles, the number of kernel launches per solve must equal the number of
+levels (or the number of merged groups), which is an easy check that the schedule is
+the one you intended.
+
+\projectpart{Extensions}
+
+\begin{itemize}
+\item Use the solver inside an IC(0)-preconditioned conjugate gradient, and profile
+  the whole iteration: what fraction of the time is now the two triangular solves?
+\item Replace exact triangular solves by a few Jacobi sweeps on the triangular
+  system (an approximate solve), and measure the trade between PCG iterations and
+  time per iteration.
+\item Preconditioners and Krylov methods at scale are Section~\ref{sp:krylov};
+  irregular sparse products of the same kind are Section~\ref{sp:spmv}.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}
+\item E.~Anderson and Y.~Saad, ``Solving Sparse Triangular Linear Systems on
+  Parallel Computers'', \emph{International Journal of High Speed Computing} 1(1),
+  1989. Level scheduling.
+\item Y.~Saad, \emph{Iterative Methods for Sparse Linear Systems}, 2nd ed., SIAM,
+  2003. Incomplete factorizations and the parallel solution of their triangular
+  factors.
+\item W.~Liu, A.~Li, J.~Hogg, I.~S.~Duff and B.~Vinter, ``A Synchronization-Free
+  Algorithm for Parallel Sparse Triangular Solves'', \emph{Euro-Par 2016}, Lecture
+  Notes in Computer Science 9833, Springer, 2016.
+\item T.~A.~Davis and Y.~Hu, ``The University of Florida Sparse Matrix
+  Collection'', \emph{ACM Transactions on Mathematical Software} 38(1), 2011. The
+  source of the test matrices (now the SuiteSparse Matrix Collection).
+\end{itemize}

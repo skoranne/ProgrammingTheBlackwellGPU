@@ -1,0 +1,323 @@
+% Appendix F, special project 10: Strassen multiplication with tensor-core leaves.
+\section{Strassen Multiplication with Tensor-Core Leaves}\label{sp:strassen}
+
+In 1969 Volker Strassen showed that two $2\times 2$ matrices can be multiplied with seven
+multiplications instead of eight, and since the entries may themselves be matrices, the trick
+can be applied recursively to give an algorithm of complexity $O(n^{\log_2 7}) \approx
+O(n^{2.807})$. For half a century the practical value of this result has been argued over: the
+saving is $1/8$ of the multiplications per level of recursion, it is paid for with eighteen
+matrix additions which are memory bound, and the error bound is weaker than that of the
+classical algorithm. On a GPU with tensor cores the argument changes again, since the
+multiplications have become very cheap relative to the additions, while the low-precision
+formats of Chapter~\ref{ch:bwtensor} make the accuracy question sharper than it ever was on a
+CPU. In this project we build a Strassen (and Strassen--Winograd) multiplication which recurses
+down to small square tiles, $64\times 64$ in the author's original formulation, and multiplies
+the leaves with tensor cores; we then measure carefully where, if anywhere, it beats the
+classical product of Chapter~\ref{ch:bwgemm} and cuBLAS, and what it costs in accuracy.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A recursive Strassen--Winograd multiplication $C = AB$ for square matrices of order
+  $n = 2^L n_0$, with the leaves of order $n_0$ computed on tensor cores (or SIMT cores), a
+  model of its flops and memory traffic, and measured curves of speed and accuracy against the
+  depth of recursion, the leaf size and the precision.
+\item[Builds on.] Chapter~\ref{ch:bwgemm} (in particular Sections~\ref{sec:bw06-step4}
+  and~\ref{sec:bw06-roofline}), Chapter~\ref{ch:bwtensor} (Section~\ref{sec:bw03-formats}),
+  batched cuBLAS in Section~\ref{cudax:sec:dense:dx}, Section~\ref{ch13:sec:matmul}, and the
+  flattening of recursion in Chapter~\ref{ch:nesl}.
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] The code (a host-driven recursion and a breadth-first batched version), a
+  table of the operation and traffic model, plots of time and normwise error against $L$ and
+  $n_0$ for at least two precisions, and a short report stating the crossover order, if one
+  exists, on your GPU.
+\item[How to check.] An FP64 classical product on the GPU or the CPU as the reference, a
+  Freivalds-type check $C x \approx A(Bx)$ for orders too large for the reference, and the
+  error bounds of Higham's analysis.
+\item[Effort and hardware.] Four to six weeks; any recent NVIDIA GPU with tensor cores (Volta or
+  later). A CPU version with an optimized BLAS at the leaves is a useful companion.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Consider the product $C = AB$ with $A$, $B$ and $C$ partitioned into four blocks of order $n/2$.
+Strassen's algorithm forms the seven products
+\begin{align*}
+M_1 &= (A_{11} + A_{22})(B_{11} + B_{22}), &
+M_2 &= (A_{21} + A_{22})\,B_{11}, \\
+M_3 &= A_{11}\,(B_{12} - B_{22}), &
+M_4 &= A_{22}\,(B_{21} - B_{11}), \\
+M_5 &= (A_{11} + A_{12})\,B_{22}, &
+M_6 &= (A_{21} - A_{11})(B_{11} + B_{12}), \\
+M_7 &= (A_{12} - A_{22})(B_{21} + B_{22}), & &
+\end{align*}
+and combines them as
+\[
+C_{11} = M_1 + M_4 - M_5 + M_7,\quad C_{12} = M_3 + M_5,\quad
+C_{21} = M_2 + M_4,\quad C_{22} = M_1 - M_2 + M_3 + M_6 .
+\]
+There are ten additions (or subtractions) of blocks to form the operands and eight to combine
+the products, eighteen in all. Winograd's variant reaches the same number of products with
+fifteen additions by sharing partial sums, and it is the variant I recommend you implement once
+the plain form works, since it moves less data.
+
+Thus, if the recursion is stopped at order $n_0$ after $L$ levels and the leaves are computed by
+the classical algorithm, the number of floating-point operations is
+\[
+W(n) = 7^L \cdot 2 n_0^3 \;+\; a \sum_{\ell=0}^{L-1} 7^\ell \Bigl(\frac{n}{2^{\ell+1}}\Bigr)^2,
+\qquad a = 18 \text{ (Strassen) or } 15 \text{ (Winograd)},
+\]
+and with $n = 2^L n_0$ the first term is $(7/8)^L \cdot 2n^3$. Each level saves an eighth of the
+multiplications. The second term is small in flops but large in traffic: every block addition
+reads two blocks and writes one, at an arithmetic intensity of one operation per three words,
+and the sum is dominated by its deepest level, where $7^{L-1}$ groups of additions act on
+blocks of order $n_0$. The ratio of the two terms tells us immediately that very small leaves
+cannot pay. On a GPU on which a tensor-core product runs at hundreds of operations per byte and
+an addition at a fraction of one, recursing down to $64 \times 64$ from $n = 16{,}384$ ($L = 8$,
+$7^8 \approx 5.8$ million leaves) spends far more time adding than multiplying. Finding the
+right $L$ and $n_0$, and making the additions nearly free, is the heart of this project.
+
+The second question is accuracy. The classical product satisfies the componentwise bound
+$|C - \widehat C| \le \gamma_n |A|\,|B|$ with $\gamma_n = nu/(1-nu)$ and $u$ the unit roundoff.
+Strassen's algorithm satisfies only a \emph{normwise} bound; Higham (Chapter~23 of the book in
+the reading list) shows that with recursion to order $n_0$ the error in the max norm grows like
+$(n/n_0)^{\log_2 12}\, n_0^2\, u\, \lVert A\rVert \lVert B\rVert$, with a larger exponent,
+$\log_2 18$, for the Winograd variant. Two consequences matter in practice. First, the error is
+relative to the norm of the whole matrices, so an entry of $C$ which is small because of
+cancellation, or because the rows of $A$ are scaled very differently, may lose all its
+relative accuracy. Second, the operands of the sub-products are \emph{sums} of blocks, which on
+tensor cores have to be rounded to the input format (FP16, BF16, TF32 or FP8) before they are
+multiplied. The sum $A_{11} + A_{22}$ has twice the range of $A_{11}$, and its rounding to a
+format with an 8- or 11-bit significand is a new error which the classical tensor-core product
+does not incur. Section~\ref{sec:bw03-formats} gives the formats and their unit roundoffs; you
+should work out, before measuring, how many bits each level of recursion can be expected to
+cost.
+
+\projectpart{The Problem}
+
+Write a function \code{strassen(A, B, C, n, L, prec)} for square row-major (or column-major,
+consistently) matrices of order $n = 2^L n_0$, with $n_0 \in \{64, 128, 256, 512, 1024\}$ and
+$n$ up to $16{,}384$ or $32{,}768$ as your memory allows (a matrix of order $16{,}384$ in FP32
+occupies 1\,GiB). The leaves are computed in one of three ways: by your own tensor-core kernel
+in the style of Section~\ref{sec:bw06-step4}, by a batched cuBLAS call, or by a SIMT FP32 kernel
+for comparison. Precisions to support are FP32 data with TF32 leaves, FP16 or BF16 inputs with
+FP32 accumulation, and optionally FP64 throughout with FP64 leaves (DMMA on GPUs which have it).
+Use random matrices with entries uniform in $[-1,1]$, and also matrices whose rows or columns are
+scaled by factors spread over several orders of magnitude, since this is where the normwise
+bound shows.
+
+For each configuration report the time, the \emph{effective} rate $2n^3/t$ (the convention of
+Huang and colleagues, which makes Strassen and classical products directly comparable), and the
+normwise relative error $\lVert \widehat C - C\rVert_{\max} / (\lVert A\rVert_{\max}
+\lVert B\rVert_{\max})$ against an FP64 reference.
+
+\projectpart{Formulation as nested data parallelism}
+
+Strassen's algorithm is a textbook case of nested parallelism: at each level the seven products
+are independent, and each of them is itself a Strassen product. In NESL it is a few lines,
+in which the apply-to-each over the seven operand pairs is the nested parallel call.
+\begin{lstlisting}[style=nesl]
+function strassen(a, b, n0) =
+  if #a <= n0 then classical_mm(a, b)
+  else
+    let (a11, a12, a21, a22) = quadrants(a);
+        (b11, b12, b21, b22) = quadrants(b);
+        lhs = [add(a11,a22), add(a21,a22), a11, a22,
+               add(a11,a12), sub(a21,a11), sub(a12,a22)];
+        rhs = [add(b11,b22), b11, sub(b12,b22), sub(b21,b11),
+               b22, add(b11,b12), add(b21,b22)];
+        m   = {strassen(x, y, n0) : x in lhs; y in rhs}
+    in combine(m)   % C11 = m1+m4-m5+m7, ...
+\end{lstlisting}
+Flattening this recursion, as the NESL compiler of Chapter~\ref{ch:nesl} does, turns it into a
+breadth-first computation. At level $\ell$ there is \emph{one} batch of $7^\ell$ operand pairs
+of order $n/2^\ell$, the additions of level $\ell$ are one segmented element-wise operation over
+all of them, and the leaves are one batched GEMM of $7^L$ products of order $n_0$ (exactly what
+\code{cublasGemmStridedBatchedEx} wants). The price of breadth-first order is memory: the
+operands at level $\ell$ occupy $2 \cdot 7^\ell (n/2^\ell)^2 = 2n^2 (7/4)^\ell$ words, which
+grows with every level, whereas depth-first order needs only $O(n^2)$ temporaries in all but
+launches $7^L$ small products one after another. The practical algorithm is a hybrid, which goes
+depth-first at the top levels until the remaining sub-problems fit in memory, then breadth-first
+below. This is also the structure of the communication-optimal parallel Strassen algorithm
+(CAPS) of Ballard and colleagues, in which breadth-first steps buy parallelism and depth-first
+steps save memory. Figure~\ref{sp:strassen:fig:tree} shows the levels, the batch sizes and the
+memory of the breadth-first form.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  nd/.style={draw=black!70, fill=devc, rounded corners=1pt, font=\scriptsize,
+    minimum width=7mm, minimum height=5mm, inner sep=1pt},
+  lf/.style={draw=black!70, fill=memc, font=\scriptsize, minimum width=2.6mm,
+    minimum height=2.6mm, inner sep=0pt}]
+  \node[nd, minimum width=14mm] (r) at (0,0) {$A\cdot B$};
+  \foreach \k in {1,...,7} {
+    \node[nd] (c\k) at ({(\k-4)*1.25}, -1.3) {$M_{\k}$};
+    \draw[thin, black!60] (r.south) -- (c\k.north);
+  }
+  \foreach \k in {1,...,7} {
+    \node[lf] (g1\k) at ({-3.75+(\k-4)*0.30}, -2.5) {};
+    \draw[thin, black!50] (c1.south) -- (g1\k.north);
+    \node[lf] (g7\k) at ({3.75+(\k-4)*0.30}, -2.5) {};
+    \draw[thin, black!50] (c7.south) -- (g7\k.north);
+  }
+  \node[font=\scriptsize] at (0,-2.5) {$\cdots$ $49$ products of order $n/4$ $\cdots$};
+  \node[font=\footnotesize] at (0,-3.25) {$\vdots$};
+  \draw[fill=memc, draw=black!70] (-4.8,-4.15) rectangle (4.8,-3.75);
+  \node[font=\scriptsize] at (0,-3.95) {one batched GEMM of $7^L$ leaves of order $n_0$};
+  \begin{scope}[font=\scriptsize, anchor=west, text=black!75]
+    \node at (5.0,0)     {$\ell=0$: $1$ of order $n$};
+    \node at (5.0,-1.3)  {$\ell=1$: $7$ of order $n/2$};
+    \node at (5.0,-2.5)  {$\ell=2$: $49$ of order $n/4$};
+    \node at (5.0,-3.95) {$\ell=L$: $7^L$ of order $n_0$};
+  \end{scope}
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}, black!60]
+    (-5.0,-0.9) -- node[left=5pt, font=\scriptsize, align=right, text=black!75]
+    {operands at\\ level $\ell$:\\ $2n^2(7/4)^\ell$\\ words} (-5.0,-4.2);
+\end{tikzpicture}
+\caption{The recursion tree of Strassen's algorithm in breadth-first (flattened) form. Level
+$\ell$ is a single batch of $7^\ell$ independent products of order $n/2^\ell$ whose operands
+are formed by one segmented addition over the whole level; the leaves are one batched GEMM.
+The memory for the operands grows by a factor $7/4$ per level, which is why a practical code
+switches from depth-first to breadth-first order part of the way down.}
+\label{sp:strassen:fig:tree}
+\end{figure}
+
+\projectpart{Getting Started}
+
+Begin with a CPU version in Julia or C++ which recurses on views of the matrices; Julia's
+\code{view(A, 1:m, 1:m)} or a pointer with a leading dimension makes the four quadrants free,
+and with the leaves computed by the BLAS this version is your reference for the correctness of
+the recursion (though not of the rounding, which differs). Test it first with $L = 1$ against
+the classical product, then with $L$ up to the depth at which the leaves are $2 \times 2$; any
+indexing error shows up immediately as an $O(1)$ error.
+
+On the GPU, note that a quadrant of a matrix stored with leading dimension $\mathit{ld}$ is
+again a matrix with the same leading dimension, so the plain operands ($M_2$ to $M_5$ have one
+each) can be passed to the leaf GEMM directly, without a copy. The sums need temporaries. A
+first GPU version is therefore a host recursion which launches an element-wise kernel for each
+sum and a cuBLAS call for each leaf; it will be slow for small leaves, since it launches
+$O(7^L)$ kernels, but it is simple and it gives you a correct baseline. Capturing the whole
+recursion in a CUDA graph (Section~\ref{sec:bw07-s5}) removes much of the launch overhead and is
+a cheap second step.
+
+The step which makes Strassen competitive is to \emph{fuse the additions into the leaf
+product}. A tensor-core GEMM loads tiles of its operands from global memory into shared memory
+anyway; if the leaf kernel is given two source pointers and a sign for each operand, it can load
+the tile of $A_{11}$ and the tile of $A_{22}$, add them in registers, and store the sum into
+shared memory in the input format, so that the operand sums never exist in global memory. In the
+same way the combination step can be folded into the epilogue, so that the leaf $M_1$ is added,
+with sign $+1$, into both $C_{11}$ and $C_{22}$. Huang, Smith, Henry and van de Geijn describe
+this for CPUs (see the reading list); on the GPU it removes most of the memory traffic of the
+additions at the price of doubled loads in the main loop of the leaf kernel. A sketch of the
+operand load in such a kernel follows.
+\begin{lstlisting}[style=cuda]
+// One leaf operand is  sa*X + sb*Y  (sb == 0 when there is no sum).
+struct Operand { const float* x; const float* y; float sa, sb; int ld; };
+
+__device__ void load_tile_sum(const Operand& op, int row0, int col0,
+                              __nv_bfloat16* smem /* 64 x 64 */) {
+  for (int idx = threadIdx.x; idx < 64 * 64; idx += blockDim.x) {
+    int r = idx / 64, c = idx % 64;
+    size_t g = (size_t)(row0 + r) * op.ld + (col0 + c);
+    float v = op.sa * op.x[g];
+    if (op.sb != 0.0f) v += op.sb * op.y[g];   // the Strassen sum, in FP32
+    smem[r * 64 + c] = __float2bfloat16(v);    // rounded once, to BF16
+  }
+}
+// The epilogue adds sign_k * acc into up to two blocks of C (e.g. C11 and C22 for M1).
+\end{lstlisting}
+Note in this sketch that the sum is formed in FP32 and rounded once; forming it in BF16 would
+round three times. The loop is written for clarity, and a real kernel uses vector loads, the
+asynchronous copies of Section~\ref{sec:bw06-step3} and a layout which avoids bank conflicts.
+
+Expect three pitfalls. The epilogue of a leaf may write into a block of $C$ which another leaf
+also writes, so either the products contributing to one block of $C$ run in a fixed order, or
+the epilogue uses atomics (non-deterministic in floating point), or each product writes its own
+$M_k$ and a separate combination kernel follows. With leaves of order $64$ a single leaf is far
+too small to fill the GPU, so the leaves must be batched, which means the breadth-first form of
+Figure~\ref{sp:strassen:fig:tree} for at least the last few levels. Finally, $n$ must be
+$2^L n_0$; for other orders pad with zeros (cheap for one level, wasteful for many) or use
+dynamic peeling, in which the odd last row and column are handled by a matrix--vector update.
+
+\projectpart{Mapping to Blackwell}
+
+The leaf product is the GEMM of Chapter~\ref{ch:bwgemm}, and the progression of that chapter
+applies to it: \code{mma.sync} fragments with \code{ldmatrix} (Section~\ref{sec:bw06-step4}),
+then TMA and mbarriers (Section~\ref{sec:bw06-step5}). TMA does not add two tiles for you, so
+with fused sums the producer either issues two TMA copies and a warp adds them in shared memory,
+or the sum is formed by ordinary loads as in the sketch; measuring both is a good exercise. On
+data-center Blackwell parts the \code{tcgen05} instructions and tensor memory
+(Section~\ref{sec:bw06-k2}) make the leaf faster still and the additions relatively more
+expensive, so the optimum moves towards fewer levels. Batched cuBLAS
+(Section~\ref{cudax:sec:dense:dx}) and CUTLASS grouped GEMM give strong leaf baselines; cuBLASDx
+lets you call a tuned block-level product inside your own kernel, which is precisely what the
+fused-sum leaf needs. The roofline of Section~\ref{sec:bw06-roofline} tells you at what order a
+classical product becomes compute bound on your GPU, and the leaves should be at least that
+large if Strassen is to help. For FP64 work, compare with the Ozaki-style emulation of
+Section~\ref{nesl:sec:ozaki}, which also trades extra products for accuracy on integer tensor
+cores.
+
+\projectpart{Milestones}
+
+\begin{enumerate}[itemsep=1pt]
+\item A CPU recursion on views, Strassen then Winograd, verified against the classical product
+  for $L = 1, \dots, 6$, with an operation counter confirming $W(n)$.
+\item A naive GPU version: host recursion, one kernel per block addition, cuBLAS leaves. Measure
+  time and error against $L$ for $n = 8192$; this is the baseline, and it will usually lose to
+  plain cuBLAS for every $L \ge 1$.
+\item The breadth-first form for the lower levels: one segmented addition kernel per level and
+  one strided batched GEMM for the leaves, with the hybrid depth-first/breadth-first schedule
+  chosen from the available memory.
+\item Your own leaf kernel with fused operand sums and a fused, sign-aware epilogue, and a model
+  of its traffic; compare with the naive version at the same $L$ and $n_0$.
+\item A sweep over $n$, $L$, $n_0$ and precision, with effective rate and normwise error on one
+  plot per precision; locate the crossover against cuBLAS, if there is one, and explain it with
+  the model.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Compute the reference product in FP64 (cuBLAS \code{DGEMM}, or the CPU BLAS for moderate $n$)
+from the \emph{same} inputs, that is, after the inputs have been rounded to the format of the
+leaves, so that you measure the error of the algorithm and not that of the input conversion. For
+the largest orders, where an FP64 reference is too slow on a GPU with low FP64 throughput, use
+Freivalds' idea: pick a random vector $x$, compute $y_1 = \widehat C x$ and $y_2 = A(Bx)$ in FP64
+at a cost of $O(n^2)$, and compare. Check the growth of the error with $L$ against Higham's
+bound. At fixed $n$ the bound grows by a factor of about $12/4 = 3$ per extra level; it is
+pessimistic, so expect the measured growth to be smaller, but clearly larger than for the
+classical algorithm. Repeat with row-scaled matrices and observe that the componentwise relative
+error of the small entries of $C$ deteriorates much faster than for the classical product.
+Finally, confirm that the result is bitwise reproducible from run to run when no atomics are
+used.
+
+\projectpart{Extensions}
+
+\begin{itemize}[itemsep=1pt]
+\item Implement one of the memory-efficient schedules of Boyer, Dumas, Pernet and Zhou, which
+  need only a few temporaries of order $n/2$, and compare its peak memory with the
+  breadth-first form.
+\item Try other fast algorithms found in recent years by computer search (for example
+  $4 \times 4$ schemes with fewer than $49$ products, or rectangular ones), and see whether a
+  larger base case pays on tensor cores.
+\item Use Strassen for the trailing update inside a blocked LU factorization, and measure the
+  effect on the backward error of the solve; compare with the mixed-precision refinement of
+  Chapter~\ref{ch:bwtensor}.
+\item Write the recursion in the NESL front end of Chapter~\ref{ch:nesl-backends} and see how
+  much of the breadth-first schedule the compiler finds by itself.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}[itemsep=1pt]
+\item V.~Strassen, ``Gaussian elimination is not optimal'', \emph{Numerische Mathematik}
+  \textbf{13} (1969), 354--356.
+\item N.~J.~Higham, \emph{Accuracy and Stability of Numerical Algorithms}, 2nd ed., SIAM,
+  2002, Chapter~23 (fast matrix multiplication and its error analysis).
+\item J.~Huang, T.~M.~Smith, G.~M.~Henry and R.~A.~van~de~Geijn, ``Strassen's algorithm
+  reloaded'', \emph{Proc.\ SC16}, IEEE, 2016.
+\item G.~Ballard, J.~Demmel, O.~Holtz, B.~Lipshitz and O.~Schwartz, ``Communication-optimal
+  parallel algorithm for Strassen's matrix multiplication'', \emph{Proc.\ SPAA}, ACM, 2012.
+\item B.~Boyer, J.-G.~Dumas, C.~Pernet and W.~Zhou, ``Memory efficient scheduling of
+  Strassen--Winograd's matrix multiplication algorithm'', \emph{Proc.\ ISSAC}, ACM, 2009.
+\end{itemize}

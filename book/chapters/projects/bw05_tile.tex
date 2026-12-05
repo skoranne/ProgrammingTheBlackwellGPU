@@ -1,0 +1,224 @@
+% Suggested project for bw05_tile: a fused attention kernel in cuTile.
+\suggestedproject{Fused Attention with an Online Softmax in cuTile}\label{proj:bw05_tile}
+
+Attention is the operation which made tile languages popular, and also the one in which the
+gap between a tile kernel and a hand-written one has been measured most often: in the study
+of Yadav, Zhao and Kumar which we discussed in Section~\ref{sec:bw05_tile-yadav}, the same
+cuTile attention kernel was the fastest of all on a B200 and reached only about half of
+FlashAttention-2 on an \code{sm\_120} part. We did not run attention in this chapter. In this
+project you do, and you write the kernel yourself: a fused forward pass of scaled dot-product
+attention in the style of FlashAttention, which never stores the $N \times N$ matrix of scores,
+and which keeps a running maximum and a running sum so that the softmax is computed in one pass
+over the keys. The project belongs here because the algorithm is naturally expressed in tiles
+(two matrix products and a row reduction per tile), and because the question of how much a tile
+compiler can do on its own, which runs through this chapter, is nowhere sharper.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A correct, fused attention forward pass in cuTile for BF16 inputs with FP32
+  accumulation, with and without a causal mask, and its throughput against PyTorch's fused
+  attention and an unfused reference.
+\item[Builds on.] Sections~\ref{sec:bw05_tile-api}, \ref{sec:bw05_tile-lowering},
+  \ref{sec:bw05_tile-mm}, \ref{sec:bw05_tile-prof} and \ref{sec:bw05_tile-yadav}.
+\item[Axes.] \exAlgo{} \exProg{} \exArch{}
+\item[Deliverables.] The kernel, a NumPy model of the same tiled algorithm, a table of
+  TFLOP/s for $N$ from 1024 to 16\,384 and $d = 64$ and 128, the SASS summary of the
+  kernel (tensor-core instructions, TMA, spills), and a short report.
+\item[How to check.] The unfused reference $\mathrm{softmax}(QK^T/\sqrt d)\,V$ in FP32, a
+  proof of the rescaling invariant, and \code{torch.nn.functional.\allowbreak
+  scaled\_dot\_product\_attention}.
+\item[Effort and hardware.] Two to three weeks. cuTile, as used in this chapter, targets
+  Blackwell GPUs only (compute capability 10.x and 12.x; check the release notes of your
+  version). On an earlier GPU write the same kernel in Triton (Ampere or later); without a
+  GPU, the NumPy model and the proof are a complete project on their own.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+For one head, with queries $Q \in \mathbb{R}^{N\times d}$, keys $K \in \mathbb{R}^{N\times d}$
+and values $V \in \mathbb{R}^{N\times d}$, attention computes
+\[
+  S = \tau\, Q K^T, \qquad P = \mathrm{softmax}_{\text{rows}}(S), \qquad O = P V,
+  \qquad \tau = 1/\sqrt d ,
+\]
+which costs $4N^2d$ floating-point operations (half of that with a causal mask, in which
+query $i$ sees only keys $j \le i$). The unfused computation writes and reads $S$ and $P$,
+$N^2$ values each, and for long sequences this traffic, not the arithmetic, sets its speed.
+The softmax of a row needs the maximum of the row (for numerical safety) and the sum of the
+exponentials before any output can be formed, which seems to require the whole row.
+
+The \emph{online softmax} removes that requirement. Split the keys into tiles $K_1, \ldots,
+K_T$ (and $V$ likewise), and for one row of queries keep three running quantities: the
+maximum $m$ of the scores seen so far, the sum $\ell$ of their exponentials relative to $m$,
+and the unnormalized output $a$. On the scores $s_j = \tau\, q K_j^T$ of tile $j$,
+\[
+  m' = \max\bigl(m, \max s_j\bigr), \quad
+  \ell' = e^{m - m'}\ell + \textstyle\sum e^{s_j - m'}, \quad
+  a' = e^{m - m'} a + e^{s_j - m'} V_j ,
+\]
+and after the last tile $o = a/\ell$. By induction, after tile $j$ we have
+$\ell = \sum_{k \le j} \sum e^{s_k - m}$ and $a = \sum_{k\le j} e^{s_k - m} V_k$ with $m$ the
+maximum over all tiles seen, which at the end is exactly the softmax-weighted sum; the factor
+$e^{m-m'}$ merely moves both sums to the new reference point. FlashAttention applies this to a
+block of $B_r$ query rows at once, so that the scores of a $B_r\times B_c$ tile are a matrix
+product and the update of $a$ is another, and $S$ and $P$ exist only tile by tile, in registers
+or shared memory (Figure~\ref{proj:bw05_tile:fig:attn}). The keys and values are then read
+$N/B_r$ times instead of $S$ and $P$ being written and read once, which is far less traffic
+for any reasonable $B_r$.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
+  % K^T on top
+  \draw[fill=memc!50] (34,52) rectangle (106,64);
+  \foreach \c in {1,...,5} \draw[black!30] (34+\c*12,52) -- ++(0,12);
+  \draw[fill=memc, thick] (46,52) rectangle (58,64);
+  \node at (52,58) {$K_j^T$};
+  \node[anchor=west] at (107,58) {$K^T$: $d \times N$};
+  % Q on the left
+  \draw[fill=hostc!60] (14,0) rectangle (26,48);
+  \foreach \r in {1,...,3} \draw[black!30] (14,\r*12) -- ++(12,0);
+  \draw[fill=hostc, thick] (14,12) rectangle (26,24);
+  \node at (20,18) {$Q_i$};
+  \node[rotate=90] at (10,24) {$Q$: $N \times d$};
+  % S tile region
+  \draw[black!40] (34,0) rectangle (106,48);
+  \foreach \c in {1,...,5} \draw[black!15] (34+\c*12,0) -- ++(0,48);
+  \foreach \r in {1,...,3} \draw[black!15] (34,\r*12) -- ++(72,0);
+  \fill[pattern=north east lines, pattern color=black!25] (34,48) -- (106,48) -- (106,0) -- cycle;
+  \draw[fill=gpu!45, thick] (46,12) rectangle (58,24);
+  \node[align=center, font=\tiny] at (52,18) {$S_{ij}$\\(registers)};
+  \draw[-{Stealth[length=1.6mm]}, thick, accent] (36,6) -- (80,6);
+  \node[accent, font=\tiny, anchor=south] at (68,6.5) {loop over $j$};
+  \node[note, anchor=north] at (70,-1) {scores $S = \tau QK^T$, never stored; hatched: masked when causal};
+  % V and O on the right
+  \begin{scope}[shift={(116,0)}]
+    \draw[fill=memc!50] (0,0) rectangle (12,48);
+    \foreach \r in {1,...,3} \draw[black!30] (0,\r*12) -- ++(12,0);
+    \node[rotate=90] at (16,24) {$V$: $N \times d$ (tiles $V_j$)};
+    \draw[fill=devc, thick] (0,62) rectangle (12,74);
+    \node[align=center, font=\tiny] at (6,68) {$a, m, \ell$\\for $Q_i$};
+    \node[note, anchor=south] at (6,75) {$O_i = a/\ell$};
+  \end{scope}
+  \draw[-{Stealth[length=1.6mm]}, thick, black!60] (58,24) .. controls (80,30) and (100,66) .. (115,68);
+  \node[note, anchor=south east, align=right] at (100,66) {$P = e^{S - m'}$ (BF16),\\$a \leftarrow e^{m-m'}a + P\,V_j$};
+\end{tikzpicture}
+\caption{The tiling of the fused attention kernel. One block owns a tile $Q_i$ of $B_r$ query
+rows and walks along the key tiles $K_j$; the score tile $S_{ij}$ lives only in registers, and
+the running maximum $m$, sum $\ell$ and output accumulator $a$ are updated after each tile, so
+that the $N\times N$ matrices $S$ and $P$ are never written to memory. With a causal mask the
+tiles above the diagonal (hatched) are skipped and the diagonal tile is masked.}
+\label{proj:bw05_tile:fig:attn}
+\end{figure}
+
+\projectpart{The Problem}
+
+Write a cuTile kernel which computes $O$ for a batch of $B$ sequences with $H$ heads, inputs
+$Q, K, V$ of shape $(BH, N, d)$ in BF16 (and FP16), the matrix products accumulated in FP32,
+and the output in the input type, with an option for the causal mask. Use $B = 4$, $H = 32$,
+$d \in \{64, 128\}$ and $N \in \{1024, 2048, \ldots, 16\,384\}$. Report the rate in TFLOP/s
+(counting $4N^2d$ per head, or $2N^2d$ when causal), the error against an FP32 reference, and
+the ratio to PyTorch's fused \code{scaled\_dot\_product\_attention} on the same GPU, timed as
+in Section~\ref{sec:bw05_tile-exp}.
+
+\projectpart{Getting Started}
+
+First write the tiled algorithm in NumPy, with the tile sizes as parameters, and check it
+against the three-line unfused version for random inputs, including inputs with very large
+scores (multiply $Q$ by 100), which is where an incorrect rescaling shows itself. Then
+translate it into cuTile; Listing~\ref{lst:proj-bw05-attn} is a sketch of the non-causal
+kernel. The operations are those of Section~\ref{sec:bw05_tile-api}, but I have not compiled
+this sketch, and you should check every signature against the docstrings of your version of
+\code{cuda.tile}; in particular the maximum of two tiles is written here with \ct{where}, and
+the row reductions are reshaped to $(B_r, 1)$ so that they broadcast against the tile.
+
+\begin{lstlisting}[style=py, caption={Sketch of a fused attention forward pass in cuTile
+(non-causal). One block computes one $T_M\times D$ tile of $O$ for one head.},
+label={lst:proj-bw05-attn}]
+@ct.kernel
+def attn_fwd(Q, K, V, O, TM: ConstInt, TN: ConstInt, D: ConstInt, tau: float):
+    i, h = ct.bid(0), ct.bid(1)                         # query tile, batch*head
+    q = ct.reshape(ct.load(Q, index=(h, i, 0), shape=(1, TM, D)), (TM, D))
+    m = ct.full((TM, 1), -float("inf"), dtype=ct.float32)
+    l = ct.full((TM, 1), 0, dtype=ct.float32)
+    a = ct.full((TM, D), 0, dtype=ct.float32)
+    for j in range(ct.num_tiles(K, axis=1, shape=(1, TN, D))):
+        k = ct.reshape(ct.load(K, index=(h, j, 0), shape=(1, TN, D)), (TN, D))
+        v = ct.reshape(ct.load(V, index=(h, j, 0), shape=(1, TN, D)), (TN, D))
+        s = ct.mma(q, ct.transpose(k), ct.full((TM, TN), 0, dtype=ct.float32)) * tau
+        r = ct.reshape(ct.max(s, axis=1), (TM, 1))      # row maxima of this tile
+        m_new = ct.where(r > m, r, m)
+        p = ct.exp(s - m_new)
+        alpha = ct.exp(m - m_new)
+        l = alpha * l + ct.reshape(ct.sum(p, axis=1), (TM, 1))
+        a = ct.mma(p.astype(q.dtype), v, alpha * a)     # P in BF16, FP32 accumulator
+        m = m_new
+    o = (a / l).astype(O.dtype)
+    ct.store(O, index=(h, i, 0), tile=ct.reshape(o, (1, TM, D)))
+# host: grid (N // TM, B * H, 1)
+\end{lstlisting}
+
+Three practical points deserve attention from the start. First, the exponentials: hand-written
+kernels use $2^x$ with the scale folded into $\tau \log_2 e$, since the hardware exponential is
+base two; see whether the SASS of your kernel computes \code{MUFU.EX2} with an extra multiply,
+and whether folding the constant changes the rate. Second, the tile sizes: a $128\times128$
+BF16 tile of $K$ or $V$ is 32~KB, and on \code{sm\_120} and \code{sm\_121} a block has at most
+99~KB of shared memory, so that the $T_M = T_N = 128$, $d = 128$ configuration which suits a
+B200 may spill on the \GB, exactly as the sample GEMM did in Section~\ref{sec:bw05_tile-samples};
+use the remark generator of the exercises (or \code{cuobjdump -res-usage}) to reject spilling
+configurations. Third, the causal mask: with $T_M = T_N$, split the loop into the tiles strictly below
+the diagonal, which need no mask, and the diagonal tile, in which you set the scores of $j > i$ to
+$-\infty$ with \ct{where}; a row whose first tile were fully masked would give
+$e^{-\infty - (-\infty)}$, which is why the loop must start at the first key.
+
+\projectpart{Milestones}
+\begin{enumerate}[itemsep=1pt]
+\item Write the NumPy model and prove the invariant above; check the model against the unfused
+  computation for $N = 1000$ (not a multiple of the tile) with padding.
+\item Write the non-causal cuTile kernel, check it against the FP32 reference, and read its
+  SASS: which loads became TMA, whether both products use \code{HMMA}, and whether anything
+  spills.
+\item Add the causal variant, with the tiles above the diagonal skipped, and verify that its
+  time is close to half of the non-causal time for large $N$.
+\item Sweep $T_M$, $T_N$ and the \code{occupancy} hint for $d = 64$ and 128, and record the
+  best configuration per $N$ against PyTorch's fused attention.
+\item Profile the best configuration with Nsight Compute as in Section~\ref{sec:bw05_tile-prof}
+  and explain the remaining gap with the stall reasons and the pipe utilizations.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Compare with an FP32 reference computed from FP32 copies of the BF16 inputs; with FP32
+accumulation and $P$ rounded to BF16, a maximum relative error of a few times $10^{-3}$ is
+normal, and a larger one usually means a missing rescaling of $a$ or of $\ell$. Test the
+extreme cases: identical keys (a uniform softmax), one dominant key per row (a one-hot
+softmax), and scores of magnitude $10^3$, where any version without the running maximum
+overflows. Finally, check that the measured rate never exceeds the tensor-core peak of
+Table~\ref{tab:bw03-mma} scaled to your GPU, and that the memory traffic reported by Nsight
+Compute is close to $(2 + 2N/T_M)\,N d$ elements per head rather than $N^2$.
+
+\projectpart{Extensions}
+\begin{itemize}[itemsep=1pt]
+\item Add grouped-query attention, in which several query heads share one key--value head
+  (as in the model of Chapter~\ref{ch:bwdecode}), and let one block serve all query heads of a
+  group so that each $K$ and $V$ tile is loaded once.
+\item Write the backward pass, which recomputes $P$ tile by tile from the saved $m$ and
+  $\ell$ instead of storing it.
+\item Use FP8 inputs for the two products and measure the change in accuracy and speed.
+\item Compare your kernel with the same algorithm in Triton on the same GPU, and relate the
+  difference to the lowering paths of Table~\ref{tab:bw05_tile-langs}.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}[itemsep=1pt]
+\item A.~Vaswani, N.~Shazeer, N.~Parmar, J.~Uszkoreit, L.~Jones, A.\,N.~Gomez, \L.~Kaiser
+  and I.~Polosukhin, \emph{Attention Is All You Need}, NeurIPS 2017. The definition of
+  scaled dot-product attention.
+\item M.~Milakov and N.~Gimelshein, \emph{Online Normalizer Calculation for Softmax},
+  arXiv:1805.02867, 2018. The one-pass softmax with a running maximum.
+\item T.~Dao, D.\,Y.~Fu, S.~Ermon, A.~Rudra and C.~R\'e, \emph{FlashAttention: Fast and
+  Memory-Efficient Exact Attention with IO-Awareness}, NeurIPS 2022. The tiled algorithm and
+  its I/O analysis.
+\item T.~Dao, \emph{FlashAttention-2: Faster Attention with Better Parallelism and Work
+  Partitioning}, ICLR 2024. The loop order and work split which most kernels now follow.
+\end{itemize}

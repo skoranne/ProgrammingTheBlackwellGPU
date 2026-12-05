@@ -3,7 +3,7 @@
 
 In this section we turn from dense matrices to sparse ones, which is where most of the
 matrices of science and engineering actually live. A finite-difference or finite-element
-discretisation, a circuit, a power grid, a social network or the normal equations of a
+discretization, a circuit, a power grid, a social network or the normal equations of a
 camera calibration all give matrices in which almost every entry is zero, and the work of
 a sparse library is to store, multiply and factor such matrices without ever touching the
 zeros. CUDA-X has a whole family of libraries for this purpose, and I have arranged them
@@ -12,7 +12,7 @@ building block (sparse matrix times vector, times dense matrix, and times sparse
 and with NVPL Sparse, its counterpart on the Arm cores of the \GB{}. We then solve linear
 systems in two very different ways: directly, by a sparse Cholesky factorization with
 cuDSS, and iteratively, by conjugate gradients preconditioned with the algebraic multigrid
-of AmgX. Two more specialised libraries follow: cuSPARSELt, which uses the
+of AmgX. Two more specialized libraries follow: cuSPARSELt, which uses the
 \emph{structured} sparsity of the tensor cores to speed up a dense-looking matrix product,
 and cuNLS, a nonlinear least-squares solver from NVIDIA Isaac whose inner loop is, once
 again, a sparse linear system.
@@ -20,7 +20,7 @@ again, a sparse linear system.
 To keep the comparison fair, and to make the numbers mean something, I have used one model
 problem throughout, the Poisson equation on a cube, and solved it at growing sizes with
 every solver of this section, on the GPU and on the CPU of the same machine. The reader who
-has gone through Chapter~\ref{ch:pot3d} will recognise the matrix, since it is the same
+has gone through Chapter~\ref{ch:pot3d} will recognize the matrix, since it is the same
 7-point stencil which POT3D applies, on a Cartesian rather than a spherical grid. All
 sources are in \code{src/cudax/sparse/} and every number below comes from a log in
 \code{artifacts/gb10/cudax/sparse/}. As with the rest of this chapter, the \GB{} was shared
@@ -35,7 +35,7 @@ average of the machine in their logs.
 Consider the Poisson equation $-\nabla^2 u = f$ on the unit cube with $u = 0$ on the
 boundary. On a uniform grid of $g$ interior points in each direction the standard
 second-order difference gives a linear system $Ax = b$ of order $N = g^3$, in which row
-$i$ of $A$ has $6$ on the diagonal and $-1$ for each of the (at most six) neighbours of
+$i$ of $A$ has $6$ on the diagonal and $-1$ for each of the (at most six) neighbors of
 point $i$. The matrix is symmetric positive definite, it has $\mathrm{nnz}(A) \approx 7N$
 nonzeros, and its condition number grows like $g^2$. This last fact is what makes the
 problem interesting, since plain conjugate gradients then needs $O(g)$ iterations, and
@@ -68,7 +68,7 @@ an optional \code{\_preprocess} (or \code{\_analysis}) call which may inspect th
 pattern once, and the operation itself, which may be called as many times as we like while
 the pattern stays the same. Everything is enqueued on the stream of the
 \code{cusparseHandle\_t}, so that a sequence of cuSPARSE and cuBLAS calls runs without host
-synchronisation unless we ask for a scalar back.
+synchronization unless we ask for a scalar back.
 
 Listing~\ref{cudax:lst:cg} shows the conjugate-gradient solver of \code{poisson\_gpu.cu},
 which is nothing more than the textbook algorithm written with one cuSPARSE call and six
@@ -76,7 +76,7 @@ cuBLAS level-1 calls per iteration (two dot products, three AXPYs and a scaling)
 Jacobi preconditioner would do nothing here, since the diagonal of $A$ is constant, and a
 better preconditioner is the subject of the AmgX subsection below. Note that
 \code{cublasDdot} with the default host pointer mode returns its result to the host, so
-each iteration synchronises twice; at the sizes of this section the cost of this is
+each iteration synchronizes twice; at the sizes of this section the cost of this is
 visible, as we shall see, but it keeps the code short.
 
 \lstinputlisting[style=cuda, firstline=69, lastline=99, caption={Unpreconditioned CG on
@@ -222,7 +222,7 @@ A direct solver pays for its robustness with fill-in. The alternative for an ell
 problem such as ours is multigrid, whose cost per unknown, in the ideal case, does not
 grow with the size of the grid at all. Geometric multigrid needs the grid; \emph{algebraic}
 multigrid (AMG) constructs the hierarchy of coarse levels from the matrix alone, by
-selecting coarse points (classical, Ruge--St\"uben AMG) or by aggregating neighbouring
+selecting coarse points (classical, Ruge--St\"uben AMG) or by aggregating neighboring
 unknowns (aggregation AMG), and building interpolation and restriction operators between
 the levels, together with the coarse operators $A_{\ell+1} = R_\ell A_\ell P_\ell$. AmgX is
 NVIDIA's GPU implementation; it contains both kinds of AMG, a collection of smoothers
@@ -503,7 +503,7 @@ cuNLS comes from NVIDIA Isaac, the robotics platform, and it solves problems of 
 in which the unknowns $x_i$ are \emph{states} (vectors, or elements of a manifold such as
 the rigid motions $\mathrm{SE}(3)$) and each residual $r_k$, a \emph{factor}, depends on
 only a few of them, with an optional robust loss $\rho_k$. Problems of this shape are
-everywhere in robotics and vision: pose-graph optimisation (a robot's trajectory from
+everywhere in robotics and vision: pose-graph optimization (a robot's trajectory from
 odometry and loop closures), bundle adjustment (cameras and 3D points from image
 observations), calibration, and visual-inertial odometry. The graph of states and factors
 is sparse, and so is the normal matrix $J^TJ$ of a Gauss--Newton or Levenberg--Marquardt
@@ -592,7 +592,7 @@ blocks ($6\times6$, $3\times3$, $6\times3$), which a block-aware supernodal solv
 exploit directly, whereas cuDSS is handed a scalar CSR matrix; I have not profiled where
 cuDSS spends its time inside cuNLS, so I offer this only as the likely explanation. For
 the smallest scene, where everything is overhead, cuDSS is the fastest. The
-lesson, which applies well beyond cuNLS, is that a specialised solver which knows the
+lesson, which applies well beyond cuNLS, is that a specialized solver which knows the
 structure of the problem beats a general one, and that the choice should be measured
 rather than assumed.
 

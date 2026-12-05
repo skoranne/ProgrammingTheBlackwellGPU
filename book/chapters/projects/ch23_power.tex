@@ -1,0 +1,245 @@
+% Suggested project for ch23_power: bit-parallel Monte Carlo switching activity.
+\suggestedproject{Monte Carlo Switching Activity of Sequential Circuits}\label{proj:ch23_power}
+
+The kernel of this chapter reads the bits of a word as successive clock
+cycles, and this works because its netlist is combinational and its inputs are
+independent from one cycle to the next. A real design has registers, and the
+value of a register in cycle $t$ depends on cycle $t-1$, so the cycles can no
+longer be computed side by side in one word. In this project we build a
+Monte Carlo activity estimator for sequential netlists, in which the 64 bits of
+a word are 64 independent \emph{replicas} of the circuit, each started from
+reset and driven by its own random input stream, and the cycles are the loop.
+We also give the inputs realistic statistics (a probability of being one and
+an activity of their own), and we stop the simulation when a confidence
+interval says that the estimate is good enough, rather than after a fixed
+number of patterns. Project~R\thechapter.1 of the exercises, the combinational
+case, is a good warm-up.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A GPU estimator of the switching activity of every node and of the
+switched capacitance of a sequential netlist under Markov input streams, with
+a statistical stopping rule, checked against an exact computation on a small
+circuit.
+\item[Builds on.] Bit-parallel simulation and toggle counting
+(Figure~\ref{fig:ch23window}, Equation~\eqref{eq:ch23alpha}), the levelized
+value array of Figure~\ref{fig:ch20levels}, and the measurements of
+Table~\ref{tab:ch20gatesim}.
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] A reader for ISCAS-89 netlists; a CPU and a GPU simulator
+built from one source; a report with the estimated activities and their
+confidence intervals, the number of cycles needed for a given accuracy, and the
+time per gate-cycle-replica on both devices.
+\item[How to check.] An exact Markov-chain computation for the circuit
+\code{s27}; agreement of the counters between the CPU and GPU builds; the
+combinational limit, which must reproduce Equation~\eqref{eq:ch23alpha}.
+\item[Effort and hardware.] Two to three weeks; any recent NVIDIA GPU, or the
+CPU build alone.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Let the netlist have primary inputs $x$, registers $s$ and combinational nodes
+$g$. In every cycle the combinational logic computes the node values from
+$(s_t, x_t)$, and the registers load $s_{t+1}$ from their data inputs. The
+switching activity of node $g$ is the long-run average
+\[
+  \alpha_g = \lim_{T \to \infty} \frac{1}{T} \sum_{t=1}^{T}
+             \bigl[\, g(t) \ne g(t-1) \,\bigr],
+\]
+which exists when the joint process of state and inputs is an ergodic Markov
+chain, and the switched capacitance per cycle is $\sum_g C_g \alpha_g$, the
+quantity of this chapter.
+
+We model each input as a two-state Markov chain which goes from 0 to 1 with
+probability $a$ and from 1 to 0 with probability $b$ in each cycle. Its
+stationary probability of being one is $p = a/(a+b)$ and its activity is
+\[
+  \alpha_x = (1-p)\,a + p\,b = \frac{2ab}{a+b},
+\]
+so that $p$ and $\alpha_x$ can be chosen independently within the limit
+$\alpha_x \le 2\min(p, 1-p)$. With $a + b = 1$ successive values are
+independent and $\alpha_x = 2p(1-p)$, which is Equation~\eqref{eq:ch23alpha}.
+
+Monte Carlo replaces the limit by an average over $L$ independent replicas of
+$T$ cycles each, after a warm-up of $B$ cycles which lets each replica forget
+its reset state. Since the replicas are independent, the per-replica averages
+$X_1, \ldots, X_L$ of the switched capacitance are independent samples, and
+for large $L$ the half-width of a 95\,\% confidence interval for their mean
+$\bar X$ is $1.96\, s / \sqrt{L}$, with $s$ the sample standard deviation.
+The stopping rule of Burch and co-authors simulates until this half-width falls
+below $\varepsilon \bar X$ for a chosen relative accuracy $\varepsilon$. The
+same rule applied to a single node is far more demanding when the node rarely
+toggles, and those are precisely the nodes whose static estimates are worst.
+
+\projectpart{The Problem}
+
+Read a sequential netlist in the ISCAS-89 \code{.bench} format (from
+\code{s27} with four inputs and three flip-flops up to \code{s38417}), assign
+each node a load $C_g$ equal to its fanout count, and give each input its pair
+$(p, \alpha)$. Estimate $\alpha_g$ for every node and the switched capacitance,
+with a relative accuracy $\varepsilon$ of 1\,\% at 95\,\% confidence for the
+switched capacitance, and report how many cycles were needed and, for the
+nodes with the smallest activities, how wide their own intervals are. Report
+the rate in gate evaluations (gates times cycles times replicas) per second,
+for $L$ from 64 to $2^{20}$ replicas, on the GPU and on all the threads of the
+host.
+
+\projectpart{Getting Started}
+
+The layout is the value array of Figure~\ref{fig:ch20levels}, but with a
+different reading of the lanes, as Figure~\ref{proj:ch23_power:fig:lanes}
+shows. Bit $\ell$ of word $w$ of node $g$ is the value of $g$ in replica
+$64w + \ell$ in the current cycle; the previous cycle's word is kept to count
+toggles, and a node's toggles in one cycle and one word are
+$\mathrm{popcount}(g_t \oplus g_{t-1})$, the same instruction as in this
+chapter but applied across replicas rather than along time.
+
+There are two ways to organize the device work, and comparing them is the
+architectural heart of the project. In the \emph{level-parallel} organization
+of GateSim, each cycle is one launch per level over all words, and the
+registers are updated by one more launch; with tens of levels and thousands of
+cycles this is hundreds of thousands of launches, and
+Table~\ref{tab:ch20gatesim} tells you what to expect for small designs. In
+the \emph{replica-parallel} organization each thread owns one word, that is 64
+replicas, and runs the whole simulation (all gates in topological order, all
+cycles) in a single launch, with no synchronization at all, since the replicas
+never interact. The values then live in a device array \code{val[g * Wd + w]}
+with the word index fastest, so that the 32 threads of a warp touch 32
+consecutive words of the same node, and each thread keeps its own toggle
+counters in a similar array. Estimate the memory before choosing the number of
+words $W_d$: a netlist of $n$ nodes needs about $n \cdot W_d$ times (8 bytes of
+value plus 8 of previous value plus 4 of counter).
+
+Random inputs with probability $p$ need a little care in a bit-parallel code.
+With $p$ written in binary with $k$ bits, $p = 0.b_1 b_2 \ldots b_k$, and
+$r_1, \ldots, r_k$ uniformly random words, the loop
+\begin{lstlisting}[style=cuda]
+uint64_t w = 0;                          // P(bit = 1) = 0.b1 b2 ... bk
+for (int j = k; j >= 1; j--)
+  w = bit(p, j) ? (r[j] | w) : (r[j] & w);
+\end{lstlisting}
+produces a word whose bits are one with probability exactly $p$, at a cost of
+$k$ random words; eight bits of $p$ are usually enough. A Markov input is then
+updated as \code{x = (x \& \textasciitilde f10) | (\textasciitilde x \& f01)},
+where \code{f01} is a word with bit probability $a$ and \code{f10} one with bit
+probability $b$. Use a counter-based generator keyed by (word, input, cycle,
+$j$), so that the CPU and GPU builds draw the same bits.
+
+The warm-up deserves an experiment of its own. Simulate a few thousand cycles,
+record the switched capacitance per cycle averaged over all replicas, and look
+at how long it takes to settle; for most ISCAS-89 circuits a few dozen cycles
+suffice, but a counter-like circuit may take much longer, and the stopping rule
+is meaningless if the warm-up is too short.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[
+  bit/.style={draw=black!40, minimum width=3.6mm, minimum height=3.6mm, inner sep=0pt, font=\scriptsize}]
+  % (a) chapter: bits = time
+  \node[note, anchor=west] at (-0.4,3.65) {(a) this chapter: bit = cycle};
+  \foreach \b [count=\i from 0] in {1,0,0,1,1,0,1,0,0,1}
+    \node[bit, fill=memc] at (0.36*\i,2.6) {\b};
+  \draw[flow, black!50] (0,2.15) -- node[note, below] {cycles $t, t{+}1, \ldots$ in one word} (3.3,2.15);
+  \node[note, anchor=west, text width=40mm] at (-0.4,1.1) {combinational only: cycle $t$ needs no result of cycle $t-1$};
+  % (b) project: bits = replicas
+  \begin{scope}[xshift=5.6cm]
+    \node[note, anchor=west] at (-0.4,3.65) {(b) this project: bit = replica};
+    \foreach \t/\y in {0/2.6, 1/2.1, 2/1.6} {
+      \foreach \b [count=\i from 0] in {1,0,1,1,0,0,1,0,1,1}
+        \node[bit, fill=devc] at (0.36*\i,\y) {};
+      \node[note, anchor=east] at (-0.15,\y) {$t{=}\t$};
+    }
+    \node[note] at (1.6,1.15) {$\vdots$};
+    \draw[flow, black!50] (0,3.0) -- node[note, above] {64 replicas} (3.3,3.0);
+    \draw[flow, black!50] (3.75,2.6) -- node[note, right, text width=17mm] {loop over cycles} (3.75,1.4);
+    % netlist with register
+    \node[dev, minimum width=16mm] (cl) at (1.6,0.1) {logic};
+    \node[mem, minimum width=10mm] (reg) at (1.6,-1.0) {regs};
+    \draw[flow] (-0.4,0.1) node[note, left] {$x_t$} -- (cl.west);
+    \draw[flow] (cl.east) -- ++(0.9,0) node[note, right] {$g_t$};
+    \draw[flow] (cl.south east) to[bend left=35] node[note, right] {$s_{t+1}$} (reg.east);
+    \draw[flow] (reg.west) to[bend left=35] node[note, left] {$s_t$} (cl.south west);
+    \node[note, anchor=west, text width=60mm] at (-0.4,-1.9) {toggles: $\mathrm{popcount}(g_t \oplus g_{t-1})$ per word};
+  \end{scope}
+\end{tikzpicture}
+\caption{Two readings of the 64 bits of a word. (a) In this chapter's kernel
+the bits are successive cycles of one combinational simulation. (b) With
+registers, cycle $t$ needs the state of cycle $t-1$, so the bits become 64
+independent replicas of the circuit, the cycles become a loop, and a toggle is
+a difference between the words of two successive cycles.}
+\label{proj:ch23_power:fig:lanes}
+\end{figure}
+
+\projectpart{Milestones}
+
+\begin{enumerate}
+\item A \code{.bench} reader, levelization, and a scalar CPU simulator of one
+replica; the exact activities of \code{s27} by the Markov-chain computation
+described below.
+\item The bit-parallel CPU simulator with Markov inputs and per-node toggle
+counters; agreement with the exact values of \code{s27} within the confidence
+intervals.
+\item The replica-parallel GPU kernel, one launch for the whole run; bitwise
+agreement of all counters with the CPU build.
+\item The level-parallel organization for comparison; the rate of both
+organizations and of the CPU against $L$ for a small and a large circuit, and
+the crossover points.
+\item The stopping rule: simulate in batches of cycles, update the confidence
+interval on the host between batches, and stop at the requested accuracy;
+report the cycles needed for $\varepsilon$ of 1\,\% and 0.1\,\%.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+For \code{s27} the exact answer is within reach. The joint state of the three
+flip-flops and the four Markov inputs takes $2^3 \cdot 2^4 = 128$ values; build
+the $128 \times 128$ transition matrix from the netlist and the input
+probabilities, solve for its stationary distribution $\pi$, and compute
+\[
+  \alpha_g = \sum_{z, z'} \pi(z)\, P(z \to z')\,
+             \bigl[\, g(z) \ne g(z') \,\bigr]
+\]
+for every node, where $g(z)$ is the value of node $g$ in joint state $z$. Your
+Monte Carlo intervals must contain these values about 95\,\% of the time
+over repeated runs with different seeds, which is itself a test of your
+interval computation. Check the combinational limit too: remove the
+registers (or take an ISCAS-85 circuit), set $a + b = 1$, and verify that a
+primary input's activity is $2p(1-p)$ and that the activities agree with the
+bit-equals-cycle simulation of this chapter. Finally, require identical
+counters from the CPU and the GPU builds for the same seeds.
+
+\projectpart{Extensions}
+
+\begin{itemize}
+\item \emph{Glitches.} Zero-delay simulation counts at most one transition per
+cycle. Add unit delays and count the extra transitions (glitches), which are a
+real part of the dynamic power of deep arithmetic circuits.
+\item \emph{Importance sampling for rare toggles.} Bias the inputs so that a
+rarely toggling node toggles more often, and reweight the counts with the
+likelihood ratio; compare the cycles needed for a given relative accuracy on
+that node.
+\item \emph{Workload-driven inputs.} Drive the inputs from a recorded trace
+instead of a Markov model, streaming it to the device as in
+Chapter~\ref{ch:transfer}, and compare the activities with those under the
+fitted Markov model.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}
+\item R.~Burch, F.~N.~Najm, P.~Yang and T.~N.~Trick, ``A Monte Carlo approach
+for power estimation'', \emph{IEEE Transactions on VLSI Systems}, 1(1), 1993.
+The stopping rule of this project.
+\item F.~N.~Najm, ``A survey of power estimation techniques in VLSI circuits'',
+\emph{IEEE Transactions on VLSI Systems}, 2(4), 1994. Static, statistical and
+sequential methods side by side.
+\item A.~Ghosh, S.~Devadas, K.~Keutzer and J.~White, ``Estimation of average
+switching activity in combinational and sequential circuits'',
+\emph{Proceedings of the Design Automation Conference}, 1992. The exact,
+symbolic treatment of the sequential case.
+\item F.~Brglez, D.~Bryan and K.~Ko\'{z}mi\'{n}ski, ``Combinational profiles of
+sequential benchmark circuits'', \emph{Proceedings of the IEEE International
+Symposium on Circuits and Systems}, 1989. The ISCAS-89 circuits.
+\end{itemize}

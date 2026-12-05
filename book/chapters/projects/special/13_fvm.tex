@@ -1,0 +1,374 @@
+% Appendix F, special project 13: finite volumes, compressible Euler with Godunov/HLLC and MUSCL.
+\section{Finite Volumes: the Compressible Euler Equations with Godunov-Type Schemes}\label{sp:fvm}
+
+The finite-difference and finite-element methods of the two previous projects assume, at least
+implicitly, that the solution is smooth. The solutions of hyperbolic conservation laws are not:
+a gas flowing faster than sound develops shocks, across which density, velocity and pressure jump
+within a few mean free paths, and contact discontinuities, across which only the density
+jumps. A scheme which differentiates such a solution produces oscillations, wrong shock speeds or
+both. The finite-volume method avoids differentiating altogether. It evolves cell averages, and
+the only thing it ever computes is the flux of the conserved quantities through each face,
+so that what leaves one cell enters its neighbor exactly and mass, momentum and energy are
+conserved to round-off. Godunov's idea (1959) was to compute that flux from the exact solution of
+a local Riemann problem at every face; modern schemes replace the exact solution by an
+approximate Riemann solver such as HLLC, and recover second-order accuracy by a limited piecewise
+linear reconstruction (MUSCL). In this project we write such a scheme for the two-dimensional
+Euler equations of gas dynamics on the GPU and test it on the classical shock tube and Riemann
+problems. The suggested project of Chapter~\ref{ch:fortran} (the shallow-water dam break) is
+the first-order, one-equation-set version of the same road; you may also do this project for
+the shallow-water equations, which have the same structure, as noted below.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A second-order finite-volume solver for the 2D compressible Euler equations (or the
+  shallow-water equations) on a Cartesian grid, with the HLLC approximate Riemann solver, MUSCL
+  reconstruction with slope limiters, SSP Runge--Kutta time stepping and an adaptive time step
+  from the CFL condition, verified against exact Riemann solutions and smooth exact solutions.
+\item[Builds on.] Chapter~\ref{ch:fortran} and its suggested project, Chapters~\ref{ch:devmem}
+  and~\ref{ch:optimization} (memory-bound kernels), the reductions of
+  Section~\ref{cudax:sec:cccl}, Sections~\ref{sec:bw02-cluster} and~\ref{sec:bw02-dsmem}
+  (clusters and halo exchange), and Section~\ref{sp:fdm} for the verification methodology.
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] A 1D code with an exact Riemann solver as reference; the 2D GPU solver;
+  plots of the standard tests against exact or reference solutions; an error table with
+  observed orders; throughput in cell updates per second, against a CPU version.
+\item[How to check.] Exact Riemann solutions; a smooth traveling density wave with order two;
+  conservation of mass, momentum and energy to round-off; positivity; symmetry and rotation
+  invariance of symmetric problems.
+\item[Effort and hardware.] Four to six weeks; any recent NVIDIA GPU (FP32 is adequate for most
+  tests, FP64 for the convergence study); a CPU version in Julia, C++ or Fortran.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+\paragraph{Conservation form.}
+Consider a system of conservation laws $U_t + F(U)_x + G(U)_y = 0$. Integrating over a cell $C_i$
+and a time step gives, in one dimension for brevity,
+\[
+\bar U_i^{n+1} = \bar U_i^{n} - \frac{\Delta t}{\Delta x}\bigl(\hat F_{i+1/2} - \hat F_{i-1/2}
+\bigr),
+\qquad \bar U_i^n = \frac{1}{\Delta x}\int_{C_i} U(x, t_n)\,dx,
+\]
+which is exact if $\hat F_{i+1/2}$ is the time average of the true flux through the face
+$x_{i+1/2}$. A finite-volume scheme approximates it by a numerical flux $\hat F_{i+1/2} =
+\mathcal F(U^-_{i+1/2}, U^+_{i+1/2})$ of the states on the two sides of the face. Since the
+same face flux is subtracted from one cell and added to the other, the sum $\sum_i \bar U_i$
+changes only through the boundary fluxes. The Lax--Wendroff theorem (1960) says that if a
+conservative, consistent scheme converges, its limit is a weak solution of the conservation
+law, with shocks in the right place and moving at the right speed. A non-conservative scheme can
+converge to a function with a wrong shock speed, which is why we insist on the flux form. Weak
+solutions are not unique; the physically relevant one satisfies an entropy condition, which the
+upwind numerical fluxes below respect.
+
+\paragraph{The Euler equations.}
+In two dimensions the conserved variables and the fluxes are
+\[
+U = \begin{pmatrix}\rho\\ \rho u\\ \rho v\\ E\end{pmatrix},\quad
+F = \begin{pmatrix}\rho u\\ \rho u^2 + p\\ \rho uv\\ u(E+p)\end{pmatrix},\quad
+G = \begin{pmatrix}\rho v\\ \rho uv\\ \rho v^2 + p\\ v(E+p)\end{pmatrix},\quad
+p = (\gamma - 1)\Bigl(E - \tfrac12\rho(u^2+v^2)\Bigr),
+\]
+with $\gamma = 1.4$ for air. The Jacobian of $F$ has the eigenvalues $u - c$, $u$, $u$, $u + c$,
+with the sound speed $c = \sqrt{\gamma p/\rho}$, so the system is hyperbolic and information
+travels at finite speeds. The \emph{Riemann problem} (two constant states separated by a single
+discontinuity) has a self-similar solution consisting of three waves: a left shock or
+rarefaction, a contact discontinuity moving with the fluid, and a right shock or rarefaction
+(Figure~\ref{sp:fvm:fig:cells}, bottom). Toro's book gives the exact solution, which needs a
+Newton iteration for the pressure $p^\ast$ between the nonlinear waves; it is the reference for
+the 1D tests, and the basis of Godunov's method.
+
+\paragraph{HLL and HLLC.}
+The exact solver is expensive and branchy. The HLL solver of Harten, Lax and van Leer keeps only
+the fastest left and right waves, with estimated speeds $S_L$ and $S_R$, and a single averaged
+state between them; it is dependable and, with suitable wave-speed estimates, keeps density and pressure positive, but it smears the contact (and shear) waves.
+HLLC (Toro, Spruce and Speares) restores the contact as a middle wave of speed
+\[
+S^\ast = \frac{p_R - p_L + \rho_L u_L (S_L - u_L) - \rho_R u_R (S_R - u_R)}
+{\rho_L (S_L - u_L) - \rho_R (S_R - u_R)},
+\]
+with the two star states, for $K = L, R$,
+\[
+U^\ast_K = \rho_K\frac{S_K - u_K}{S_K - S^\ast}
+\begin{pmatrix} 1\\ S^\ast\\ v_K\\ \dfrac{E_K}{\rho_K} + (S^\ast - u_K)\Bigl(S^\ast +
+\dfrac{p_K}{\rho_K (S_K - u_K)}\Bigr)\end{pmatrix},
+\]
+and the flux $F_L$ if $0 \le S_L$, $F_L + S_L(U^\ast_L - U_L)$ if $S_L \le 0 \le S^\ast$,
+$F_R + S_R(U^\ast_R - U_R)$ if $S^\ast \le 0 \le S_R$, and $F_R$ if $S_R \le 0$. The simplest
+wave-speed estimates are those of Davis, $S_L = \min(u_L - c_L, u_R - c_R)$ and
+$S_R = \max(u_L + c_L, u_R + c_R)$; Toro gives better pressure-based estimates. The flux in $y$
+is the same with the roles of $u$ and $v$ exchanged.
+
+\paragraph{Stability: the CFL condition.}
+An explicit scheme must not let a wave travel more than one cell per step, since the numerical
+domain of dependence has to contain the physical one (Courant, Friedrichs and Lewy, 1928). Thus
+the time step is chosen \emph{every step} from the current solution,
+\[
+\Delta t = C\,\Bigl(\max_{i,j}\Bigl(\frac{|u_{ij}| + c_{ij}}{\Delta x} +
+\frac{|v_{ij}| + c_{ij}}{\Delta y}\Bigr)\Bigr)^{-1},
+\]
+with the Courant number $C \le 1$ for the first-order unsplit scheme in this combined form and a
+somewhat smaller value, which you should determine, for the second-order scheme. This global
+maximum is a reduction over the whole grid in every time step, a detail with consequences on a
+GPU.
+
+\paragraph{Second order: MUSCL and limiters.}
+Godunov's scheme is first order and smears every discontinuity over many cells. Godunov's
+theorem says that a linear scheme which does not create new extrema is at most first order, so a
+second-order scheme which keeps shocks free of oscillations must be nonlinear. The MUSCL approach
+(van Leer) reconstructs a linear function in each cell from the averages, $W_i(x) = W_i +
+\sigma_i(x - x_i)$, with a \emph{limited} slope such as
+\[
+\sigma_i = \operatorname{minmod}\Bigl(\frac{W_i - W_{i-1}}{\Delta x},
+\frac{W_{i+1} - W_i}{\Delta x}\Bigr),
+\]
+\[
+\operatorname{minmod}(a,b) = \begin{cases} \operatorname{sign}(a)\min(|a|,|b|) & ab > 0,\\
+0 & \text{otherwise,}\end{cases}
+\]
+or the less dissipative van Leer and monotonized central limiters, and evaluates it at the faces:
+$W^-_{i+1/2} = W_i + \sigma_i\Delta x/2$ and $W^+_{i+1/2} = W_{i+1} - \sigma_{i+1}\Delta x/2$.
+Reconstruct the primitive variables $W = (\rho, u, v, p)$, not the conserved ones; it keeps the
+pressure positive far more reliably. For the time integration use the strong-stability-preserving
+Runge--Kutta method of Shu and Osher in its two-stage form (Heun's method),
+\[
+U^{(1)} = U^n + \Delta t\,\mathcal L(U^n),\qquad
+U^{n+1} = \tfrac12 U^n + \tfrac12\bigl(U^{(1)} + \Delta t\,\mathcal L(U^{(1)})\bigr),
+\]
+where $\mathcal L$ is the flux difference. The result is second order where the solution is
+smooth and away from extrema; at extrema the limiter clips the slope, and near discontinuities
+the scheme falls back to first order, which is the price of having no oscillations. The stencil
+is now five cells wide, so the grid needs two layers of ghost cells.
+
+\paragraph{Boundary conditions.}
+They are imposed through the ghost cells, filled before each stage: \emph{transmissive}
+(zero-gradient) by copying the adjacent interior cells, \emph{reflective} (a solid wall) by
+copying and negating the normal velocity, \emph{periodic} by copying from the opposite side, and
+\emph{inflow} by prescribing the state. Transmissive boundaries are only approximately
+non-reflecting, and a weak spurious reflection from them is normal.
+
+\paragraph{Shallow water instead.}
+The shallow-water equations have $U = (h, hu, hv)$, the flux $(hu, hu^2 + \tfrac12 gh^2,
+huv)$, and the wave speed $c = \sqrt{gh}$; HLLC, MUSCL and the CFL condition carry over with
+$\tfrac12 gh^2$ in the role of $p$. Two difficulties are new: dry cells ($h = 0$), where the
+reconstruction must keep $h \ge 0$, and a sloping bottom, where a naive source term destroys the
+lake at rest (a \emph{well-balanced} scheme is needed). If you choose this route, replace the
+Euler tests below by dam breaks, wet and dry, which have exact solutions in 1D.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm]
+  % 1D control volumes with cell averages and MUSCL reconstruction
+  \fill[black!8] (0,0) rectangle (3.2,2.6);
+  \node[font=\scriptsize, text=black!70] at (1.6,2.45) {ghost cells};
+  \foreach \i/\avg/\sl in {0/0.9/0.0, 1/0.7/0.0, 2/0.7/0.1, 3/0.9/0.15,
+                           4/1.3/0.25, 5/2.0/0.2, 6/2.3/0.05} {
+    \pgfmathsetmacro{\xa}{1.6*\i} \pgfmathsetmacro{\xb}{1.6*\i+1.6}
+    \fill[devc] (\xa,0) rectangle (\xb,\avg);
+    \draw[black!60] (\xa,\avg) -- (\xb,\avg);
+    \draw[accent, thick] (\xa,{\avg-\sl}) -- (\xb,{\avg+\sl});
+  }
+  \foreach \k in {0,...,7} \draw[black!70] ({1.6*\k},0) -- ({1.6*\k},2.6);
+  \draw[black!70] (0,0) -- (11.2,0);
+  \draw[black, very thick] (3.2,0) -- (3.2,2.6);
+  \node[font=\scriptsize, below] at (3.2,0) {wall};
+  \node[font=\scriptsize, below] at (5.6,0) {$C_{i-1}$};
+  \node[font=\scriptsize, below] at (7.2,0) {$C_i$};
+  \node[font=\scriptsize, below] at (8.8,0) {$C_{i+1}$};
+  \node[font=\scriptsize] at (6.4,-0.65) {$x_{i-1/2}$};
+  \node[font=\scriptsize] at (8.0,-0.65) {$x_{i+1/2}$};
+  \fill[accent] (8.0,1.55) circle (1.5pt);
+  \fill[accent] (8.0,1.8) circle (1.5pt);
+  \node[font=\scriptsize, anchor=east] at (7.9,0.95) {$W^-_{i+1/2}$};
+  \node[font=\scriptsize, anchor=west] at (8.1,1.55) {$W^+_{i+1/2}$};
+  \draw[flow] (8.0,2.0) -- (8.0,2.5) node[above, font=\scriptsize] {$\hat F_{i+1/2}$};
+  \node[font=\scriptsize, align=left, anchor=west] at (11.35,1.3)
+    {shaded: cell\\ averages\\ red: limited\\ linear\\ reconstruction};
+  % HLLC wave fan below
+  \begin{scope}[yshift=-4.2cm, xshift=5.6cm]
+    \draw[->, black!70] (-3.2,0) -- (3.2,0) node[right, font=\scriptsize] {$x$};
+    \draw[->, black!70] (0,0) -- (0,2.4) node[above, font=\scriptsize] {$t$};
+    \draw[thick] (0,0) -- (-2.6,2.0) node[above, font=\scriptsize] {$S_L$};
+    \draw[thick, dashed] (0,0) -- (0.7,2.0) node[above, font=\scriptsize] {$S^\ast$};
+    \draw[thick] (0,0) -- (2.4,2.0) node[above, font=\scriptsize] {$S_R$};
+    \node[font=\scriptsize] at (-2.4,0.6) {$U_L$};
+    \node[font=\scriptsize] at (-0.75,1.45) {$U^\ast_L$};
+    \node[font=\scriptsize] at (1.05,1.45) {$U^\ast_R$};
+    \node[font=\scriptsize] at (2.4,0.6) {$U_R$};
+    \node[font=\scriptsize, align=left, anchor=west] at (3.6,1.0)
+      {flux at the face: the state\\ on the line $x/t = 0$\\ (here $U^\ast_L$, since\\
+       $S_L < 0 < S^\ast$)};
+  \end{scope}
+\end{tikzpicture}
+\caption{Top: one-dimensional control volumes with their cell averages (shaded), the limited
+piecewise-linear MUSCL reconstruction (red) and the two face states $W^\mp_{i+1/2}$ from which the
+numerical flux $\hat F_{i+1/2}$ is computed; two ghost cells beyond the wall carry the boundary
+condition. Bottom: the wave fan of the HLLC Riemann solver at one face in the $x$--$t$ plane,
+with the fast waves $S_L$ and $S_R$, the contact $S^\ast$ and the four states between them.}
+\label{sp:fvm:fig:cells}
+\end{figure}
+
+\projectpart{The Problem}
+
+In 1D, on $[0,1]$ with transmissive boundaries and $\gamma = 1.4$, solve Sod's shock tube
+$(\rho, u, p) = (1, 0, 1)$ for $x < 0.5$ and $(0.125, 0, 0.1)$ for $x > 0.5$ to $t = 0.2$; the
+exact solution has a rarefaction, a contact and a shock, with $p^\ast \approx 0.30313$ and
+$u^\ast \approx 0.92745$ in the star region. Add the harder tests tabulated in Toro's book: two
+strong rarefactions which nearly produce a vacuum (the ``123'' problem, where several linearized
+solvers fail), a very strong shock (a pressure ratio of $10^5$), and colliding shocks. In 2D, on
+grids up to $4096^2$ cells, solve a two-dimensional Riemann problem (four constant states in the
+quadrants, as in the configurations studied by Lax and Liu), the double Mach reflection of
+Woodward and Colella (a Mach 10 shock hitting a $30^\circ$ wedge, modeled with a reflecting wall
+and a time-dependent inflow boundary), and the smooth density wave described under Checking Your
+Work. Report plots against the exact or a fine-grid reference solution, $L^1$ errors with
+observed orders, and throughput in cell updates per second for the first-order and the
+second-order schemes in FP32 and FP64.
+
+\projectpart{Formulation as nested data parallelism}
+
+On one Cartesian grid the scheme is flat: a map over faces (reconstruction and Riemann solver),
+a map over cells (the update) and a reduction (the time step). In NESL, one first-order step in
+1D is
+\begin{lstlisting}[style=nesl]
+function step(u, cfl, dx) =
+  let ug = ghosts(u);                                    % two layers each side
+      dt = cfl * dx / max_val({speed(w) : w in u});      % the CFL reduction
+      f  = {hllc(l, r) : l in drop(ug, 1); r in drop(ug, 2)};   % face fluxes
+  in {w - dt/dx * (fr - fl) : w in u; fl in f; fr in drop(f, 1)}
+\end{lstlisting}
+(with \code{drop} and the ghost layout arranged so that the sequences line up). Nesting appears
+as soon as the grid does not: with block-structured adaptive refinement the solution is a
+sequence of patches of different sizes, a segmented vector, and every operation above becomes a
+segmented one, with the time step a segmented reduction followed by a global one. That is the
+suggested project of Chapter~\ref{ch:nesl-results} carried over to a system of equations, and a
+natural extension of this project.
+
+\projectpart{Getting Started}
+
+Write the 1D code first, on the CPU, together with an exact Riemann solver (Toro's chapter on
+the exact solver gives the Newton iteration for $p^\ast$ and the sampling of the solution), and
+do not move on until the first-order HLLC scheme reproduces Sod's problem and the 123 problem
+with converging errors. Then add MUSCL and SSP-RK2 and repeat. In 2D store the four conserved
+variables as four separate arrays (structure of arrays) of $(n_x + 4)\times(n_y + 4)$ cells
+including two ghost layers, with $x$ the fastest index. A simple GPU structure has four kernels
+per stage: fill the ghost cells; compute the $x$-face fluxes (one thread per face, which
+reconstructs from four cells and solves one Riemann problem); compute the $y$-face fluxes; and
+update the cells. The core of the face kernel is the HLLC flux of the Background, sketched here
+for the $x$-direction.
+\begin{lstlisting}[style=cuda]
+struct Prim { double r, u, v, p; };     // density, velocities, pressure
+
+__device__ void hllc_x(Prim L, Prim R, double g, double F[4]) {
+  double cL = sqrt(g * L.p / L.r), cR = sqrt(g * R.p / R.r);
+  double SL = fmin(L.u - cL, R.u - cR), SR = fmax(L.u + cL, R.u + cR);   // Davis
+  double EL = L.p / (g - 1) + 0.5 * L.r * (L.u * L.u + L.v * L.v);
+  double ER = R.p / (g - 1) + 0.5 * R.r * (R.u * R.u + R.v * R.v);
+  double Ss = (R.p - L.p + L.r * L.u * (SL - L.u) - R.r * R.u * (SR - R.u))
+            / (L.r * (SL - L.u) - R.r * (SR - R.u));
+  bool left = (Ss >= 0.0);                       // the face lies left of the contact
+  Prim K = left ? L : R;  double EK = left ? EL : ER, SK = left ? SL : SR;
+  double U[4]  = {K.r, K.r * K.u, K.r * K.v, EK};
+  double FK[4] = {K.r * K.u, K.r * K.u * K.u + K.p, K.r * K.u * K.v, K.u * (EK + K.p)};
+  double w = (left ? SL < 0.0 : SR > 0.0) ? SK : 0.0;  // w == 0: supersonic, F = F_K
+  double c = K.r * (SK - K.u) / (SK - Ss);
+  double Us[4] = {c, c * Ss, c * K.v,
+                  c * (EK / K.r + (Ss - K.u) * (Ss + K.p / (K.r * (SK - K.u))))};
+  for (int m = 0; m < 4; ++m) F[m] = FK[m] + w * (Us[m] - U[m]);
+}
+\end{lstlisting}
+Expect these pitfalls. A negative density or pressure from the reconstruction yields a NaN
+sound speed, which then spreads through the whole grid within a few steps; check positivity
+after the reconstruction and fall back to first order in that cell. The CFL reduction in every
+step forces a synchronization with the host if the time step is read back to the CPU; keep it
+on the device, have the kernels read $\Delta t$ from device memory, and stop the run on a
+device-side test of the final time. Order the conserved and primitive variables consistently in
+every kernel, since a swap of $\rho u$ and $\rho v$ in one place is a bug which a symmetric test
+does not detect but a rotated one does.
+
+\projectpart{Mapping to Blackwell}
+
+A face flux costs a few divisions and square roots and perhaps a hundred flops, for eight to
+sixteen values read, so the second-order scheme has a noticeably higher arithmetic intensity than
+the stencils of Section~\ref{sp:fdm}, and its position on the roofline of
+Chapter~\ref{ch:optimization} depends on the precision: on GPUs whose FP64 rate is a small
+fraction of FP32 (most consumer parts, and the \GB) the FP64 version may well be compute bound
+while the FP32 version is still memory bound, and you should measure both. The four-kernel
+structure writes the fluxes to memory and reads them back; a fused kernel which loads a tile of
+cells with two ghost layers into shared memory, computes the fluxes of all faces of the tile
+there, and updates the interior, removes that traffic at the cost of recomputing the fluxes on
+the tile edges. The tile with its halo is a natural TMA load (Chapter~\ref{ch:bwdata}), and
+within a cluster the halos of neighboring tiles can be exchanged through distributed shared
+memory (Section~\ref{sec:bw02-dsmem}). The time-step reduction is a CUB reduction
+(Section~\ref{cudax:sec:cccl}) or, better, fused into the update kernel with a block reduction
+and one atomic maximum per block; a whole time step without host involvement can be captured in
+a CUDA graph (Section~\ref{sec:bw07-s5}). A CUDA Fortran or \code{do concurrent} version, as in
+the suggested project of Chapter~\ref{ch:fortran}, and a Julia version (Chapter~\ref{ch:juliajit})
+make an instructive comparison of effort and speed.
+
+\projectpart{Milestones}
+
+\begin{enumerate}[itemsep=1pt]
+\item A 1D CPU code: exact Riemann solver, first-order Godunov with HLL and HLLC, the Toro tests
+  compared with the exact solutions.
+\item MUSCL with three limiters and SSP-RK2 in 1D; the smooth-wave convergence study and the
+  shock-tube plots at several resolutions.
+\item The 2D GPU solver with the four-kernel structure, transmissive, reflective and periodic
+  boundaries; Sod's problem along $x$, along $y$ and along the diagonal.
+\item The 2D Riemann problem and the double Mach reflection at increasing resolution; throughput
+  against a CPU version with OpenMP.
+\item The fused, tiled kernel with on-device time stepping; roofline placement in FP32 and FP64.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Compare every 1D test with the exact Riemann solution, in the $L^1$ norm, which is the natural
+norm for conservation laws. With discontinuities present the observed order is below one even
+for a second-order scheme, because the error is concentrated at the discontinuities; for a
+first-order scheme the error near a contact decreases only like $h^{1/2}$, since the contact is
+smeared over a width which grows like the square root of the numerical diffusion times $t$. For
+the formal order use a smooth solution: with $u = v = 1$, $p = 1$ and $\rho = 1 + 0.2\sin(2\pi(x
++ y - 2t))$ on the periodic unit square, the exact solution is simply the initial density
+translated along the diagonal, and the observed $L^1$ order of the density error must approach
+two (in the max norm it will be somewhat lower, because of the clipping at the extrema). With
+periodic or reflective boundaries the totals $\sum\rho$ and $\sum E$ (and $\sum\rho u$,
+$\sum\rho v$ with periodic boundaries) must be constant to round-off over thousands of steps; a
+drift points to a non-conservative update or to inconsistent face fluxes. Density and pressure
+must stay positive. A shock must move at the speed given by the Rankine--Hugoniot conditions,
+which you can check from the position of the shock in Sod's problem. Finally, Sod's problem
+solved along $x$, along $y$ and along the diagonal must agree (exactly for $x$ and $y$, up to
+the resolution for the diagonal), and a problem with a symmetry should keep it; with HLLC, look
+also for the ``carbuncle'', a known instability of contact-resolving solvers at strong grid-aligned
+shocks, in the double Mach reflection.
+
+\projectpart{Extensions}
+
+\begin{itemize}[itemsep=1pt]
+\item Higher order: WENO5 reconstruction with the three-stage SSP Runge--Kutta method, and the
+  cost per cell against the gain in accuracy per cell.
+\item Unstructured finite volumes on the triangle meshes of Section~\ref{sp:fem}: face lists,
+  gradient reconstruction by least squares, and the coloring or atomics question again for the
+  accumulation of face fluxes into cells.
+\item Block-structured adaptive refinement, with refinement flags from a shock detector and the
+  conservative correction (refluxing) at coarse--fine faces.
+\item Implicit time stepping for nearly steady or low-Mach flows, solved by Jacobian-free
+  Newton--Krylov (Section~\ref{sp:krylov}).
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}[itemsep=1pt]
+\item R.~J.~LeVeque, \emph{Finite Volume Methods for Hyperbolic Problems}, Cambridge University
+  Press, 2002.
+\item E.~F.~Toro, \emph{Riemann Solvers and Numerical Methods for Fluid Dynamics: A Practical
+  Introduction}, 3rd ed., Springer, 2009.
+\item E.~F.~Toro, M.~Spruce and W.~Speares, ``Restoration of the contact surface in the
+  HLL-Riemann solver'', \emph{Shock Waves} \textbf{4} (1994), 25--34.
+\item G.~A.~Sod, ``A survey of several finite difference methods for systems of nonlinear
+  hyperbolic conservation laws'', \emph{Journal of Computational Physics} \textbf{27} (1978),
+  1--31.
+\item P.~Woodward and P.~Colella, ``The numerical simulation of two-dimensional fluid flow with
+  strong shocks'', \emph{Journal of Computational Physics} \textbf{54} (1984), 115--173.
+\item C.-W.~Shu and S.~Osher, ``Efficient implementation of essentially non-oscillatory
+  shock-capturing schemes'', \emph{Journal of Computational Physics} \textbf{77} (1988),
+  439--471.
+\end{itemize}

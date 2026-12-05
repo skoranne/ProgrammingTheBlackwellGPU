@@ -1,10 +1,11 @@
 \begin{chapterexercises}\sloppy
 The exercises of this chapter follow the two halves of the text. The first half asks whether the code
-which a high-level runtime generates (through Julia and LLVM, through XLA, or through cuTile) is the
+which a high-level runtime generates (through Julia and LLVM, through XLA, through cuTile, through
+Triton's three-stage nano-kernel pipeline, or through CCCL \texttt{cuda-coop-cutlass}) is the
 code a programmer would have written, and the second takes the \texttt{@nesl} macro apart, one data
 structure at a time. Several problems ask you to trace the listings of \S\ref{nesl:sec:nesl-impl} by
 hand; this is tedious, but it is the quickest way I know to understand a flattening implementation.
-The projects need Julia (and, for one of them, JAX); a GPU helps but is not required.
+The projects need Julia (and, for the GPU parts, JAX, Triton or \texttt{cuda-coop-cutlass}); a GPU helps but is not required.
 
 \exsubsection{Questions}
 \begin{exquestions}
@@ -35,6 +36,12 @@ The projects need Julia (and, for one of them, JAX); a GPU helps but is not requ
   it run serially? When does \texttt{each\_elem} use more than one thread?
 \item \exAlgo{} How does \texttt{@nesl} execute a conditional whose condition is a lifted value, and
   why is this what makes flattened recursion (quicksort, for example) possible?
+\item \exArch{} In the three-stage lowering of \S\ref{nesl:sec:backend-triton}, what work belongs to the
+  Stage-2 memory-tiled micro-kernel and what belongs to the Stage-3 register-tiled nano-kernel? Why
+  does \texttt{vx-cpp --backend=triton} pay zero Python overhead on a warm run?
+\item \exArch{} Why must \texttt{valid\_items} in \texttt{coop.load} (\S\ref{nesl:sec:backend-coop}) be
+  clamped to $B\cdot K = 512$, and why must \texttt{tools/vx\_coop\_compile.py} extract an
+  \texttt{arg\_mask} from \texttt{cc.ir\_module} before \texttt{vx-cpp} calls \texttt{cuLaunchKernel}?
 \end{exquestions}
 
 \exsubsection{Problems}

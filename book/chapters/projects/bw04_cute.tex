@@ -1,0 +1,225 @@
+% Suggested project for bw04_cute: spectral-element tensor contractions with CuTe layouts.
+\suggestedproject{Spectral-Element Operators as Batched Small GEMMs}\label{proj:bw04_cute}
+
+High-order (spectral) element methods represent the solution on each hexahedral element by a
+tensor product of polynomials of degree $p$, and they apply their operators by \emph{sum
+factorization}: a derivative along one coordinate direction is a contraction of the $n\times
+n\times n$ array of nodal values ($n = p+1$) with an $n\times n$ matrix along one index. The
+three directions differ only in which index is contracted, that is, in the layout through
+which we look at the same buffer, and this is precisely the kind of problem for which the
+algebra of this chapter was made. In this project we write the Poisson operator of a spectral
+element method as a sequence of small GEMMs over CuTe layouts, first with plain loops over
+CuTe tensors and then with MMA atoms, and we measure it against the roofline. It belongs after
+this chapter because the whole difficulty of the kernel lies in its index arithmetic, and the
+layouts make that arithmetic both short and checkable.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A GPU kernel which applies the spectral-element Laplacian to $E$ hexahedral
+  elements of degree $p = 3, \ldots, 11$, written with CuTe layouts, verified against a CPU
+  reference, and placed on a measured roofline.
+\item[Builds on.] Sections~\ref{bw04_sec:layouts}, \ref{bw04_sec:composition},
+  \ref{bw04_sec:divprod}, \ref{bw04_sec:atoms} and \ref{bw04_sec:gemm}; the fragment layouts
+  of Section~\ref{sec:bw03-frag}.
+\item[Axes.] \exAlgo{} \exProg{} \exArch{}
+\item[Deliverables.] A CPU reference, a CuTe reference kernel, a fused kernel (one element per
+  CTA, all six contractions in shared memory), optionally a tensor-core version; a table of
+  element-local degrees of freedom per second against $p$, in FP64 and FP32.
+\item[How to check.] Exactness of the derivative on polynomials of degree $\le p$, the dense
+  element matrix for small $p$, and the spectral convergence of a CG solve with a
+  manufactured solution.
+\item[Effort and hardware.] Three weeks. CuTe is header-only (CUTLASS~3 or later, C++17)
+  and the loop kernels run on any recent NVIDIA GPU; the FP64 tensor-core atom
+  (\code{SM80\_8x8x4\_F64F64F64F64\_TN}) needs compute capability 8.0 and runs at full speed
+  only on datacenter parts such as the A100 and H100. On a CPU, the layouts can be worked out
+  with \code{bw04\_cute\_layout.py} and the operator with a plain C++ or Julia loop.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+On the reference cube $[-1,1]^3$ we place the $n = p+1$ Gauss--Lobatto--Legendre (GLL) points
+$\xi_0, \ldots, \xi_p$ in each direction, with quadrature weights $w_i$, and represent $u$ on
+an element by its nodal values $u_{ijk}$. Let $\widehat D$ be the $n\times n$ GLL
+differentiation matrix, $\widehat D_{il} = \ell_l'(\xi_i)$, where $\ell_l$ is the Lagrange
+polynomial of node $l$. The three reference derivatives are then
+\[
+  (D_r u)_{ijk} = \sum_l \widehat D_{il}\, u_{ljk}, \qquad
+  (D_s u)_{ijk} = \sum_l \widehat D_{jl}\, u_{ilk}, \qquad
+  (D_t u)_{ijk} = \sum_l \widehat D_{kl}\, u_{ijl},
+\]
+each costing $2n^4$ operations instead of the $2n^6$ of a dense application. The weak Laplacian
+of the element, with GLL quadrature, is
+\[
+  A_e u = \sum_{a,b \in \{r,s,t\}} D_a^T \bigl( G_{ab} \circ D_b u \bigr),
+\]
+where $G_{ab}$ holds, at every node, the metric terms of the element map multiplied by the
+Jacobian and the weights $w_iw_jw_k$; it is symmetric, so six arrays of $n^3$ values describe
+it. One application thus costs three forward contractions, $15n^3$ pointwise operations and
+three transposed contractions, about $12n^4 + 15n^3$ operations in all, and touches $u$, the
+result and $G$. In FP64 that is $64n^3$ bytes per element, and the arithmetic intensity is
+about $(12n + 15)/64$ operations per byte, roughly 1.7 for $n = 8$: memory-bound on most GPUs,
+but close to the balance point of a GPU whose FP64 rate is low, such as the \GB{} with its FP64
+units at 1/64 of the FP32 rate (Section~\ref{sec:bw01_chip-int}). For an affine element (a
+parallelepiped) $G$ is a constant per element times the weights, the intensity rises several
+times, and the kernel becomes compute-bound everywhere.
+
+\projectpart{The Problem}
+
+Store the nodal values of $E$ elements contiguously, element by element, with $i$ fastest:
+offset $i + nj + n^2k + n^3e$. Write a kernel which computes $v = A_e u$ for all elements (the
+element-local product; the assembly across shared faces is a separate gather--scatter which we
+leave to Section~\ref{sp:fem}), for $p = 3, \ldots, 11$ and $E$ large enough to fill the GPU
+($E\,n^3 \approx 10^7$ to $10^8$), in FP64 and FP32. Report degrees of freedom per second
+($E\,n^3$ per application divided by the time), the achieved bandwidth and operation rate,
+and the position of each kernel on the roofline of your GPU.
+
+\projectpart{Getting Started}
+
+The key observation is that the three derivatives are one and the same GEMM,
+$C(a, c) = \sum_l \widehat D(a, l)\, U(l, c)$, in which $U$ and $C$ are three different
+layouts of the same buffer. With the hierarchical shape $(n, (n, n, E))$ the first mode is the
+contracted index and the second gathers the remaining three:
+\[
+\begin{array}{lll}
+  D_r: & (n,(n,n,E)) : (1,\ (n,\ n^2,\ n^3)) & \text{(coalesces to } (n, n^2E):(1,n)\text{)} \\
+  D_s: & (n,(n,n,E)) : (n,\ (1,\ n^2,\ n^3)) & \\
+  D_t: & (n,(n,n,E)) : (n^2,\ (1,\ n,\ n^3)) & \\
+\end{array}
+\]
+Figure~\ref{proj:bw04_cute:fig:sem} shows the three views. Before writing any CUDA, verify
+with \code{bw04\_cute\_\allowbreak layout.py} (or with CuTe's \code{print\_layout} on the host) that each
+layout is a bijection onto $[0, n^3E)$, and find how far each view coalesces;
+then write the reference kernel of Listing~\ref{lst:proj-bw04-sem}, which uses CuTe only for
+the indexing.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
+  % a cube of nodes
+  \foreach \k in {3,2,1,0} {
+    \foreach \j in {0,...,3} \foreach \i in {0,...,3} {
+      \pgfmathsetmacro{\X}{\i*6 + \k*3.2}
+      \pgfmathsetmacro{\Y}{\j*6 + \k*3.2}
+      \fill[black!45] (\X,\Y) circle (0.7);
+    }
+  }
+  \draw[black!50] (0,0) rectangle (18,18);
+  \draw[black!50] (9.6,9.6) rectangle (27.6,27.6);
+  \draw[black!50] (0,0) -- (9.6,9.6) (18,0) -- (27.6,9.6) (0,18) -- (9.6,27.6) (18,18) -- (27.6,27.6);
+  \draw[series3, very thick] (-0.8,0) -- (18.8,0);
+  \draw[series1, very thick] (0,-0.8) -- (0,18.8);
+  \draw[series4, very thick] (-0.6,-0.6) -- (10.2,10.2);
+  \draw[-{Stealth[length=1.8mm]}, series3, thick] (0,-5) -- (14,-5) node[right] {$i$, stride 1};
+  \draw[-{Stealth[length=1.8mm]}, series1, thick] (-5,0) -- (-5,14) node[above] {$j$, stride $n$};
+  \draw[-{Stealth[length=1.8mm]}, series4, thick] (21,-4) -- (28,3) node[below right] {$k$, stride $n^2$};
+  \node[note, anchor=north] at (14,-9) {one element, $n=4$ ($p=3$)};
+  % the three GEMMs
+  \begin{scope}[shift={(50,4)}]
+    \foreach \y/\col/\name/\lay in {24/series3/$D_r$/{$(n,(n,n,E)):(1,(n,n^2,n^3))$},
+                                    12/series1/$D_s$/{$(n,(n,n,E)):(n,(1,n^2,n^3))$},
+                                    0/series4/$D_t$/{$(n,(n,n,E)):(n^2,(1,n,n^3))$}} {
+      \draw[fill=memc] (0,\y) rectangle (8,\y+8);
+      \node at (4,\y+4) {$\widehat D$};
+      \node at (11,\y+4) {$\times$};
+      \draw[fill=\col!25, draw=\col] (14,\y) rectangle (52,\y+8);
+      \node at (33,\y+4) {$U$ through layout \name};
+      \node[anchor=west, font=\tiny] at (54,\y+4) {\lay};
+    }
+    \node[note, anchor=south] at (33,33) {one buffer, three layouts: $n \times n^2E$ each};
+  \end{scope}
+\end{tikzpicture}
+\caption{Sum factorization through layouts. Left: the $n^3$ nodes of one element, stored with
+$i$ fastest. Right: each reference derivative is the product of the $n\times n$ matrix
+$\widehat D$ with the same buffer viewed as an $n \times n^2E$ matrix whose rows run along the
+contracted direction; only the CuTe layout of $U$ (and of the result) changes.}
+\label{proj:bw04_cute:fig:sem}
+\end{figure}
+
+\begin{lstlisting}[style=cuda, caption={Reference kernel: the three derivatives as one
+contraction over three CuTe layouts (no shared memory, no tensor cores).},
+label={lst:proj-bw04-sem}]
+#include <cute/tensor.hpp>
+using namespace cute;
+template <int N, class Layout>
+__global__ void contract(const double *D, const double *u, double *out, Layout L) {
+  Tensor tD = make_tensor(make_gmem_ptr(D), make_layout(make_shape(Int<N>{}, Int<N>{})));
+  Tensor U  = make_tensor(make_gmem_ptr(u), L);       // (n, (n, n, E))
+  Tensor C  = make_tensor(make_gmem_ptr(out), L);
+  for (int c = blockIdx.x * blockDim.x + threadIdx.x; c < size<1>(U);
+       c += gridDim.x * blockDim.x)                   // c indexes the (n, n, E) mode
+    for (int a = 0; a < N; ++a) {
+      double s = 0;
+      for (int l = 0; l < N; ++l) s += tD(a, l) * U(l, c);
+      C(a, c) = s;
+    }
+}
+template <int N> auto view_s(int E) {                 // the D_s layout of the table
+  return make_layout(make_shape(Int<N>{}, make_shape(Int<N>{}, Int<N>{}, E)),
+                     make_stride(Int<N>{}, make_stride(Int<1>{}, Int<N*N>{}, Int<N*N*N>{})));
+}
+\end{lstlisting}
+
+The reference kernel reads $U$ $n$ times per output column, and the $D_s$ and $D_t$ views give
+strided accesses; it is correct, and it is slow. The real kernel keeps one element (or a few)
+in shared memory: load $u_e$ once with a coalesced copy, apply the three forward contractions
+from shared memory into registers, combine them with $G$, apply the three transposed
+contractions, and write $v_e$ once. Here the logical divide of
+Section~\ref{bw04_sec:divprod} partitions the $n^2$ columns of each view among the threads,
+and the swizzles of Section~\ref{bw04_sec:swizzle} remove the bank conflicts which the
+stride-$n$ and stride-$n^2$ views produce when $n$ is a power of two. For the tensor cores,
+note that the transposed product $C^T = U^T \widehat D^T$ has $n^2E$ rows, $n$ columns and
+inner dimension $n$, which for $n = 8$ matches the $8\times8\times4$ FP64 atom exactly (two
+$k$ steps), and the TF32 $16\times8\times8$ atom of the \GB{} with one $k$ step.
+
+\projectpart{Milestones}
+\begin{enumerate}[itemsep=1pt]
+\item Compute the GLL points, weights and $\widehat D$ on the CPU (Newton iteration on
+  $(1-\xi^2)P_p'(\xi)$), and check that $\widehat D$ differentiates $\xi^m$ exactly for
+  $m \le p$.
+\item Write the CPU operator, and compare it, for $p \le 4$, with the dense element matrix
+  assembled column by column.
+\item Write the reference kernel of Listing~\ref{lst:proj-bw04-sem} for the three views and
+  match the CPU to rounding error.
+\item Write the fused shared-memory kernel, one element per CTA and then several, and sweep
+  $p$; place each point on the roofline, once with full $G$ and once with affine elements.
+\item Replace the inner loops by MMA atoms (FP64 $8\times8\times4$ where available, TF32 or
+  FP16 elsewhere) and report the accuracy lost along with the time gained.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Three tests cover most errors. First, with $u$ a polynomial of degree at most $p$ in each
+variable, the three derivatives must be exact to rounding error, which catches a wrong layout
+at once, since a transposed view differentiates along the wrong direction. Second, $A_e$ must
+be symmetric and positive semidefinite, with the constants in its null space: $A_e \mathbf{1} =
+0$ to rounding error. Third, solve $-\nabla^2 u = f$ on a box of $E$ elements with a
+manufactured solution such as $u = \sin(\pi x)\sin(\pi y)\sin(\pi z)$, using CG with the
+element-local operator and a simple assembly; the error must fall exponentially as $p$ grows at
+fixed $E$, which is the defining property of a spectral method.
+
+\projectpart{Extensions}
+\begin{itemize}[itemsep=1pt]
+\item Add the gather--scatter across shared faces and a Jacobi-preconditioned CG, and compare
+  the matrix-free operator with an assembled sparse matrix of the same problem; this is the
+  matrix-free assembly of Section~\ref{sp:fem}.
+\item Apply the operator to several right-hand sides at once, so that the GEMMs gain a column
+  dimension, and find where the kernel turns compute-bound.
+\item Express the same operator in the CuTe DSL (Python) and compare the generated code with
+  your C++ kernel.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}[itemsep=1pt]
+\item S.\,A.~Orszag, \emph{Spectral Methods for Problems in Complex Geometries}, Journal of
+  Computational Physics 37, 1980. The origin of sum factorization.
+\item M.\,O.~Deville, P.\,F.~Fischer and E.\,H.~Mund, \emph{High-Order Methods for
+  Incompressible Fluid Flow}, Cambridge University Press, 2002. GLL quadrature,
+  differentiation matrices and the tensor-product operators of this project.
+\item M.~Kronbichler and K.~Kormann, \emph{A Generic Interface for Parallel Cell-Based Finite
+  Element Operator Application}, Computers \& Fluids 63, 2012. Matrix-free operators with sum
+  factorization and their performance analysis.
+\item K.~\'Swirydowicz, N.~Chalmers, A.~Karakus and T.~Warburton, \emph{Acceleration of
+  Tensor-Product Operations for High-Order Finite Element Methods}, International Journal of
+  High Performance Computing Applications 33(4), 2019. GPU kernels for exactly this operator,
+  with a roofline study.
+\end{itemize}

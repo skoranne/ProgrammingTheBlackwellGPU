@@ -76,6 +76,7 @@ Bindings: C = C/C++ API usable from this install, Py = Python, Jl = Julia (proje
 | NVPL Sparse / Tensor | Arm CPU (NVPL) | sparse 0.6.1, tensor 0.3.4 | pip | C | handle create PASS (CPU) | |
 | NVPL ScaLAPACK | Arm CPU (NVPL) | 0.2.5 | pip | C | load fails | BLACS layer needs an MPI (mpich / OpenMPI 3-5) that is not installed |
 | NVRTC / nvJitLink | device-side math (runtime compilation) | 13.0 | toolkit | C | kernel -> LTO-IR -> linked sm_121 cubin PASS | |
+| cuda-coop-cutlass | CCCL cooperative block/warp primitives (CuTe DSL) | 0.1.0 (`nvidia-cutlass-dsl` 4.9.0) | pip `cuda-coop-cutlass[cu13]` in `cudax` and `~/vcode-reimpl/.venv` | Py (`cuda.coop.cutlass`), C++ cubin (`vx-cpp --backend=coop`) | FMA triad 223.2 GB/s, dot reduce 237.3 GB/s, block scan 219.9 GB/s, 35/35 VCODE corpus PASS | native `sm_121a` SASS cubins via `cute.compile(..., options="--keep-cubin")` |
 | Holoscan SDK | image & video (sensor pipelines) | 5.0.0 | pip `holoscan-cu13` (core, vision, visualization, inference) | Py, C++ | import + `Graph()` only | 5.0 replaced Application/compose with Graph -> compile -> run; `inference` needs TensorRT 10 |
 
 ## Not installed

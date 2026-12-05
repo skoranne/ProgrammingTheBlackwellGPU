@@ -1,0 +1,252 @@
+% Suggested project for bw01_chip: reverse-engineering the memory hierarchy.
+\suggestedproject{Reverse-Engineering the Memory Hierarchy}\label{proj:bw01_chip}
+
+In this chapter we read the memory hierarchy of four chips from the vendor's
+documents, and where the documents were silent (as they are for the \GB) we
+measured, with a pointer chase, the latency of one load at each level. In this
+project I ask you to go a good deal further, and to recover from measurements
+alone the parameters which a whitepaper would list for a GPU of your choice: the
+capacity of the L1 and of the L2, the size of a cache line and of the sector
+within it, the effect of the shared-memory carve-out on the L1, the reach of the
+translation lookaside buffers, and the bandwidth which a kernel obtains when its
+data fits in each level. Nothing here needs special hardware; the methods are
+those which Saavedra and Smith developed for CPUs and which Mei and Chu, among
+others, later applied to GPUs. The project belongs after this chapter because it
+teaches us to distrust a number until it has been measured, and to design an
+experiment which isolates one property of the machine at a time.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A table of the cache, line, sector and TLB parameters of one GPU,
+  inferred from microbenchmarks, together with a latency-against-footprint and a
+  bandwidth-against-footprint curve, each with the levels marked.
+\item[Builds on.] Sections~\ref{sec:bw01_chip-mem}, \ref{sec:bw01_chip-gb10} and
+  \ref{sec:bw01_chip-path}; the bandwidth measurements of Chapter~\ref{ch:memory}.
+\item[Axes.] \exArch{} \exProg{}
+\item[Deliverables.] The pointer-chase and streaming kernels with a driver script, the raw
+  data of every sweep, two or three figures, and a report of four to six pages which
+  states each inferred parameter, the experiment which shows it, and how certain it is.
+\item[How to check.] The device query (\code{cudaGetDeviceProperties} gives the L2 size
+  and the shared memory per SM), the published whitepaper of the GPU where there is one,
+  the \GB{} curve of Figure~\ref{fig:bw01_chip-lat}, Nsight Compute hit rates, and
+  internal consistency (Little's law between latency and bandwidth).
+\item[Effort and hardware.] Two to three weeks; any recent NVIDIA GPU. The same
+  experiments run on the CPU cores of your machine as a fallback (and as a useful
+  comparison), with \code{clock\_gettime} in place of \code{clock64}.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Consider a cache of capacity $C$ bytes with lines of $b$ bytes, and a program which
+repeatedly visits $F/s$ addresses spaced $s$ bytes apart within a footprint of $F$
+bytes. If each address is loaded only after the previous load has returned (a
+\emph{dependent} chain, or pointer chase), the time per step is the latency of
+whichever level serves the load, and nothing overlaps it. While $F \le C$ every step
+after the first pass hits. When $F$ grows past $C$ the hit rate falls, and how fast it
+falls depends on the replacement policy. If the cache retains a random fraction $C/F$
+of the footprint, which random replacement does approximately, the mean latency is
+\[
+  \bar L(F) \approx L_{\text{hit}} + \Bigl(1 - \frac{C}{F}\Bigr) \bigl(L_{\text{miss}} - L_{\text{hit}}\bigr),
+  \qquad F > C,
+\]
+which is the dashed curve of Figure~\ref{fig:bw01_chip-lat}. Note, however, that a
+strict LRU cache visited along the same cycle again and again would miss on
+\emph{every} step once $F > C$, since it always evicts the line which the cycle needs
+soonest; the shape of the curve just above the capacity is therefore itself a clue to
+the policy. The stride separates the other parameters. If $s < b$, several consecutive
+slots fall in the same line, so that only a fraction $s/b$ of the steps miss; if
+$s \ge b$, every step touches a new line. Thus the stride at which the mean latency
+stops growing gives the line size (or, on NVIDIA GPUs, the 32-byte sector of the L2
+and the 128-byte line of the L1, which the experiment must tell apart). Saavedra and
+Smith showed how the miss pattern for footprints a little larger than $C$, as a
+function of the stride, also reveals the associativity; on a GPU whose L2 set index
+is hashed you may find that this part of the method gives no clean answer, and you
+should then say so rather than force one.
+
+Address translation adds another staircase. A chase with a stride equal to the page
+size touches one page per step, so that when the number of pages $F/s$ exceeds the
+number of entries of a TLB, every step also pays for a page walk. A sweep over $F$ at
+a page-sized stride, with footprints of up to several gigabytes, therefore shows the
+reach of each TLB level as a step at $F = (\text{entries}) \times (\text{page size})$,
+provided that we know the page size which the driver uses; finding it is part of the
+problem.
+
+Bandwidth is the second property of a level. By Little's law the bandwidth $B$ of a
+level, its latency $L$ and the bytes in flight $Q$ are related by $Q = B L$, so that
+a streaming kernel sees the full bandwidth of a level only if it keeps enough loads
+outstanding. In this chapter we computed $Q \approx 99$~KB for the LPDDR5X of the
+\GB; for an L1 hit the latency is far shorter, and a few warps per SM suffice.
+
+\projectpart{The Problem}
+
+Choose one NVIDIA GPU, and determine experimentally
+\begin{enumerate}[itemsep=1pt]
+\item the latency of an L1 hit, an L2 hit and a DRAM access, in SM clocks and in
+  nanoseconds (state the clock you assumed);
+\item the effective capacity of the L1 for at least three settings of the
+  shared-memory carve-out (\code{cudaFuncAttributePreferredSharedMemoryCarveout}),
+  and that of the L2;
+\item the L1 line size and the L2 sector size;
+\item the reach of the first and second levels of address translation, and the page
+  size at which you observe it;
+\item the read bandwidth of a kernel whose footprint fits in the L1 of each SM, in the
+  L2, and in neither, as a curve of bandwidth against footprint from 4~KB to 4~GB (or
+  the device memory, whichever is smaller).
+\end{enumerate}
+Each number must come with the experiment which produced it, the spread over at
+least five runs, and the conditions (other processes on the GPU, clocks, driver).
+
+\projectpart{Getting Started}
+
+Start from the chase of Listing~\ref{lst:proj-bw01-chase}, which follows a single
+random cycle with one thread. On the host, place $n = F/s$ slots at a spacing of
+$s$ bytes, shuffle their order (Sattolo's algorithm gives a single cycle), and store in
+each slot the index of its successor. The warm-up pass must visit the whole footprint,
+and the timed pass should be long enough (a few thousand steps) for the two reads of
+\code{clock64} to be negligible. Compile once with the default caching and once with
+\code{-Xptxas -dlcm=cg} (or load through \code{\_\_ldcg}), so that you also have a chase
+which bypasses the L1 and measures the L2 directly. Check in the SASS
+(\code{cuobjdump -sass}) that the loop is the pair of \code{IMAD.WIDE.U32} and
+\code{LDG.E} which we saw in Section~\ref{sec:bw01_chip-mem}.
+
+\begin{lstlisting}[style=cuda, caption={A pointer chase with one thread. Consecutive
+slots are \code{s/4} words apart, and \code{next} holds one random cycle over them.},
+label={lst:proj-bw01-chase}]
+__global__ void chase(const uint32_t *next, uint32_t start, int warm, int steps,
+                      uint32_t *sink, long long *cycles) {
+  uint32_t j = start;
+  for (int i = 0; i < warm; i++) j = next[j];      // warm-up: the whole cycle
+  long long t0 = clock64();
+  for (int i = 0; i < steps; i++) j = next[j];     // timed: dependent loads
+  long long t1 = clock64();
+  *sink = j;                                       // keep the chain alive
+  *cycles = t1 - t0;
+}
+// host: chase<<<1, 1>>>(d_next, start, n, 2048, d_sink, d_cycles);
+//       latency = cycles / 2048; minimum over launches, median over runs
+\end{lstlisting}
+
+For the bandwidth curve, write a second kernel in which every block reads a buffer of
+$F$ bytes $R$ times with 16-byte loads, adds what it reads, and stores the sum at the
+end. Be careful about what ``fits in the L1'' means: the L1 belongs to one SM, so for
+the L1 part of the curve each SM must read its own private slice, whereas for the L2
+part all the SMs together share one footprint. Then sweep the number of independent
+loads per thread (1, 2, 4, 8) at a fixed footprint in DRAM, and compare the bytes in
+flight at saturation with $B \times L$.
+
+Figure~\ref{proj:bw01_chip:fig:chase} shows the arrangement of the chase and the
+shape of the curve to expect. The steps in the right-hand panel are idealized; the
+real curve has rounded corners, because the L1 is not all available as cache, because
+the replacement is not random, and because other processes on a shared GPU occupy part
+of the L2 (Figure~\ref{fig:bw01_chip-lat} shows the effects).
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
+  % left: slots of a chase
+  \node[font=\footnotesize\bfseries, anchor=west] at (0,48) {(a) one cycle over $F/s$ slots};
+  \foreach \i in {0,...,7} {
+    \draw[fill=memc] (\i*8,30) rectangle ++(3,6);
+    \draw[fill=white, draw=black!30] (\i*8+3,30) rectangle ++(5,6);
+  }
+  \draw[decorate, decoration={brace, amplitude=3pt, mirror}] (0,28.5) -- node[below=3pt] {$s$} (8,28.5);
+  \draw[decorate, decoration={brace, amplitude=3pt, mirror}] (0,21) -- node[below=3pt] {footprint $F$} (64,21);
+  \foreach \a/\b/\h in {0/5/9, 5/2/6, 2/7/10, 7/3/7, 3/6/5, 6/1/8, 1/4/4} {
+    \draw[-{Stealth[length=1.6mm]}, accent, thick]
+      (\a*8+1.5,36) .. controls (\a*8+1.5,36+\h) and (\b*8+1.5,36+\h) .. (\b*8+1.5,36.2);
+  }
+  \node[note, text width=62mm] at (32,6) {each slot (shaded, 4 bytes) holds the index
+    of the next one, so no two loads overlap; with $s<b$ several steps share a line,
+    with $s\ge b$ none do};
+  % right: idealized latency
+  \begin{scope}[shift={(76,6)}]
+    \node[font=\footnotesize\bfseries, anchor=west] at (0,42) {(b) idealized latency};
+    \draw[-{Stealth[length=1.6mm]}] (0,0) -- (68,0) node[above left] {$\log F$};
+    \draw[-{Stealth[length=1.6mm]}] (0,0) -- (0,38);
+    \node[note, rotate=90, anchor=south] at (-0.5,19) {clocks per load};
+    \draw[series1, very thick] (2,5) -- (14,5) .. controls (17,5) and (17,16) .. (20,16)
+      -- (38,16) .. controls (42,16) and (42,27) .. (46,27) -- (53,27)
+      .. controls (56,27) and (56,33) .. (59,33) -- (66,33);
+    \draw[black!40, densely dotted] (17,0) -- (17,36);
+    \draw[black!40, densely dotted] (42,0) -- (42,36);
+    \draw[black!40, densely dotted] (56,0) -- (56,36);
+    \node[note, anchor=north] at (17,-0.5) {$C_{L1}$};
+    \node[note, anchor=north] at (42,-0.5) {$C_{L2}$};
+    \node[note, anchor=north] at (57,-0.5) {TLB reach};
+    \node[note, anchor=south] at (8,6) {L1 hit};
+    \node[note, anchor=south] at (29,17) {L2 hit};
+    \node[note, anchor=south] at (49,28) {DRAM};
+    \node[note, anchor=south] at (62,34) {+ walk};
+  \end{scope}
+\end{tikzpicture}
+\caption{The pointer chase of this project. (a) The footprint holds $F/s$ slots spaced
+$s$ bytes apart, linked into one random cycle. (b) The latency per load against the
+footprint, idealized: a plateau for each level that can hold the whole footprint, a
+step at the L1 and at the L2 capacity, and, at a page-sized stride, a further step
+where the pages exceed the reach of the TLB.}\label{proj:bw01_chip:fig:chase}
+\end{figure}
+
+Expect a few pitfalls. The compiler may unroll the loop, but it cannot remove a
+dependent chain whose result is stored; the warm-up must run in the same launch as the
+timed loop if the L1 is to stay warm; a 32-bit index limits the footprint to 16~GB at a
+4-byte spacing, which is enough; and a GPU which others share gives slow outliers, so
+take the minimum over launches and the median over runs, as we did for
+Figure~\ref{fig:bw01_chip-lat}.
+
+\projectpart{Milestones}
+\begin{enumerate}[itemsep=1pt]
+\item Write the chase for the CPU first, check that its plateaus match the documented
+  caches of your CPU cores, and settle the method (cycle generation, warm-up, timing,
+  statistics) there.
+\item Port it to the GPU and reproduce the three plateaus of
+  Figure~\ref{fig:bw01_chip-lat} on your GPU, with and without the L1.
+\item Sweep the stride at a fixed footprint in each level to find the line and sector
+  sizes; sweep the carve-out to see the L1 capacity move.
+\item Sweep page-sized strides over footprints of up to several gigabytes to find the
+  TLB reach, testing two or three candidate page sizes.
+\item Write the streaming kernel, draw bandwidth against footprint, and sweep the loads
+  in flight to test Little's law against your measured latencies.
+\item Collect the results in one table in the style of Figure~\ref{fig:bw01_chip-hier},
+  with one column for ``documented'' and one for ``measured''.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Every number you infer should be confirmed by a second, independent experiment. The L2
+capacity from the chase should agree with \code{l2CacheSize} of the device query (or you
+should explain why it does not, for instance a region set aside for persisting
+accesses); the DRAM latency multiplied by the saturated bandwidth should give the bytes
+in flight at which your streaming kernel saturates; and the L1 capacity should move
+with the carve-out in the direction, and roughly by the amount, which the
+documentation of your architecture gives. Nsight Compute provides a third check: run the
+chase at a footprint on each plateau and collect the L1 and L2 hit rates, which should
+be close to 100\,\% or to 0\,\% where your curve says they are.
+
+\projectpart{Extensions}
+\begin{itemize}[itemsep=1pt]
+\item Record the latency of every step rather than the mean (the fine-grained chase of
+  Mei and Chu) and use it to study the replacement policy of the L1.
+\item Run the chase from the CPU cores and from the GPU on the same buffer of unified
+  memory, and measure the cost of the first touch from each side.
+\item Measure shared memory (including the cost of a bank conflict) and the constant
+  cache in the same framework, and compare with Section~\ref{sec:bw02-swizzle}.
+\item The segmented sieve of Section~\ref{sp:sieve} and the SpMV study of
+  Section~\ref{sp:spmv} both depend on the capacities you have measured; use them to
+  choose the segment and block sizes there.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}[itemsep=1pt]
+\item R.\,H.~Saavedra and A.\,J.~Smith, \emph{Measuring Cache and TLB Performance and
+  Their Effect on Benchmark Runtimes}, IEEE Transactions on Computers 44(10), 1995. The
+  stride-and-footprint method which this project follows.
+\item X.~Mei and X.~Chu, \emph{Dissecting GPU Memory Hierarchy Through Microbenchmarking},
+  IEEE Transactions on Parallel and Distributed Systems 28(1), 2017. The fine-grained
+  pointer chase and its results for several NVIDIA generations.
+\item Z.~Jia, M.~Maggioni, B.~Staiger and D.\,P.~Scarpazza, \emph{Dissecting the NVIDIA
+  Volta GPU Architecture via Microbenchmarking}, arXiv:1804.06826, 2018. A complete
+  example of the kind of report this project asks for.
+\item J.\,D.~McCalpin, \emph{Memory Bandwidth and Machine Balance in Current High
+  Performance Computers}, IEEE Computer Society TCCA Newsletter, December 1995. The
+  origin of the STREAM benchmark and of the idea of machine balance.
+\end{itemize}

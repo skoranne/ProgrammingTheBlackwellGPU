@@ -1,0 +1,261 @@
+% Suggested project for Chapter 4 (Unified memory and the memory system).
+\suggestedproject{Lattice Boltzmann Flow past a Cylinder}\label{proj:ch04_memory}
+
+In this project we write a complete fluid solver whose speed is set almost
+entirely by the memory system, and we use it to test what
+Chapter~\ref{ch:memory} taught: that a streaming kernel runs at the speed of
+the triad, that it should touch each byte once, and that the layout of the
+data decides how close to the triad it gets. The lattice Boltzmann method
+(LBM) is ideal for this purpose. Each cell of the grid holds nine numbers, and
+every time step reads them, does a hundred or so floating-point operations,
+and writes nine numbers back; the arithmetic is local and simple, so the
+whole question is how the bytes move. Moreover, the method computes a real
+flow, the wake behind a cylinder in a channel, for which careful benchmark
+values exist, and so we can check the physics and the performance with the
+same program.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A D2Q9 lattice Boltzmann solver on the GPU which reproduces the
+  laminar cylinder benchmark, with a measured comparison of data layouts
+  (array of structures against structure of arrays), of streaming schemes
+  (push against pull), and of explicit device memory against managed and
+  unified memory, all placed on a roofline.
+\item[Builds on.] Chapter~\ref{ch:memory}: the triad bandwidth of
+  Table~\ref{tab:triad}, the discrete and integrated devices of
+  Figure~\ref{fig:memory-kinds}, and the rules for streaming kernels;
+  Chapter~\ref{ch:transfer} for managed memory.
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] The solver; a table of lattice updates per second and
+  effective bandwidth for every variant; a roofline plot; drag, lift and
+  Strouhal number compared with the benchmark; a short report.
+\item[How to check.] Poiseuille flow against its analytic profile; the
+  cylinder benchmark of Schäfer and Turek; mass conservation; bitwise
+  agreement between layouts.
+\item[Effort and hardware.] Three weeks; any recent NVIDIA GPU (managed
+  memory behaves differently on discrete and integrated devices, and both are
+  worth measuring); the OpenMP build serves as the CPU version.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+The lattice Boltzmann method evolves particle distribution functions
+$f_i(\mathbf x,t)$ on a regular grid, one for each of a small set of discrete
+velocities $\mathbf c_i$. In the D2Q9 model there are nine of them: the rest
+velocity $(0,0)$, the four axis directions $(\pm1,0)$, $(0,\pm1)$, and the
+four diagonals $(\pm1,\pm1)$, with weights $w_0=4/9$, $w_{1..4}=1/9$ and
+$w_{5..8}=1/36$ (Figure~\ref{proj:ch04_memory:fig:d2q9}). The density and the
+velocity of the fluid are moments of the distributions,
+$\rho=\sum_i f_i$ and $\rho\mathbf u=\sum_i f_i\mathbf c_i$. A time step with
+the single-relaxation-time (BGK) collision operator is
+\[
+  f_i(\mathbf x+\mathbf c_i,\,t+1) = f_i(\mathbf x,t)
+   - \frac{1}{\tau}\bigl(f_i(\mathbf x,t)-f_i^{\text{eq}}(\mathbf x,t)\bigr),
+\]
+\[
+  f_i^{\text{eq}} = w_i\,\rho\left(1+3\,\mathbf c_i\cdot\mathbf u
+   +\tfrac92(\mathbf c_i\cdot\mathbf u)^2-\tfrac32\,\mathbf u\cdot\mathbf u\right),
+\]
+in lattice units ($\Delta x=\Delta t=1$, speed of sound $1/\sqrt3$). The
+right-hand side is the local \emph{collision}, and the shift to
+$\mathbf x+\mathbf c_i$ is the \emph{streaming}. In the limit of small Mach
+number the scheme solves the incompressible Navier--Stokes equations with
+kinematic viscosity $\nu=(\tau-\tfrac12)/3$, so $\tau$ must exceed $1/2$,
+values close to $1/2$ are prone to instability, and the lattice velocity
+should stay below about $0.1$ to keep compressibility errors small. On a
+solid wall we use the halfway bounce-back rule: a distribution which would
+stream into a solid cell is reflected into the opposite direction $\bar\imath$
+at its own cell.
+
+The two-lattice implementation reads nine values and writes nine values per
+cell and step, 144 bytes in double precision and 72 bytes in single.
+Dividing the triad bandwidth of the \GB{} (239~GB/s) by these numbers gives
+an upper bound of about $1.66\times10^9$ lattice updates per second in double
+precision and $3.3\times10^9$ in single, and it is against these bounds,
+which you should recompute for your own device, that we shall judge each
+variant.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+  % D2Q9 stencil
+  \foreach \x in {-1,0,1} \foreach \y in {-1,0,1} \fill[black!15] (\x*10mm,\y*10mm) circle (1.1mm);
+  \foreach \x/\y/\k in {1/0/1, 0/1/2, -1/0/3, 0/-1/4, 1/1/5, -1/1/6, -1/-1/7, 1/-1/8} {
+    \draw[flow, series1] (0,0) -- (\x*9mm,\y*9mm);
+    \node[font=\scriptsize] at (\x*13.5mm,\y*13.5mm) {$\k$};
+  }
+  \fill[accent] (0,0) circle (1.2mm);
+  \node[font=\scriptsize, anchor=north west] at (0.8mm,-0.8mm) {$0$};
+  \node[note, anchor=north] at (0,-17mm) {$w_0=\frac49$, axes $\frac19$, diagonals $\frac1{36}$};
+  % channel with cylinder
+  \begin{scope}[xshift=40mm, yshift=-12mm]
+    \draw[thick, black!70, fill=hostc!50] (0,0) rectangle (76mm,24mm);
+    \fill[black!60] (0,-1mm) rectangle (76mm,0);
+    \fill[black!60] (0,24mm) rectangle (76mm,25mm);
+    \fill[memc, draw=black!70] (7mm,11.7mm) circle (3.5mm);
+    \foreach \y in {2,4,...,22} {
+      \pgfmathsetmacro{\u}{4*\y*(24-\y)/(24*24)*6}
+      \draw[-{Stealth[length=1.2mm]}, black!60] (-7mm,\y mm) -- ++(\u mm,0);
+    }
+    \node[note, anchor=north] at (-4mm,-1.5mm) {parabolic inflow};
+    \node[note, anchor=north] at (70mm,-1.5mm) {outflow};
+    \draw[series3, thick, dashed] (12mm,9mm) .. controls (26mm,16mm) and (34mm,7mm) .. (48mm,14mm) .. controls (60mm,19mm) and (66mm,9mm) .. (75mm,13mm);
+    \node[note] at (44mm,20mm) {vortex street at $\mathrm{Re}=100$};
+    \node[note] at (7mm,4.5mm) {$D$};
+    \draw[decorate, decoration={brace, amplitude=2mm}] (77.5mm,24mm) -- (77.5mm,0) node[midway, right=2.5mm, note] {$H$};
+  \end{scope}
+\end{tikzpicture}
+\caption{Left: the nine velocities of the D2Q9 lattice and their numbering.
+Right: the benchmark geometry, a channel of height $H$ with a cylinder of
+diameter $D$ placed slightly below the center line, a parabolic inflow, and
+bounce-back walls at top and bottom.}\label{proj:ch04_memory:fig:d2q9}
+\end{figure}
+
+\projectpart{The Problem}
+
+Implement the 2D laminar benchmark of Schäfer and Turek: a channel of length
+$2.2$ and height $H=0.41$, a cylinder of diameter $D=0.1$ centered at
+$(0.2,0.2)$, a parabolic inflow $U(y)=4U_m\,y(H-y)/H^2$, and viscosity
+$\nu=10^{-3}$, so that $\mathrm{Re}=\bar U D/\nu$ with the mean inflow
+velocity $\bar U=2U_m/3$. For $U_m=0.3$ ($\mathrm{Re}=20$) the flow is
+steady, and the benchmark gives the drag coefficient
+$c_D=2F_x/(\rho\bar U^2D)$ between 5.57 and 5.59 and the lift coefficient
+between 0.0104 and 0.0110. For $U_m=1.5$ ($\mathrm{Re}=100$) the flow is
+periodic, with a Strouhal number $\mathrm{St}=Df/\bar U$ between 0.295 and
+0.305 and a maximum drag coefficient between 3.22 and 3.24. Choose the
+resolution by the number of cells across the cylinder (20, 40 and 80), choose
+a lattice inflow velocity, and derive $\tau$ from the Reynolds number; report
+the coefficients at each resolution together with the lattice updates per
+second of each variant.
+
+\projectpart{Getting Started}
+
+Start with the simplest correct program: two arrays of distributions
+(\code{f} and \code{fnew}), one thread per cell, a \code{uint8\_t} flag per
+cell for fluid, solid, inlet and outlet, and a kernel which \emph{pulls}:
+for every direction $i$ it reads $f_i$ from the neighbor at
+$\mathbf x-\mathbf c_i$ (or the reflected value if that neighbor is solid),
+computes the moments and the equilibrium in registers, relaxes, and writes
+the nine results to its own cell in \code{fnew}. Then swap the pointers. The
+alternative, the \emph{push} scheme, reads its own nine values and scatters
+the relaxed values to the neighbors. Pull makes the reads misaligned and the
+writes aligned, and push does the opposite; which is faster is a property of
+the memory system, and you should measure it.
+
+The layout matters as much. In an array of structures, \code{f[cell*9 + i]},
+the nine values of a cell are adjacent, and consecutive threads of a warp
+read addresses which are nine elements apart. In a structure of arrays,
+\code{f[i*ncell + cell]}, consecutive threads read consecutive addresses for
+each $i$, and every load is coalesced. Write both behind one indexing
+function, so that the rest of the kernel is shared and the two versions must
+agree bit for bit.
+
+For the force on the cylinder use the momentum-exchange method: every link
+from a fluid cell $\mathbf x$ into the solid in direction $i$ transfers
+$2\,\mathbf c_i f_i^{*}(\mathbf x)$ to the body, where $f_i^*$ is the
+post-collision value, and the sum over all such links is the force in lattice
+units. Accumulate it with a block reduction and one atomic addition per block,
+in double precision, and convert it to $c_D$ and $c_L$ with the same lattice
+units.
+
+Count the floating-point operations of your collision from the source; for a
+straightforward BGK kernel the count is of the order of a hundred per cell.
+The arithmetic intensity is then below one operation per byte in double
+precision, and the kernel should sit on the bandwidth roof of
+Figure~\ref{proj:ch04_memory:fig:roofline}. Note, however, that the \GB{}
+executes double precision at only 1/64 of the single-precision rate
+(Figure~\ref{fig:gpu-sm}), which brings its double-precision ridge point down
+to about two operations per byte; a careless double-precision collision with
+many divisions may therefore become bound by arithmetic, which is an
+interesting result in itself.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.86\textwidth, height=62mm, xmode=log, ymode=log,
+  xlabel={arithmetic intensity (flop/byte)}, ylabel={GFLOP/s},
+  xmin=0.1, xmax=1000, ymin=10, ymax=60000, grid=major, grid style={black!12},
+  legend pos=south east, legend style={font=\scriptsize},
+  tick label style={font=\scriptsize}, label style={font=\small}]
+  \addplot[series1, thick, domain=0.1:1000, samples=200] {min(239*x, 29700)};
+  \addlegendentry{FP32: 239\,GB/s, 29.7\,TFLOP/s nominal}
+  \addplot[series3, thick, dashed, domain=0.1:1000, samples=200] {min(239*x, 464)};
+  \addlegendentry{FP64 at 1/64 of FP32}
+  \draw[black!50, densely dotted] (axis cs:0.7,10) -- (axis cs:0.7,60000);
+  \draw[black!50, densely dotted] (axis cs:1.4,10) -- (axis cs:1.4,60000);
+  \node[font=\tiny, rotate=90, anchor=south west, text=black!70] at (axis cs:0.7,20) {D2Q9, FP64};
+  \node[font=\tiny, rotate=90, anchor=south west, text=black!70] at (axis cs:1.4,20) {D2Q9, FP32};
+\end{axis}
+\end{tikzpicture}
+\caption{A roofline for the \GB{} built from the measured triad bandwidth of
+Chapter~\ref{ch:memory}, the nominal single-precision peak of
+Chapter~\ref{ch:intro}, and the double-precision ratio of
+Figure~\ref{fig:gpu-sm}. The dotted lines assume about 100 operations per
+update, with 144 and 72 bytes; replace them with your own counts and add your
+measured points.}\label{proj:ch04_memory:fig:roofline}
+\end{figure}
+
+\projectpart{Milestones}
+\begin{enumerate}
+\item Write a CPU reference (OpenMP over rows) and test it on a Poiseuille
+  flow: a channel without the cylinder, periodic in $x$ and driven by a small
+  constant body force, whose steady profile is a parabola that you can
+  compute exactly.
+\item Port it to the GPU with the pull scheme in a structure of arrays, in
+  double precision. Reproduce the $\mathrm{Re}=20$ coefficients and measure
+  the updates per second and the effective bandwidth (bytes counted as above,
+  divided by the time).
+\item Add the array-of-structures layout and the push scheme, and measure all
+  four combinations in single and double precision.
+\item Allocate the lattice with \code{cudaMallocManaged} (and, on the \GB,
+  with plain \code{malloc}, which the GPU can address through the page tables
+  of the process), initialize it on the host, and measure the first step and
+  the steady state separately; then add \code{cudaMemPrefetchAsync} and
+  measure again.
+\item Run the $\mathrm{Re}=100$ case long enough to reach a periodic state,
+  and extract the Strouhal number from the lift signal.
+\item Place every variant on the roofline, and explain each gap between a
+  point and its roof.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+The Poiseuille profile should be reproduced to within a fraction of a percent
+on a modest grid, and the error should decrease as the grid is refined. The
+total mass $\sum_{\mathbf x}\rho$ is conserved exactly by collision,
+streaming and bounce-back in exact arithmetic; it changes only through the
+inlet and the outlet, so check it first with those replaced by periodic
+boundaries. The layouts and the two streaming schemes compute the same
+arithmetic in the same order, and they must therefore agree bit for bit; a
+difference means an indexing error. Finally, the benchmark coefficients
+should move towards the reference intervals as the resolution grows. With
+simple inlet and outlet conditions and a staircase cylinder do not expect to
+land inside the intervals at 20 cells per diameter, but you should be close
+at 80, and the report should say how close.
+
+\projectpart{Extensions}
+\begin{itemize}
+\item Fuse the two lattices into one with an in-place streaming scheme (the
+  ``AA pattern'' or ``esoteric twist'' of the literature), which halves the
+  memory footprint, and measure whether it also changes the speed.
+\item Go to three dimensions with D3Q19, where 152 bytes per update in single
+  precision make the bandwidth bound even more severe.
+\item Compare with a classical finite-volume solver for shallow water or
+  compressible flow, as in Section~\ref{sp:fvm}, and with the multigrid
+  Poisson solver of Section~\ref{sp:fdm}.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}
+\item M.~Schäfer and S.~Turek, ``Benchmark computations of laminar flow
+  around a cylinder'', in E.~H. Hirschel (ed.), \emph{Flow Simulation with
+  High-Performance Computers II}, Notes on Numerical Fluid Mechanics 52,
+  Vieweg, 1996, 547--566.
+\item T.~Krüger, H.~Kusumaatmaja, A.~Kuzmin, O.~Shardt, G.~Silva and
+  E.~M. Viggen, \emph{The Lattice Boltzmann Method: Principles and Practice},
+  Springer, 2017.
+\item Y.~H. Qian, D.~d'Humières and P.~Lallemand, ``Lattice BGK models for
+  Navier--Stokes equation'', \emph{Europhysics Letters} 17(6), 479--484, 1992.
+\item S.~Williams, A.~Waterman and D.~Patterson, ``Roofline: an insightful
+  visual performance model for multicore architectures'',
+  \emph{Communications of the ACM} 52(4), 65--76, 2009.
+\end{itemize}

@@ -1,0 +1,345 @@
+% Appendix F, special project 01: parallel cuckoo hashing, hypergraph peeling and minimal
+% perfect hashing (TAOCP Vol. 3, Sec. 6.4 theme).
+\section{Parallel Cuckoo Hashing and Hypergraph Peeling}\label{sp:cuckoo}
+
+In Chapter~\ref{ch:basic} we met the minimal perfect hash of Czech, Havas and Majewski, and I
+argued there that its construction, being a graph traversal, belongs on the host while its
+evaluation belongs in every thread that needs it. In this project we take that division of labor
+apart. We build hash tables \emph{on} the GPU, millions of keys at a time, by two closely related
+methods: cuckoo hashing, in which every key has a small number of possible homes and keys evict
+one another until each has found one, and the peeling of random hypergraphs, which turns the
+same random structure into a minimal perfect hash function of about two and a half bits per key.
+Both are irregular in the extreme (every key does a different, data-dependent amount of work),
+both are dominated by scattered memory traffic, and both have sharp probabilistic thresholds which
+the measurements must reproduce. Thus they make an excellent test of everything the book says about
+atomics, the L2 cache and the flattening of irregular work.
+
+The theme comes from Section~6.4 of Knuth's \emph{The Art of Computer Programming}, Volume~3, which
+treats open addressing, its probe sequences and their analysis with great care. Cuckoo hashing is
+younger than that text (it dates from 2001), but it is the natural continuation of its question:
+how full can a table be, and how few probes can a lookup cost?
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A GPU library which (a) builds a $k$-choice cuckoo hash table for $10^{6}$ to
+  $10^{9}$ 64-bit keys by concurrent insertion with atomic exchanges, (b) builds a minimal perfect
+  hash function by parallel peeling of a random 3-uniform hypergraph, and (c) measures lookups per
+  second, build time, failure probability and the thresholds of both constructions against theory.
+\item[Builds on.] Chapter~\ref{ch:basic} (minimal perfect hashing and \code{mix64}),
+  Section~\ref{sec:px01-sync} (atomics), Chapter~\ref{ch:cxx} and
+  Section~\ref{cudax:sec:cccl:libcu} (libcu++ atomics and scopes), Section~\ref{cudax:sec:cccl}
+  (scans and compaction), Chapter~\ref{ch:memory} and Section~\ref{sec:bw01_chip-mem} (the L2
+  cache), and Chapter~\ref{ch:nesl} (flattening).
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] The library with a CPU reference; plots of the success probability and of
+  the number of peeling rounds against the load; lookup throughput against table size, across
+  the L2 boundary; a report of about ten pages.
+\item[How to check.] Every key found, every absent key reported absent; the minimal perfect hash
+  is a bijection onto $\{0,\dots,n-1\}$; thresholds within a few percent of the known constants;
+  the number of keys is conserved during every insertion round.
+\item[Effort and hardware.] Six to eight weeks; any recent NVIDIA GPU (all of them have 64-bit
+  atomic exchange); the CPU reference runs anywhere.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+\paragraph{Cuckoo hashing.} Pagh and Rodler's scheme keeps two tables $T_1$ and $T_2$ of $m$
+slots each and two hash functions $h_1,h_2$. A key $x$ lives either in $T_1[h_1(x)]$ or in
+$T_2[h_2(x)]$, and nowhere else; a lookup therefore costs two probes in the worst case, and the two
+probes are independent, so that they can be issued at the same time. To insert $x$ we put it in
+$T_1[h_1(x)]$; if that slot held a key $y$, then $y$ is evicted and moves to its other home, where
+it may evict a third key, and so on, like the cuckoo chick which pushes the other eggs out of the
+nest. If the chain of evictions does not end after a bounded number of steps, we choose new hash
+functions and rebuild.
+
+The analysis is cleanest in terms of the \emph{cuckoo graph}. Its vertices are the $2m$ slots, and
+every key $x$ is an edge between $h_1(x)$ and $h_2(x)$. Placing the keys means orienting every
+edge towards the slot which holds its key, so that no vertex receives two edges. A connected
+component with $v$ vertices and $e$ edges can be oriented in this way if and only if $e\le v$, that
+is, if it is a tree or contains exactly one cycle. For random hash functions and $n=(1-\varepsilon)m$
+keys (a load $n/2m$ just below $\tfrac12$) every component has this property with probability
+$1-O(1/m)$, and the expected insertion time is constant. At a load above $\tfrac12$ a component
+with two cycles appears almost surely, and the table cannot be built.
+
+Two generalizations push the load much higher. With $k$ hash functions into one table of $m$ slots
+(\emph{$k$-ary cuckoo hashing}, Fotakis et al.) every key is a hyperedge with $k$ vertices, and a
+placement exists if and only if the hypergraph can be oriented so that every vertex receives at most
+one edge. The threshold load $n/m$ below which this succeeds is about $0.918$ for $k=3$ and $0.977$
+for $k=4$. With \emph{buckets} of $b$ slots per hash value the same idea applies with vertex
+capacity $b$; two choices and buckets of four slots already reach loads near $0.98$. A small
+\emph{stash} of a few overflow slots, finally, makes the rare failures much rarer still (Kirsch,
+Mitzenmacher and Wieder).
+
+\paragraph{Peeling.} Consider a random $k$-uniform hypergraph with $m$ vertices and $n$ edges, and
+repeatedly delete a vertex of degree one together with the single edge that contains it. The
+process stops at the \emph{2-core}, the largest subhypergraph in which every vertex has degree at
+least two; if the 2-core is empty, the hypergraph is \emph{peelable}. For $k=2$ this is the familiar
+statement that a forest can be dismantled leaf by leaf, and its threshold is $n/m=\tfrac12$. For
+$k\ge3$ the threshold is again sharp, and for $k=3$ the 2-core is empty with high probability when
+$n/m<c_3^\ast\approx0.818$ and nonempty when $n/m>c_3^\ast$. A peelable hypergraph can always be
+oriented (give every edge its free vertex), but not conversely, so the peeling threshold lies
+below the orientability threshold of $0.918$; the difference is the price of an algorithm that
+never backtracks.
+
+\paragraph{From peeling to a minimal perfect hash.} Botelho, Pagh and Ziviani use peeling as
+follows. Each key $x$ defines an edge $\{v_0(x),v_1(x),v_2(x)\}$ of a 3-uniform hypergraph on
+$m\approx1.23n$ vertices, where $v_j$ falls in the $j$-th third of the vertices. If the hypergraph
+is peelable, we record for every edge the vertex through which it was peeled, its \emph{free}
+vertex. We then initialize every entry of a table $g$ to the marker value~3 and process the edges
+in the reverse of the peeling order; for an edge with free vertex $v_j$ we set
+\[
+  g[v_j] \;=\; \bigl(j - g[v_{j'}] - g[v_{j''}]\bigr) \bmod 3 ,
+\]
+where $j'$ and $j''$ are the other two positions (the marker counts as zero, since
+$3\equiv0\pmod 3$). The reverse order guarantees that the other two vertices are final when we
+assign the free one, since a vertex becomes free only after every other edge that contains it has
+been removed. Then
+\[
+  h(x) = v_{\,(g[v_0(x)]+g[v_1(x)]+g[v_2(x)]) \bmod 3}(x)
+\]
+is a perfect hash of the $n$ keys into $\{0,\dots,m-1\}$, each key landing on its free vertex.
+Since $g$ takes values in $\{0,1,2,3\}$, the table costs two bits per vertex, about $2.46$ bits per
+key. To make the function \emph{minimal} we replace $h(x)$ by its rank, the number of entries of
+$g$ before position $h(x)$ that differ from the marker (exactly the free vertices), computed from a
+small table of block counts and one population count per lookup.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+    vtx/.style={circle, draw=black!70, fill=memc, inner sep=1.2pt, minimum size=5.5mm,
+      font=\scriptsize}]
+  \foreach \i in {0,...,3} { \node[vtx] (a\i) at (0,-\i*0.9) {$a_\i$}; }
+  \foreach \i in {0,...,3} { \node[vtx] (b\i) at (2.6,-\i*0.9) {$b_\i$}; }
+  \foreach \i in {0,...,3} { \node[vtx] (c\i) at (5.2,-\i*0.9) {$c_\i$}; }
+  \node[note, above=1mm of a0] {part 0};
+  \node[note, above=1mm of b0] {part 1};
+  \node[note, above=1mm of c0] {part 2};
+  \draw[series1, thick, rounded corners=3pt] (a0) -- (b1) -- (c0) -- cycle;
+  \draw[series3, thick, rounded corners=3pt] (a1) -- (b1) -- (c2) -- cycle;
+  \draw[series2, thick, rounded corners=3pt] (a3) -- (b2) -- (c2) -- cycle;
+  \draw[gpudark, thick, rounded corners=3pt] (a2) -- (b3) -- (c3) -- cycle;
+  \node[font=\scriptsize, text=series1] at (2.6,0.05) {$x_1$};
+  \node[font=\scriptsize, text=series3] at (2.6,-1.55) {$x_2$};
+  \node[font=\scriptsize, text=series2] at (3.7,-2.3) {$x_3$};
+  \node[font=\scriptsize, text=gpudark] at (2.6,-3.3) {$x_4$};
+  \begin{scope}[xshift=6.6cm]
+    \node[anchor=west, font=\footnotesize] at (0,0.1) {round 1: degree-1 vertices};
+    \node[anchor=west, note] at (0.2,-0.35) {$a_0, c_0$ in $x_1$;\; $a_1$ in $x_2$;};
+    \node[anchor=west, note] at (0.2,-0.7) {$a_3, b_2$ in $x_3$;\; $a_2, b_3, c_3$ in $x_4$};
+    \node[anchor=west, note] at (0.2,-1.05) {each edge claims one of them};
+    \node[anchor=west, font=\footnotesize] at (0,-1.6) {all four edges peeled in};
+    \node[anchor=west, font=\footnotesize] at (0,-1.95) {one round; 2-core empty};
+    \node[anchor=west, font=\footnotesize] at (0,-2.5) {assignment: reverse round order};
+    \node[anchor=west, note] at (0.2,-2.95) {edges of one round have};
+    \node[anchor=west, note] at (0.2,-3.3) {distinct free vertices: no conflict};
+  \end{scope}
+\end{tikzpicture}
+\caption{A tiny 3-uniform hypergraph of four keys on twelve vertices, split into three parts as
+in the construction of Botelho, Pagh and Ziviani. In the first parallel round every vertex of
+degree one is a candidate, and each edge claims one candidate as its free vertex (an atomic
+operation per edge). Large random hypergraphs need several rounds; the assignment of $g$ runs the
+rounds backwards, and all edges of one round can be assigned at the same time.}
+\label{sp:cuckoo:fig:peel}
+\end{figure}
+
+\projectpart{The Problem}
+
+The input is $n$ distinct 64-bit keys, generated by \code{mix64} from Chapter~\ref{ch:basic}
+under a seed, with $n$ from $10^{6}$ to as many as fit in memory (a billion keys are 8\,GB). Write
+three builders and one lookup kernel for each:
+\begin{enumerate}[leftmargin=*, itemsep=1pt]
+\item \emph{$k$-choice cuckoo table} ($k=2,3,4$), a single array of $m$ 64-bit slots holding
+  keys, or 128-bit slots holding key and value, with an optional stash of 16 to 64 slots. Measure
+  the largest load $n/m$ at which the build succeeds with probability at least $0.99$ for each $k$,
+  and compare with $\tfrac12$, $0.918$ and $0.977$.
+\item \emph{Bucketed cuckoo table} with two choices and buckets of four or eight slots, one bucket
+  per 32-byte or 64-byte segment of memory, so that a probe is one memory transaction.
+\item \emph{Minimal perfect hash} by parallel peeling of a 3-uniform hypergraph with
+  $m=\lceil\gamma n\rceil$ vertices; find experimentally the smallest $\gamma$ at which peeling
+  succeeds with probability $0.99$ for your $n$, and compare it with $1/c_3^\ast\approx1.222$.
+\end{enumerate}
+For each structure report build time, lookups per second for keys present and for keys absent
+(half and half, randomly interleaved), memory in bits per key, and how all of these change when
+the table grows past the 24~MB L2 cache of the \GB{} (or the L2 of your own GPU).
+
+\projectpart{Formulation as Nested Data Parallelism}
+
+Both builders are rounds of flat data-parallel operations over a shrinking set of active items,
+which is exactly the pattern of Chapter~\ref{ch:nesl}: a \emph{frontier} that is filtered with a
+pack after every round. Concurrent cuckoo insertion is a loop over the set of keys that are still
+homeless. In one round every homeless key exchanges itself into one of its candidate slots, and
+the keys that come back out of the exchanges (the previous occupants) form the next frontier:
+\begin{lstlisting}[style=nesl]
+function insert_round(table, homeless, round) =
+  let slots   = {slot_of(x, round) : x in homeless};
+      % one exchange per key; the previous occupant comes back
+      evicted = exchange(table, slots, homeless);
+  in {y in evicted | y != EMPTY};
+
+function build(table, keys, round) =
+  if #keys == 0 then table
+  else if round > MAX_ROUNDS then fail()
+  else build(table, insert_round(table, keys, round), round + 1);
+\end{lstlisting}
+Here \code{exchange} is not a NESL primitive; it stands for the atomic exchange of each element
+into its slot, and it is the one place where the flattened form must step outside the pure
+language (a NESL \code{<-} write leaves the winner of a collision unspecified and drops the others,
+whereas we must drop nobody). The function \code{slot\_of} chooses the candidate for the key in this
+round; the simplest policy cycles through $h_1,\dots,h_k$, and a better one moves an evicted key
+to a candidate other than the slot it was just evicted from.
+
+Peeling has the same shape over vertices instead of keys. A round computes the degree of every
+vertex from the live edges (a histogram), packs the vertices of degree one, lets each such vertex
+nominate its unique live edge, removes the nominated edges, and records the round number of each:
+\begin{lstlisting}[style=nesl]
+function peel(edges, live, round, order) =
+  let deg    = histogram(flatten({e : e in edges; l in live | l}), m);
+      single = {v in [0:m] | deg[v] == 1};
+      owner  = {edge_of(v, edges, live) : v in single};
+      gone   = dedup(owner);                % an edge may be nominated twice
+      live2  = live <- {(e, f) : e in gone};
+      order2 = order <- {(e, round) : e in gone};
+  in if #gone == 0 then (live, order)
+     else peel(edges, live2, round + 1, order2);
+\end{lstlisting}
+The degree histogram is a segmented count; \code{edge\_of} is cheap if each vertex also keeps the
+exclusive-or of the indices of its live edges, since a vertex of degree one then holds exactly the
+index of its last edge (the exclusive-or trick removes the need for adjacency lists altogether).
+The deduplication matters: an edge whose three vertices all have degree one is nominated three
+times, and only one nomination may make its vertex the free one. The assignment of $g$ walks the
+rounds backwards, each round one flat parallel step, as Figure~\ref{sp:cuckoo:fig:peel} explains.
+Note that the recomputation of all degrees in every round is wasteful once the frontier is small;
+the GPU version should update degrees incrementally with atomics, and the NESL version shows what
+the flattened algorithm \emph{must} do, not what it should cost.
+
+\projectpart{Getting Started}
+
+Start on the CPU, with one thread, and make it correct. Use \code{mix64} under two or more
+independent seeds as the hash functions, map a 64-bit hash onto $\{0,\dots,m-1\}$ by the
+multiply-shift reduction $\lfloor h\cdot m/2^{64}\rfloor$ (the high half of a 64-bit product,
+\code{\_\_umul64hi} on the device), and reserve one key value, say all ones, as \code{EMPTY}.
+Implement the classic eviction loop, then $k$-ary cuckoo with a random walk, then peeling with an
+explicit queue of degree-one vertices. This reference gives you the counts against which every GPU
+result will be compared.
+
+On the GPU, give each key one thread in a loop of exchanges:
+\begin{lstlisting}[style=cuda]
+__global__ void cuckoo_insert(unsigned long long *T, uint32_t m,
+                              const unsigned long long *keys, uint32_t n,
+                              int *failed, uint64_t s0, uint64_t s1) {
+  uint32_t t = blockIdx.x * blockDim.x + threadIdx.x;
+  if (t >= n) return;
+  unsigned long long x = keys[t];
+  uint32_t slot = hash_to(x, s0, m);            // start at h1
+  for (int it = 0; it < MAX_EVICT; ++it) {
+    x = atomicExch(&T[slot], x);                // take the slot, get the occupant
+    if (x == EMPTY) return;                     // placed
+    uint32_t a = hash_to(x, s0, m), b = hash_to(x, s1, m);
+    slot = (slot == a) ? b : a;                 // the evicted key moves home
+  }
+  stash_or_fail(x, failed);                     // the stash, or a rebuild
+}
+\end{lstlisting}
+Note the invariant behind this kernel. Every \code{atomicExch} trades the key a thread holds for
+the key in the slot, so at any moment the keys in the table plus the keys held by threads are
+exactly the input; nothing is ever lost, whatever the interleaving. Count them in a debug build.
+For more than two choices, the next slot of an evicted key is one of its other $k-1$ candidates,
+chosen at random (a counter-based generator keyed by the thread and the iteration will do).
+
+For peeling, store the edges as three \code{uint32\_t} arrays (a structure of arrays), the degrees
+as one more array, and the exclusive-or of incident edge indices as another; an edge is removed by
+decrementing three degrees and exclusive-oring its index out of three accumulators, all with
+atomics. The pitfalls to expect are these: a hash function of poor quality, which shifts the
+thresholds and makes the whole study meaningless (test with two independent seeds and with a
+second hash family); a vertex that is nominated in a round but whose edge is claimed by a sibling
+nomination (it is not free); and, on the GPU, the silent loss of a round's worth of work when the
+frontier is packed before all atomics of the round are visible, which a kernel boundary or a
+grid-wide barrier prevents.
+
+\projectpart{Mapping to Blackwell}
+
+The lookups are the reason for the whole exercise, and they are latency-bound gathers. With $k$
+choices, issue all $k$ loads before testing any of them, so that a thread waits for one round trip
+rather than $k$; for the bucketed table, align each bucket and load it with a single vector load.
+Measure the lookup rate as the table grows through the L2 cache
+(Section~\ref{sec:bw01_chip-mem}); on the \GB{} the CPU and the GPU share that memory system
+(Chapter~\ref{ch:memory}), so the same table can be probed from both sides, which is worth a
+measured paragraph. Below the L2 size, try an access-policy window that keeps the table resident.
+
+For the build, the libcu++ atomics of Section~\ref{cudax:sec:cccl:libcu} let you choose the scope
+and the memory order explicitly; relaxed device-scope exchanges suffice for insertion, since only
+the conservation of keys matters, but the pack between rounds must see every write of the round.
+Compact the frontier with CUB's \code{DeviceSelect} (Section~\ref{cudax:sec:cccl}) or with a warp
+ballot and one atomic per warp. A cuckoo table of a few thousand slots per block can be built
+entirely in shared memory, in the style of a two-level table: hash every key to a block first,
+build per-block tables there, and write them out; a thread-block cluster
+(Section~\ref{sec:bw02-cluster}) lets a group of blocks share a larger table through distributed
+shared memory (Section~\ref{sec:bw02-dsmem}). The minimal perfect hash, finally, is a read-only
+structure of a few bits per key; at $2.46$ bits per key a hundred million keys need about 31\,MB,
+close to the size of the L2 cache, which makes it an unusually cache-friendly dictionary.
+
+The NESL formulation can be run as written on the vector runtimes of
+Section~\ref{nesl:sec:runtimes} if you supply the exchange as a primitive; compare its round times
+with the hand-written kernels, as Chapter~\ref{ch:nesl-results} does for other kernels.
+
+\projectpart{Milestones}
+\begin{enumerate}[leftmargin=*, itemsep=1pt]
+\item CPU reference for all three structures, with the success probability measured over 100
+  seeds at each load, reproducing the thresholds $\tfrac12$, about $0.918$ ($k=3$) and about
+  $0.818$ (peeling, $k=3$).
+\item GPU insertion for two choices with one thread per key and \code{atomicExch}; verify
+  conservation of keys and the lookup of every key; then $k=3,4$ with random-walk eviction and a
+  stash.
+\item Bucketed tables, one aligned segment per bucket; lookups per second for present and absent
+  keys against the table size, across the L2 boundary.
+\item Parallel peeling with the exclusive-or trick, round by round; plot the number of rounds
+  against the load and against $n$; then the reverse assignment and the rank structure.
+\item The two-level build in shared memory (and in a cluster, if your GPU supports clusters);
+  compare the build rate with the global-memory build.
+\item The NESL version of peeling on one of the book's runtimes, measured against item~4.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Correctness is easy to define and should be checked exhaustively at every size. Every inserted key
+must be found; a disjoint set of keys of the same size must not be found; the number of occupied
+slots plus the stash must equal $n$. For the minimal perfect hash, evaluate it on all keys on the
+device and verify on the host that the results are a permutation of $0,\dots,n-1$ (a histogram
+with every count equal to one). The thresholds are the physical check: the measured success
+probability against the load must fall from near one to near zero within a narrow window around
+the known constant, and the window must narrow as $n$ grows. For peeling, Jiang, Mitzenmacher and
+Thaler show that below the threshold the number of parallel rounds grows only like $\log\log n$
+(with a constant that depends on $k$ and on the load), while near the threshold it grows sharply;
+your plot of rounds against load should show both regimes. Finally, the GPU and the CPU must agree
+exactly on the edges peeled in every round, since peeling by rounds is deterministic once ties
+between sibling nominations are broken by a fixed rule (say, the smallest vertex wins).
+
+\projectpart{Extensions}
+\begin{itemize}[leftmargin=*, itemsep=1pt]
+\item Dynamic tables: deletions, and concurrent lookups during insertion; what memory order do the
+  lookups need, and what do they observe?
+\item Retrieval structures: drop the rank step and store an $r$-bit value per key in the $g$
+  array (a static function rather than a hash), and compare its space with a cuckoo table of
+  values.
+\item Hash joins and group-by: use the table for the data-science operations of
+  Chapter~\ref{ch:cudax}, or for the netlist dictionaries of Chapter~\ref{ch:vlsi}.
+\item Compare with the radix sort of Section~\ref{sp:radix}: sorting the keys and searching is the
+  other way to build a static dictionary, and it is not always the slower one.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}[leftmargin=*, itemsep=1pt]
+\item R.~Pagh and F.~F. Rodler, \emph{Cuckoo hashing}, Journal of Algorithms 51(2), 2004. The
+  original scheme and its analysis through the cuckoo graph.
+\item D.~Fotakis, R.~Pagh, P.~Sanders and P.~Spirakis, \emph{Space efficient hash tables with
+  worst case constant access time}, STACS 2003. Cuckoo hashing with $k$ choices.
+\item F.~C. Botelho, R.~Pagh and N.~Ziviani, \emph{Simple and space-efficient minimal perfect hash
+  functions}, WADS 2007, LNCS 4619. The hypergraph construction of this project.
+\item D.~A. Alcantara, A.~Sharf, F.~Abbasinejad, S.~Sengupta, M.~Mitzenmacher, J.~D. Owens and
+  N.~Amenta, \emph{Real-time parallel hashing on the GPU}, ACM Transactions on Graphics 28(5)
+  (SIGGRAPH Asia), 2009. The first GPU cuckoo tables.
+\item J.~Jiang, M.~Mitzenmacher and J.~Thaler, \emph{Parallel peeling algorithms}, ACM SPAA 2014.
+  The number of rounds of parallel peeling.
+\item D.~E. Knuth, \emph{The Art of Computer Programming, Volume 3: Sorting and Searching}, 2nd
+  ed., Addison-Wesley, 1998, Section~6.4. Open addressing and its analysis.
+\end{itemize}

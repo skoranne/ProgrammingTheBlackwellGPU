@@ -1,0 +1,366 @@
+% Appendix F, special project 16: partial-wave scattering with the optical model.
+\section{Nuclear Scattering I: Partial Waves and the Optical Model}\label{sp:nucscatter}
+
+When a neutron or a proton of a few MeV to a few hundred MeV strikes a nucleus, most of what
+happens to the elastic channel can be described by a remarkably simple model: the nucleus is
+replaced by a complex potential well, whose real part refracts the incoming wave and whose
+imaginary part absorbs the flux that goes into all the other channels. This is the optical model
+of nuclear reactions, and with a global parametrization of its potential it predicts elastic
+angular distributions, total and reaction cross sections for most stable nuclei over a wide range
+of energies. The computation behind it is a textbook of numerical methods in miniature: a radial
+Schrödinger equation integrated by Numerov's method, matched to Coulomb or Riccati--Bessel
+functions, giving phase shifts and from them cross sections. For one energy and one partial wave
+it takes microseconds. It becomes a GPU problem because in practice we never want one: we want
+thousands of energies, dozens of partial waves, two spin channels, many nuclei and, in modern
+uncertainty quantification, thousands of samples of the potential parameters. Thus this project
+is about batching a small, sequential, numerically delicate computation so that it fills the
+machine. Section~\ref{sp:neutron}, the second nuclear project, uses cross sections of this kind
+as its input.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A batched optical-model code for nucleon--nucleus elastic scattering: Woods--Saxon
+  potentials, Numerov integration, matching to Coulomb (or Riccati--Bessel) functions, $S$-matrix
+  elements, and total, reaction and differential cross sections over grids of energies,
+  partial waves and parameter samples.
+\item[Builds on.] Chapter~\ref{ch:juliajit} (generic kernels, if you work in Julia);
+  Section~\ref{ch13:sec:complex} (complex arithmetic and precision on the GPU);
+  Sections~\ref{nesl:sec:segsum} and~\ref{nesl:sec:complex} (segmented sums, complex values in
+  NESL); Section~\ref{sec:bw01_chip-sm} (the FP64 rate of the \GB{} SM);
+  Section~\ref{nesl:sec:ozaki} (FP64 products on integer tensor cores).
+\item[Axes.] \exProg{} \exAlgo{} \exArch{}
+\item[Deliverables.] The code, a CPU reference, plots of $\sigma_{\mathrm{tot}}(E)$,
+  $\sigma_R(E)$ and $d\sigma/d\Omega$ (as a ratio to Rutherford for protons), a study of accuracy
+  against step size and precision, and throughput in partial waves per second.
+\item[How to check.] Exactly solvable potentials (hard sphere, square well); unitarity and the
+  optical theorem; $|S_l| = 1$ for a real potential; Rutherford scattering for a pure Coulomb
+  field; an established code or published fits.
+\item[Effort and hardware.] Four to six weeks; any recent NVIDIA GPU, with a CPU fallback (the
+  CPU code is the reference). FP64 throughput matters, and part of the project is to find out how
+  much.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+\paragraph{Partial waves.} Consider a spinless projectile of reduced mass $\mu$ and
+center-of-mass energy $E = \hbar^2k^2/2\mu$ scattered by a central potential $U(r)$. Expanding the
+wave function in Legendre polynomials, $\psi = \sum_l (2l+1)\,i^l\,u_l(r)\,P_l(\cos\theta)/(kr)$,
+reduces the Schrödinger equation to one radial equation per orbital angular momentum $l$,
+\[
+  u_l''(r) + \Big[k^2 - \frac{l(l+1)}{r^2} - \frac{2\mu}{\hbar^2}U(r)\Big]u_l(r) = 0,
+  \qquad u_l(0) = 0 ,
+\]
+with $u_l \sim r^{l+1}$ near the origin. In convenient nuclear units, $\hbar c = 197.327$\,MeV\,fm,
+$e^2 = 1.44$\,MeV\,fm and $2\mu/\hbar^2 = 2\mu c^2/(\hbar c)^2$, which is about $0.0482$\,MeV$^{-1}$\,fm$^{-2}$
+for a nucleon on a heavy target. Beyond a radius $R_m$ where the nuclear potential has died out,
+$u_l$ is a combination of the free (Coulomb) solutions, and all the physics of the scattering is
+contained in one complex number per partial wave, the $S$-matrix element $S_l = e^{2i\delta_l}$,
+with $\delta_l$ the phase shift. For a real potential $\delta_l$ is real and $|S_l| = 1$; an
+absorptive potential makes $\delta_l$ complex and $|S_l| < 1$.
+
+\paragraph{The optical potential.} The phenomenological potential has a volume term, a surface
+term, a spin--orbit term and the Coulomb potential of a uniformly charged sphere:
+\[
+  U(r) = -V f(r; R_V, a_V) - i\big[W f(r; R_W, a_W) + W_D\,g(r; R_D, a_D)\big]
+         + U_{so}(r)\,\langle\boldsymbol{\ell}\cdot\boldsymbol{\sigma}\rangle + V_C(r),
+\]
+where the Woods--Saxon form factor and its derivative shape are
+\[
+  f(r; R, a) = \frac{1}{1 + e^{(r-R)/a}}, \qquad
+  g(r; R, a) = -4a\,\frac{df}{dr} = \frac{4\,e^{(r-R)/a}}{\big(1 + e^{(r-R)/a}\big)^2},
+\]
+with $R = r_0A^{1/3}$ and, typically, $r_0 \approx 1.2$\,fm and $a \approx 0.65$\,fm; the depths
+$V$, $W$ and $W_D$ (tens of MeV and a few MeV) depend on energy, and $W, W_D > 0$ make the
+imaginary part negative, that is, absorptive. The surface term $g$ peaks at $r = R$ and dominates
+the absorption at low energies, the volume term at high energies. For a spin-$\frac12$ projectile
+the spin--orbit term is proportional to $r^{-1}\,df_{so}/dr$, with
+$\langle\boldsymbol{\ell}\cdot\boldsymbol{\sigma}\rangle = l$ for $j = l + \frac12$ and $-(l+1)$
+for $j = l - \frac12$, so that each $l$ splits into two radial equations. The Coulomb potential is
+$V_C = Z_1Z_2e^2(3 - r^2/R_C^2)/(2R_C)$ inside $R_C$ and $Z_1Z_2e^2/r$ outside. Do not invent the
+parameters: take them from a global parametrization such as that of Koning and Delaroche, which
+gives every depth, radius and diffuseness as a function of $Z$, $A$ and the energy for neutrons and
+protons from 1\,keV to 200\,MeV.
+
+\paragraph{Numerov's method.} Write the radial equation as $u'' = -Q(r)u$ with
+$Q = k^2 - l(l+1)/r^2 - (2\mu/\hbar^2)U(r)$, which is complex. On a uniform grid $r_n = nh$,
+Numerov's three-term recurrence
+\[
+  \Big(1 + \frac{h^2}{12}Q_{n+1}\Big)u_{n+1} = 2\Big(1 - \frac{5h^2}{12}Q_n\Big)u_n
+     - \Big(1 + \frac{h^2}{12}Q_{n-1}\Big)u_{n-1}
+\]
+has a local error of $O(h^6)$ and a global error of $O(h^4)$, at the cost of one complex
+multiply-add chain per step; there is no first derivative in the equation, which is exactly the
+case Numerov's method is made for. We start the recurrence at $r_1 = h$, $r_2 = 2h$ with
+$u = r^{l+1}$; the error of this start decays as the solution grows away from the origin. The
+normalization of $u_l$ is arbitrary, because the equation is linear, and this is both a convenience
+and a trap: for large $l$ the solution grows by hundreds of orders of magnitude through the
+classically forbidden region inside the centrifugal barrier, and it must be rescaled during the
+march (or the march started further out) to stay within the range of the floating-point format.
+
+\paragraph{Matching.} For $r \ge R_m$ the solution is
+$u_l(r) = C\,[H_l^-(\eta, kr) - S_l H_l^+(\eta, kr)]$, where $H^\pm_l = G_l \pm iF_l$ are the
+outgoing and incoming Coulomb functions and $\eta = Z_1Z_2e^2\mu/(\hbar^2k)$ is the Sommerfeld
+parameter. Asymptotically $F_l \sim \sin\theta_l$ and $G_l \sim \cos\theta_l$ with
+$\theta_l = kr - \eta\ln 2kr - l\pi/2 + \sigma_l$ and the Coulomb phase shift
+$\sigma_l = \arg\Gamma(l + 1 + i\eta)$. For neutrons $\eta = 0$ and these reduce to the
+Riccati--Bessel functions, $F_l(0, x) = x j_l(x)$ and $G_l(0, x) = -x y_l(x)$, so that
+$F_0 = \sin x$ and $G_0 = \cos x$. Rather than differentiate the numerical solution we match at two
+grid points $r_a < r_b$, both beyond $R_m$; eliminating $C$ gives
+\[
+  S_l = \frac{u_a H_l^-(kr_b) - u_b H_l^-(kr_a)}{u_a H_l^+(kr_b) - u_b H_l^+(kr_a)} ,
+\]
+in which the arbitrary normalization of $u$ cancels. The Riccati--Bessel functions obey the
+recurrence $w_{l+1}(x) = \frac{2l+1}{x}w_l(x) - w_{l-1}(x)$, which is stable upwards for $G_l$ but
+unstable upwards for $F_l$ once $l > x$; compute $F_l$ by downward recursion (Miller's algorithm)
+or by continued fractions. For $\eta \ne 0$ use the continued-fraction method of Steed as
+implemented by Thompson and Barnett, or the formulas in the NIST handbook (DLMF, Chapter~33).
+Since the Coulomb functions depend only on the energy and the radius, not on the potential, they
+are computed once per energy and reused by every partial wave and every parameter sample.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.92\textwidth, height=6.2cm, xmin=0, xmax=22, ymin=-62, ymax=42,
+  xlabel={$r$ (fm)}, ylabel={MeV}, axis lines=left, samples=200, domain=0.3:22,
+  legend style={font=\scriptsize, at={(0.98,0.04)}, anchor=south east, draw=black!40},
+  tick label style={font=\footnotesize}, label style={font=\footnotesize}]
+  \addplot[thick, series1] {-50/(1+exp((x-7.1)/0.65))};
+  \addlegendentry{$\mathrm{Re}\,U$: $-V f$ ($V=50$, $R=7.1$, $a=0.65$)}
+  \addplot[thick, series3, dashed] {-8*4*exp((x-7.4)/0.6)/(1+exp((x-7.4)/0.6))^2};
+  \addlegendentry{$\mathrm{Im}\,U$: $-W_D\,g$ ($W_D=8$)}
+  \addplot[thick, series4, domain=2.2:22] {-50/(1+exp((x-7.1)/0.65)) + 110/(0.0482*x*x)};
+  \addlegendentry{$\mathrm{Re}\,U + \hbar^2 l(l+1)/2\mu r^2$, $l = 10$}
+  \addplot[black!60, dotted, thick] coordinates {(0,0) (22,0)};
+  \draw[black!60, dashed] (axis cs:19,-62) -- (axis cs:19,42);
+  \draw[black!60, dashed] (axis cs:20.5,-62) -- (axis cs:20.5,42);
+  \node[font=\scriptsize, align=center, fill=white, inner sep=1pt] at (axis cs:19.75,30)
+     {match at\\ $r_a$, $r_b$};
+  \draw[-{Stealth[length=2mm]}, black!70] (axis cs:1,-30) -- (axis cs:6,-30)
+     node[midway, above, font=\scriptsize] {Numerov, $r_n = nh$};
+\end{axis}
+\end{tikzpicture}
+\caption{The radial problem for a nucleon on a heavy nucleus ($A \approx 208$), with illustrative
+round numbers for the depths. The real Woods--Saxon well, the absorptive surface term (imaginary
+part, peaked at the nuclear surface) and the effective real potential including the centrifugal
+barrier for $l = 10$. Numerov's recurrence runs outward from the origin; the solution is matched
+to Coulomb or Riccati--Bessel functions at two radii beyond the range of the nuclear potential,
+where $f$ has fallen below about $10^{-8}$.}
+\label{sp:nucscatter:fig:potential}
+\end{figure}
+
+\paragraph{Cross sections.} For neutral projectiles (and ignoring spin), the scattering amplitude
+and the integrated cross sections are
+\[
+  f(\theta) = \frac{1}{2ik}\sum_{l}(2l+1)(S_l - 1)P_l(\cos\theta),
+\]
+\[
+  \sigma_{\mathrm{el}} = \frac{\pi}{k^2}\sum_l(2l+1)|1 - S_l|^2, \quad
+  \sigma_R = \frac{\pi}{k^2}\sum_l(2l+1)\big(1 - |S_l|^2\big), \quad
+  \sigma_{\mathrm{tot}} = \frac{2\pi}{k^2}\sum_l(2l+1)\big(1 - \mathrm{Re}\,S_l\big),
+\]
+with $d\sigma/d\Omega = |f(\theta)|^2$, $\sigma_{\mathrm{tot}} = \sigma_{\mathrm{el}} + \sigma_R$,
+and the optical theorem $\sigma_{\mathrm{tot}} = (4\pi/k)\,\mathrm{Im} f(0)$. For charged
+projectiles the total cross section is infinite, and the amplitude is split into the Rutherford
+amplitude and a nuclear part,
+\[
+  f(\theta) = f_C(\theta) + \frac{1}{2ik}\sum_l(2l+1)\,e^{2i\sigma_l}(S_l - 1)P_l(\cos\theta),
+\]
+\[
+  f_C(\theta) = -\frac{\eta}{2k\sin^2(\theta/2)}\,e^{-i\eta\ln\sin^2(\theta/2) + 2i\sigma_0},
+\]
+where $S_l$ is now the nuclear $S$-matrix element obtained by matching to Coulomb functions,
+$|f_C|^2$ is the Rutherford cross section, and one plots $(d\sigma/d\Omega)/(d\sigma/d\Omega)_{\mathrm{Ruth}}$.
+The reaction cross section keeps the form above. The sums are truncated at an $l_{\max}$ a few units
+beyond $kR$, the classical grazing angular momentum, where $|1 - S_l|$ has fallen below the
+tolerance; for 100\,MeV neutrons on lead, $kR$ is about 15. With spin $\frac12$ there are two amplitudes
+(non-spin-flip and spin-flip) built from $S_{l,j=l\pm1/2}$, and the analyzing power becomes
+available as well.
+
+\projectpart{The Problem}
+
+Given a projectile (neutron or proton), a list of targets $(Z, A)$, a grid of $N_E$ laboratory
+energies between 1 and 200\,MeV, the parameters of a global optical potential and, for the
+uncertainty study, $N_s$ samples of those parameters drawn from a distribution around their
+published values, compute for every (target, sample, energy) the $S$-matrix elements
+$S_{lj}$ for $0 \le l \le l_{\max}(E)$, the reaction and (for neutrons) total cross sections, and
+the elastic angular distribution on a grid of $N_\theta$ angles. A representative size is
+$N_E = 2000$, $l_{\max} \le 40$ with two values of $j$, $N_\theta = 180$, a radial grid of 1000 to
+4000 points ($h$ between $0.01$ and $0.05$\,fm, and $kh$ well below one at the highest energy), and
+$N_s = 1000$: some $10^8$ radial integrations. The phase shifts should be accurate to $10^{-6}$ in
+$|S_l|$ and the cross sections to a fraction of a percent, which is far below the uncertainty of
+the potential itself but makes the numerical error a negligible part of the uncertainty budget.
+
+\projectpart{Formulation as Nested Data Parallelism}
+
+The structure is a nest of independent loops with one sequential loop inside, and an irregular
+one: the number of partial waves grows with the energy (roughly as $k$, so as $\sqrt E$). In NESL
+the computation is
+\begin{lstlisting}[style=nesl]
+% for one target and one parameter sample; Es: energies, rs: radial grid
+function cross_sections(Es, rs, pot) =
+  {let U    = {potential(pot, E, r) : r in rs};     % shared by all l
+       ls   = [0 : lmax(E) + 1];
+       Ss   = {match(numerov(U, E, l, rs), coulomb(E, l, ra, rb))
+               : l in ls};                           % ragged: lmax(E)
+       sigR = sum({(2*l+1) * (1.0 - abs2(S)) : l in ls; S in Ss})
+              * pi / k2(E)
+   in (Ss, sigR)
+   : E in Es};
+\end{lstlisting}
+After flattening, the pairs $(E, l)$ form one segmented vector: the lengths $l_{\max}(E) + 1$ are
+scanned to give segment offsets, each element is one radial integration (the sequential part,
+which stays inside one thread), and the sums over $l$ become segmented reductions
+(Section~\ref{nesl:sec:segsum}). The angular distributions are a dense product: with
+$P_{il} = P_l(\cos\theta_i)$ and $c_{lE} = (2l+1)(S_l(E) - 1)/2ik$, the amplitudes for all angles
+and energies are $F = PC$, an $N_\theta\times(l_{\max}+1)$ real matrix times an
+$(l_{\max}+1)\times N_E$ complex one, that is, two real GEMMs. Figure~\ref{sp:nucscatter:fig:batch}
+shows the work decomposition.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=3.2mm, y=3.2mm, font=\footnotesize]
+  % staircase of (E, l) work items
+  \foreach \e/\lm in {0/3,1/4,2/5,3/6,4/7,5/7,6/8,7/9,8/9,9/10} {
+    \foreach \l in {0,...,\lm} \draw[fill=devc, draw=black!50] (\l,-\e) rectangle ++(1,-1);
+  }
+  \draw[-{Stealth[length=2mm]}] (0,1.2) -- (12,1.2) node[right] {$l$};
+  \draw[-{Stealth[length=2mm]}] (-1.2,0) -- (-1.2,-11) node[below] {$E$};
+  \draw[accent, thick] (-0.15,-6.1) rectangle (9.15,-6.9);
+  \node[note, text=accent, anchor=west] at (9.5,-6.5) {one warp: lanes over $l$ (and $j$)};
+  \node[note, anchor=west, align=left] at (11.5,-1.5) {one cell = one radial\\ integration,
+     sequential in $r$};
+  % pipeline
+  \begin{scope}[x=1mm, y=1mm, shift={(0mm,-48mm)}]
+  \node[mem, text width=22mm] (pot) at (0,0) {$U(r)$ per $(E,$ sample$)$\\ in shared memory};
+  \node[dev, text width=20mm, right=4mm of pot] (num) {Numerov\\ per $(E,l,j)$};
+  \node[dev, text width=20mm, right=4mm of num] (mat) {match: $S_{lj}(E)$};
+  \node[dev, text width=22mm, right=4mm of mat] (sum) {segmented sums:\\ $\sigma_R$, $\sigma_{\mathrm{tot}}$};
+  \node[dev, text width=22mm, below=4mm of sum] (gemm) {$F = PC$: GEMM\\ $\to d\sigma/d\Omega$};
+  \node[mem, text width=20mm, below=4mm of mat] (coul) {$F_l$, $G_l$ at $r_a,r_b$\\ per $E$};
+  \draw[flow] (pot) -- (num); \draw[flow] (num) -- (mat); \draw[flow] (mat) -- (sum);
+  \draw[flow] (mat.south east) -- (gemm.west); \draw[flow] (coul) -- (mat);
+  \end{scope}
+\end{tikzpicture}
+\caption{Above: the ragged set of work items, one per energy and partial wave, with
+$l_{\max}(E)$ growing with energy; a warp takes one energy, its lanes the partial waves, and the
+idle lanes at low energy are the cost of the irregularity. Below: the data flow, from the
+potential table (shared by all $l$) and the Coulomb functions (shared by all samples) to the
+$S$-matrix and the cross sections.}
+\label{sp:nucscatter:fig:batch}
+\end{figure}
+
+\projectpart{Getting Started}
+
+Write the CPU reference first, in double precision, for neutrons on a single target and with no
+spin--orbit term, and reproduce the analytic square-well phase shifts before you introduce the
+Woods--Saxon form. Then add the Coulomb potential and functions, then spin--orbit. On the GPU, the
+natural first kernel assigns one thread to one $(E, l)$ pair and one block to one energy (or one
+energy and sample), with the scaled potential $(2\mu/\hbar^2)U(r_n)$ for that energy in shared
+memory: every lane of a warp then reads the same address at the same step, which is a broadcast,
+and the centrifugal term is computed on the fly. Only the last two values of $u$ need to be kept,
+in registers, and only $u$ at $r_a$ and $r_b$ need to be written out:
+\begin{lstlisting}[style=cuda]
+using C = cuda::std::complex<double>;
+// Ue: (2mu/hbar^2) U(r_n), n = 0..nb (shared); k2 = k^2; r_n = n h
+__device__ void numerov(const C* Ue, double k2, int l, double h,
+                        int na, int nb, C* ua, C* ub) {
+  const double c = h * h / 12.0, L = l * (l + 1.0);
+  auto Q = [&](int n) { double r = n * h; return C(k2 - L / (r * r)) - Ue[n]; };
+  C u0 = pow(h, l + 1), u1 = pow(2 * h, l + 1);   // u ~ r^(l+1)
+  C q0 = Q(1), q1 = Q(2), sa = 0;
+  for (int n = 3; n <= nb; ++n) {
+    C q2 = Q(n);
+    C u2 = (2.0 * (1.0 - 5.0 * c * q1) * u1 - (1.0 + c * q0) * u0)
+           / (1.0 + c * q2);
+    if (abs(u2) > 1e100) { u2 *= 1e-100; u1 *= 1e-100; sa *= 1e-100; }
+    if (n == na) sa = u2;
+    u0 = u1; u1 = u2; q0 = q1; q1 = q2;
+  }
+  *ua = sa; *ub = u1;
+}
+\end{lstlisting}
+The rescaling keeps the ratio $u_a/u_b$ intact, which is all the matching formula needs. Note the
+pitfalls: \code{pow(h, l+1)} underflows for large $l$ on a fine grid (start where $l(l+1)/r^2$
+first falls below some multiple of $k^2$ instead); the complex division per step is the
+expensive operation, and it can be replaced by a multiplication with a precomputed reciprocal of
+$1 + cQ_{n+1}$ when the potential table is shared; and in FP32 the recurrence over thousands of
+steps loses digits in the phase, which you must measure rather than assume.
+
+\projectpart{Mapping to Blackwell}
+
+The radial integration is compute bound and latency bound: a chain of dependent complex
+multiply-adds per thread with no memory traffic beyond the broadcast potential. Its speed is thus
+set by the FP64 rate, which on the \GB{} is 1/64 of the FP32 rate
+(Section~\ref{sec:bw01_chip-sm}), and by the number of independent chains per SM needed to hide
+the latency of each dependent operation. Measure both precisions, and consider the middle road:
+an FP32 integration of the outer, smooth part of the solution, or a two-float (double-single)
+representation, the single-precision cousin of the double-double arithmetic of the deep zoom in
+the suggested project of Chapter~\ref{ch:hello}. The
+irregular $l_{\max}(E)$ costs idle lanes when a warp takes one energy; sorting the work items by
+$l$ instead, or packing the $(E, l, j)$ triples into a flat list with a scan, balances it at the
+price of losing the shared potential table. The cross-section sums are segmented reductions (CUB
+or the NESL runtimes), and the angular distributions are GEMMs for cuBLAS; on a GPU with slow
+FP64, the Ozaki scheme of Section~\ref{nesl:sec:ozaki} computes the FP64 product on the integer
+tensor cores. If you write the kernels in Julia, a single generic kernel can be instantiated for
+\code{Float32}, \code{Float64} and a double-float type, which makes the precision study cheap
+(Chapter~\ref{ch:juliajit}).
+
+\projectpart{Milestones}
+
+\begin{enumerate}[itemsep=1pt]
+\item CPU reference: square well and hard sphere against their analytic phase shifts; then
+  neutrons on a Woods--Saxon potential with Riccati--Bessel matching; convergence in $h$ (expect
+  $h^4$) and in $R_m$.
+\item Protons: Coulomb potential, Coulomb functions, the Coulomb phase shifts and the ratio to
+  Rutherford; spin--orbit and the two values of $j$.
+\item GPU kernel, one thread per $(E, l, j)$, with the potential in shared memory; throughput in
+  radial integrations per second, in FP64 and FP32, and the accuracy of each.
+\item Cross sections on the GPU: segmented sums for $\sigma_R$ and $\sigma_{\mathrm{tot}}$, GEMMs for
+  $d\sigma/d\Omega$; a full energy scan for several targets.
+\item The uncertainty study: $N_s$ parameter samples, the mean and the spread of the cross
+  sections, and the load balance of the batched computation.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+The exactly solvable cases come first. For a hard sphere of radius $R$, $\tan\delta_l =
+-F_l(kR)/G_l(kR)$ in the Riccati--Bessel convention, so $\delta_0 = -kR$; for an attractive square
+well of depth $V_0$, $\tan(kR + \delta_0) = (k/K)\tan(KR)$ with $K^2 = k^2 + 2\mu V_0/\hbar^2$. With
+the imaginary part switched off, $|S_l|$ must equal 1 to the accuracy of the integration, which is
+a sharp test of the matching. The optical theorem must hold to rounding, since it is an identity of
+the partial-wave sums; a more searching check is that $\sigma_{\mathrm{el}} + \sigma_R$ computed
+from the angular integral of $|f|^2$ agrees with $\sigma_{\mathrm{tot}}$. With the nuclear
+potential set to zero and a charged projectile, the nuclear $S_l$ must be exactly 1 and the cross
+section pure Rutherford. Each halving of $h$ should reduce the change in the results by a factor of about 16.
+Finally, compare with an established code (FRESCO, for instance, or the optical-model module of a
+reaction code that implements the Koning--Delaroche potential) for a few targets and energies; the
+published fits in the Koning--Delaroche paper are a further reference for the physics.
+
+\projectpart{Extensions}
+
+\begin{itemize}[itemsep=1pt]
+\item Polarization: the spin-flip amplitude and the analyzing power $A_y(\theta)$ for polarized
+  protons.
+\item Fitting: gradients of the $\chi^2$ against measured angular distributions with respect to
+  the potential parameters (by automatic differentiation in Julia, or by the adjoint of the
+  recurrence), and a GPU fit of a local potential to data.
+\item Coupled channels: inelastic excitation of collective states couples the radial equations,
+  and the scalar Numerov becomes a matrix recurrence, a natural fit for batched small matrix
+  products on tensor cores.
+\item Feed the reaction and total cross sections into the Monte Carlo neutron transport of
+  Section~\ref{sp:neutron}.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}[itemsep=1pt]
+\item G.~R.~Satchler, \emph{Direct Nuclear Reactions}, Oxford University Press, 1983 (the optical
+  model and partial waves).
+\item I.~J.~Thompson and F.~M.~Nunes, \emph{Nuclear Reactions for Astrophysics: Principles,
+  Calculation and Applications of Low-Energy Reactions}, Cambridge University Press, 2009
+  (scattering theory and its numerical solution, Numerov and matching included).
+\item A.~J.~Koning and J.~P.~Delaroche, ``Local and global nucleon optical models from 1\,keV to
+  200\,MeV'', \emph{Nucl. Phys. A} 713, 2003.
+\item I.~J.~Thompson and A.~R.~Barnett, ``Coulomb and Bessel functions of complex arguments and
+  order'', \emph{J. Comput. Phys.} 64, 1986; F.~W.~J.~Olver et al. (eds.), \emph{NIST Handbook of
+  Mathematical Functions}, Cambridge University Press, 2010 (Chapters 10 and 33).
+\end{itemize}

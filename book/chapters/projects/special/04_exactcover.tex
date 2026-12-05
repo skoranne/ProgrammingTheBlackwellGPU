@@ -1,0 +1,319 @@
+% Appendix F, special project 04: exact cover on the GPU; dancing links as flat arrays and
+% bitmasks; pentominoes, Sudoku, Latin squares and orthogonal mates (TAOCP Vol. 4B,
+% Sec. 7.2.2.1 theme).
+\section{Exact Cover on the GPU}\label{sp:exactcover}
+
+A remarkable number of combinatorial puzzles and design problems are instances of one problem,
+\emph{exact cover}: given a family of subsets of a finite set, choose some of them so that every
+element is covered exactly once. Tiling a rectangle with the twelve pentominoes is an exact cover;
+so is a Sudoku, so is a Latin square, and so is the search for a Latin square orthogonal to a
+given one, the question behind Euler's problem of the thirty-six officers. Knuth's Algorithm~X,
+with the \emph{dancing links} that make its backtracking cheap, is the standard method, and
+Section~7.2.2.1 of Volume~4B of \emph{The Art of Computer Programming} develops it, with its many
+refinements, over well over a hundred pages.
+
+Dancing links is a pointer-relinking technique, and pointer chasing is precisely what a GPU does
+badly. In this project we therefore replace the linked lists by flat arrays and bitmasks, the
+recursion by a breadth-first expansion that produces many independent subproblems, and the
+subproblems by depth-first searches that run one per thread or one per warp. The search trees are
+wildly unbalanced, so the real subject of the project is load balance: how to cut an irregular
+tree into pieces of comparable size without knowing their sizes in advance. The suggested project
+of Chapter~\ref{ch:nesl-language} solves N-queens and Sudoku by breadth-first expansion alone;
+here we go further, to a general exact-cover engine with a branching heuristic, symmetry breaking,
+and a hybrid of breadth-first and depth-first search, measured on problems whose search trees have
+up to billions of nodes.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A GPU exact-cover solver that counts (or lists) all solutions of an instance given as
+  items and options, with two state representations and a hybrid breadth-first/depth-first
+  schedule; applied to pentomino tilings, Sudoku, the enumeration of Latin squares, and the
+  transversals and orthogonal mates of Latin squares.
+\item[Builds on.] Chapter~\ref{ch:nesl} and Chapter~\ref{ch:nesl-language} (flattening, pack,
+  breadth-first search), Section~\ref{sec:px01-div} (divergence), Section~\ref{sec:px01-sync}
+  (atomics), Chapter~\ref{ch:ptx} (\code{popc}), Section~\ref{sec:bw02-dsmem} (distributed shared
+  memory), and Chapter~\ref{ch:graphs} (frontiers).
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] The solver with a CPU reference (Algorithm~X with dancing links or with the
+  same bitmasks); counts and timings for every instance family; a plot of the distribution of
+  subtree sizes at the breadth-first cut; a report of about ten pages.
+\item[How to check.] Published solution counts (given below); CPU and GPU counts identical; every
+  listed solution verified independently.
+\item[Effort and hardware.] Six to eight weeks; any recent NVIDIA GPU; all the instances below
+  except the largest also run in reasonable time on a multicore CPU.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+\paragraph{Exact cover.} Following Knuth, we speak of \emph{items} and \emph{options}. The input is
+a set of items and a list of options, each option a subset of the items. A solution is a set of
+options that contains every item in exactly one of its options. A useful generalization
+distinguishes \emph{primary} items, which must be covered exactly once, from \emph{secondary}
+items, which may be covered at most once; the N-queens problem, whose diagonals need not all be
+occupied, is the standard example.
+
+\paragraph{Algorithm X.} The backtracking algorithm is short. If no primary item is uncovered, we
+have a solution. Otherwise choose an uncovered primary item $i$; for each remaining option $o$ that
+contains $i$, select $o$, remove every item of $o$ and every option that shares an item with $o$,
+solve the smaller problem recursively, and then restore what was removed. The choice of $i$ matters
+enormously: choosing the item with the fewest remaining options (the \emph{minimum remaining values}
+heuristic) detects dead ends early, since an item with no options left kills the branch
+immediately, and keeps the branching factor small. \emph{Dancing links} implements the removals by
+unlinking nodes from doubly linked lists while leaving their own pointers intact, so that a
+removal is undone in constant time by relinking in the reverse order. The whole state of the search
+lives in the lists, and the search is inherently sequential.
+
+\paragraph{The bitmask formulation.} Number the options $0,\dots,M-1$ and the items $0,\dots,N-1$.
+For each item $i$ let $C_i$ be the bitset of options containing it, and for each option $o$ let
+$K_o=\bigvee_{i\in o}C_i$ be the bitset of options that conflict with it (including $o$ itself).
+A node of the search is a pair $(L,U)$: the bitset $L$ of live options and the bitset $U$ of
+uncovered primary items. Then
+\[
+  \text{choose } i=\arg\min_{i\in U}\,\bigl|L\wedge C_i\bigr|, \qquad
+  \text{children: } (L\wedge\neg K_o,\; U\setminus o) \text{ for each } o\in L\wedge C_i ,
+\]
+and a node with $|L\wedge C_i|=0$ for some $i\in U$ is dead. Nothing is undone, because each child
+is a fresh pair of bitsets; the price is that a node costs $|U|$ population counts over $M/64$
+words, instead of the few pointer updates of dancing links. The node is small and self-contained,
+however, which is exactly what we need to move it from one thread to another.
+
+A cheaper alternative keeps only the bitset $W$ of \emph{covered items} (72 bits for the
+pentominoes, 324 for Sudoku) and branches on the \emph{first} uncovered item in a fixed order,
+trying every option $o$ of that item with $o\wedge W=\emptyset$. This loses the minimum-remaining-
+values heuristic, but its state fits in a few registers; for tiling problems, where the first empty
+cell in reading order is a good choice anyway, it is often the faster of the two. Measuring the
+trade-off between the two representations is one of the questions of the project.
+
+\paragraph{The instances.}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Pentominoes.] Tiling a $6\times10$ rectangle with the twelve pentominoes: 60 cell items and 12
+  piece items, one option per placement of a piece in one of its orientations. There are 2339
+  tilings up to the symmetries of the rectangle, 9356 in all. Restricting the X pentomino, which has
+  every symmetry, to one quarter of the rectangle removes the symmetric copies, and the solver should
+  then report 2339 directly. The $5\times12$, $4\times15$ and $3\times20$ rectangles have 1010, 368
+  and 2 tilings up to symmetry.
+\item[Sudoku.] A $9\times9$ grid gives $4\cdot81=324$ items (each cell filled; each digit once in
+  each row, each column and each box) and $9^3=729$ options (digit $d$ in cell $(r,c)$); the givens
+  select options before the search begins. A proper puzzle has exactly one solution.
+\item[Latin squares.] An $n\times n$ Latin square is an exact cover with $3n^2$ items (cell,
+  row--symbol, column--symbol) and $n^3$ options. With the first row and column fixed in natural
+  order (\emph{reduced} squares), the counts for $n=1,\dots,7$ are 1, 1, 1, 4, 56, 9408 and
+  16\,942\,080, and the number of all Latin squares is $n!\,(n-1)!$ times the number of reduced ones.
+\item[Orthogonal mates.] A \emph{transversal} of a Latin square of order $n$ is a set of $n$ cells,
+  one in each row and each column, with all symbols different. A square has an orthogonal mate if
+  and only if its cells can be partitioned into $n$ disjoint transversals. This is two exact covers
+  in succession: find all transversals (items: rows, columns and symbols; options: the $n^2$ cells),
+  then cover the $n^2$ cells by transversals. The cyclic square of an even order has no transversal
+  at all; for odd $n=3,5,7,9$ it has 3, 15, 133 and 2025. There is no pair of orthogonal squares of
+  order~6, as Tarry showed, but Euler's conjecture that none exists for any order $\equiv2\pmod4$
+  is false for every such order above~6, order~10 included (Bose, Shrikhande and Parker).
+\end{description}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+    nd/.style={circle, draw=black!60, fill=memc, inner sep=0pt, minimum size=3.2mm},
+    fr/.style={circle, draw=gpudark, fill=devc, thick, inner sep=0pt, minimum size=3.6mm}]
+  % breadth-first part
+  \node[nd] (r) at (5.5,0) {};
+  \foreach \x/\n in {2.0/a,4.4/b,6.6/c,9.0/d} \node[nd] (\n) at (\x,-0.9) {};
+  \foreach \n in {a,b,c,d} \draw (r) -- (\n);
+  \foreach \x/\p/\n in {1.2/a/a1,2.0/a/a2,2.8/a/a3,4.0/b/b1,4.8/b/b2,6.6/c/c1,8.4/d/d1,9.0/d/d2,9.6/d/d3} {
+    \node[fr] (\n) at (\x,-1.8) {}; \draw (\p) -- (\n); }
+  \draw[dashed, black!50] (0.3,-1.8) -- (10.5,-1.8);
+  \node[note, anchor=west] at (10.6,-1.8) {cut at depth $k$};
+  \node[note, anchor=west] at (10.6,0) {breadth-first:};
+  \node[note, anchor=west] at (10.6,-0.35) {expand, pack};
+  % depth-first subtrees of unequal size, drawn as triangles
+  \foreach \n/\h/\w in {a1/0.5/0.25, a2/2.1/0.8, a3/0.9/0.4, b1/0.3/0.15, b2/1.4/0.6,
+                        c1/2.6/1.0, d1/0.7/0.3, d2/0.2/0.1, d3/1.1/0.45} {
+    \fill[series1!20, draw=series1!70] ($(\n)+(0,-0.12)$) -- ++(-\w,-\h) -- ++(2*\w,0) -- cycle;
+  }
+  \node[note, anchor=west] at (10.6,-2.6) {depth-first, one per};
+  \node[note, anchor=west] at (10.6,-2.95) {thread or warp};
+  \node[note, anchor=west] at (10.6,-3.4) {re-split the subtrees};
+  \node[note, anchor=west] at (10.6,-3.75) {that run too long};
+  \draw[{Stealth[length=1.6mm]}-, accent, thick] ($(c1)+(0.88,-2.0)$) -- ++(1.0,0.3)
+    node[right, note, text=accent] {a straggler};
+  % node state
+  \node[mem, anchor=north west, align=left] at (0.3,-4.75)
+    {node $=(L,U)$: live options $L$ ($M$ bits), uncovered items $U$ ($N$ bits)\\[1pt]
+     \scriptsize Sudoku: $M=729$ (12 words of 64 bits), $N=324$ (6 words)};
+\end{tikzpicture}
+\caption{The hybrid search. The top of the tree is expanded breadth-first, level by level, with a
+pack of the live children after each level, until the frontier has enough nodes to fill the GPU;
+each frontier node is then searched depth-first by one thread or one warp. The subtrees below the
+cut differ in size by orders of magnitude, and the long ones must be split again while the search
+runs. A node is a pair of bitsets, small enough to be copied between threads.}
+\label{sp:exactcover:fig:hybrid}
+\end{figure}
+
+\projectpart{The Problem}
+
+Write a solver that reads an instance in a plain text format (a line of item names, then one line
+per option), counts its solutions and optionally writes them out, and that uses the GPU for the
+search. Apply it to: all pentomino rectangles with and without symmetry breaking; a collection of
+Sudoku puzzles of varying difficulty (a million at a time, one puzzle per warp or per block, is the
+throughput problem) and the empty Sudoku grid restricted by a few givens (the enumeration problem);
+the reduced Latin squares for $n\le7$; the transversals of the cyclic squares and of random Latin
+squares of orders up to 11 or 13; and the orthogonal mates of a set of Latin squares of order~10
+which you generate at random. For every run report nodes visited, nodes per second, the time in
+the breadth-first and the depth-first phases, and the imbalance at the cut (the ratio of the
+largest subtree to the mean).
+
+\projectpart{Formulation as Nested Data Parallelism}
+
+The breadth-first phase is a textbook nested data-parallel program. A level expands every node of
+the frontier into a variable number of children, and the children of all nodes together form the
+next frontier:
+\begin{lstlisting}[style=nesl]
+function children(s) =
+  let i = best_item(s);                       % minimum remaining values
+  in {choose(s, o) : o in live_options(s, i)};
+
+function bfs(front, depth) =
+  if depth == 0 or #front > TARGET then front
+  else let alive = {s in front | not(dead(s))};
+       in bfs(flatten({children(s) : s in alive}), depth - 1);
+
+function count(inst) =
+  sum({dfs_count(s) : s in bfs([root(inst)], MAX_DEPTH)});
+\end{lstlisting}
+The flattening of \code{flatten(\{children(s) : s in alive\})} is the pattern of
+Chapter~\ref{ch:nesl}: each node computes its number of children, an exclusive scan of these
+numbers gives every node the offset of its first child in the new frontier, and a segmented step
+writes the children; the filter \code{\{s in front | not(dead(s))\}} is a pack. The function
+\code{dfs\_count} is not data parallel at all, but it is applied in parallel to every node of the
+frontier, which is all we ask of it. The NESL form makes one danger visible: the frontier can grow
+by the branching factor at every level, and with Sudoku-sized states of 144 bytes a frontier of
+$10^{7}$ nodes already takes 1.4\,GB. The cut must therefore be chosen by size, not by depth, as
+the condition \code{\#front > TARGET} does.
+
+\projectpart{Getting Started}
+
+Begin with the CPU. Implement Algorithm~X with dancing links (it is worth doing once, by hand),
+and a second version with the bitmask nodes $(L,U)$ above; both must give the same counts on all
+the small instances. Write the instance generators next: the placements of the pentominoes (every
+piece in each of its distinct orientations, at every position where it fits), the Sudoku
+constraints, the Latin square constraints, and the transversal problem for a given square. Then
+build the GPU solver in this order: breadth-first expansion on the host, depth-first search on the
+device with one thread per frontier node and an explicit stack in local memory; then the
+breadth-first phase on the device; then load balancing.
+
+A depth-first search over bitmask nodes keeps a stack of (node, next option to try) pairs. With the
+cheap representation of covered items, the inner loop for a tiling problem is very small:
+\begin{lstlisting}[style=cuda]
+// W: covered items (2 words for 72 items); opt[]: options as item masks,
+// first[i]..first[i+1]: the options whose first item is i (sorted that way)
+__device__ uint64_t dfs_count(Mask W, const Mask *opt, const uint32_t *first) {
+  uint32_t stack_i[DEPTH]; Mask stack_W[DEPTH]; int sp = 0; uint64_t count = 0;
+  uint32_t i = first_uncovered(W), k = first[i];
+  for (;;) {
+    if (i == NITEMS) { ++count; goto backtrack; }           // all covered
+    while (k < first[i + 1] && intersects(opt[k], W)) ++k;  // next fitting option
+    if (k < first[i + 1]) {                                 // descend
+      stack_i[sp] = k + 1; stack_W[sp++] = W;
+      W = W | opt[k]; i = first_uncovered(W); k = first[i];
+      continue;
+    }
+  backtrack:
+    if (sp == 0) return count;
+    W = stack_W[--sp]; k = stack_i[sp]; i = first_uncovered(W);
+  }
+}
+\end{lstlisting}
+This works because, when the item order is fixed, the option chosen for the first uncovered item
+$i$ must contain $i$, and every option that contains $i$ and fits into the uncovered items has $i$
+as its smallest item (all its items are uncovered, and $i$ is the smallest uncovered one); sorting the options by their smallest item and branching only over
+the options of item $i$ is therefore complete. Note the cost: every thread of a warp follows its
+own path through its own tree, and the warp diverges at every \code{continue} and every backtrack,
+the irregularity of Section~\ref{sec:px01-div} in its purest form.
+
+The pitfalls to expect: symmetric solutions counted several times (decide in advance which
+symmetries you remove and check the count both ways); a frontier that outgrows memory; one subtree
+that runs for minutes while every other thread has finished; and, for the minimum-remaining-values
+version, a node cost that is dominated by population counts over the whole bitset $L$ even when
+only a few options are still live (keep a list of the nonzero words of $L$).
+
+\projectpart{Mapping to Blackwell}
+
+Two parallel granularities are worth comparing. With one thread per node, the cheap
+representation fits in registers, and the warp runs 32 independent searches with maximal
+divergence. With one warp per node, the lanes share the words of the bitsets: for Sudoku, $L$ has
+12 words and the conflict sets $K_o$ as many, so twelve lanes each hold one word of $L$, compute
+their partial counts with \code{\_\_popcll} (the \code{popc} of Chapter~\ref{ch:ptx}), and a warp
+reduction finds the item with the fewest live options; the warp then moves as one, with no
+divergence, at the cost of idle lanes. The read-only tables $C_i$ and $K_o$ are shared by all
+searches of an instance: for Sudoku, $C$ takes 324 times 96 bytes, about 31\,KB, and $K$ another
+70\,KB, so that both together just exceed the 100\,KB of shared memory per SM of the \GB{}; keep $C$
+in shared memory and compute $K_o$ on the fly as the union of the four $C_i$ of a Sudoku option, or
+keep $K$ in shared memory and let the cache serve $C$.
+
+Load balance is the hard part. A static cut leaves the GPU waiting for a few stragglers, as
+Figure~\ref{sp:exactcover:fig:hybrid} suggests. The remedies, in increasing order of effort, are a
+deeper cut with more and smaller subtrees; a global work queue of frontier nodes from which
+persistent threads pull work with an atomic counter (Section~\ref{sec:px01-sync}); and
+\emph{work donation}, in which a thread that has run for more than a budget of nodes pushes the
+untried siblings at the top of its stack onto the queue, a few nodes each, so that idle threads can
+take them. Within a thread-block cluster, the queue can live in distributed shared memory
+(Section~\ref{sec:bw02-dsmem}) and donations stay on the chip. Measure the imbalance before and
+after each remedy, and the overhead it costs. For the Sudoku throughput problem the opposite holds:
+there are many small trees, one per puzzle, and the question is simply how many puzzles per second
+a warp-per-puzzle solver reaches.
+
+\projectpart{Milestones}
+\begin{enumerate}[leftmargin=*, itemsep=1pt]
+\item CPU Algorithm~X with dancing links and with bitmask nodes; the counts for pentominoes, the
+  reduced Latin squares to $n=6$ and the transversals of the cyclic squares to $n=9$ reproduced.
+\item Instance generators, and symmetry breaking for the pentominoes checked against both counts
+  (2339 and 9356 for $6\times10$).
+\item GPU depth-first search, one thread per frontier node, with the frontier built on the host;
+  nodes per second and imbalance at the cut.
+\item Device-side breadth-first expansion with scans and packs; the cut chosen by frontier size.
+\item Load balancing with a work queue and work donation; the reduced Latin squares of order 7 and
+  the Sudoku throughput problem.
+\item Orthogonal mates for random Latin squares of order~10: how many of your squares have one, and
+  how long does it take to decide?
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Exact cover has the great advantage that counts are exact integers, and many are published. The
+pentomino counts (2339, 1010, 368 and 2 up to symmetry for the $6\times10$, $5\times12$,
+$4\times15$ and $3\times20$ rectangles), the reduced Latin square counts up to $16\,942\,080$ for
+$n=7$, the transversal counts of the cyclic squares (3, 15, 133, 2025 for $n=3,5,7,9$, and none for
+even $n$), and the uniqueness of the solution of a proper Sudoku must all come out exactly. The GPU
+and CPU counts must agree on every instance, and the number of nodes visited must also agree when
+both use the same branching rule, which is a much more sensitive test than the count of solutions.
+Every listed solution should be verified by an independent checker that knows nothing of the
+solver: each item covered exactly once, every option a legal one. For orthogonal mates, verify the
+pair directly: superimposing the two squares must give all $n^2$ ordered pairs of symbols.
+
+\projectpart{Extensions}
+\begin{itemize}[leftmargin=*, itemsep=1pt]
+\item Secondary items and the N-queens problem with the diagonals as secondary items; compare with
+  the breadth-first solution of the suggested project of Chapter~\ref{ch:nesl-language}.
+\item Exact cover with multiplicities (each item covered a given number of times), which Knuth
+  treats as a further extension, and its use for packing problems.
+\item Sets of mutually orthogonal Latin squares of order~10: search for three squares pairwise
+  orthogonal, an open problem at the time of writing, as a test of how far your solver can go.
+\item Run the same search on the sorting-network frontier of Section~\ref{sp:sortnet}, which has the
+  same breadth-then-depth structure.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}[leftmargin=*, itemsep=1pt]
+\item D.~E. Knuth, \emph{The Art of Computer Programming, Volume 4B: Combinatorial Algorithms,
+  Part 2}, Addison-Wesley, 2022, Section~7.2.2.1. Dancing links, exact cover and its
+  generalizations.
+\item D.~E. Knuth, \emph{Dancing links}, in \emph{Millennial Perspectives in Computer Science},
+  Palgrave, 2000 (arXiv:cs/0011047). The original account of Algorithm~X with dancing links,
+  including the pentomino tilings.
+\item S.~W. Golomb, \emph{Polyominoes}, Scribner's, 1965. The pentominoes and their tilings.
+\item R.~C. Bose, S.~S. Shrikhande and E.~T. Parker, \emph{Further results on the construction of
+  mutually orthogonal Latin squares and the falsity of Euler's conjecture}, Canadian Journal of
+  Mathematics 12, 1960.
+\item C.~W.~H. Lam, L.~Thiel and S.~Swiercz, \emph{The non-existence of finite projective planes
+  of order 10}, Canadian Journal of Mathematics 41, 1989. A celebrated computation of exactly this
+  kind.
+\end{itemize}

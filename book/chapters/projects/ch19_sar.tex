@@ -1,0 +1,299 @@
+\suggestedproject{Polar Format versus Backprojection}\label{proj:ch19_sar}
+
+In this chapter we measured one stage of a range--Doppler processor, and
+described the others. In this project we form complete images, in the
+\emph{spotlight} mode, in which the antenna is steered so as to keep one
+patch of ground in the beam while the platform flies past it, and we do so in
+two very different ways. The \emph{polar format algorithm} (PFA) regards the
+collected data as samples of the two-dimensional Fourier transform of the
+scene, interpolates them onto a Cartesian grid and applies one 2D FFT; it is
+fast, and it rests on a plane-wave approximation. \emph{Backprojection}
+makes no approximation at all: for every pixel and every pulse it computes
+the exact distance, looks up the echo at that range and adds it with the
+right phase. It costs a great deal more arithmetic, and it is, for that very
+reason, a natural GPU kernel. We simulate the raw data ourselves, with point
+scatterers which stand still and a few which move, so that we know exactly
+what each image ought to show.
+
+The project is a stepping stone. The large special project of
+Section~\ref{sp:sar} takes backprojection to large scenes with fast
+factorized backprojection and autofocus; the simulator and the two image
+formers written here are its natural starting point.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] Simulate spotlight SAR phase histories of point targets, some
+  of them moving, and form images by the polar format algorithm and by
+  backprojection on the GPU; compare their quality, their limits and their
+  cost.
+\item[Builds on.] Equations~\eqref{ch19:eq:chirp} and \eqref{ch19:eq:mf},
+  Figures~\ref{ch19:fig:geom} and \ref{ch19:fig:chain}; cuFFT and the FFT
+  route to range compression (Section~\ref{cudax:sec:sarfft}).
+\item[Axes.] \exAlgo{} \exProg{} \exArch{}
+\item[Deliverables.] A phase-history simulator, a PFA and a backprojection
+  image former sharing it, images of the test scenes, tables of resolution,
+  peak sidelobe ratio and time, and a short report.
+\item[How to check.] The resolution predicted by the bandwidth and the
+  aperture angle, the known target positions, the predicted displacement of
+  moving targets, and agreement between the two image formers near the
+  scene center.
+\item[Effort and hardware.] Three weeks; any recent NVIDIA GPU, and
+  FFTW with OpenMP on the CPU for a smaller scene.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Consider a radar which transmits the chirp \eqref{ch19:eq:chirp} with center
+frequency $f_c$ and bandwidth $B$, from positions $p_n$, $n=0,\dots,N_p-1$,
+along a straight track, and which looks at a scene centered at the origin. A
+point scatterer of reflectivity $\sigma$ at $x$ has, at pulse $n$, the
+\emph{differential range}
+\[
+  \Delta R_n(x) = \lVert p_n - x\rVert - \lVert p_n\rVert ,
+\]
+its distance relative to the scene center. After the receiver has removed
+the chirp (dechirp, or ``deramp'', processing), each pulse yields samples at
+$K$ frequencies $f_k$ spread over $[f_c-B/2,\,f_c+B/2]$,
+\begin{equation}
+  S_n(f_k) = \sum_{\text{targets}} \sigma\,
+     \exp\!\Bigl(-\,j\,\frac{4\pi f_k}{c}\,\Delta R_n(x)\Bigr) ,
+  \label{proj:ch19_sar:eq:phist}
+\end{equation}
+the \emph{phase history}, which is what our simulator produces. An inverse
+FFT over $k$ turns each pulse into a range profile $s_n(r)$, with peaks at the
+differential ranges of the scatterers and a resolution of $c/(2B)$; this is
+the range compression of the chapter, carried out in the frequency domain.
+
+\paragraph{Polar format.} When the scene is small compared with the
+distance to the radar, $\Delta R_n(x)\approx-\langle x, e_n\rangle$, where
+$e_n$ is the unit vector from the scene center towards the radar. Then
+\eqref{proj:ch19_sar:eq:phist} is the two-dimensional Fourier transform of
+the reflectivity, sampled at the spatial frequency
+$\kappa=(4\pi f_k/c)\,e_n$. As $f_k$ and $n$ vary, these samples fill a
+sector of an annulus (Figure~\ref{proj:ch19_sar:fig:geom}, left), whose
+radial extent is set by the bandwidth and whose angular extent $\Delta\theta$
+by the length of the flight path. This is the projection-slice theorem of
+tomography in another guise. The PFA interpolates the polar samples onto a
+Cartesian grid inscribed in the sector, usually in two one-dimensional
+passes (first along each pulse, then across pulses), and applies a 2D FFT.
+The resolutions are
+\begin{equation}
+  \rho_r = \frac{c}{2B},\qquad \rho_a \approx \frac{\lambda_c}{2\,\Delta\theta},
+  \label{proj:ch19_sar:eq:res}
+\end{equation}
+in range and in cross-range, with $\lambda_c=c/f_c$. The neglected curvature
+of the wavefront produces a defocus and a geometric distortion which grow
+with the distance from the scene center; finding how large a scene the PFA
+can serve is one of the questions of the project.
+
+\paragraph{Backprojection.} For every pixel $x$ of the image,
+\begin{equation}
+  I(x) = \sum_{n=0}^{N_p-1} s_n\bigl(\Delta R_n(x)\bigr)\,
+         \exp\!\Bigl(+\,j\,\frac{4\pi f_c}{c}\,\Delta R_n(x)\Bigr) ,
+  \label{proj:ch19_sar:eq:bp}
+\end{equation}
+where $s_n$ is the range profile of pulse $n$, interpolated at the exact
+differential range, and the exponential removes the carrier phase which the
+baseband profile still carries. Nothing in \eqref{proj:ch19_sar:eq:bp}
+assumes a plane wave or a straight track, and so backprojection handles
+large scenes and irregular flight paths alike. Its cost, however, is
+$O(N_p N_x N_y)$, against $O(N^2\log N)$ for the PFA on an $N\times N$ grid.
+
+\paragraph{Moving targets.} A scatterer which moves with a radial velocity
+$v_r$ (towards or away from the radar) adds a phase which changes linearly
+over the aperture, and this phase is indistinguishable from that of a
+stationary scatterer at another cross-range position; the target appears
+displaced in cross-range by about $R_0 v_r/V$, where $R_0$ is the range to
+the scene and $V$ the speed of the platform. This is the familiar ``train
+off its track'' of SAR images. A velocity component along the track changes
+the curvature of the phase history instead, and smears the target in
+cross-range.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[scale=0.9]
+  % annulus sector in k-space
+  \fill[devc] (20:2.6) arc (20:-20:2.6) -- (-20:4.2) arc (-20:20:4.2) -- cycle;
+  \draw[gpudark, thick] (20:2.6) arc (20:-20:2.6) -- (-20:4.2) arc (-20:20:4.2) -- cycle;
+  \foreach \a in {-20,-15,...,20}
+     \foreach \r in {2.6,2.9,...,4.2}
+        \fill[gpudark] (\a:\r) circle (0.9pt);
+  % inscribed rectangle
+  \draw[accent, thick] ({2.6*cos(20)},{-2.6*sin(20)}) rectangle (4.2*0.94,{2.6*sin(20)});
+  \draw[flow] (-0.2,0) -- (4.8,0) node[note, anchor=west] {$\kappa_x$};
+  \draw[flow] (0,-1.8) -- (0,1.8) node[note, anchor=south] {$\kappa_y$};
+  \draw[black!50] (0,0) -- (20:2.6);
+  \draw[black!50] (0,0) -- (-20:2.6);
+  \draw[black!60] (0.9,0) arc (0:20:0.9);
+  \node[note, anchor=west] at (0.95,0.33) {$\Delta\theta/2$};
+  \draw[bus, black!60] (25:2.6) -- node[note, above, sloped] {$\propto B$} (25:4.2);
+  \draw[accent, thin] (3.95,-0.55) -- (4.45,-0.85);
+  \node[note, text=accent, anchor=west] at (4.4,-0.95) {Cartesian\\grid};
+  \node[note] at (2.4,-2.15) {polar samples of the 2D spectrum};
+\end{tikzpicture}\hfill
+\begin{tikzpicture}[scale=0.9]
+  % flight path
+  \draw[series1, very thick] (0,-1.6) -- (0,2.0);
+  \node[note, text=series1, anchor=south] at (0,2.0) {flight path};
+  \foreach \y in {-1.4,-0.7,0,0.7,1.4} \fill[series1] (0,\y) circle (1.8pt);
+  % scene
+  \fill[memc] (3.2,-0.9) rectangle (5.0,0.9);
+  \draw[black!60] (3.2,-0.9) rectangle (5.0,0.9);
+  \fill[accent] (4.4,0.4) circle (2pt);
+  \node[note, text=accent, anchor=south west] at (4.4,0.4) {pixel $x$};
+  \fill[black] (4.1,0) circle (1pt);
+  % ranges to the pixel
+  \foreach \y in {-1.4,0,1.4} \draw[accent, thin] (0,\y) -- (4.4,0.4);
+  % iso-range arcs of one pulse
+  \draw[gpudark, dashed] (0,1.4) ++(-28:4.25) arc (-28:-2:4.25);
+  \draw[gpudark, dashed] (0,1.4) ++(-28:4.5) arc (-28:-2:4.5);
+  \node[note, text=gpudark, anchor=west] at (4.5,-1.35) {iso-range arcs\\of pulse $n$};
+  \node[note] at (2.5,-2.15) {backprojection: one exact range per pixel and pulse};
+\end{tikzpicture}
+\caption{Left: in spotlight mode the dechirped pulses sample the 2D spectrum
+of the scene on a polar raster, a sector of an annulus whose depth is set by
+the bandwidth and whose angle by the aperture; the PFA interpolates onto the
+inscribed Cartesian grid and applies a 2D FFT. Right: backprojection computes,
+for every pixel and every pulse, the exact range from the antenna to the
+pixel, and adds the range-compressed echo found there; each pulse smears its
+echo along an arc of constant range, and the arcs of all the pulses cross only
+at the scatterers.}
+\label{proj:ch19_sar:fig:geom}
+\end{figure}
+
+\projectpart{The Problem}
+
+Use an X-band geometry: $f_c=10$\,GHz ($\lambda_c=3$\,cm), $B=300$\,MHz,
+range to the scene center $R_0=10$\,km, platform speed $V=100$\,m/s and an
+aperture of $\Delta\theta=0.03$\,rad (about 300\,m of flight). By
+\eqref{proj:ch19_sar:eq:res} both resolutions are 0.5\,m. For a scene 200\,m
+across, the frequency step must keep the unambiguous range $c/(2\Delta f)$
+above 200\,m, and the angular step must stay below $\lambda_c/(2\cdot200\,\text{m})$,
+which gives at least 400 frequencies and 400 pulses; take $K=N_p=512$ for a
+start. The scene contains a grid of stationary point targets of equal
+strength, one target at a distance of 80\,m from the center, and two
+movers, one with $v_r=0.5$\,m/s and one with an along-track velocity of
+5\,m/s. Form $800\times800$ images with 0.25\,m pixels by both methods; then
+scale the scene up (2\,km and $8000\times8000$ pixels, with correspondingly
+more pulses and frequencies) until the backprojection runs for a few seconds.
+
+\projectpart{Getting Started}
+
+Write the simulator first, directly from \eqref{proj:ch19_sar:eq:phist}, with
+one thread per sample $(n,k)$ and a loop over targets, in double precision;
+a moving target simply uses its position at the time of pulse $n$. Then form
+the range profiles with a batched inverse cuFFT, zero-padded by a factor of
+eight or so, so that linear interpolation between samples of $s_n$ is
+accurate enough. The backprojection kernel gives each thread one pixel, and
+loops over the pulses.
+
+\begin{lstlisting}[style=cuda]
+// One thread per pixel; profiles s[n][0..L) at spacing dr, centered on r = 0.
+__global__ void backproject(const float2 *s, int L, float dr,
+                            const float3 *p, int Np, float px0, float dpx,
+                            int Nx, int Ny, float2 *img) {
+  int ix = blockIdx.x * blockDim.x + threadIdx.x;
+  int iy = blockIdx.y * blockDim.y + threadIdx.y;
+  if (ix >= Nx || iy >= Ny) return;
+  float3 x = make_float3(px0 + ix*dpx, px0 + iy*dpx, 0.f);
+  float xx = x.x*x.x + x.y*x.y;
+  float2 acc = make_float2(0.f, 0.f);
+  for (int n = 0; n < Np; n++) {
+    float3 q = p[n];                                 // antenna position
+    float pn = norm3df(q.x, q.y, q.z);
+    float pd = norm3df(q.x - x.x, q.y - x.y, q.z);
+    float dR = (xx - 2.f*(q.x*x.x + q.y*x.y)) / (pd + pn);  // stable form
+    float u  = dR / dr + 0.5f * L;                   // fractional bin
+    int   i  = (int)floorf(u);  float w = u - i;
+    if (i < 0 || i + 1 >= L) continue;
+    float2 a = s[n*L + i], b = s[n*L + i + 1];
+    float sn, cs;  sincospif(4.f * FC_OVER_C * dR, &sn, &cs);  // 4 pi fc dR / c
+    float re = (1-w)*a.x + w*b.x, im = (1-w)*a.y + w*b.y;
+    acc.x += re*cs - im*sn;  acc.y += re*sn + im*cs;
+  }
+  img[iy*Nx + ix] = acc;
+}
+\end{lstlisting}
+
+The most important line is the one marked ``stable form''. The differential
+range is the difference of two distances of about 10\,km, and in single
+precision a distance of 10\,km is known only to about a millimeter, which at
+$\lambda_c=3$\,cm is a phase error of about 0.4\,rad; computed as the plain
+difference, the image would not focus. Writing
+$\lVert p-x\rVert-\lVert p\rVert=(\lVert x\rVert^2-2\langle p,x\rangle)/
+(\lVert p-x\rVert+\lVert p\rVert)$ avoids the cancellation. Note also that
+every pulse is read by all the threads in the same order, so the antenna
+positions can live in constant memory, and the profiles of a group of pulses
+can be staged in shared memory or read through the L1 cache.
+
+For the PFA, resample each pulse in frequency so that its samples fall on
+fixed values of $\kappa_x$ (the ``keystone'' pass), then resample each row
+across pulses onto uniform $\kappa_y$, and finish with a 2D cuFFT. Both
+passes are one-dimensional interpolations of many independent lines, with
+one thread per output sample. Sign conventions are the classic trap in all
+of this: an image which comes out mirrored, or with every target defocused
+in the same way, usually has a sign wrong in \eqref{proj:ch19_sar:eq:phist}
+or \eqref{proj:ch19_sar:eq:bp}.
+
+\projectpart{Milestones}
+\begin{enumerate}
+\item The simulator and a CPU backprojection of a single target at the scene
+  center; measure the width of the peak in both directions and compare with
+  \eqref{proj:ch19_sar:eq:res}.
+\item The GPU backprojection; images of the full test scene, and a table of
+  time against image size and number of pulses, in pixel-pulses per second.
+\item The PFA on the GPU (two interpolation passes and cuFFT), with a
+  windowing function (Taylor or Hamming) applied to both methods to lower the
+  sidelobes.
+\item The comparison: the same scene by both methods, the peak sidelobe ratio
+  and the peak width of each target as a function of its distance from the
+  center, and the size of scene at which the PFA visibly degrades.
+\item Moving targets: measure the displacement of the radial mover and the
+  smear of the along-track mover, and compare with the predictions of the
+  Background.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+A single scatterer at the center is the basic test: in both images it must
+appear at the right pixel, with a main lobe whose width matches
+\eqref{proj:ch19_sar:eq:res} and, without a window, the first sidelobes of a
+sinc about 13\,dB below the peak in each direction. The two methods must
+agree closely near the scene center, where the plane-wave approximation
+holds. For backprojection, a CPU version in double precision for a small
+image is the reference, and the GPU image should agree with it to a small
+fraction of the peak. The total energy of the image of a single target is a
+cheap regression check when you change the kernel.
+
+\projectpart{Extensions}
+\begin{itemize}
+\item \emph{Large scenes and autofocus.} Section~\ref{sp:sar} develops fast
+  factorized backprojection, which reduces the cost to
+  $O(N^2\log N)$ while keeping the exactness of backprojection, and
+  phase-gradient autofocus, which repairs the effect of errors in the
+  measured flight path. Add a small random error to the antenna positions in
+  your simulator to see why the latter is needed.
+\item \emph{A curved flight path.} Let the platform fly an arc, or weave;
+  backprojection is unaffected, while the PFA must be told the true angles
+  and frequencies of every sample.
+\item \emph{Detecting movers.} With two antennas spaced along the track, the
+  difference of the two images cancels the stationary scene and leaves the
+  movers (displaced phase center antenna processing); simulate it.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}
+\item C.~V. Jakowatz, D.~E. Wahl, P.~H. Eichel, D.~C. Ghiglia and
+  P.~A. Thompson, \emph{Spotlight-Mode Synthetic Aperture Radar: A Signal
+  Processing Approach}, Kluwer, 1996.
+\item W.~G. Carrara, R.~S. Goodman and R.~M. Majewski, \emph{Spotlight
+  Synthetic Aperture Radar: Signal Processing Algorithms}, Artech House,
+  1995.
+\item D.~C. Munson, J.~D. O'Brien and W.~K. Jenkins, ``A tomographic
+  formulation of spotlight-mode synthetic aperture radar'',
+  \emph{Proceedings of the IEEE} 71(8), 1983, 917--925.
+\item R.~K. Raney, ``Synthetic aperture imaging radar and moving targets'',
+  \emph{IEEE Transactions on Aerospace and Electronic Systems} 7(3), 1971,
+  499--505.
+\end{itemize}

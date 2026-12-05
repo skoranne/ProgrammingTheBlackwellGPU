@@ -1,0 +1,242 @@
+% Suggested project for ch12_iso_languages.
+\suggestedproject{Two-Dimensional FDTD in Three Standard Languages}\label{proj:ch12_iso_languages}
+
+In this project we write one electromagnetic solver three times, in ISO C++
+with the parallel algorithms, in Fortran with \code{DO CONCURRENT}, and in
+Julia, and we ask the question of this chapter about a program that is larger
+than a single loop: does the standard-language version run where we think it
+runs, and how close does it come to the bandwidth of the device? The solver is
+the finite-difference time-domain (FDTD) method of Yee for Maxwell's equations,
+in its two-dimensional transverse magnetic form. It is an ideal subject for
+the comparison. Every time step consists of two sweeps over a grid, each sweep
+is a map over the cells with a small fixed stencil, and the arithmetic per
+cell is so slight that the result is a statement about memory traffic; in
+other words, it is the triad of the chapter with neighbors. Moreover, the
+method has exact discrete solutions against which every version can be
+checked to many digits.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A TM$_z$ Yee solver on grids of up to $8192\times8192$ cells,
+  in C++ (\code{-stdpar}), Fortran (\code{DO CONCURRENT}) and Julia (broadcast
+  and \code{@cuda}), all producing the same fields from the same input.
+\item[Builds on.] Chapter~\ref{ch:iso} (the three languages and
+  Table~\ref{tab:iso-languages}), Chapter~\ref{ch:memory} (the triad and
+  unified memory), and Chapters~\ref{ch:fortran} and~\ref{ch:juliajit}.
+\item[Axes.] \exProg{} \exArch{}
+\item[Deliverables.] Three programs which share an input format and a
+  checksum, a table of cell updates per second for each language with
+  \code{-stdpar=gpu} and \code{-stdpar=multicore} (or the Julia equivalents) at
+  several grid sizes, and a plot of the energy and of the cavity frequency
+  against time step.
+\item[How to check.] The exact discrete frequency of a cavity mode, the
+  discrete energy which the scheme conserves, and bitwise or near-bitwise
+  agreement between the three languages.
+\item[Effort and hardware.] Two weeks; any recent NVIDIA GPU with the NVIDIA HPC
+  SDK and CUDA.jl. Without a GPU, the multicore builds and Julia with
+  \code{Threads.@threads} still give the comparison between the languages.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+In two dimensions, with fields independent of $z$, Maxwell's curl equations
+in a linear isotropic medium split into two independent sets. The transverse
+magnetic set (TM$_z$) involves $E_z$, $H_x$ and $H_y$:
+\begin{equation}
+  \mu\frac{\partial H_x}{\partial t} = -\frac{\partial E_z}{\partial y},\qquad
+  \mu\frac{\partial H_y}{\partial t} = \frac{\partial E_z}{\partial x},\qquad
+  \varepsilon\frac{\partial E_z}{\partial t} =
+  \frac{\partial H_y}{\partial x}-\frac{\partial H_x}{\partial y}.
+\end{equation}
+Yee's scheme places the three components on staggered grids, as in
+Figure~\ref{proj:ch12_iso_languages:fig:yee}: $E_z$ at the integer points
+$(i,j)$, $H_x$ at $(i,j+\frac12)$ and $H_y$ at $(i+\frac12,j)$, and it also
+staggers them in time, with $E$ at integer and $H$ at half-integer steps.
+Every derivative is then a centered difference over one cell, and the scheme is
+second-order accurate in space and time. On a square grid of spacing $\Delta$,
+with the Courant number $S=c\,\Delta t/\Delta$ and the magnetic field scaled by
+the impedance of free space ($\tilde H=\eta_0 H$), one time step reads
+\begin{align}
+  \tilde H_x\big|_{i,j+\frac12}^{n+\frac12} &= \tilde H_x\big|_{i,j+\frac12}^{n-\frac12}
+     - \frac{S}{\mu_r}\bigl(E_z|_{i,j+1}^{n}-E_z|_{i,j}^{n}\bigr),\notag\\
+  \tilde H_y\big|_{i+\frac12,j}^{n+\frac12} &= \tilde H_y\big|_{i+\frac12,j}^{n-\frac12}
+     + \frac{S}{\mu_r}\bigl(E_z|_{i+1,j}^{n}-E_z|_{i,j}^{n}\bigr),\\
+  E_z\big|_{i,j}^{n+1} &= E_z\big|_{i,j}^{n} + \frac{S}{\varepsilon_r}\Bigl(
+     \tilde H_y\big|_{i+\frac12,j}^{n+\frac12}-\tilde H_y\big|_{i-\frac12,j}^{n+\frac12}
+     -\tilde H_x\big|_{i,j+\frac12}^{n+\frac12}+\tilde H_x\big|_{i,j-\frac12}^{n+\frac12}\Bigr).\notag
+\end{align}
+The scheme is stable for $S\le 1/\sqrt2$ in two dimensions. Its numerical
+dispersion relation,
+\begin{equation}
+  \frac{1}{S^2}\sin^2\frac{\omega\Delta t}{2} =
+  \sin^2\frac{k_x\Delta}{2} + \sin^2\frac{k_y\Delta}{2},
+  \label{proj:ch12:eq:disp}
+\end{equation}
+says how fast a discrete plane wave travels, and it is accurate to a fraction
+of a percent with 15 to 20 cells per wavelength.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1.45cm, y=1.45cm]
+  \foreach \i in {0,...,3} \foreach \j in {0,...,3} {
+    \fill[series1] (\i,\j) circle (2.2pt);
+  }
+  \foreach \i in {0,...,3} \foreach \j in {0,...,2}
+    \draw[-{Stealth[length=1.6mm]}, thick, series3] (\i-0.17,\j+0.5) -- (\i+0.17,\j+0.5);
+  \foreach \i in {0,...,2} \foreach \j in {0,...,3}
+    \draw[-{Stealth[length=1.6mm]}, thick, gpudark] (\i+0.5,\j-0.17) -- (\i+0.5,\j+0.17);
+  \draw[black!30] (-0.3,-0.3) rectangle (3.3,3.3);
+  \draw[accent, thick, rounded corners=2pt] (0.32,0.32) rectangle (1.68,1.68);
+  \node[font=\scriptsize, below left=-1pt] at (1,1) {$(i,j)$};
+  \node[note, anchor=west] at (3.6,2.9) {\textcolor{series1}{$\bullet$} $E_z$ at $(i,j)$};
+  \node[note, anchor=west] at (3.6,2.4) {\textcolor{series3}{$\rightarrow$} $H_x$ at $(i,j+\frac12)$};
+  \node[note, anchor=west] at (3.6,1.9) {\textcolor{gpudark}{$\uparrow$} $H_y$ at $(i+\frac12,j)$};
+  \node[note, anchor=west, text width=4.6cm, align=left] at (3.6,0.9)
+    {red box: the four $H$ values which update $E_z|_{i,j}$; on the outer
+     boundary $E_z=0$ (a perfect electric conductor)};
+  \node[note] at (1.5,-0.6) {$i\rightarrow$ (fastest index in memory)};
+\end{tikzpicture}
+\caption{The TM$_z$ Yee grid. Each array is stored with $i$ as the fastest
+index, so that the neighbors $i\pm1$ of a cell are adjacent words and the
+neighbors $j\pm1$ are one row apart.}
+\label{proj:ch12_iso_languages:fig:yee}
+\end{figure}
+
+\projectpart{The Problem}
+
+Simulate a rectangular cavity with perfectly conducting walls ($E_z=0$ on the
+boundary), of $N_x\times N_y$ cells with $N_x,N_y$ from 512 to 8192, for a
+given number of steps at $S=0.7$, in single and in double precision. The
+initial condition is either a cavity mode or a Gaussian pulse injected as a soft
+source at one point. Every program reads the same parameter file, writes $E_z$
+at a few probe points every step, and prints a checksum of the final fields.
+The rate to report is cell updates per second (one update means both half
+steps for one cell), measured over enough steps to make the first-touch and
+compilation costs negligible.
+
+\projectpart{Getting Started}
+
+Store each component as one array of $N_x N_y$ numbers with $i$ fastest: this
+is the natural order in Fortran and Julia, and in C++ it is the index
+$k=jN_x+i$. Use the same array shape for all three components and leave the
+unused last row or column of $H_x$ and $H_y$ alone; this keeps the index
+arithmetic identical in all three languages. The $E_z$ sweep then looks as
+follows in the three languages.
+
+\begin{lstlisting}[style=cuda]
+// C++20, nvc++ -stdpar=gpu: capture raw pointers, never the vectors themselves
+float *ez = Ez.data(); const float *hx = Hx.data(), *hy = Hy.data();
+auto cells = std::views::iota(0, (nx - 2) * (ny - 2));
+std::for_each(std::execution::par_unseq, cells.begin(), cells.end(), [=](int q) {
+  int i = 1 + q % (nx - 2), j = 1 + q / (nx - 2), k = j * nx + i;
+  ez[k] += s * ((hy[k] - hy[k - 1]) - (hx[k] - hx[k - nx]));
+});
+\end{lstlisting}
+
+\begin{lstlisting}[style=fortran]
+do concurrent (j = 2:ny-1, i = 2:nx-1)
+  ez(i,j) = ez(i,j) + s * ((hy(i,j) - hy(i-1,j)) - (hx(i,j) - hx(i,j-1)))
+end do
+\end{lstlisting}
+
+\begin{lstlisting}[style=julia]
+@views ez[2:end-1, 2:end-1] .+= s .* ((hy[2:end-1, 2:end-1] .- hy[1:end-2, 2:end-1]) .-
+                                      (hx[2:end-1, 2:end-1] .- hx[2:end-1, 1:end-2]))
+\end{lstlisting}
+
+The two $H$ sweeps are written in the same way, over $j<N_y$ for $H_x$ and
+$i<N_x$ for $H_y$ (in 1-based terms). In Julia, write a second version as an
+\code{@cuda} kernel with one thread per cell, and make the whole program
+generic over the element type, so that \code{Float32} and \code{Float64}
+come from one source.
+
+A few pitfalls are to be expected. With \code{-stdpar=gpu} only heap memory is
+guaranteed to be visible to the device on a machine with separate GPU memory, so
+a lambda which captures a \code{std::vector} by reference (that is, the vector
+object on the host stack) may work on the unified memory of the \GB{} and fail
+elsewhere; capture the data pointers by value as above. A Fortran array
+assignment with overlapping slices may introduce a temporary, which the
+\code{DO CONCURRENT} form avoids. In Julia the first call of each function
+includes compilation, as the chapter measured, so time a second call. Finally,
+estimate the bound before measuring: if each array is read once per sweep and
+each updated array written once, a time step moves about nine words per cell
+(five for the $H$ sweep and four for the $E_z$ sweep), that is, 36 bytes in
+single precision, and the triad bandwidth of Table~\ref{ch15:tab:ref} then
+bounds the rate at about $6.6\times10^{9}$ cell updates per second on the
+\GB{}. A grid of $1024\times1024$ cells (12.6\,MB in three single-precision
+arrays) fits in the 24\,MB L2 cache of the \GB{}, and a grid of $4096\times4096$
+does not, so expect two regimes.
+
+\projectpart{Milestones}
+
+\begin{enumerate}\setlength{\itemsep}{1pt}
+\item A serial reference in any of the three languages, validated with the
+  cavity mode and the energy of the Checking section.
+\item The ISO Fortran and ISO C++ versions with \code{-stdpar=multicore}, checked
+  against the reference.
+\item The same sources with \code{-stdpar=gpu}; confirm with Nsight Systems (or
+  with \code{nsys} statistics) that the sweeps really run as kernels on the
+  device, in the spirit of the \code{matmul} study of the chapter.
+\item The Julia broadcast and \code{@cuda} versions in both precisions.
+\item The table of cell updates per second against grid size for all builds,
+  with the bound computed above, and a short discussion of where each version
+  stands relative to it and why.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+For a cavity of $(N_x-1)\times(N_y-1)$ cells, start from the mode
+$E_z|_{i,j}=\sin\bigl(m\pi i/(N_x-1)\bigr)\sin\bigl(n\pi j/(N_y-1)\bigr)$ (with
+$i,j$ counted from 0) and $\tilde H=0$. Its discrete frequency follows from
+(\ref{proj:ch12:eq:disp}) with $k_x\Delta=m\pi/(N_x-1)$ and
+$k_y\Delta=n\pi/(N_y-1)$. Since the mode is an exact solution of the discrete
+equations, the period measured at a probe point (fitted over many periods)
+must agree with this prediction to many digits, and not merely to within the
+discretization error. Second, in a lossless cavity the scheme exactly
+conserves the discrete energy
+\begin{equation}
+  W^n=\sum_{i,j}\varepsilon_r\bigl(E_z|^{n}_{i,j}\bigr)^2
+   +\mu_r\sum_{i,j}\Bigl(\tilde H_x^{n-\frac12}\tilde H_x^{n+\frac12}
+   +\tilde H_y^{n-\frac12}\tilde H_y^{n+\frac12}\Bigr),
+\end{equation}
+so $W^n$ should stay constant to rounding error over $10^5$ steps (in a uniform
+medium; with varying $\varepsilon_r$ the same holds with the coefficients
+taken per cell). Third, the three languages perform the same operations, and
+their checksums should agree to the last few bits; if they do not, look first
+at the contraction of multiply-adds, as in Section~\ref{ch14:sec:exact}.
+Finally, set $S$ slightly above $1/\sqrt2$ and watch the solution grow
+without bound; it is reassuring to see an instability appear exactly where the
+theory predicts it.
+
+\projectpart{Extensions}
+
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item Open boundaries, first with Mur's first-order absorbing condition and then
+  with a graded lossy layer; the full CPML is part of Section~\ref{sp:fdtd},
+  which takes the method to three dimensions.
+\item A dielectric cylinder in the cavity (a per-cell $\varepsilon_r$ array),
+  and the cost of the extra array in bytes per cell.
+\item The same three programs with OpenACC and OpenMP target directives
+  (Chapter~\ref{ch:openmp}), or a fused update which keeps a tile of $E_z$ in
+  shared memory, as a measure of what the standard languages leave on the
+  table.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item K.~S. Yee, \emph{Numerical solution of initial boundary value problems
+  involving Maxwell's equations in isotropic media}, IEEE Transactions on
+  Antennas and Propagation 14(3), 1966. The staggered grid.
+\item A.~Taflove and S.~C. Hagness, \emph{Computational Electrodynamics: The
+  Finite-Difference Time-Domain Method}, third edition, Artech House, 2005.
+  Stability, dispersion and absorbing boundaries in detail.
+\item J.~B. Schneider, \emph{Understanding the Finite-Difference Time-Domain
+  Method}, 2010, available from the author's web page at Washington State
+  University. A gentle introduction which uses the normalized TM$_z$ form of
+  this project.
+\item G.~Mur, \emph{Absorbing boundary conditions for the finite-difference
+  approximation of the time-domain electromagnetic-field equations}, IEEE
+  Transactions on Electromagnetic Compatibility 23(4), 1981.
+\end{itemize}

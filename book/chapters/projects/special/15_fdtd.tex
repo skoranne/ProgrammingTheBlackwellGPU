@@ -1,0 +1,392 @@
+% Appendix F, special project 15: 3D FDTD with CPML, dispersive media and NTFF.
+\section{Time-Domain Electromagnetics: 3D FDTD with CPML, Dispersive Media and the Far Field}
+\label{sp:fdtd}
+
+In 1966 Kane Yee published a scheme for Maxwell's equations which is still, almost sixty years
+later, the workhorse of computational electromagnetics: the electric and magnetic fields are
+placed on two grids staggered by half a cell in space and half a step in time, and the curl
+equations are advanced by a leapfrog of two stencils. The finite-difference time-domain (FDTD)
+method needs no matrix, no linear solve and no mesh generator; it is explicit, second-order
+accurate, and so regular that it reads like a textbook stencil kernel. It is also, in three
+dimensions, very hungry for memory bandwidth, and a production FDTD code adds three things which
+make it much more than a stencil: absorbing boundaries which let waves leave the domain, materials
+whose permittivity depends on frequency, and a transformation from the fields near the object to
+the radiation pattern far away. In this project we build all of them. The suggested project of
+Chapter~\ref{ch:iso} is the two-dimensional TMz version of the same scheme, and I recommend it as
+the first step.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A 3D FDTD solver on the GPU with convolutional PML boundaries, a total-field/
+  scattered-field plane-wave source, Drude (and optionally Lorentz) dispersive materials and a
+  near-to-far-field transformation, validated against analytic solutions.
+\item[Builds on.] Chapter~\ref{ch:iso} (stencils in ISO languages and its 2D FDTD project);
+  Sections~\ref{sec:bw02-tensormap}, \ref{sec:bw02-pipeline}, \ref{sec:bw02-cluster}
+  and~\ref{sec:bw02-dsmem} (TMA, pipelines, clusters and distributed shared memory);
+  Section~\ref{cudax:sec:cufft} (FFTs for post-processing).
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] The solver, a CPU reference, plots of the validation cases (cavity
+  spectrum, CPML reflection, dipole pattern, sphere RCS), and a report of cell updates per
+  second against grid size and kernel variant, with a bandwidth roofline.
+\item[How to check.] Resonances of a PEC cavity against the numerical dispersion relation;
+  reflection from the CPML against a reference run in a much larger domain; the radiation
+  pattern of a short dipole; the Mie series for a sphere.
+\item[Effort and hardware.] Five to seven weeks; any recent NVIDIA GPU with a few gigabytes of
+  memory, and a CPU fallback for grids up to about $100^3$.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+\paragraph{The Yee scheme.} In a linear isotropic medium with permittivity $\varepsilon$,
+permeability $\mu$ and conductivity $\sigma$, Maxwell's curl equations are
+\[
+  \frac{\partial \mathbf{H}}{\partial t} = -\frac{1}{\mu}\nabla\times\mathbf{E}, \qquad
+  \varepsilon\frac{\partial \mathbf{E}}{\partial t} = \nabla\times\mathbf{H} - \sigma\mathbf{E} - \mathbf{J}_s ,
+\]
+with $\mathbf{J}_s$ a source current. Yee places each component of $\mathbf{E}$ at the midpoint
+of the cell edge parallel to it and each component of $\mathbf{H}$ at the center of the cell face
+normal to it (Figure~\ref{sp:fdtd:fig:yee}): $E_x$ at $(i+\frac12, j, k)$, $E_y$ at
+$(i, j+\frac12, k)$, $E_z$ at $(i, j, k+\frac12)$, and $H_x$ at $(i, j+\frac12, k+\frac12)$,
+$H_y$ at $(i+\frac12, j, k+\frac12)$, $H_z$ at $(i+\frac12, j+\frac12, k)$. Every $\mathbf{H}$
+component is then circled by four $\mathbf{E}$ components and vice versa, so that each curl is a
+centered difference, which is the discrete form of Faraday's and Ampère's laws in integral form.
+$\mathbf{E}$ lives at integer time steps $n$ and $\mathbf{H}$ at half steps $n+\frac12$. A
+typical pair of updates reads
+\[
+\begin{aligned}
+  H_x\big|^{n+1/2}_{i,j+\frac12,k+\frac12} &= H_x\big|^{n-1/2}_{i,j+\frac12,k+\frac12}
+    + \frac{\Delta t}{\mu}\Big[\frac{E_y|^{n}_{i,j+\frac12,k+1} - E_y|^{n}_{i,j+\frac12,k}}{\Delta z}\\
+    &\qquad - \frac{E_z|^{n}_{i,j+1,k+\frac12} - E_z|^{n}_{i,j,k+\frac12}}{\Delta y}\Big],\\
+  E_x\big|^{n+1}_{i+\frac12,j,k} &= C_a\,E_x\big|^{n}_{i+\frac12,j,k}
+    + C_b\Big[\frac{H_z|^{n+1/2}_{i+\frac12,j+\frac12,k} - H_z|^{n+1/2}_{i+\frac12,j-\frac12,k}}{\Delta y}\\
+    &\qquad - \frac{H_y|^{n+1/2}_{i+\frac12,j,k+\frac12} - H_y|^{n+1/2}_{i+\frac12,j,k-\frac12}}{\Delta z}\Big],
+\end{aligned}
+\]
+with $C_a = (1 - \sigma\Delta t/2\varepsilon)/(1 + \sigma\Delta t/2\varepsilon)$ and
+$C_b = (\Delta t/\varepsilon)/(1 + \sigma\Delta t/2\varepsilon)$, the conductivity term being
+averaged between the two time levels; the other four updates follow by cyclic permutation of
+$(x, y, z)$. In a code we store a small material index per cell and look $C_a$, $C_b$ up in a
+table, rather than six coefficient arrays.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x={(3.4cm,0cm)}, y={(1.45cm,1.05cm)}, z={(0cm,3.4cm)},
+    ef/.style={-{Stealth[length=2mm]}, very thick, draw=series1},
+    hf/.style={-{Stealth[length=2mm]}, very thick, draw=series3},
+    lab/.style={font=\footnotesize, inner sep=1pt}]
+  % hidden edges
+  \draw[black!30, dashed] (0,1,0) -- (0,0,0); \draw[black!30, dashed] (0,1,0) -- (1,1,0);
+  \draw[black!30, dashed] (0,1,0) -- (0,1,1);
+  % visible edges
+  \draw[black!60] (0,0,0) -- (1,0,0) -- (1,1,0) -- (1,1,1) -- (0,1,1) -- (0,0,1) -- cycle;
+  \draw[black!60] (0,0,1) -- (1,0,1) -- (1,1,1); \draw[black!60] (1,0,0) -- (1,0,1);
+  % E on edges
+  \draw[ef] (0.35,0,0) -- (0.65,0,0) node[lab, below] {$E_x$};
+  \draw[ef] (0.35,0,1) -- (0.65,0,1) node[lab, above left] {$E_x$};
+  \draw[ef] (0.35,1,1) -- (0.65,1,1) node[lab, above] {$E_x$};
+  \draw[ef] (1,0.3,0) -- (1,0.7,0) node[lab, right] {$E_y$};
+  \draw[ef] (1,0.3,1) -- (1,0.7,1) node[lab, right] {$E_y$};
+  \draw[ef] (0,0.3,1) -- (0,0.7,1) node[lab, left] {$E_y$};
+  \draw[ef] (0,0,0.35) -- (0,0,0.65) node[lab, left] {$E_z$};
+  \draw[ef] (1,0,0.35) -- (1,0,0.65) node[lab, left] {$E_z$};
+  \draw[ef] (1,1,0.35) -- (1,1,0.65) node[lab, right] {$E_z$};
+  % H at face centres, normal to faces
+  \draw[hf] (0.5,0,0.5) -- (0.5,-0.32,0.5) node[lab, below left] {$H_y$};
+  \draw[hf] (1,0.5,0.5) -- (1.22,0.5,0.5) node[lab, right] {$H_x$};
+  \draw[hf] (0.5,0.5,1) -- (0.5,0.5,1.25) node[lab, above] {$H_z$};
+  \fill[series3] (0.5,0,0.5) circle (1pt); \fill[series3] (1,0.5,0.5) circle (1pt);
+  \fill[series3] (0.5,0.5,1) circle (1pt);
+  % axes
+  \draw[-{Stealth[length=1.6mm]}] (-0.35,0,0) -- (-0.1,0,0) node[lab, right] {$x$};
+  \draw[-{Stealth[length=1.6mm]}] (-0.35,0,0) -- (-0.35,0.25,0) node[lab, above] {$y$};
+  \draw[-{Stealth[length=1.6mm]}] (-0.35,0,0) -- (-0.35,0,0.25) node[lab, left] {$z$};
+  \node[lab, below] at (0,0,0) {$(i,j,k)$};
+  \node[lab, anchor=north west, align=left] at (1.12,-0.28,0) {\textcolor{series1}{$\mathbf{E}$: edges, time $n$}\\
+     \textcolor{series3}{$\mathbf{H}$: faces, time $n+\frac12$}};
+\end{tikzpicture}
+\caption{The Yee cell with its corner $(i,j,k)$ at the lower left front. Electric field
+components sit at the midpoints of the edges parallel to them, magnetic field components at
+the centers of the faces normal to them. On the top face, the four $\mathbf{E}$ components
+(two $E_x$, two $E_y$) circulate around $H_z$, which is the discrete form of
+$\partial H_z/\partial t = -\mu^{-1}(\partial E_y/\partial x - \partial E_x/\partial y)$.
+Hidden edges are dashed, and only the components on visible edges and faces are drawn.}
+\label{sp:fdtd:fig:yee}
+\end{figure}
+
+\paragraph{Stability and dispersion.} The leapfrog is stable under the Courant--Friedrichs--Lewy
+condition
+\[
+  c\,\Delta t \le \Big(\frac{1}{\Delta x^2} + \frac{1}{\Delta y^2} + \frac{1}{\Delta z^2}\Big)^{-1/2},
+\]
+which for a cubic cell of side $\Delta$ is $c\Delta t \le \Delta/\sqrt3$; $c$ is the largest wave
+speed in the domain. The scheme is not exact even inside this limit: a plane wave
+$e^{j(\omega t - \tilde{\mathbf{k}}\cdot\mathbf{r})}$ propagates on the grid with the numerical
+wave vector $\tilde{\mathbf{k}}$ given by
+\[
+  \Big[\frac{1}{c\Delta t}\sin\frac{\omega\Delta t}{2}\Big]^2 =
+  \Big[\frac{1}{\Delta x}\sin\frac{\tilde k_x\Delta x}{2}\Big]^2 +
+  \Big[\frac{1}{\Delta y}\sin\frac{\tilde k_y\Delta y}{2}\Big]^2 +
+  \Big[\frac{1}{\Delta z}\sin\frac{\tilde k_z\Delta z}{2}\Big]^2 ,
+\]
+so that waves travel slightly too slowly, more so along the axes than along the diagonals. The
+phase error is of second order in $\Delta/\lambda$; the usual rule of ten to twenty cells per
+shortest wavelength of interest keeps it to a fraction of a percent per wavelength travelled,
+but it accumulates over long paths, which is why electrically large problems need finer grids
+than one would guess.
+
+\paragraph{The convolutional PML.} An absorbing boundary must let an outgoing wave of any angle
+and frequency leave with negligible reflection. Bérenger's perfectly matched layer (PML) does this
+by surrounding the domain with an artificial anisotropic absorber whose interface is
+reflectionless in the continuum. The modern form, the complex-frequency-shifted PML in its
+convolutional implementation (CPML) of Roden and Gedney, stretches each coordinate inside the
+layer by
+\[
+  s_w(\omega) = \kappa_w + \frac{\sigma_w}{\alpha_w + j\omega\varepsilon_0}, \qquad w \in \{x, y, z\},
+\]
+that is, $\partial/\partial w \to s_w^{-1}\partial/\partial w$, and evaluates the resulting
+convolution in time recursively. Each spatial derivative in the layer, for example
+$\partial H_z/\partial y$ in the $E_x$ update, becomes
+$\kappa_y^{-1}\,\partial H_z/\partial y + \psi_{E_x,y}$, with an auxiliary field updated by
+\[
+  \psi_{E_x,y}^{n+1/2} = b_y\,\psi_{E_x,y}^{n-1/2} + a_y\,\frac{\partial H_z}{\partial y}\Big|^{n+1/2},
+  \qquad
+  b_y = e^{-(\sigma_y/\kappa_y + \alpha_y)\Delta t/\varepsilon_0},\quad
+  a_y = \frac{\sigma_y\,(b_y - 1)}{\sigma_y\kappa_y + \kappa_y^2\alpha_y}.
+\]
+There are twelve such fields (two per field component), but each exists only in the layers
+normal to its own direction, so the memory overhead is modest. The profiles are graded
+polynomially with depth $\rho$ into a layer of thickness $d$: $\sigma(\rho) = \sigma_{\max}(\rho/d)^m$
+and $\kappa(\rho) = 1 + (\kappa_{\max} - 1)(\rho/d)^m$ with $m$ about 3 to 4, while $\alpha$
+decreases from $\alpha_{\max}$ at the inner interface towards zero; Taflove and Hagness give
+$\sigma_{\max} \approx 0.8(m+1)/(\eta_0\Delta)$ as a good starting point, with $\eta_0 \approx
+377\,\Omega$ the impedance of free space. With eight to sixteen cells the reflection is typically
+$-60$ to $-80$\,dB, and the CFS parameter $\alpha$ is what makes the layer absorb evanescent waves
+and late-time, low-frequency fields close to the scatterer.
+
+\paragraph{Dispersive media.} Metals at optical frequencies, plasmas, water and biological tissue
+have a permittivity which varies with frequency, and in the time domain this becomes a
+convolution. The auxiliary differential equation (ADE) method replaces it by an ODE for a
+polarization current $\mathbf{J}_p$ carried in each dispersive cell. For a Drude medium
+\[
+  \frac{\partial \mathbf{J}_p}{\partial t} + \gamma\,\mathbf{J}_p = \varepsilon_0\omega_p^2\,\mathbf{E},
+  \qquad
+  \varepsilon(\omega) = \varepsilon_\infty - \frac{\omega_p^2}{\omega^2 - j\gamma\omega}
+  \quad (\text{time dependence } e^{j\omega t}),
+\]
+and a centered difference at step $n$, with $\mathbf{J}_p$ stored at half steps like
+$\mathbf{H}$, gives the explicit pair
+\[
+  \mathbf{J}_p^{n+1/2} = \frac{1 - \gamma\Delta t/2}{1 + \gamma\Delta t/2}\,\mathbf{J}_p^{n-1/2}
+     + \frac{\varepsilon_0\omega_p^2\,\Delta t}{1 + \gamma\Delta t/2}\,\mathbf{E}^{n},
+  \qquad
+  \mathbf{E}^{n+1} = \mathbf{E}^{n} + \frac{\Delta t}{\varepsilon_0\varepsilon_\infty}
+     \big(\nabla\times\mathbf{H}^{n+1/2} - \mathbf{J}_p^{n+1/2}\big).
+\]
+A Lorentz pole, $\partial^2\mathbf{P}/\partial t^2 + \gamma\,\partial\mathbf{P}/\partial t +
+\omega_0^2\mathbf{P} = \varepsilon_0\Delta\varepsilon\,\omega_0^2\mathbf{E}$ with
+$\mathbf{J}_p = \partial\mathbf{P}/\partial t$, is handled the same way with one more stored level.
+The Drude pole adds a second time scale to the problem, so keep $\omega_p\Delta t$ well below one
+for accuracy, and confirm the stability of your discretization numerically with a long run.
+
+\paragraph{Near-to-far-field transformation.} The grid can hold only the near field, yet we
+usually want the radiation pattern or the radar cross section (RCS), which are defined at
+infinity. By the equivalence principle the fields outside a closed surface $S$ around the object
+are produced by the surface currents $\mathbf{J}_s = \hat{\mathbf{n}}\times\mathbf{H}$ and
+$\mathbf{M}_s = -\hat{\mathbf{n}}\times\mathbf{E}$ on $S$. We accumulate their phasors at the
+frequencies of interest with a running discrete Fourier transform during the time loop
+($\hat{\mathbf{E}}(\omega) \mathrel{+}= \mathbf{E}^n e^{-j\omega n\Delta t}\Delta t$, and the same
+for $\mathbf{H}$ with $(n+\frac12)\Delta t$), and afterwards form the radiation vectors
+\[
+  \mathbf{N}(\theta,\phi) = \oint_S \mathbf{J}_s(\mathbf{r}')\,e^{jk\hat{\mathbf{r}}\cdot\mathbf{r}'}\,dS',
+  \qquad
+  \mathbf{L}(\theta,\phi) = \oint_S \mathbf{M}_s(\mathbf{r}')\,e^{jk\hat{\mathbf{r}}\cdot\mathbf{r}'}\,dS',
+\]
+from which, in the notation of Balanis,
+\[
+  E_\theta \simeq -\frac{jk\,e^{-jkr}}{4\pi r}\,(L_\phi + \eta N_\theta), \qquad
+  E_\phi \simeq \frac{jk\,e^{-jkr}}{4\pi r}\,(L_\theta - \eta N_\phi),
+\]
+with $N_\theta = N_x\cos\theta\cos\phi + N_y\cos\theta\sin\phi - N_z\sin\theta$ and
+$N_\phi = -N_x\sin\phi + N_y\cos\phi$ (and likewise for $\mathbf{L}$). The bistatic RCS is then
+$\sigma(\theta,\phi) = \lim_{r\to\infty} 4\pi r^2\,|\mathbf{E}^{\mathrm{s}}|^2/|\mathbf{E}^{\mathrm{inc}}|^2$,
+and the factors $r$ and $e^{-jkr}$ cancel. The transformation is a large dense sum: every
+direction gathers from every surface point, which is the nested part of this project.
+
+\projectpart{The Problem}
+
+Write a 3D FDTD code on a uniform Cartesian grid (Figure~\ref{sp:fdtd:fig:domain}) with: a CPML of
+$d$ cells on all six faces; a soft point source (a short dipole) and a total-field/scattered-field
+(TF/SF) plane-wave source, which injects a Gaussian-modulated plane wave through a box so that the
+scattered field alone reaches the CPML; perfect electric conductors by setting tangential
+$\mathbf{E}$ to zero on a staircase approximation of the object; Drude materials; probes; and a
+running-DFT near-to-far-field transformation on a box in the scattered-field region. The cases to
+be computed are the following.
+\begin{enumerate}[itemsep=1pt]
+\item The resonances of an empty PEC box (no CPML), from a broadband pulse and a probe.
+\item The reflection of the CPML, from a dipole near the boundary, against a reference run in a
+  domain large enough that no reflection arrives in the time window.
+\item The radiation pattern of a short dipole at a few frequencies.
+\item The bistatic RCS of a PEC sphere of radius $a$ for $ka$ between about 1 and 10, and the
+  scattering cross section of a Drude sphere whose plasmon resonance lies in the band of the pulse.
+\end{enumerate}
+Grids should reach $256^3$ cells or more in single precision; at six field components of 4 bytes
+this is 400\,MB for the fields alone, before the CPML, the material indices and the DFT
+accumulators.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1mm, y=1mm, font=\footnotesize]
+  \fill[pattern=north east lines, pattern color=black!30] (0,0) rectangle (80,56);
+  \fill[white] (8,8) rectangle (72,48);
+  \draw[black!70] (0,0) rectangle (80,56);
+  \draw[black!70] (8,8) rectangle (72,48);
+  \draw[series1, thick, dotted] (14,13) rectangle (66,43);
+  \draw[series3, thick, dashed] (21,19) rectangle (59,37);
+  \fill[memc, draw=black!70] (40,28) circle (6);
+  \node at (40,28) {object};
+  \node[fill=white, inner sep=1pt] at (40,4) {CPML, $d$ cells};
+  \node[text=series3] at (40,33.5) {total field};
+  \node[text=series1, fill=white, inner sep=1pt] at (40,46) {scattered field};
+  \draw[-{Stealth[length=2mm]}, thick, accent] (24,22) -- (31,22) node[right, note, text=accent]
+     {$\mathbf{k}^{\mathrm{inc}}$};
+  \node[right, align=left] at (84,40) {\textcolor{series3}{-- -- TF/SF boundary}\\ (plane wave injected)};
+  \node[right, align=left] at (84,28) {\textcolor{series1}{$\cdots$ NTFF surface $S$}\\
+     ($\mathbf{J}_s$, $\mathbf{M}_s$ by running DFT)};
+  \node[right, align=left] at (84,14) {hatched: CPML with\\ $\psi$ fields, graded $\sigma,\kappa,\alpha$};
+  \draw[black!50] (84,14) -- (76,4);
+\end{tikzpicture}
+\caption{A cross-section of the computational domain for a scattering problem. The plane wave
+exists only inside the dashed TF/SF box; outside it only the scattered field travels, through
+the dotted Huygens surface on which the near-to-far-field currents are accumulated, into the
+absorbing CPML. The $\psi$ arrays of the CPML exist only in the hatched slabs.}
+\label{sp:fdtd:fig:domain}
+\end{figure}
+
+\projectpart{Formulation as Nested Data Parallelism}
+
+The interior update is flat: one thread (or one tile) per cell, and two kernels per step, $\mathbf{H}$
+then $\mathbf{E}$. Three parts are not flat, and they are a good exercise in packing. The CPML cells
+form six slabs of different shapes, the dispersive cells form an arbitrary set, and the Huygens
+surface consists of six faces with two tangential components each. In each case we build an index
+set once with a pack (\code{\{i in [0:n] | mat[i] == DRUDE\}}), store the auxiliary state ($\psi$,
+$\mathbf{J}_p$, the DFT phasors) compactly over that set only, and apply a correction kernel to
+the packed cells after the main update. The far-field transform is a nested reduction: for each
+direction a sum over all surface points,
+\begin{lstlisting}[style=nesl]
+% dirs: unit vectors r; pts: surface points p with their currents
+% (complex values written as scalars for brevity; k: wavenumber)
+function radiation(dirs, pts, Js, Ms, k) =
+  {let ph = {exp_j(k * dot(r, p)) : p in pts}
+   in (sum({j * e : j in Js; e in ph}), sum({m * e : m in Ms; e in ph}))
+   : r in dirs};
+\end{lstlisting}
+which flattens to a phase matrix (directions $\times$ points) times the currents (points $\times$
+six components): a complex matrix product, with the phase matrix generated on the fly rather than
+stored. With several frequencies the currents become a points $\times$ (six $\times$ frequencies)
+matrix, and the sum becomes one GEMM per frequency.
+
+\projectpart{Getting Started}
+
+Start with the 2D TMz code of Chapter~\ref{ch:iso}'s project, or write it now in an afternoon, and
+add the CPML in 2D first: there are only two $\psi$ fields per direction, and the reflection test
+is quick. In 3D, store each component as its own array (structure of arrays), padded so that the
+fastest index is aligned to 128 bytes, and give each array the same dimensions
+$(n_x+1)\times(n_y+1)\times(n_z+1)$, ignoring the unused extra entries; this keeps the index
+arithmetic identical for all six kernels. A first CUDA kernel for $\mathbf{H}$ has one thread per
+$(i,j)$ column marching in $k$ (a later version keeps the values of plane $k+1$ in registers for
+the next iteration, so that each value is loaded once):
+\begin{lstlisting}[style=cuda]
+__global__ void update_h(float* hx, float* hy, float* hz,
+    const float* ex, const float* ey, const float* ez,
+    int nx, int ny, int nz, float ch /* dt/(mu0*dx), cubic cells */) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  int j = blockIdx.y * blockDim.y + threadIdx.y;
+  if (i >= nx || j >= ny) return;
+  size_t sx = 1, sy = nx + 1, sz = size_t(nx + 1) * (ny + 1);
+  for (int k = 0; k < nz; ++k) {
+    size_t c = i * sx + j * sy + k * sz;
+    hx[c] += ch * ((ey[c + sz] - ey[c]) - (ez[c + sy] - ez[c]));
+    hy[c] += ch * ((ez[c + sx] - ez[c]) - (ex[c + sz] - ex[c]));
+    hz[c] += ch * ((ex[c + sy] - ex[c]) - (ey[c + sx] - ey[c]));
+  }
+}
+\end{lstlisting}
+Here array index $c$ holds the component located half a cell from $(i,j,k)$ in its own
+direction(s), as in Figure~\ref{sp:fdtd:fig:yee}. Write the $\mathbf{E}$ kernel the same way, then
+the CPML correction kernels over the packed slabs, then the sources. Use
+$c\Delta t = 0.99\,\Delta/\sqrt3$ and remember that the TF/SF source needs an auxiliary 1D FDTD
+line for the incident field, which must use the same $\Delta t$ and a matched $\Delta$ for the
+incident direction, or the leakage of the incident wave into the scattered-field region will be
+far larger than the CPML reflection you are trying to measure.
+
+\projectpart{Mapping to Blackwell}
+
+In one time step each of the six field values of a cell is read and written by its own kernel and
+read once more by the other kernel; with perfect reuse of the neighbors in cache this is 72 bytes
+in FP32 for some 40 flops, so the scheme is firmly memory bound, at about half a flop per byte. Thus the variants to compare are about data movement. (a) Plain global loads,
+relying on L1 and L2 for the neighbor reuse; (b) 2.5D blocking, an $x$--$y$ tile in shared memory
+marching in $z$; (c) the tile staged by TMA through a multistage pipeline
+(Sections~\ref{sec:bw02-tensormap} and~\ref{sec:bw02-pipeline}); (d) a cluster of blocks sharing
+their halos through distributed shared memory (Section~\ref{sec:bw02-dsmem}), the subject of the
+suggested project of Chapter~\ref{ch:bwdata}; (e) temporal blocking, which advances several time
+steps on a tile before writing it back, and is the only way to exceed the bandwidth roofline. Merge
+$\mathbf{H}$ and $\mathbf{E}$ updates in one kernel only with care, since $\mathbf{E}$ needs the new
+$\mathbf{H}$ of the neighbor cells. The far-field GEMM runs on cuBLAS (or on tensor cores in
+TF32, if its accuracy suffices; Section~\ref{sec:bw03-formats}), and spectra of probe signals
+are computed with cuFFT (Section~\ref{cudax:sec:cufft}). Report Mcells/s (cell updates per
+second, the customary FDTD figure) and the achieved fraction of the device bandwidth.
+
+\projectpart{Milestones}
+
+\begin{enumerate}[itemsep=1pt]
+\item CPU reference in 3D (C++ or Julia) with PEC walls; cavity resonances against the numerical
+  dispersion relation.
+\item GPU port with one thread per column; CPML on the six faces, with the packed $\psi$ arrays;
+  reflection against the reference run as a function of $d$, $m$, $\kappa_{\max}$ and $\alpha_{\max}$.
+\item Sources (dipole and TF/SF) and the running-DFT NTFF; dipole pattern and PEC sphere RCS.
+\item Drude materials by the ADE; the scattering cross section of a Drude sphere across the band.
+\item Data-movement variants (shared-memory tiles, TMA, clusters, temporal blocking) with a
+  roofline plot; the effect of grid size and of the CPML and NTFF kernels on the total time.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+The PEC cavity is the best first test because it is exact for the discrete scheme: the modes of
+an $a\times b\times c$ box are $\tilde k_x = m\pi/a$, $\tilde k_y = n\pi/b$, $\tilde k_z = p\pi/c$,
+and their frequencies are given exactly by the numerical dispersion relation above (and
+approximately by $f_{mnp} = \frac{c}{2}\sqrt{(m/a)^2 + (n/b)^2 + (p/c)^2}$). With a long enough
+record, the peaks of a probe spectrum should match the discrete prediction to the frequency
+resolution of the DFT. For the CPML, the difference between the run and the reference run is the
+reflected field; plot it in dB against time. A short dipole radiates with the pattern
+$\sin^2\theta$, and its radiated power can be checked against the analytic value. The RCS of a PEC
+sphere and the scattering of a Drude sphere have exact Mie series solutions, for which several
+public codes exist; expect a few percent of disagreement from the staircased surface, decreasing
+as the grid is refined. Finally, check reciprocity (exchange source and probe) and that the TF/SF
+box leaks almost nothing when no object is present.
+
+\projectpart{Extensions}
+
+\begin{itemize}[itemsep=1pt]
+\item Conformal (Dey--Mittra) treatment of curved PEC surfaces, to remove the staircase error.
+\item Multiple GPUs: slab decomposition with halo exchange by NCCL or NVSHMEM
+  (Section~\ref{cudax:sec:nccl}), overlapped with the interior update.
+\item Lorentz and Debye poles fitted to tabulated data, and periodic boundary conditions for
+  metamaterials and photonic crystals.
+\item Mixed precision: fields stored in FP16 or BF16 with FP32 arithmetic; measure the phase error
+  it adds over long runs against the dispersion error of the scheme itself.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}[itemsep=1pt]
+\item K.~S.~Yee, ``Numerical solution of initial boundary value problems involving Maxwell's
+  equations in isotropic media'', \emph{IEEE Trans. Antennas Propag.} 14(3), 1966.
+\item A.~Taflove and S.~C.~Hagness, \emph{Computational Electrodynamics: The Finite-Difference
+  Time-Domain Method}, 3rd ed., Artech House, 2005 (stability, dispersion, PML, dispersive media,
+  TF/SF and the near-to-far-field transformation).
+\item J.-P.~Bérenger, ``A perfectly matched layer for the absorption of electromagnetic waves'',
+  \emph{J. Comput. Phys.} 114(2), 1994; J.~A.~Roden and S.~D.~Gedney, ``Convolution PML (CPML):
+  an efficient FDTD implementation of the CFS--PML for arbitrary media'', \emph{Microwave Opt.
+  Technol. Lett.} 27(5), 2000.
+\item C.~A.~Balanis, \emph{Advanced Engineering Electromagnetics}, Wiley, 1989 (equivalence
+  principle and radiation vectors).
+\end{itemize}

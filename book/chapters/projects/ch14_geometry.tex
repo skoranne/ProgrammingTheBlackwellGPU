@@ -1,0 +1,270 @@
+% Suggested project for ch14_geometry.
+\suggestedproject{Delaunay Triangulation and a Mesh Generator}\label{proj:ch14_geometry}
+
+In this project we build a two-dimensional Delaunay triangulation on the GPU,
+first by the classical incremental algorithm on the CPU and then by a
+data-parallel method which inserts many points at once and repairs the result
+with rounds of parallel edge flips. The Delaunay triangulation is the
+workhorse of unstructured meshing, of terrain models and of interpolation from
+scattered data, and its construction is a good example of the first kind of
+geometric algorithm in the chapter's introduction, one which is sequential at
+heart and must be redesigned before a GPU can help. Every decision it takes,
+however, is one of two predicates, the orientation test of the chapter and its
+big brother, the in-circle test, and so the question of exactness of
+Section~\ref{ch14:sec:exact} is with us at every step. The triangulation is
+also the input of another project. With a little extra work it becomes a mesh
+generator for the finite element solver of Section~\ref{proj:ch13_mathematics},
+and the output format of this project is chosen to be the input format of that
+one.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] The Delaunay triangulation of $10^5$ to $10^7$ points with integer
+  coordinates, computed exactly on the device by parallel insertion and
+  flipping, and a mesh generator for polygonal domains built on it.
+\item[Builds on.] Chapter~\ref{ch:geometry}: the predicate
+  (\ref{ch14:eq:orient}) and Figure~\ref{ch14:fig:orient}, the structure of
+  arrays of Figure~\ref{ch14:fig:soa}, exactness in
+  Section~\ref{ch14:sec:exact}, and the count, scan and write pattern of
+  clipping; scans from Section~\ref{cudax:sec:cccl}.
+\item[Axes.] \exAlgo{} \exProg{}
+\item[Deliverables.] A CPU incremental triangulator, the GPU triangulator, a
+  validation program, a mesh generator which writes the format of
+  Section~\ref{proj:ch13_mathematics}, and a report with the time per point
+  against $n$ and the number of insertion and flip rounds.
+\item[How to check.] The local Delaunay property of every edge, Euler's
+  counts, the sum of the triangle areas against the hull area, and comparison
+  with an established library on points in general position.
+\item[Effort and hardware.] Three to four weeks (the adjacency bookkeeping
+  takes longer than one expects); any recent NVIDIA GPU, with the whole
+  algorithm runnable on the CPU for debugging.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+A triangulation of a point set $P$ is \emph{Delaunay} if the circumcircle of
+every triangle contains no point of $P$ in its interior. For points in general
+position (no three collinear, no four cocircular) it is unique; it is the dual
+of the Voronoi diagram, and among all triangulations of $P$ it maximizes the
+smallest angle, which is why it is the natural starting point for a finite
+element mesh. Whether a point $d$ lies inside the circle through $a$, $b$, $c$
+(taken counterclockwise) is decided by the sign of
+\begin{equation}
+  \operatorname{incircle}(a,b,c,d)=\det\begin{pmatrix}
+   a_x-d_x & a_y-d_y & (a_x-d_x)^2+(a_y-d_y)^2\\
+   b_x-d_x & b_y-d_y & (b_x-d_x)^2+(b_y-d_y)^2\\
+   c_x-d_x & c_y-d_y & (c_x-d_x)^2+(c_y-d_y)^2\end{pmatrix},
+  \label{proj:ch14:eq:incircle}
+\end{equation}
+which is positive when $d$ is inside. An edge shared by two triangles $abc$
+and $acd$ is \emph{locally Delaunay} if $d$ is not inside the circle of $abc$,
+and the Delaunay lemma says that a triangulation all of whose edges are locally
+Delaunay is Delaunay. If an edge is not, we \emph{flip} it, replacing the
+diagonal $ac$ of the quadrilateral $abcd$ by $bd$
+(Figure~\ref{proj:ch14_geometry:fig:flip}). Lawson's algorithm flips until no
+illegal edge remains. It always terminates, because each flip strictly lowers
+the triangulated surface obtained by lifting every point $(x,y)$ to the
+paraboloid $(x,y,x^2+y^2)$; and since this argument holds for every flip, it
+also holds for flips performed in any order, or many at a time, which is what
+makes the parallel version possible.
+
+The incremental algorithm inserts the points one by one into a triangulation
+of a large enclosing triangle. For each point it finds the triangle which
+contains it, splits that triangle into three, and restores the Delaunay
+property by flipping the edges around the new point. In random order the
+expected time is $O(n\log n)$, and it is the CPU reference of this project. The
+parallel algorithm, in the spirit of the GPU methods of Qi, Cao and Tan, keeps
+for every point not yet inserted the triangle which contains it, and proceeds in
+rounds: every triangle which contains uninserted points chooses one of them
+(for instance the one nearest to its circumcenter), all chosen points are
+inserted at once by 1-to-3 splits, the remaining points are relocated, and
+rounds of parallel flips then repair the Delaunay property. The number of
+inserted points roughly doubles each round, so there are $O(\log n)$ insertion
+rounds.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1.25cm, y=1.25cm]
+  \begin{scope}
+    \coordinate (a) at (0,0); \coordinate (b) at (2.6,0.2);
+    \coordinate (c) at (2.2,1.6); \coordinate (d) at (0.3,1.2);
+    \fill[devc] (a) -- (b) -- (c) -- cycle; \fill[hostc] (a) -- (c) -- (d) -- cycle;
+    \draw[series1, dashed] (1.263,0.575) circle (1.388);
+    \draw[black!70] (a) -- (b) -- (c) -- (d) -- cycle;
+    \draw[accent, very thick] (a) -- (c);
+    \foreach \p/\l/\pos in {a/$a$/below left, b/$b$/below right, c/$c$/above right, d/$d$/above left}
+      { \fill (\p) circle (1.5pt); \node[font=\scriptsize, \pos] at (\p) {\l}; }
+    \node[note] at (1.3,-1.25) {(a) $d$ lies inside the circle of $abc$:\\the edge $ac$ is illegal};
+  \end{scope}
+  \draw[flow] (3.15,0.8) -- node[note, above] {flip} (3.75,0.8);
+  \begin{scope}[shift={(4.1,0)}]
+    \coordinate (a) at (0,0); \coordinate (b) at (2.6,0.2);
+    \coordinate (c) at (2.2,1.6); \coordinate (d) at (0.3,1.2);
+    \fill[devc] (a) -- (b) -- (d) -- cycle; \fill[hostc] (b) -- (c) -- (d) -- cycle;
+    \draw[series1, dashed] (1.283,0.317) circle (1.322);
+    \draw[black!70] (a) -- (b) -- (c) -- (d) -- cycle;
+    \draw[gpudark, very thick] (b) -- (d);
+    \foreach \p/\l/\pos in {a/$a$/below left, b/$b$/below right, c/$c$/above right, d/$d$/above left}
+      { \fill (\p) circle (1.5pt); \node[font=\scriptsize, \pos] at (\p) {\l}; }
+    \node[note] at (1.3,-1.25) {(b) after the flip, $c$ is outside\\the circle of $abd$};
+  \end{scope}
+  \begin{scope}[shift={(8.6,0)}]
+    \coordinate (u) at (0,0); \coordinate (v) at (2.2,0.1); \coordinate (w) at (0.9,1.9);
+    \coordinate (p) at (1.05,0.7);
+    \fill[memc] (u) -- (v) -- (w) -- cycle;
+    \draw[black!70] (u) -- (v) -- (w) -- cycle;
+    \draw[accent, thick] (p) -- (u) (p) -- (v) (p) -- (w);
+    \fill[accent] (p) circle (1.8pt); \node[font=\scriptsize, right] at (p) {$p$};
+    \foreach \q in {(0.4,0.3), (1.6,0.35), (0.85,1.3), (0.6,0.75)} \fill[black!50] \q circle (1pt);
+    \node[note] at (1.1,-1.25) {(c) one insertion: split 1 to 3,\\then relocate the waiting points};
+  \end{scope}
+\end{tikzpicture}
+\caption{The two operations of the parallel algorithm. (a, b) An edge flip,
+decided by the in-circle predicate (dashed: circumcircles). (c) A 1-to-3
+split of a triangle by the point chosen for it in this round; the gray points
+are still waiting, and each finds its new triangle with orientation tests.}
+\label{proj:ch14_geometry:fig:flip}
+\end{figure}
+
+\projectpart{The Problem}
+
+Input: $n$ distinct points with integer coordinates in $[0,2^{20})$, uniformly
+random, clustered (Gaussian blobs) and on a perturbed grid; and, for the mesh
+generator, a simple polygon (the unit square and an L-shaped domain, scaled to
+integers) with a target edge length $h$. Output: the triangles, each listed
+counterclockwise as three vertex indices, the neighbor across each of the
+three edges (or $-1$ on the hull), and for the mesh generator the boundary flag
+of every vertex. All decisions are to be exact.
+
+\projectpart{Getting Started}
+
+Store the triangles as a structure of arrays: three vertex arrays and three
+neighbor arrays, where \code{nb[k][t]} is the triangle across the edge opposite
+vertex $k$ of triangle $t$. Every operation must keep the neighbor arrays
+consistent, and most bugs in a triangulator turn out to be errors in
+them. Write a
+checker which verifies the mutual consistency of all neighbor pointers, and run
+it after every round while you develop.
+
+With coordinates below $2^{29}$ in magnitude, the differences in
+(\ref{proj:ch14:eq:incircle}) fit in 31 bits, the lifted terms in 62, and the
+determinant in fewer than 125 bits, so that it can be evaluated exactly in
+128-bit integers, just as the orientation test of the chapter is exact in 64:
+
+\begin{lstlisting}[style=cuda]
+// > 0 if d is inside the circle through a, b, c (counterclockwise);
+// exact for |coordinates| < 2^29
+HD inline int incircle(int ax, int ay, int bx, int by, int cx, int cy,
+                       int dx, int dy) {
+  int64_t adx = ax - dx, ady = ay - dy, bdx = bx - dx, bdy = by - dy;
+  int64_t cdx = cx - dx, cdy = cy - dy;
+  int64_t al = adx * adx + ady * ady, bl = bdx * bdx + bdy * bdy;
+  int64_t cl = cdx * cdx + cdy * cdy;
+  __int128 det = (__int128)al * (bdx * cdy - cdx * bdy)
+               + (__int128)bl * (cdx * ady - adx * cdy)
+               + (__int128)cl * (adx * bdy - bdx * ady);
+  return (det > 0) - (det < 0);
+}
+\end{lstlisting}
+
+Recent versions of \code{nvcc} accept \code{\_\_int128} in device code; if yours
+does not, form the three 125-bit products from 64-bit halves with
+\code{\_\_umul64hi}. One round of the parallel algorithm consists of a few
+kernels, each of which is a map or a scan:
+\begin{enumerate}\setlength{\itemsep}{1pt}
+\item \emph{Choose.} Each waiting point computes a key for its triangle (say
+  its squared distance to the circumcenter, packed with its index into 64 bits)
+  and an \code{atomicMin} on the triangle's slot selects one point per
+  triangle.
+\item \emph{Split.} A scan over the flags ``this triangle splits'' gives every
+  split triangle the positions of its two new triangles at the end of the
+  arrays (the count, scan and write arrangement of the chapter); one thread
+  per split triangle writes the three children and patches the neighbor
+  pointers, including those of the outer neighbors.
+\item \emph{Relocate.} Each waiting point in a split triangle finds its child
+  with at most two orientation tests.
+\item \emph{Flip.} Each triangle tests its edges with
+  (\ref{proj:ch14:eq:incircle}); a flip involves two triangles, so two flips
+  which share a triangle must not run together. Let each illegal edge be
+  claimed by both of its triangles with an \code{atomicMin} on a round-specific
+  priority (the same local rule as Luby's algorithm and Preis' matching in
+  Chapter~\ref{ch:graphs}), flip the edges which won both claims, relocate the
+  waiting points of the flipped triangles, and repeat until no edge is
+  illegal.
+\end{enumerate}
+Points which fall exactly on an edge need a 2-to-4 split (or two 1-to-2 splits)
+instead; leave them for a later milestone by first testing with random points
+and treating the rare on-edge point in the next round. The enclosing triangle
+must lie far outside the data, with coordinates still below $2^{29}$; when its
+three vertices and their triangles are removed at the end, check that the
+number of triangles is $2n-h-2$, where $h$ is the number of hull vertices,
+since an enclosing triangle which is too small leaves hull edges missing.
+
+For the mesh generator, place points on the boundary of the polygon at spacing
+$h$ and in the interior on a jittered grid of spacing $h$, triangulate, verify
+that every boundary segment is an edge of the triangulation (if not, insert its
+midpoint and retriangulate, which is the first step of Ruppert's refinement),
+and delete the triangles whose centroid lies outside the polygon, using the
+point-in-polygon test of the chapter.
+
+\projectpart{Milestones}
+
+\begin{enumerate}\setlength{\itemsep}{1pt}
+\item The CPU incremental algorithm (point location by walking, Lawson flips)
+  with the exact predicates, and the validation program of the next part.
+\item The parallel algorithm on the CPU, one function per kernel, run serially;
+  this is where the neighbor bookkeeping is debugged.
+\item The same functions as device kernels, validated after every round on
+  small inputs and at the end on large ones.
+\item Measurements: time per point against $n$ for the three distributions,
+  the number of insertion rounds and of flip rounds per insertion round, and
+  the fraction of time in each kernel.
+\item The mesh generator, with a histogram of the smallest angles of the
+  triangles, and the meshes handed to the finite element project.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Every triangle must have positive orientation, and every interior edge must be
+locally Delaunay, which is a check of $O(n)$ predicates and, by the Delaunay
+lemma, a proof that the result is correct. Euler's formula gives $2n-h-2$
+triangles and $3n-h-3$ edges, and twice the sum of the triangle areas (an
+exact integer) must equal twice the area of the convex hull, which the hull
+pipeline and the shoelace formula of the chapter compute independently. For
+points in general position the triangulation is unique, so the edge set must
+equal that of \code{scipy.spatial.Delaunay} or of Shewchuk's Triangle; for
+points with cocircular quadruples (common on a grid), the edge sets may differ
+legitimately, and only the local checks apply.
+
+\projectpart{Extensions}
+
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item Floating-point coordinates with a filtered in-circle predicate and an
+  exact fallback, as in Section~\ref{ch14:sec:exact}, and a count of the
+  inputs which reach the fallback.
+\item Constrained Delaunay triangulation, in which given segments must appear
+  as edges, and Ruppert's refinement for a guaranteed minimum angle; the
+  resulting meshes feed the larger finite element project of
+  Section~\ref{sp:fem}.
+\item The three-dimensional Delaunay tetrahedralization, where flips no longer
+  always succeed and the algorithms become considerably harder.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item M.~de~Berg, O.~Cheong, M.~van~Kreveld and M.~Overmars,
+  \emph{Computational Geometry: Algorithms and Applications}, third edition,
+  Springer, 2008. Chapter~9 covers Delaunay triangulations, the randomized
+  incremental algorithm and its analysis.
+\item J.~R. Shewchuk, \emph{Adaptive precision floating-point arithmetic and
+  fast robust geometric predicates}, Discrete \& Computational Geometry 18(3),
+  1997. The orientation and in-circle predicates, exact and filtered.
+\item M.~Qi, T.-T. Cao and T.-S. Tan, \emph{Computing 2D constrained Delaunay
+  triangulation using the GPU}, ACM SIGGRAPH Symposium on Interactive 3D
+  Graphics and Games (I3D), 2012. Parallel insertion and flipping on a GPU.
+\item J.~Ruppert, \emph{A Delaunay refinement algorithm for quality
+  2-dimensional mesh generation}, Journal of Algorithms 18(3), 1995. The
+  refinement step of the mesh generator.
+\end{itemize}

@@ -1,0 +1,283 @@
+% Suggested project for Chapter 1 (Introduction).
+\suggestedproject{First Monte Carlo Experiments}\label{proj:ch01_introduction}
+
+In this project we write our first complete GPU programs, and I have chosen
+for them a kind of computation which needs nothing from the chapters still to
+come. A Monte Carlo experiment draws a very large number of independent random
+samples, applies a cheap test to each one, and counts the outcomes; there is no
+input to upload, the result is a handful of integers, and the work divides
+among as many threads as we care to launch. Since the answers to the three
+experiments below are known in closed form, the program checks itself, and we
+can watch the statistical error fall as $1/\sqrt{N}$ while the GPU lets $N$
+grow to a size which no single core reaches in reasonable time.
+
+The project belongs after the introduction because it follows the rules which
+the chapter set for the suite of Table~\ref{tab:intro-kernels}: one source file
+compiled for both the host and the device, a check value which both builds must
+agree on, and a measured rate. It also introduces, in a gentle way, the
+question of random numbers on a parallel machine, which the benchmark suite
+answers with its \code{mix64} function and which cuRAND answers with
+counter-based generators such as Philox.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] Estimate $\pi$, the exit probabilities and durations of a random
+  walk, and the birthday probabilities by simulation, on the CPU and the GPU,
+  with counter-based random numbers, and show that the error decreases as
+  $1/\sqrt{N}$.
+\item[Builds on.] Chapter~\ref{ch:intro} (the single-source rule and the
+  kernels of Table~\ref{tab:intro-kernels}), Chapter~\ref{ch:gpu} (grids,
+  blocks and divergence), and the cuRAND paragraph of
+  Chapter~\ref{ch:libraries}.
+\item[Axes.] \exProg{} \exAlgo{}
+\item[Deliverables.] One single-source program per experiment (or one program
+  with three modes), \code{RESULT} lines from at least one CPU and one GPU, a
+  log-log plot of error against $N$, and a two-page report.
+\item[How to check.] Closed-form answers for all three experiments; identical
+  integer counts from the CPU and GPU builds for the same seed.
+\item[Effort and hardware.] One to two weeks; any recent NVIDIA GPU, with the
+  OpenMP build as a complete CPU fallback.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Consider first the classical estimate of $\pi$. If we draw a point $(x,y)$
+uniformly from the unit square, it falls inside the quarter disk
+$x^2+y^2<1$ with probability $p=\pi/4$. With $N$ independent points of which
+$H$ fall inside, the estimate $\hat\pi = 4H/N$ is unbiased, and since $H$ is
+binomial its standard deviation is
+\[
+  \sigma(\hat\pi) = 4\sqrt{\frac{p(1-p)}{N}} \approx \frac{1.642}{\sqrt N}.
+\]
+Thus every additional decimal digit costs a hundred times more points. This is
+the defining weakness of Monte Carlo and, on a GPU, also its opportunity, since
+a hundred times more points is precisely what the hardware offers.
+
+The second experiment is the symmetric random walk of the gambler's ruin. A
+walker starts at an integer $k$ with $0<k<M$ and moves $\pm1$ with equal
+probability until it reaches $0$ or $M$. The probability that it reaches $M$
+first is $k/M$, and the expected number of steps is $k(M-k)$; both are derived
+in Feller's first volume. The walk is interesting to us because its length is
+random, so that the threads of a warp finish at different times, which is
+exactly the situation of the Collatz kernel in Chapter~\ref{ch:gpu}.
+
+The third is the birthday problem. Among $n$ people whose birthdays are
+independent and uniform over $d=365$ days, the probability that at least two
+share a birthday is
+\[
+  P(n) = 1 - \prod_{k=0}^{n-1}\left(1-\frac{k}{d}\right),
+\]
+which first exceeds one half at $n=23$, where $P(23)\approx0.5073$. If instead
+we let people arrive one at a time until a birthday repeats, the expected
+number of arrivals $T$ satisfies
+\[
+  \mathbb E[T] = \sum_{n=0}^{d}\ \prod_{k=0}^{n-1}\left(1-\frac{k}{d}\right),
+\]
+which is about $24.62$ for $d=365$; you should evaluate the sum on the host in
+double precision and use its value, not mine, as the reference.
+
+Finally, a word on the random numbers themselves. A conventional generator
+carries a state from one number to the next, and a parallel program must either
+split that sequence among the threads or give each thread its own generator,
+and both are easy to get wrong. A \emph{counter-based} generator is instead a
+fixed function of a key and a counter, $u = g_{\text{key}}(\text{counter})$;
+it has no state to share, and thread $t$ simply evaluates $g$ at its own
+counters. The Philox and Threefry generators of Salmon et al.\ are built in
+this way from a few rounds of a cheap bijection, and cuRAND offers Philox as
+\code{CURAND\_RNG\_PSEUDO\_PHILOX4\_32\_10}. The \code{mix64} function of our
+suite is the same idea in miniature, since it is the output function of
+SplitMix64 applied to a counter
+(Figure~\ref{proj:ch01_introduction:fig:counter}).
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+  \node[host, minimum width=24mm] (seed) at (0,0) {seed $s$};
+  \node[dev, minimum width=24mm] (ctr) at (0,-12mm) {thread $t$, draw $j$};
+  \node[box, fill=white, minimum width=30mm] (c) at (38mm,-6mm) {counter\\\scriptsize $s + 2(t\cdot C + j)$};
+  \node[box, fill=devc, minimum width=24mm] (g) at (74mm,-6mm) {\code{mix64}\\\scriptsize or Philox rounds};
+  \node[mem, minimum width=24mm] (u) at (108mm,-6mm) {top 24 bits\\\scriptsize $x\in[0,2^{24})$};
+  \draw[flow] (seed.east) -- (c.west);
+  \draw[flow] (ctr.east) -- (c.west);
+  \draw[flow] (c) -- (g);
+  \draw[flow] (g) -- (u);
+  \node[note, anchor=north, text width=110mm] at (56mm,-17mm) {no state is
+  carried between draws, so each value depends only on $(s,t,j)$ and not on
+  the thread count or the order of execution};
+  \foreach \t in {0,...,7} {
+    \draw[fill=gpu!50, draw=black!60] ({\t*13mm+8mm}, -33mm) rectangle ++(11mm,5mm);
+    \node[font=\scriptsize] at ({\t*13mm+13.5mm}, -30.5mm) {$t=\t$};
+    \draw[black!50] ({\t*13mm+13.5mm}, -33mm) -- ({\t*13mm+13.5mm}, -36mm);
+    \node[font=\tiny, anchor=north] at ({\t*13mm+13.5mm}, -36mm) {$j=0,1,\ldots$};
+  }
+\end{tikzpicture}
+\caption{A counter-based random number generator. Every thread computes its
+own counters from its index and the draw number, and maps each counter to a
+random word through a fixed bijection; the CPU and GPU builds therefore see
+the same random numbers.}\label{proj:ch01_introduction:fig:counter}
+\end{figure}
+
+\projectpart{The Problem}
+
+Write three programs, each a single C++ source in the style of
+\code{src/bench}, which take $\log_2 N$ and a seed as arguments.
+\begin{enumerate}
+\item \emph{Pi.} Estimate $\pi$ from $N$ points for $N=2^{20}$ to at least
+  $2^{40}$ on the GPU (fewer on the CPU), and report $\hat\pi$, its error, and
+  the error in units of $\sigma(\hat\pi)$.
+\item \emph{Random walk.} Simulate $N$ independent gambler's-ruin walks with
+  $M=64$, for $k=16$ and for $k=32$, and report the fraction which reach $M$,
+  the mean duration, and a histogram of durations (in bins of 64 steps up to
+  $16M^2$).
+\item \emph{Birthdays.} Estimate $P(n)$ for $n=10,20,23,30,40,50$ and the
+  mean of $T$ for $d=365$, from $N$ trials each.
+\end{enumerate}
+Each program prints a \code{RESULT} line whose check value is an integer
+count, and the CPU and GPU builds must print the same check value for the same
+seed and $N$. The accuracy we want is the statistical one; a result which is
+more than about four standard deviations from the exact answer indicates a
+bug rather than bad luck.
+
+\projectpart{Getting Started}
+
+Begin with $\pi$ and follow the pattern of \code{pi.cpp}, in which the domain
+is cut into chunks and one chunk is one GPU thread or one iteration of the
+OpenMP loop. The listing below is the core of a first version. Note that the
+test is done in 64-bit integer arithmetic on the 24-bit coordinates, so that
+it is exact. In \code{float} the expression \code{x*x + y*y} may be contracted
+into a fused multiply-add on one build and not on the other, and the two
+builds would then disagree on the rare points which lie on the boundary.
+
+\begin{lstlisting}[style=cuda]
+static const int CHUNK = 1 << 16;           // points per chunk
+
+HD static inline uint64_t chunk_hits(uint64_t c, uint64_t seed) {
+  const uint64_t R2 = 1ull << 48;           // (2^24)^2
+  uint64_t h = 0, base = seed + 2 * c * CHUNK;
+  for (int i = 0; i < CHUNK; i++) {
+    uint64_t x = mix64(base + 2 * i) >> 40;      // 24 random bits
+    uint64_t y = mix64(base + 2 * i + 1) >> 40;
+    h += (x * x + y * y < R2);
+  }
+  return h;
+}
+
+#ifdef __CUDACC__
+__global__ void mcpi_k(uint64_t *hits, uint64_t nchunk, uint64_t seed) {
+  uint64_t c = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
+  if (c < nchunk) hits[c] = chunk_hits(c, seed);
+}
+#endif
+// host: H = sum of hits[0..nchunk), pi_hat = 4.0 * H / (nchunk * CHUNK)
+\end{lstlisting}
+
+There are a few pitfalls to expect, all of them instructive.
+\begin{itemize}
+\item \emph{Counts overflow.} At $N=2^{40}$ the total does not fit in 32 bits,
+  and a \code{float} accumulator loses the low digits long before that. Keep
+  the counts in \code{uint64\_t} and sum them as integers.
+\item \emph{The grid of points has a bias.} With 24-bit coordinates the points
+  lie on a lattice, and counting the lattice points in the quarter disk
+  overestimates $\pi$ by about $4/2^{24}\approx2.4\times10^{-7}$, chiefly
+  because the points on the two axes are all counted. The statistical error
+  falls below this at about $2^{45}$ points
+  (Figure~\ref{proj:ch01_introduction:fig:error}). Derive the bias yourself,
+  and then remove it by testing the cell centers,
+  $(2x+1)^2+(2y+1)^2<2^{50}$.
+\item \emph{The array of partial counts.} For $2^{40}$ points and $2^{16}$
+  points per chunk the host sums $2^{24}$ words. This is acceptable, but a
+  reduction inside the block (Chapter~\ref{ch:basic}) or one
+  \code{atomicAdd} per block would be the next step.
+\item \emph{Divergence in the random walk.} One walk per thread makes a warp
+  wait for its longest walk. Draw the steps from the bits of one \code{mix64}
+  word (64 steps per call), measure the walks per second, and then try a
+  scheme in which a thread that finishes starts a new walk, as in the Collatz
+  problems of Chapter~\ref{ch:gpu}.
+\item \emph{Birthdays as bits.} A set of 365 days fits in six 64-bit words, so
+  a trial is a loop of ``test and set a bit'', which is cheap and nearly free
+  of branches. Map a random word to a day with
+  \code{(mix64(c) >> 32) \% 365}; the bias of the modulo is of the order of
+  $365/2^{32}$ and may be ignored here.
+\end{itemize}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.82\textwidth, height=58mm, ymode=log,
+  xlabel={$\log_2 N$}, ylabel={error in $\hat\pi$},
+  xmin=10, xmax=48, ymin=1e-8, ymax=1e-1, grid=major, grid style={black!12},
+  legend pos=north east, legend style={font=\scriptsize},
+  tick label style={font=\scriptsize}, label style={font=\small}]
+  \addplot[series1, thick, domain=10:48, samples=60] {1.642*2^(-x/2)};
+  \addlegendentry{$\sigma(\hat\pi)=1.642/\sqrt N$}
+  \addplot[series3, thick, dashed, domain=10:48, samples=2] {2.38e-7};
+  \addlegendentry{lattice bias of 24-bit points}
+  \addplot[only marks, mark=o, mark size=1.6pt, black!50] coordinates {(45.4,2.38e-7)};
+  \node[font=\scriptsize, anchor=south west, text=black!70] at (axis cs:28,2e-6)
+    {your measured $|\hat\pi-\pi|$ goes here};
+\end{axis}
+\end{tikzpicture}
+\caption{The expected statistical error of the $\pi$ estimate against the
+number of points, and the systematic error of the 24-bit lattice. The two
+cross near $N=2^{45}$; beyond that point more samples do not help until the
+bias is removed.}\label{proj:ch01_introduction:fig:error}
+\end{figure}
+
+\projectpart{Milestones}
+\begin{enumerate}
+\item Build the $\pi$ program for the CPU only, check that $\hat\pi$ is within
+  a few $\sigma$ of $\pi$ for $N=2^{20},\ldots,2^{32}$, and record the points
+  per second for one thread and for all threads.
+\item Build the same source with \code{nvcc}, confirm that the check value
+  equals that of the CPU build bit for bit, and measure points per second
+  for $N$ up to $2^{40}$. Plot $|\hat\pi-\pi|$ against $N$ on the axes of
+  Figure~\ref{proj:ch01_introduction:fig:error}.
+\item Replace \code{mix64} by Philox from the cuRAND device API
+  (\code{curand\_init} with the thread index as the subsequence, then
+  \code{curand\_uniform4}) and compare speed and statistics. You will lose
+  the bitwise agreement with the CPU unless you also use a host
+  implementation of the same generator; explain why.
+\item Write the random walk, first with one walk per thread and then with
+  refilled lanes; report walks per second, and the active lanes per warp from
+  Nsight Compute if you have it.
+\item Write the birthday program and compare $P(n)$ and $\mathbb E[T]$ with
+  the formulas.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+All three experiments have exact answers, so the check is a $z$-score: report
+$(\hat a - a)/\sigma$ for each estimate, where $\sigma$ is the binomial
+standard deviation for a probability, or the sample standard deviation divided
+by $\sqrt N$ for a mean. Over many seeds these values should look like draws
+from a standard normal distribution, and a histogram of a hundred of them is a
+better test of your generator than any single run. In addition, the CPU and
+GPU check values must agree exactly, and changing the number of threads or
+the block size must not change them; if it does, some draw depends on the
+schedule, and the program has a bug.
+
+\projectpart{Extensions}
+\begin{itemize}
+\item Replace the pseudo-random points by a Sobol sequence (cuRAND provides
+  one) and measure how fast the error of $\hat\pi$ now falls. It falls faster
+  than $1/\sqrt N$, though not as fast as $1/N$, since the indicator function
+  of the disk is discontinuous; estimate the exponent from your plot.
+\item Use your generator for the hit-and-run walks of
+  Chapter~\ref{ch:polytopes}, or go on to Monte Carlo neutron transport in
+  Section~\ref{sp:neutron}.
+\item Study what makes a generator good. Section~\ref{sp:spectral} applies the
+  spectral test to linear congruential generators.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}
+\item J.~K. Salmon, M.~A. Moraes, R.~O. Dror and D.~E. Shaw, ``Parallel
+  random numbers: as easy as 1, 2, 3'', \emph{Proc.\ SC11}, ACM, 2011.
+\item D.~E. Knuth, \emph{The Art of Computer Programming}, Vol.~2,
+  \emph{Seminumerical Algorithms}, 3rd ed., Addison-Wesley, 1997, Chapter~3.
+\item W.~Feller, \emph{An Introduction to Probability Theory and Its
+  Applications}, Vol.~1, 3rd ed., Wiley, 1968 (the ruin problem and the
+  expected duration of the game).
+\item G.~L. Steele Jr., D.~Lea and C.~H. Flood, ``Fast splittable
+  pseudorandom number generators'', \emph{Proc.\ OOPSLA 2014}, ACM, 2014
+  (SplitMix64, whose output function is our \code{mix64}).
+\end{itemize}

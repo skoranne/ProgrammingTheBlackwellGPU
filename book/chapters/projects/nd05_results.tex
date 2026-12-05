@@ -1,0 +1,224 @@
+\suggestedproject{Adaptive Mesh Refinement as Nested Data Parallelism, Measured}\label{proj:nd05_results}
+
+This chapter was about measurement: differential correctness before speed, the best of several runs
+on shared machines, warm runs separated from first runs, a computed floor before any profiling, and a
+profile which names the kernel and the line responsible. In this project I would like you to apply the
+same discipline to an algorithm of your own, and adaptive mesh refinement (AMR) is a natural choice
+for the last chapter of this part. An adaptive mesh is a nested, irregular structure which changes at
+every time step: cells are split where the solution varies quickly and merged where it is smooth, so
+the number of cells, their sizes and their neighbors are all data dependent. Yet every operation on it
+(refine, coarsen, balance, find neighbors, apply a stencil) is a map, a scan or a pack over a flat
+list of cells. We shall build it first in one dimension, where the list of cells is ordered and the
+neighbors are adjacent, and then in two, with a quadtree whose leaves are kept in Morton order. The
+result to report is not only the time per step, but whether AMR pays for itself against a uniform grid
+of the same finest resolution, at equal accuracy.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] Implement 1D and then 2D (quadtree) adaptive mesh refinement for an explicit,
+  conservative finite-volume solver, with every mesh operation written as flat segmented operations,
+  and measure it with the methodology of this chapter against a uniform grid.
+\item[Builds on.] Sections~\ref{nesl:sec:exp-diff} (differential correctness),
+  \ref{nesl:sec:exp-kbench} and \ref{nesl:sec:why-nesl} (measuring against hand-written baselines),
+  \ref{nesl:sec:segsum} (floors and profiles); the flattening idiom of
+  Chapter~\ref{ch:nesl-language}.
+\item[Axes.] \exAlgo{} \exProg{} \exArch{}
+\item[Deliverables.] CPU and GPU implementations; a plot of error against number of cells and of
+  error against time, AMR versus uniform; a table of the time per step broken down by operation,
+  with the computed floor of each; a short reproducibility note in the style of the chapter.
+\item[How to check.] Exact conservation of the total mass; the exact solution of linear advection;
+  the partition and balance invariants of the mesh; identical meshes on the CPU and the GPU.
+\item[Effort and hardware.] Three weeks; any recent NVIDIA GPU, and a multicore CPU for the
+  reference and for the fallback.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+We solve a scalar conservation law $u_t + \nabla \cdot \mathbf{f}(u) = 0$ with a finite-volume
+method, in which the unknown of a cell is the average of $u$ over it. In one dimension, take linear
+advection $u_t + a u_x = 0$ with $a > 0$ on the periodic interval $[0,1)$, whose exact solution is
+the translated initial profile $u(x,t) = u_0(x - at)$. Divide the interval into cells of level $\ell$
+and width $h = 2^{-\ell}$; a cell is then the pair $(\ell, i)$, covering $[i h, (i+1) h)$, and the
+mesh is a list of such cells which partition the interval, in left-to-right order. The first-order
+upwind scheme on such a mesh reads
+\[
+  u_i^{\,t+1} = u_i^{\,t} - \frac{a \,\Delta t}{h_i} \bigl( u_i^{\,t} - u_{i-1}^{\,t} \bigr),
+\]
+where $u_{i-1}$ is the left neighbor in the list, whatever its level. Every interface flux
+$a u_{i-1}$ leaves one cell and enters the next, so the total mass $\sum_i h_i u_i$ is conserved
+exactly (up to rounding), and the scheme is stable when $a \Delta t / h_{\min} \le 1$; with one global
+time step the smallest cell sets the step for all of them. (Berger and Oliger's \emph{subcycling},
+in which each level takes its own time step, is an extension.)
+
+The mesh adapts every few steps. A cell is flagged for refinement when an indicator, for example
+the jump $|u_{i+1} - u_i|$ to its neighbor, exceeds a tolerance $\tau_r$, and two sibling cells
+$(\ell, 2j)$ and $(\ell, 2j+1)$ are merged into their parent $(\ell-1, j)$ when both indicators are
+below $\tau_c < \tau_r$. Refinement copies the average of a cell to its two children, and coarsening
+replaces two children by their mean; both transfers preserve the mass exactly. Finally, the mesh is
+kept \emph{2:1 balanced}: neighboring cells differ by at most one level, which keeps the stencils
+simple and the solution smooth across level changes, and which is enforced by refining, repeatedly, any
+cell with a neighbor more than one level finer.
+
+In two dimensions the cells are the leaves of a quadtree over $[0,1)^2$, the cell $(\ell, i, j)$
+covering a square of side $2^{-\ell}$, and the four children of a cell are numbered in Morton (or
+$Z$) order. The \emph{Morton key} of a cell interleaves the bits of $i$ and $j$; if the leaves are
+stored in increasing order of the keys of their lower-left corners at the finest level $L$, the list
+is a \emph{linear quadtree}, and refinement replaces a cell by its four children in place, without
+disturbing the order (Figure~\ref{proj:nd05_results:fig:amr}). The leaf which contains a given point is
+found by a binary search: it is the last leaf whose key does not exceed the point's key at level $L$.
+This one trick gives every neighbor query, since the neighbors of a cell are the leaves which contain
+the points just outside its faces.
+
+\projectpart{The Problem}
+\emph{Part~A (1D):} advect a profile with one smooth part and one discontinuity, for example
+$u_0(x) = \exp(-200(x - 0.3)^2) + \mathbf{1}_{[0.6,\,0.8)}(x)$, once around the periodic interval with
+a CFL number of 0.8, and a maximum level $L$ between 12 and 20. Report the $L^1$ error against the
+exact solution and the time, for AMR and for the uniform grid of level $L$. \emph{Part~B (2D):} on a
+quadtree with $L$ between 10 and 14, advect (or diffuse) a field whose sharp feature is a circle of
+radius 0.15 moving across the unit square, adapting the mesh every few steps. For the diffusion
+variant, $u_t = \kappa \nabla^2 u$, the explicit step needs $\Delta t \lesssim h_{\min}^2 / (4\kappa)$.
+In both parts report the number of leaves over time, the time per step broken down into adaptation
+(flagging, refinement, coarsening, balancing, neighbor finding) and solution update, and the error.
+
+\projectpart{Getting Started}
+The adaptation step is the nested-data-parallel heart of the project. In NESL style, with a cell
+represented by its level and index, refinement is a nested comprehension followed by a
+\texttt{flatten}, exactly like the expansion of the queens frontier in
+Chapter~\ref{ch:nesl-language}:
+\begin{lstlisting}[style=nesl]
+function children((l, i)) = [(l + 1, 2*i), (l + 1, 2*i + 1)];
+
+function refine(cells, flags) =
+  flatten({if f then children(c) else [c] : c in cells; f in flags});
+
+% values move with their cells: piecewise-constant prolongation
+function refine_vals(us, flags) =
+  flatten({if f then [u, u] else [u] : u in us; f in flags});
+\end{lstlisting}
+After flattening, the segment lengths are 1 or 2 (or 1 or 4 in two dimensions), an exclusive scan
+of the lengths gives the position of every output cell, and the write is a scatter by the owning cell
+or a gather by the output cell. Coarsening is a pack: a cell survives unless it is the right half of a
+mergeable sibling pair, and the left half becomes the parent; since siblings are adjacent in the
+ordered list, the test is a comparison with the next cell. Balancing is a loop of
+refinements until no cell is flagged, usually two or three passes, with a reduction to detect the fixed
+point (a host round trip, which you should count).
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=5.4cm, y=5.4cm, font=\scriptsize]
+  \draw[thick] (0,0) rectangle (1,1);
+  \draw (0.5,0) -- (0.5,1); \draw (0,0.5) -- (1,0.5);
+  \draw (0.25,0) -- (0.25,0.5); \draw (0,0.25) -- (0.5,0.25);
+  \draw (0.375,0.25) -- (0.375,0.5); \draw (0.25,0.375) -- (0.5,0.375);
+  \draw (0.75,0) -- (0.75,0.5); \draw (0.5,0.25) -- (1,0.25);
+  \draw (0.25,0.5) -- (0.25,1); \draw (0,0.75) -- (0.5,0.75);
+  \fill[series3!15] (0.25,0.25) rectangle (0.5,0.5);
+  \draw (0.375,0.25) -- (0.375,0.5); \draw (0.25,0.375) -- (0.5,0.375);
+  \draw[series1, thick, -{Stealth[length=1.6mm]}]
+    (0.125,0.125) -- (0.375,0.125) -- (0.125,0.375) -- (0.3125,0.3125) -- (0.4375,0.3125)
+    -- (0.3125,0.4375) -- (0.4375,0.4375) -- (0.625,0.125) -- (0.875,0.125) -- (0.625,0.375)
+    -- (0.875,0.375) -- (0.125,0.625) -- (0.375,0.625) -- (0.125,0.875) -- (0.375,0.875)
+    -- (0.75,0.75);
+  \foreach \p in {(0.125,0.125),(0.375,0.125),(0.125,0.375),(0.3125,0.3125),(0.4375,0.3125),
+    (0.3125,0.4375),(0.4375,0.4375),(0.625,0.125),(0.875,0.125),(0.625,0.375),(0.875,0.375),
+    (0.125,0.625),(0.375,0.625),(0.125,0.875),(0.375,0.875),(0.75,0.75)}
+    \fill[series1] \p circle (0.012);
+  \node[anchor=north] at (0.5,-0.02) {16 leaves in Morton order; levels 1, 2 and 3};
+\end{tikzpicture}\hspace{6mm}%
+\begin{tikzpicture}[x=0.62cm, y=0.62cm, font=\scriptsize]
+  \node[anchor=west] at (0,8.4) {cells and refinement flags};
+  \foreach \f [count=\k from 0] in {0,1,0,0,1} {
+    \pgfmathsetmacro{\shade}{\f==1 ? 30 : 8}
+    \fill[series3!\shade] (\k*1.2,7) rectangle ++(1.2,0.9); \draw[black!50] (\k*1.2,7) rectangle ++(1.2,0.9);
+    \node at (\k*1.2+0.6,7.45) {$c_{\k}$}; \node at (\k*1.2+0.6,6.6) {\f}; }
+  \node[anchor=west] at (0,5.8) {lengths 1 2 1 1 2};
+  \node[anchor=west] at (0,5.0) {exclusive scan 0 1 3 4 5};
+  \node[anchor=west] at (0,4.0) {refined list (7 cells)};
+  \foreach \w/\x/\l in {1.2/0/c_0, 0.6/1.2/, 0.6/1.8/, 1.2/2.4/c_2, 1.2/3.6/c_3, 0.6/4.8/, 0.6/5.4/} {
+    \fill[series1!20] (\x,2.6) rectangle ++(\w,0.9); \draw[black!50] (\x,2.6) rectangle ++(\w,0.9);
+    \node at (\x+\w/2,3.05) {$\l$}; }
+  \draw[decorate, decoration={brace, mirror, amplitude=3pt}] (1.2,2.5) -- (2.4,2.5)
+    node[midway, below=3pt] {$c_1$};
+  \draw[decorate, decoration={brace, mirror, amplitude=3pt}] (4.8,2.5) -- (6.0,2.5)
+    node[midway, below=3pt] {$c_4$};
+  \node[anchor=north west, text width=4.2cm] at (0,1.5) {children replace their parent in place, so the
+    order of the list, and hence all the neighbor relations, is preserved};
+\end{tikzpicture}
+\caption{Left: a 2:1 balanced linear quadtree. The shaded cell was refined to level~3, which forced
+its level-1 neighbors to the east and to the north down to level~2; the leaves are stored in the order
+of the Morton curve drawn through their centers. Right: refinement in one dimension as nested data
+parallelism. Each cell produces one or two cells, an exclusive scan of the lengths gives the output
+positions, and the children take the place of their parent in the ordered list.}
+\label{proj:nd05_results:fig:amr}
+\end{figure}
+
+On the GPU, keep the mesh as structure-of-arrays (levels, indices or Morton keys, values), use
+CUB or Thrust scans for the offsets, and write one kernel per operation before you think of fusing
+anything. In two dimensions use 64-bit Morton keys (two 31-bit coordinates interleaved), computed with
+the usual bit-spreading shifts and masks. The neighbor query by binary search costs $O(\log N)$ per
+face for $N$ leaves; build a neighbor table once after each adaptation and reuse it for all the time
+steps until the next one. For the solution update in two dimensions, compute every face flux exactly
+once, from the side of the finer cell when the levels differ, and add it to one cell and subtract it
+from the other: that is what makes the scheme conservative across level changes.
+
+Then measure, in the order the chapter followed. Compute the floor of every operation first: a
+refinement pass reads and writes each leaf's key, level and value once, and so cannot be faster than
+the corresponding bytes divided by the streaming bandwidth you measured (do measure it; do not quote a
+data sheet). Time warm runs, best of five, and report the first run separately. Count the kernels and
+the host synchronizations per adaptation with Nsight Systems; the balancing loop and the reduction
+that sizes every output are the usual sources of host round trips. Only then optimize the operation
+that is farthest above its floor.
+
+\projectpart{Milestones}
+\begin{enumerate}[leftmargin=1.6em, itemsep=1pt]
+\item 1D on the CPU: the ordered cell list, refine, coarsen and balance written with maps, scans and
+  packs; the upwind solver; the uniform-grid baseline; the error and conservation checks.
+\item The error-versus-cells and error-versus-time plots for Part~A, for three tolerances and three
+  maximum levels, on the CPU.
+\item 1D on the GPU, checked against the CPU mesh after every adaptation (the meshes must be
+  identical), with the per-operation timings and floors.
+\item 2D on the CPU and then on the GPU: Morton keys, refinement and coarsening by quadruples, 2:1
+  balance, neighbor tables by binary search, and the conservative face fluxes.
+\item The moving-circle runs of Part~B: leaves over time, time per step by operation, and the
+  comparison with a uniform grid of level $L$ (up to the level at which the uniform grid no longer
+  fits in memory, which is itself a result worth reporting).
+\item A reproducibility note: the scripts, seeds, machine, compiler versions and the exact commands
+  that produce every number and plot in your report.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+The total mass $\sum_i h_i u_i$ (or $\sum h_i^2 u_i$ in two dimensions) must stay constant to within a
+few ulps of its magnitude per step, through solution updates, refinements and coarsenings alike; plot
+its relative drift over the run. In Part~A, after one period the exact solution is the initial
+profile, so the $L^1$ error is computed exactly; on the uniform grid, first-order upwind converges like
+$h^{1/2}$ in $L^1$ near the discontinuity and like $h$ on the smooth part, and your AMR results should
+show the same rates in terms of the finest cell. Check the mesh invariants after every adaptation:
+the leaves partition the domain (their sizes sum to one, and consecutive leaves are contiguous), the
+list is sorted by Morton key, and no two face neighbors differ by more than one level. Finally, as in
+the differential tests of Section~\ref{nesl:sec:exp-diff}, the CPU and the GPU must produce
+\emph{identical} meshes, key for key, since the flags are computed from identical values if the
+solution update is evaluated in the same order; where they differ, find the first step at which they
+diverge.
+
+\projectpart{Extensions}
+\begin{itemize}[leftmargin=1.4em, itemsep=1pt]
+\item Berger--Oliger subcycling in time, in which every level advances with its own time step; this
+  turns one global step into a recursive schedule, another nested-parallel structure.
+\item A second-order scheme (MUSCL reconstruction with a limiter) and the 2D Euler equations, the
+  subject of the finite-volume project of Section~\ref{sp:fvm}.
+\item The refinement trees of adaptive quadrature in Section~\ref{sp:quadrature}, and the geometric
+  multigrid hierarchy of Section~\ref{sp:fdm}, use the same level-by-level packing.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}[leftmargin=1.4em, itemsep=1pt]
+\item Marsha J. Berger and Joseph Oliger, \emph{Adaptive Mesh Refinement for Hyperbolic Partial
+  Differential Equations}, Journal of Computational Physics 53(3), 1984.
+\item Marsha J. Berger and Phillip Colella, \emph{Local Adaptive Mesh Refinement for Shock
+  Hydrodynamics}, Journal of Computational Physics 82(1), 1989.
+\item Carsten Burstedde, Lucas C. Wilcox and Omar Ghattas, \emph{p4est: Scalable Algorithms for
+  Parallel Adaptive Mesh Refinement on Forests of Octrees}, SIAM Journal on Scientific Computing
+  33(3), 2011. Linear octrees, Morton order and 2:1 balance at scale.
+\item Randall J. LeVeque, \emph{Finite Volume Methods for Hyperbolic Problems}, Cambridge University
+  Press, 2002. The upwind scheme, conservation and the CFL condition.
+\end{itemize}

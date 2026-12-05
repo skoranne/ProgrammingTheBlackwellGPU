@@ -1,0 +1,239 @@
+% Suggested project for ch21_floorplanning: parallel annealing and parallel tempering.
+\suggestedproject{Parallel Annealing and Parallel Tempering for Sequence Pairs}\label{proj:ch21_floorplanning}
+
+The floorplanner of this chapter runs thousands of chains which never speak to
+one another, and its answer is the best of them. In this project we ask
+whether the chains can do better by cooperating, and how one should measure
+``better'' when the GPU makes chains cheap. We compare three ways of spending
+the same budget of move evaluations: independent annealing chains as in
+Figure~\ref{fig:ch21chains}, independent chains which periodically restart from
+the best state found so far, and \emph{parallel tempering} (replica exchange),
+in which a ladder of chains at fixed temperatures exchanges states so that a
+good configuration found at a high temperature can drift down to a low one.
+The project goes beyond Project~R\thechapter.2 of the exercises in three
+directions: a cost which includes wirelength, real benchmark instances of 33 to
+300 blocks, and a measurement of quality against time with error bars, which is
+the only fair way to compare stochastic searches.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A GPU floorplanner with three search strategies (independent
+chains, restarts, parallel tempering), an area-plus-wirelength cost, and a
+quality-against-time comparison of the strategies on the CPU and the GPU.
+\item[Builds on.] The sequence pair and its evaluation
+(Figure~\ref{fig:ch21sp}), threshold accepting and counter-based random
+numbers, the one-chain-per-thread kernel (Figure~\ref{fig:ch21chains}), and
+the profiling of Chapter~\ref{ch:profiling}.
+\item[Axes.] \exProg{} \exAlgo{}
+\item[Deliverables.] Code in the conventions of the book's suite (one source,
+CPU and GPU drivers, a check value); a report with time-to-target curves for
+each strategy, the acceptance rates of the replica exchanges, and the best
+floorplans drawn.
+\item[How to check.] Exhaustive enumeration of a five-block instance against
+the Boltzmann distribution; bitwise agreement of the CPU and GPU builds; the
+lower bound given by the total block area.
+\item[Effort and hardware.] Two to three weeks; any recent NVIDIA GPU, or the
+CPU build alone.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Simulated annealing at a fixed temperature $T$ is a Markov chain whose
+stationary distribution is the Boltzmann distribution,
+$\pi_T(s) \propto e^{-E(s)/T}$, where $E$ is the cost of the state $s$. At a
+high temperature the chain moves freely but its typical states are poor; at a
+low one its typical states are good but it is trapped in whichever valley it
+happens to occupy. Annealing lowers $T$ along one chain and hopes to settle in
+a deep valley. \emph{Parallel tempering} keeps $R$ replicas at fixed
+temperatures $T_1 < T_2 < \cdots < T_R$, writes $\beta_i = 1/T_i$, and after
+every epoch of ordinary moves proposes to exchange the states of two
+neighboring replicas $i$ and $i+1$, accepting with probability
+\[
+  P_{\mathrm{swap}} = \min\Bigl(1,\
+    \exp\bigl[(\beta_i - \beta_{i+1})\,(E_i - E_{i+1})\bigr]\Bigr).
+\]
+Since $\beta_i > \beta_{i+1}$, a swap which brings the lower cost to the
+colder replica is always accepted. The rule satisfies detailed balance for the
+product distribution $\prod_i \pi_{T_i}$, so every replica still samples its
+own Boltzmann distribution, while configurations perform a random walk in
+temperature. The quality of a ladder is judged by the acceptance rate of the
+swaps between neighbors (a common target is 20 to 40\,\%, reached with a
+roughly geometric ladder) and by the number of \emph{round trips} which a
+configuration makes from the coldest to the hottest replica and back.
+
+The cost of a floorplan with nets is usually
+\[
+  E = A + \lambda W, \qquad
+  W = \sum_{e} \bigl(\max_{b \in e} x_b - \min_{b \in e} x_b\bigr)
+            + \bigl(\max_{b \in e} y_b - \min_{b \in e} y_b\bigr),
+\]
+where $A$ is the area of the bounding box, $W$ the half-perimeter wirelength of
+the nets measured between block centers (and pads, if the instance has them),
+and $\lambda$ a weight which you fix by normalizing both terms by their means
+over random floorplans. Threshold accepting, as used in this chapter, is the
+integer analogue of annealing, but it has no stationary distribution, and so
+for parallel tempering we need the Metropolis rule itself, accepting a move of
+cost change $\Delta > 0$ with probability $e^{-\Delta/T}$.
+
+\projectpart{The Problem}
+
+The instances are the MCNC blocks \code{ami33} and \code{ami49} and the GSRC
+instances \code{n100}, \code{n200} and \code{n300}, in the formats distributed
+with them (blocks with sizes, nets with their blocks and pads), together with
+the 20-block instance of this chapter. For each instance and each strategy,
+run $C$ chains in total, with $C$ from 2{,}048 to 131{,}072 (for tempering, $C
+= E \cdot R$, that is $E$ independent ensembles of $R$ replicas), and record the
+best cost found as a function of wall-clock time. Repeat every configuration
+with at least 20 different seeds. The output is, for each strategy, the
+fraction of seeds which have reached a target cost (say within 2\,\% of the
+best cost you have ever seen for that instance) as a function of time, on the
+GPU and on all the threads of the host.
+
+\projectpart{Getting Started}
+
+The cooperation between chains forces the first change to the chapter's
+program: the state of a chain must outlive a kernel launch. Keep $\Gamma_+$,
+$\Gamma_-$ and the current cost of every chain in device arrays, laid out with
+the chain index fastest (\code{gp[pos * C + chain]}) so that a warp reads one
+position of 32 chains in a single transaction, load them into the thread's
+private arrays at the start of an epoch and write them back at its end. An
+epoch is one launch of a few hundred to a few thousand moves per chain; between
+epochs a small kernel (or the host, for a first version) performs the
+exchanges. A simple and effective device implementation swaps
+\emph{temperatures} rather than states, keeping a permutation
+\code{temp\_of[chain]} per ensemble, and alternates the pairs
+$(1,2), (3,4), \ldots$ with $(2,3), (4,5), \ldots$ on even and odd epochs.
+The arrangement is shown in Figure~\ref{proj:ch21_floorplanning:fig:pt}.
+
+Determinism needs care. The Metropolis test compares $u < e^{-\Delta/T}$, and
+\code{expf} may round differently on the host and the device. Write the test
+as $\Delta < -T \ln u$ instead and tabulate $-\ln u$ on the host for the 1{,}024
+values $u_j = (j + \tfrac{1}{2}) / 1024$, scaled to integers and uploaded once;
+the top ten bits of a \code{mix64} draw select $j$, and with integer costs and
+temperatures held in fixed point the whole test becomes an integer comparison.
+The table changes each acceptance probability by at most $1/1024$, which is
+harmless for optimization but can be seen by the sampling test below after a
+long run; for that test use a table of $2^{16}$ entries. The same trick serves
+for the swap test. The wirelength needs the nets of each
+block in compressed sparse row form, read-only and shared by all chains, and
+after a move only the nets of the moved blocks need to be recomputed; for the
+first version, however, recompute all of them, and measure later what the
+incremental version saves.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[
+  rep/.style={draw=black!60, fill=devc, minimum width=13mm, minimum height=5mm, inner sep=1pt, font=\scriptsize},
+  ep/.style={draw=black!40, fill=memc, minimum width=13mm, minimum height=5mm, inner sep=1pt, font=\scriptsize}]
+  \foreach \i/\t in {1/T_1\ \text{(cold)},2/T_2,3/T_3,4/T_4\ \text{(hot)}} {
+    \node[note, anchor=east] at (-0.2,4.2-1.0*\i) {$\t$};
+  }
+  \foreach \e in {0,1,2,3} {
+    \foreach \i in {1,2,3,4} {
+      \node[rep] (r\e\i) at (2.6*\e+0.9, 4.2-1.0*\i) {epoch};
+    }
+    \node[note] at (2.6*\e+0.9, 3.75) {launch \e};
+  }
+  % exchanges between epochs
+  \foreach \e/\nx in {0/1,1/2,2/3} {
+    \pgfmathsetmacro{\xm}{2.6*\e+2.2}
+    \foreach \i in {1,2,3,4} \draw[flow, black!45] (r\e\i.east) -- (r\nx\i.west);
+  }
+  % even pairs after epoch 0, odd pairs after epoch 1, even after 2
+  \draw[bus, accent, thick] (2.2,3.05) -- (2.2,2.35);
+  \draw[bus, accent, thick] (2.2,1.05) -- (2.2,0.35);
+  \draw[bus, accent, thick] (4.8,2.05) -- (4.8,1.35);
+  \draw[bus, accent, thick] (7.4,3.05) -- (7.4,2.35);
+  \draw[bus, accent, thick] (7.4,1.05) -- (7.4,0.35);
+  \node[note, text=accent] at (2.2,-0.35) {pairs (1,2), (3,4)};
+  \node[note, text=accent] at (4.8,-0.35) {pair (2,3)};
+  \node[note, text=accent] at (7.4,-0.35) {pairs (1,2), (3,4)};
+  % device arrays
+  \node[mem, minimum width=27mm, anchor=west] (st) at (10.0,2.7) {\code{gp}, \code{gm}: $C \times n$\\chain index fastest};
+  \node[mem, minimum width=27mm, anchor=west] (co) at (10.0,1.3) {\code{cost[C]},\\ \code{temp\_of[C]}};
+  \node[note, anchor=west, text width=27mm] at (10.0,0.1) {exchange kernel swaps temperatures, not states};
+\end{tikzpicture}
+\caption{Parallel tempering on the GPU for one ensemble of four replicas. Each
+launch runs an epoch of moves on every replica (one thread each); between
+launches, neighboring replicas propose an exchange (red), alternating the even
+and the odd pairs. The states persist in device arrays, and an accepted
+exchange swaps two entries of \code{temp\_of}.}
+\label{proj:ch21_floorplanning:fig:pt}
+\end{figure}
+
+Two pitfalls are worth knowing in advance. First, the floorplanner's moves are
+only meaningful relative to the size of the cost; a ladder which is good for
+\code{ami33} will be useless for \code{n300}. Calibrate the ladder from the
+distribution of $|\Delta|$ of random moves at the start (set $T_R$ so that
+most uphill moves are accepted and $T_1$ so that almost none are), and then
+adjust the interior temperatures until the swap acceptance is roughly uniform
+along the ladder. Second, the comparison must be at equal cost: count the
+move evaluations of every strategy, including the work of the exchanges and of
+the launches, and plot against time, not against moves.
+
+\projectpart{Milestones}
+
+\begin{enumerate}
+\item Readers for the benchmark formats, the area-plus-wirelength cost, and a
+CPU version of the chapter's independent chains with this cost; draw the best
+floorplan of \code{ami33}.
+\item The GPU version with persistent device state and epochs; check that with
+no exchanges it reproduces the chains of the CPU build bit for bit, whatever
+the epoch length.
+\item Restarts from the best state every $k$ epochs, and parallel tempering
+with a calibrated geometric ladder; record the swap acceptance of every pair
+and the round trips.
+\item Time-to-target curves for the three strategies on all instances, on the
+GPU and on the CPU, with 20 or more seeds each.
+\item Profile the epoch kernel with Nsight Compute for $n = 300$, where the
+private arrays no longer fit comfortably, and try a warp-per-chain or a
+shared-memory layout of the sequences.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Parallel tempering has a sharp test. For a five-block instance there are only
+$(5!)^2 = 14{,}400$ sequence pairs, so you can enumerate them all, compute the
+cost of each, and obtain the exact Boltzmann distribution of the cost at every
+temperature of the ladder. Run your tempering code on this instance for a long
+time with the minimization switched off (keep sampling instead of keeping the
+best) and compare the histogram of the cost seen by each replica with the exact
+distribution; a $\chi^2$ test will detect a wrong swap rule, a biased move set
+or a lost replica at once. For the large instances, check that the best area is
+never below the total block area, that the CPU and GPU builds report the same
+best cost for the same seeds and epoch length, and that your best results are
+in the range reported in the floorplanning literature for the same instances
+and cost (taking care that the cost really is the same).
+
+\projectpart{Extensions}
+
+\begin{itemize}
+\item \emph{Fixed outline.} Real floorplans have a given die. Add a penalty for
+exceeding a fixed outline of 10\,\% white space and an aspect ratio of one, and
+measure how often each strategy finds a legal floorplan.
+\item \emph{Soft blocks.} Let each block take one of several shapes of the
+same area, as a further move, and measure the improvement in dead space.
+\item \emph{Exhaustive search for small instances.} For seven or eight blocks
+the $(n!)^2$ sequence pairs can be enumerated on the GPU in parallel, as in the
+partitioned searches of Chapter~\ref{ch:basic}; use the true optimum to
+measure how far the heuristics are from it.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}
+\item R.~H.~Swendsen and J.-S.~Wang, ``Replica Monte Carlo simulation of spin
+glasses'', \emph{Physical Review Letters}, 57(21), 1986. The origin of replica
+exchange.
+\item K.~Hukushima and K.~Nemoto, ``Exchange Monte Carlo method and
+application to spin glass simulations'', \emph{Journal of the Physical Society
+of Japan}, 65(6), 1996. Parallel tempering in the form used here.
+\item D.~J.~Earl and M.~W.~Deem, ``Parallel tempering: theory, applications,
+and new perspectives'', \emph{Physical Chemistry Chemical Physics}, 7, 2005.
+A review, with advice on choosing the temperatures.
+\item S.~N.~Adya and I.~L.~Markov, ``Fixed-outline floorplanning: enabling
+hierarchical design'', \emph{IEEE Transactions on Very Large Scale Integration
+(VLSI) Systems}, 11(6), 2003. Sequence-pair annealing with fixed outlines on
+the MCNC and GSRC instances.
+\end{itemize}

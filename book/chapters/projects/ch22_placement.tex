@@ -1,0 +1,251 @@
+% Suggested project for ch22_placement: electrostatic density by an FFT Poisson solve.
+\suggestedproject{Electrostatic Placement Density by a Fast Poisson Solve}\label{proj:ch22_placement}
+
+The quadratic placer of this chapter leaves the cells piled on top of one
+another, and its outer loop must spread them before it solves again. In this
+project we build the spreading force of the modern analytic placers, in which
+the cells are treated as positive charges, the placement density as a charge
+distribution, and the overlap as electrostatic energy. The potential is the
+solution of a Poisson equation on the die, which a pair of fast cosine
+transforms solves in $O(M^2 \log M)$ operations on an $M \times M$ grid, and
+the force on each cell is the electric field at its position. Every step is
+data parallel: a scatter of the cells into bins, transforms of the bin grid, a
+pointwise division, inverse transforms and a gather back to the cells. Thus
+the density step joins the PCG solve of Figure~\ref{fig:ch22pcg} as a second
+inner loop that belongs on the GPU, and together with a smooth wirelength it
+gives a complete, if simple, global placer.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A GPU implementation of the electrostatic density penalty of
+ePlace (density map, spectral Poisson solve, field, energy and gradient), and
+a small global placer which combines it with a smooth wirelength model.
+\item[Builds on.] The analytic formulation and Figure~\ref{fig:ch22pcg} of this
+chapter, cuFFT (Chapter~\ref{ch:libraries} and Section~\ref{cudax:sec:cufft}),
+atomics and histograms (Chapter~\ref{ch:optimization}).
+\item[Axes.] \exProg{} \exAlgo{}
+\item[Deliverables.] The density and field kernels with a CPU reference; the
+placer; a report with the time of each step against the number of cells and
+the grid size, and plots of the density map and the cell positions at several
+iterations.
+\item[How to check.] Manufactured solutions of the Poisson equation, which the
+spectral solver must reproduce to rounding; a finite-difference check of the
+gradient; the near cancellation of the total force.
+\item[Effort and hardware.] Three weeks; any recent NVIDIA GPU, with an FFTW or
+naive-transform CPU version as the fallback.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Divide the die, of width $W$ and height $H$, into $M \times M$ bins of size
+$w_b \times h_b$. The \emph{density} of bin $(j, k)$ is the area of all cells
+overlapping it, divided by the bin area,
+\[
+  \rho_{jk} = \frac{1}{w_b h_b} \sum_i \bigl|\, R_i \cap B_{jk} \bigr| ,
+\]
+where $R_i$ is the rectangle of cell $i$ and $B_{jk}$ that of the bin. A legal
+placement needs $\rho_{jk} \le 1$ everywhere, or below a target density
+$\rho_t < 1$. ePlace interprets $\rho$ as a charge density and the
+\emph{potential} $\psi$ as the solution of
+\[
+  \nabla^2 \psi = -(\rho - \bar\rho), \qquad
+  \frac{\partial \psi}{\partial n} = 0 \text{ on the boundary,}
+\]
+where $\bar\rho$ is the mean density; subtracting it is the solvability
+condition of the Neumann problem. The density penalty is the potential energy
+$N = \tfrac{1}{2}\sum_i q_i \psi(x_i, y_i)$, where $q_i$ is the area of cell
+$i$, and its gradient with respect to the position of cell $i$ is
+$-q_i \mathbf{E}(x_i, y_i)$, with the field $\mathbf{E} = -\nabla \psi$. A
+gradient step therefore moves each cell along the field, away from the crowded
+regions, which is exactly the spreading the quadratic placer lacked.
+
+On a rectangle with Neumann boundaries the eigenfunctions of the Laplacian are
+cosines, and the solution is a three-line formula. Write $\omega_u = \pi u / W$
+and $\nu_v = \pi v / H$ and expand the density in the cosine series
+\[
+  \rho(x, y) = \sum_{u, v} a_{uv} \cos(\omega_u x) \cos(\nu_v y);
+\]
+then
+\[
+  \psi = \sum_{(u,v) \ne (0,0)} \frac{a_{uv}}{\omega_u^2 + \nu_v^2}
+         \cos(\omega_u x) \cos(\nu_v y), \qquad
+  E_x = \sum_{(u,v) \ne (0,0)} \frac{a_{uv}\, \omega_u}{\omega_u^2 + \nu_v^2}
+         \sin(\omega_u x) \cos(\nu_v y),
+\]
+and $E_y$ is obtained by exchanging the roles of the two coordinates. Sampled at
+the bin centers, $x_j = (j + \tfrac{1}{2}) w_b$, the forward expansion is a
+two-dimensional DCT-II of the bin densities, $\psi$ is an inverse DCT (a
+DCT-III) of the scaled coefficients, and $E_x$ is an inverse transform with a
+sine in $x$ and a cosine in $y$. Each costs $O(M^2 \log M)$ through the FFT.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[node distance=4mm]
+  % bins with cells
+  \begin{scope}[scale=0.55]
+    \foreach \i in {0,...,6} {\draw[black!30] (\i,0) -- (\i,6); \draw[black!30] (0,\i) -- (6,\i);}
+    \fill[accent!20] (2,2) rectangle (4,4);
+    \draw[draw=gpudark, fill=devc, opacity=0.9] (1.4,1.7) rectangle (3.1,2.6);
+    \draw[draw=gpudark, fill=devc, opacity=0.9] (2.3,2.5) rectangle (3.4,3.8);
+    \draw[draw=gpudark, fill=devc, opacity=0.9] (3.2,2.1) rectangle (4.6,3.0);
+    \draw[draw=gpudark, fill=devc, opacity=0.9] (0.5,4.2) rectangle (1.5,5.1);
+    \draw[draw=gpudark, fill=devc, opacity=0.9] (4.3,0.6) rectangle (5.6,1.4);
+    \foreach \x/\y/\dx/\dy in {2.8/2.9/-0.9/0.9, 3.9/2.6/1.0/0.2, 2.0/2.0/-0.9/-0.7}
+      \draw[flow, accent] (\x,\y) -- ++(\dx,\dy);
+    \node[note] at (3,-0.6) {$M \times M$ bins; cells as charges};
+    \node[note, text=accent] at (3,6.5) {field pushes cells out of dense bins};
+  \end{scope}
+  % pipeline
+  \begin{scope}[xshift=6.0cm, yshift=3.4cm]
+    \node[dev, minimum width=40mm] (s1) at (0,0) {1. scatter: $\rho_{jk}$ (atomics)};
+    \node[dev, minimum width=40mm, below=of s1] (s2) {2. 2D DCT-II: $a_{uv}$};
+    \node[dev, minimum width=40mm, below=of s2] (s3) {3. divide by $\omega_u^2 + \nu_v^2$};
+    \node[dev, minimum width=40mm, below=of s3] (s4) {4. three inverse transforms:\\ $\psi$, $E_x$, $E_y$};
+    \node[dev, minimum width=40mm, below=of s4] (s5) {5. gather: $q_i \mathbf{E}(x_i, y_i)$};
+    \foreach \a/\b in {s1/s2, s2/s3, s3/s4, s4/s5} \draw[flow] (\a) -- (\b);
+    \node[mem, minimum width=22mm, right=6mm of s1] (cells) {$x_i, y_i$, sizes};
+    \node[mem, minimum width=22mm, right=6mm of s3] (grid) {bin grids\\$M^2$ floats each};
+    \node[host, minimum width=22mm, right=6mm of s5] (opt) {optimizer step\\with wirelength};
+    \draw[flow] (cells) -- (s1);
+    \draw[flow, black!45] (grid) -- (s2.east);
+    \draw[flow, black!45] (grid) -- (s4.east);
+    \draw[flow] (s5) -- (opt);
+    \draw[flow, dashed] (opt.north) -- (cells.south);
+  \end{scope}
+\end{tikzpicture}
+\caption{The electrostatic density step. Left: cells overlapping a grid of
+bins; the shaded bins are over the target density, and the field (red) pushes
+their cells outward. Right: the five data-parallel steps of one density
+evaluation, of which steps 2 to 4 are fast transforms of the bin grid and
+steps 1 and 5 are a scatter and a gather over the cells.}
+\label{proj:ch22_placement:fig:pipe}
+\end{figure}
+
+\projectpart{The Problem}
+
+Implement a function which, given the positions and sizes of $n$ movable cells
+(and the rectangles of fixed macros, which contribute density but receive no
+force) on an $M \times M$ grid, returns the density map, the energy $N$, the
+overflow
+\[
+  \tau = \frac{\sum_{jk} \max(\rho_{jk} - \rho_t, 0)\, w_b h_b}{\sum_i q_i},
+\]
+and the gradient of $N$ with respect to every cell position. Sizes of interest
+are $n$ from $10^4$ to $2 \times 10^6$ cells and $M$ from 128 to 2{,}048, a
+power of two. Then build a global placer which minimizes $f = \mathcal{W} +
+\lambda N$, where $\mathcal{W}$ is the weighted-average (WA) wirelength
+\[
+  \mathcal{W}_x(e) = \frac{\sum_{i \in e} x_i e^{x_i/\gamma}}{\sum_{i \in e}
+  e^{x_i/\gamma}} - \frac{\sum_{i \in e} x_i e^{-x_i/\gamma}}{\sum_{i \in e}
+  e^{-x_i/\gamma}},
+\]
+a smooth approximation of the span of net $e$ which tends to it as $\gamma \to
+0$ (plus the same in $y$). Start with $\lambda$ small, increase it after every
+iteration, and stop when $\tau \le 0.1$. The netlists may be synthetic (a grid
+netlist with random extra nets, as in Project~R\thechapter.1) or real ones from
+the ISPD 2005 placement contest.
+
+\projectpart{Getting Started}
+
+Write the Poisson solver first, on the grid alone, and test it before any cell
+exists. cuFFT has no cosine transform, but a DCT-II of length $M$ can be
+computed with one complex FFT of length $M$: reorder the input as
+$v_m = x_{2m}$ and $v_{M-1-m} = x_{2m+1}$ for $0 \le m < M/2$, take the FFT
+$V$ of $v$, and multiply $V_k$ by $e^{-i\pi k/(2M)}$; the real part is the
+DCT-II coefficient $X_k = \sum_{m} x_m \cos\bigl(\pi k (2m+1)/(2M)\bigr)$
+(Makhoul's algorithm; scale it by $2/M$, or as your expansion requires). The inverse runs the steps
+backwards, and the two-dimensional transform applies the one-dimensional one
+along the rows and then along the columns, which is a batched cuFFT plan in
+each direction with a transpose or a strided layout between them. The
+sine-cosine transform for $E_x$ can be reduced to the cosine one by reversing
+the order of the coefficients in $u$ and alternating the signs of the
+results in $j$, which saves writing a third transform; derive this identity
+(from $\sin(\pi(M-u)(j+\frac{1}{2})/M)$) yourself and test it.
+
+The scatter is a two-dimensional histogram with fractional weights, one per
+(cell, overlapped bin) pair. A cell no larger than a bin touches at most four
+bins, and the obvious kernel gives one thread per cell and adds the four
+overlap areas with \code{atomicAdd}. Floating-point atomics make the density
+map depend on the order of the additions, so for a reproducible result
+accumulate in 64-bit fixed point with integer atomics, as the histogram of
+Chapter~\ref{ch:optimization} accumulates counts. Cells much smaller than a
+bin produce a rough density; ePlace stretches every cell to at least the bin
+size and scales its charge to keep its area, and you should do the same. The
+gather is the mirror image: each cell reads $E_x$ and $E_y$ in the bins which
+it overlaps, weighted by the overlap.
+
+For the optimizer, plain gradient descent with a step chosen by a line search
+is enough to start; ePlace uses Nesterov's method with a step predicted from an
+estimate of the Lipschitz constant, and you can add it in a later milestone.
+Keep the whole iteration on the device. The lesson of this chapter's
+measurements about scalars returned to the host applies here too, because the
+energy, the overflow and the step size are reductions which the next kernel
+needs.
+
+\projectpart{Milestones}
+
+\begin{enumerate}
+\item A CPU reference: density by exact overlaps, a naive $O(M^3)$ separable
+cosine transform, the potential and the field; test it on manufactured
+solutions with $M = 64$.
+\item The GPU Poisson solver with cuFFT and Makhoul's reordering; the time of
+the transforms against $M$, and the comparison with the reference.
+\item The scatter and gather kernels, with floating-point and with fixed-point
+atomics; the energy and the gradient; a finite-difference check of the
+gradient.
+\item The global placer with WA wirelength and gradient descent; pictures of
+the spreading and a curve of $\tau$ and of the HPWL against the iteration.
+\item Nesterov's method, and a breakdown of the time of an iteration into
+wirelength, scatter, transforms and gather for the largest design you can
+load.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+The spectral solver is exact for any density that is a finite cosine series.
+Take $\rho = \cos(\omega_u x)\cos(\nu_v y)$ sampled at the bin centers for a
+few $(u, v)$; the solver must return $\psi = \rho / (\omega_u^2 + \nu_v^2)$ and
+the corresponding field to within the rounding of single precision, and any
+mistake in the reordering, the twiddle factors or the normalization shows at
+once. Check the energy two ways, as $\tfrac{1}{2}\sum_{jk}\rho_{jk}\psi_{jk}\,
+w_b h_b$ on the grid and through Parseval's identity from the coefficients.
+Check the gradient of $N$ with respect to a few cell positions by central
+differences of $N$, with a displacement of a small fraction of a bin. Since
+the forces are internal to the charge distribution, the total force
+$\sum_i q_i \mathbf{E}_i$ should be small compared with $\sum_i q_i
+|\mathbf{E}_i|$; it is not exactly zero on a grid, but if it grows with $M$
+something is wrong. Finally, the placer should reduce the overflow
+monotonically once $\lambda$ is large enough, without increasing the HPWL by
+more than a modest factor.
+
+\projectpart{Extensions}
+
+\begin{itemize}
+\item \emph{Mixed precision.} Run the transforms in half precision on large
+grids and measure the effect on the forces and on the final HPWL.
+\item \emph{Mixed-size placement.} Let the macros move as well, with their
+charge scaled down at first, as ePlace-MS does.
+\item \emph{Finite differences instead of transforms.} Solve the same Poisson
+problem with geometric multigrid, as in Section~\ref{sp:fdm}, and compare the
+accuracy and the time with the spectral solver at equal $M$.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}
+\item J.~Lu, P.~Chen, C.-C.~Chang, L.~Sha, D.~J.-H.~Huang, C.-C.~Teng and
+C.-K.~Cheng, ``ePlace: electrostatics-based placement using fast Fourier
+transform and Nesterov's method'', \emph{ACM Transactions on Design Automation
+of Electronic Systems}, 20(2), 2015. The formulation of this project.
+\item Y.~Lin, S.~Dhar, W.~Li, H.~Ren, B.~Khailany and D.~Z.~Pan,
+``DREAMPlace: deep learning toolkit-enabled GPU acceleration for modern VLSI
+placement'', \emph{Proceedings of the Design Automation Conference}, 2019.
+The same placer on a GPU, with its own transform kernels.
+\item J.~Makhoul, ``A fast cosine transform in one and multiple dimensions'',
+\emph{IEEE Transactions on Acoustics, Speech, and Signal Processing}, 28(1),
+1980. The reordering which computes a DCT with an FFT of the same length.
+\item Y.~Nesterov, ``A method of solving a convex programming problem with
+convergence rate $O(1/k^2)$'', \emph{Soviet Mathematics Doklady}, 27, 1983. The
+accelerated gradient method of ePlace.
+\end{itemize}

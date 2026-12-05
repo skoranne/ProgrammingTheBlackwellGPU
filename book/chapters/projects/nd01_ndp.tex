@@ -1,0 +1,241 @@
+\suggestedproject{Quickhull as Nested Data Parallelism}\label{proj:nd01_ndp}
+
+In this chapter we have met the vocabulary of nested data parallelism: nested sequences, segmented
+vectors, and the flattening transformation which turns the one into the other. The best way to make
+that vocabulary your own is to flatten a real divide-and-conquer algorithm by hand, and I can think of
+no better candidate than Quickhull, the planar convex-hull algorithm which Blelloch used as one of the
+showcase examples of NESL. It recurses into two subproblems of unequal (and data-dependent) size, it
+discards most of its input as it goes, and its recursion tree has a different shape for every point
+set; in other words, it is exactly the kind of program which the ``one thread per item'' style of the
+earlier chapters handles badly. In Chapter~\ref{ch:geometry} we described Quickhull in a few sentences,
+and I admitted there that we had implemented neither of the hull algorithms. In this project you will
+implement it three times (in NESL or a NESL-like notation, as a flat level-by-level program on the
+CPU, and on the GPU), and measure how the shape of the recursion tree controls the running time.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] Compute the convex hull of up to $10^8$ planar points by a flattened, breadth-first
+  Quickhull in which every level of the recursion is a constant number of segmented vector
+  operations, and relate the measured time to the number of levels and to the work per level.
+\item[Builds on.] Sections~\ref{nesl:sec:background} and \ref{nesl:sec:arch} (segmented vectors,
+  flattening, the reference interpreter as an oracle); the orientation predicate
+  (\ref{ch14:eq:orient}) of Chapter~\ref{ch:geometry}; sorting and reductions of
+  Chapter~\ref{ch:basic}.
+\item[Axes.] \exAlgo{} \exProg{} \exArch{}
+\item[Deliverables.] The NESL (or \texttt{@nesl}, or plain Julia) specification; a flat CPU version;
+  a GPU version; a report with a table of levels, surviving points per level and time per level for
+  four point distributions, and a plot of time against $n$.
+\item[How to check.] Andrew's monotone chain as an independent reference; an exact integer test that
+  every input point lies on or to the left of every hull edge.
+\item[Effort and hardware.] Two to three weeks; any recent NVIDIA GPU, with a multicore CPU fallback
+  for every milestone.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+The convex hull of a finite set $P$ of points in the plane is the smallest convex polygon which
+contains $P$; its vertices are a subset of $P$, and we report them in counterclockwise order. All the
+geometry we need is the orientation of three points,
+\[
+  \operatorname{cross}(a,b,p) = (b_x-a_x)(p_y-a_y) - (b_y-a_y)(p_x-a_x),
+\]
+which is positive when $p$ lies strictly to the left of the directed line from $a$ to $b$, and whose
+absolute value is twice the area of the triangle $abp$, that is, the distance of $p$ from the line
+$ab$ multiplied by $|b-a|$. Thus, for a fixed edge $ab$, the point with the largest cross product is
+also the point farthest from the line.
+
+Quickhull (Eddy, and Bykat, in the plane; Barber, Dobkin and Huhdanpaa in higher dimensions) proceeds
+as follows. The points of smallest and largest $x$, say $l$ and $r$, are on the hull. Consider the
+directed edge $(l,r)$ and the set $S$ of points strictly to its left. If $S$ is empty, $(l,r)$ is a
+hull edge. Otherwise the point $m \in S$ farthest from the line is a hull vertex, every point inside
+the triangle $l\,m\,r$ can be discarded, and we recurse on the edge $(l,m)$ with the points left of
+it, and on the edge $(m,r)$ with the points left of that one (Figure~\ref{proj:nd01_ndp:fig:split}).
+The other half of the hull is obtained in the same way from the edge $(r,l)$. Note that the two subsets
+are disjoint, and that their sizes depend entirely on the data.
+
+The cost of Quickhull depends on the distribution. For points drawn uniformly from a convex polygon
+the expected number of hull vertices $h$ grows only like $\log n$ (for the unit square, the classical
+result of R\'enyi and Sulanke gives about $\tfrac{8}{3}\ln n$), for points uniform in a disk it grows
+like $n^{1/3}$, and for points on a circle every point is a hull vertex. On random inputs most points
+are discarded in the first one or two rounds and the expected work is small; the worst case, with
+splits which are always maximally unbalanced, is $O(n^2)$. For the parallel version the quantity which
+matters most is the \emph{depth} of the recursion, since every level costs at least a few launches and
+a global synchronization. Every level that does any work produces at least one new hull vertex, so the
+depth is at most $h$; when the splits are balanced it is about $\log_2 h$.
+
+\projectpart{The Problem}
+Write a program which, given $n$ points with integer coordinates in $[0, 2^{30})$, returns the
+vertices of their convex hull in counterclockwise order, starting at the point of smallest $x$
+(smallest $y$ among ties), with no three consecutive vertices collinear. Integer coordinates are a
+deliberate choice: every difference fits into 31 bits, every product into 62 bits, and so the cross
+product is exact in 64-bit integer arithmetic, and the robustness problems of
+Section~\ref{ch14:sec:exact} do not arise. (A floating-point version is a good extension once the
+integer one is correct.) Run it for $n = 10^4, 10^5, \ldots, 10^8$ on four distributions: uniform in a
+square, uniform in a disk, Gaussian, and points on a (rounded) circle. The last is the adversary: there
+nothing is ever discarded, every level carries all $n$ points, and the total work becomes
+$\Theta(n \log n)$ even with perfectly balanced splits. If you want an input with unbalanced splits
+as well, put the points on a circle with geometrically spaced angles.
+
+\projectpart{Getting Started}
+Begin with the specification. The NESL-style program below is a direct transcription of the
+recursion; I have written it with a helper \texttt{cross} and the library functions
+\texttt{max\_index}, \texttt{min\_index} and \texttt{flatten}. Note how the recursive call is applied
+\emph{in parallel} to a sequence of two edges, just as \texttt{qsort} is applied to its two partitions
+in Chapter~\ref{ch:nesl-language}, and that the filter \texttt{| c > 0} becomes a \texttt{PACK} after
+flattening.
+\begin{lstlisting}[style=nesl]
+function cross((ax,ay), (bx,by), (px,py)) =
+  (bx-ax)*(py-ay) - (by-ay)*(px-ax);
+
+% hull vertices from a (inclusive) to b (exclusive), left of a->b
+function hsplit(pts, a, b) =
+let d    = {cross(a, b, p) : p in pts};
+    left = {p in pts; c in d | c > 0};
+in if #left == 0 then [a]
+   else let m = pts[max_index(d)];
+        in flatten({hsplit(left, u, v) : (u, v) in [(a, m), (m, b)]});
+
+function hull(pts) =
+let xs = {x : (x, y) in pts};
+    l  = pts[min_index(xs)];
+    r  = pts[max_index(xs)];
+in hsplit(pts, l, r) ++ hsplit(pts, r, l);
+\end{lstlisting}
+If you have installed the CMU NESL distribution, run this program through it (and, if you can, through
+one of the runtimes of this part), and keep its output as your first oracle. If not, the same program
+is a dozen lines of recursive Julia; either way you now have a specification against which all the
+faster versions are tested.
+
+Next, flatten it yourself, breadth first. At level $t$ the state consists of an ordered list of
+$E_t$ \emph{edges} $(a_e, b_e)$ and a segmented vector of points, in which segment $e$ holds the
+points still to the left of edge $e$. One level is then the following sequence of flat operations:
+\begin{enumerate}[leftmargin=1.6em, itemsep=1pt]
+\item \emph{Distribute and map:} for every point $i$ in segment $e$, compute
+  $d_i = \operatorname{cross}(a_e, b_e, p_i)$ (a \texttt{DIST} of the edge endpoints over the segments
+  and an elementwise map).
+\item \emph{Segmented reduce:} $m_e = \arg\max_{i \in e} d_i$, with ties broken by the smaller index
+  so that the result is deterministic.
+\item \emph{Classify:} each point goes to child $2e$ if it is left of $(a_e, m_e)$, to child $2e+1$ if
+  it is left of $(m_e, b_e)$, and is discarded otherwise (no point is left of both).
+\item \emph{Pack:} a stable pack of the surviving points by child index gives the segmented vector
+  of level $t+1$; the new segment lengths are segmented counts of the two flags.
+\item \emph{Split the edges:} every edge with a non-empty segment is replaced, in place, by the two
+  edges $(a_e, m_e)$ and $(m_e, b_e)$; an edge whose segment is empty is a hull edge, and it stays in
+  the list with an empty segment.
+\end{enumerate}
+The last step is where Question~2 of the exercises comes back: a retired hull edge is simply an
+\emph{empty segment}, and since we keep it in its place in the ordered edge list, the hull comes out in
+counterclockwise order with no final sort. A head-flag representation cannot do this. The loop stops
+when every segment is empty, and the hull is then the list of the $a_e$. (In practice you will
+compact the retired edges away from the active ones every few levels; keep the order when you do.)
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,font=\footnotesize,
+  pt/.style={circle, fill=black!60, inner sep=0pt, minimum size=3pt},
+  hv/.style={circle, fill=accent, inner sep=0pt, minimum size=5pt}]
+  \fill[black!8] (0,0) -- (2.2,2.6) -- (5,0) -- cycle;
+  \draw[thick] (0,0) -- (5,0);
+  \draw[thick, series1] (0,0) -- (2.2,2.6) -- (5,0);
+  \node[hv, label=below:$a$] at (0,0) {};
+  \node[hv, label=below:$b$] at (5,0) {};
+  \node[hv, label=above:$m$] at (2.2,2.6) {};
+  \foreach \p in {(1.0,0.4),(2.0,0.9),(3.1,1.1),(2.6,0.3),(3.8,0.5),(1.6,1.2)} \node[pt] at \p {};
+  \foreach \p in {(0.5,1.2),(0.9,1.9),(1.3,2.3)} \node[pt, fill=series1] at \p {};
+  \foreach \p in {(3.4,1.9),(4.3,1.2)} \node[pt, fill=series3] at \p {};
+  \node[note] at (2.5,0.65) {discarded};
+  \node[note, text=series1, anchor=east] at (0.3,2.2) {child $2e$};
+  \node[note, text=series3, anchor=west] at (4.0,2.1) {child $2e{+}1$};
+  \begin{scope}[xshift=6.1cm, yshift=0.1cm, x=0.42cm, y=0.5cm]
+    \node[anchor=west] at (0,5.4) {level $t$ (segment $e$)};
+    \foreach \c [count=\k from 0] in {gray,gray,gray,gray,gray,gray,series1,series1,series1,series3,series3} {
+      \fill[\c!35] (\k,4) rectangle ++(1,0.9); \draw[black!50] (\k,4) rectangle ++(1,0.9);}
+    \draw[very thick] (0,3.9) -- (0,5.0); \draw[very thick] (11,3.9) -- (11,5.0);
+    \node[note] at (5.5,3.5) {the points left of $(a,b)$};
+    \node[anchor=west] at (0,2.4) {level $t+1$ after the pack};
+    \foreach \c [count=\k from 0] in {series1,series1,series1,series3,series3} {
+      \fill[\c!35] (\k,1) rectangle ++(1,0.9); \draw[black!50] (\k,1) rectangle ++(1,0.9);}
+    \draw[very thick] (0,0.9) -- (0,2.0); \draw[very thick] (3,0.9) -- (3,2.0);
+    \draw[very thick] (5,0.9) -- (5,2.0);
+    \node[note] at (1.5,0.5) {$(a,m)$}; \node[note] at (4,0.5) {$(m,b)$};
+  \end{scope}
+\end{tikzpicture}
+\caption{One Quickhull step for a single edge $e=(a,b)$. Left: the farthest point $m$ is a hull
+vertex, the points inside the triangle $a\,m\,b$ are discarded, and the remaining points form the
+subproblems of the edges $(a,m)$ and $(m,b)$. Right: in the flattened program all the edges of a level
+are processed together; the points of edge $e$ form one segment, and a stable pack by child index
+produces the two segments of the next level. An edge with no points left becomes an empty segment.}
+\label{proj:nd01_ndp:fig:split}
+\end{figure}
+
+On the GPU every step above has a library counterpart. The distribute-and-map and the classification
+are elementwise kernels which read the edge endpoints through a segment id (build it once per level
+from the offsets, as in Problem~7 of the exercises); the segmented arg-max is
+\texttt{cub::DeviceSegmentedReduce::ArgMax}, or a segmented reduction over (value, index) pairs of
+your own. The stable pack is two exclusive scans (one per child flag) followed by a scatter: a point
+going to child $2e$ lands at the new offset of that child plus its rank among the points of $2e$, and
+similarly for $2e+1$; the global \texttt{cub::DevicePartition} is not enough on its own, since it does
+not keep the two children of each edge together.
+Expect three pitfalls. First, the very first level dominates: it touches all $n$ points, and a good
+implementation fuses the min/max-$x$ reduction, the first cross products and the first classification
+into one or two passes over memory. Second, when the segments become short and numerous, a segmented
+reduction with one block per segment wastes the machine, exactly as the chapter warned about the range
+``from many short segments to a few long ones''; switch to a warp (or a thread) per edge below a
+threshold. Third, when the depth grows, the per-level launch and synchronization overhead, not the
+arithmetic, becomes the cost, which is the lesson of the subgraph-isomorphism study of
+Chapter~\ref{ch:nesl-results}; count the levels before you optimize the kernels.
+
+\projectpart{Milestones}
+\begin{enumerate}[leftmargin=1.6em, itemsep=1pt]
+\item A sequential reference on the CPU: Andrew's monotone chain (sort by $x$, then two stack passes),
+  with exact 64-bit orientation tests, and a generator for the four distributions.
+\item The recursive specification (NESL, \texttt{@nesl}, or plain Julia), checked against the
+  reference on $10^3$ random inputs of each distribution, including degenerate ones (all points
+  collinear, many duplicates, $n \le 3$).
+\item The flat, level-by-level version on the CPU, written only with maps, segmented reductions,
+  scans and packs; instrument it to print $E_t$, the number of surviving points and the time of every
+  level.
+\item The GPU version with CUB or Thrust (or CUDA.jl), one kernel or library call per step; check it
+  against Milestone~3 level by level, not only at the end.
+\item Optimize: fuse the first level, add the prefilter of Chapter~\ref{ch:geometry} (discard the
+  points inside the quadrilateral of the four extreme points, the Akl--Toussaint heuristic), and
+  switch to an edge-per-warp recursion below a segment-length threshold. Measure the effect of each
+  change separately.
+\item Report: a table of levels and survivors per level for each distribution at $n = 10^7$, and a
+  log--log plot of time against $n$ for the four distributions, on the CPU and on the GPU.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+The monotone chain is an independent algorithm, so agreement between the two outputs (as sequences,
+after rotating to the canonical starting vertex) is strong evidence. In addition, check the defining
+property directly: for every hull edge $(v_j, v_{j+1})$ and every input point $p$,
+$\operatorname{cross}(v_j, v_{j+1}, p) \ge 0$, and consecutive hull vertices make strictly left turns.
+This test costs $O(nh)$ and is itself a small nested-parallel program (a map over the edges and a
+reduction over the points). For the uniform square, compare the average $h$ over many trials with
+$\tfrac{8}{3}\ln n$; agreement to within a few percent at large $n$ tells you that the generator is
+right as well. Finally, the signed area of the hull (Chapter~\ref{ch:geometry}) must be identical on
+the CPU and on the GPU, since all the arithmetic is exact.
+
+\projectpart{Extensions}
+\begin{itemize}[leftmargin=1.4em, itemsep=1pt]
+\item Floating-point coordinates with an adaptive exact orientation test, and a count of the inputs
+  on which the naive floating-point test gives a wrong hull.
+\item Quickhull in three dimensions (Barber, Dobkin and Huhdanpaa), in which the edges become facets
+  and the bookkeeping of the horizon is the hard part.
+\item The same level-by-level pattern (refine, classify, pack) drives the adaptive quadrature of
+  Section~\ref{sp:quadrature}, and the radix sort of Section~\ref{sp:radix} gives you a fast sort for
+  the monotone-chain baseline.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}[leftmargin=1.4em, itemsep=1pt]
+\item Guy E. Blelloch, \emph{Programming Parallel Algorithms}, Communications of the ACM 39(3), 1996.
+  Quickhull in NESL, with its work and depth.
+\item C.~Bradford Barber, David P. Dobkin and Hannu Huhdanpaa, \emph{The Quickhull Algorithm for
+  Convex Hulls}, ACM Transactions on Mathematical Software 22(4), 1996.
+\item Franco P. Preparata and Michael Ian Shamos, \emph{Computational Geometry: An Introduction},
+  Springer, 1985. The planar hull algorithms and their expected complexity.
+\item Mark de Berg, Otfried Cheong, Marc van Kreveld and Mark Overmars, \emph{Computational
+  Geometry: Algorithms and Applications}, 3rd edition, Springer, 2008. Chapter~1 treats the monotone
+  chain and the robustness of the orientation test.
+\end{itemize}

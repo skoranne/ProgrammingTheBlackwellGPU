@@ -1,0 +1,248 @@
+% Suggested project for ch11_graphs.
+\suggestedproject{Betweenness Centrality on Large Graphs}\label{proj:ch11_graphs}
+
+In this project we compute the betweenness centrality of every vertex of a
+large sparse graph, that is, the fraction of all shortest paths in the graph
+which pass through that vertex. It is the measure one reaches for when asking
+which routers carry the traffic of a network, which people broker the
+contacts of a social graph, or which nets of a netlist lie on the most
+critical routes. Brandes' algorithm computes it with one breadth-first search
+per source vertex, followed by a sweep back through the levels of that search.
+It belongs after this chapter because it combines everything which the chapter
+argued about sparse graphs. The work inside one search is a frontier which
+grows and shrinks from level to level, and whose vertices have very different
+degrees, whereas the searches from different sources are independent of one
+another. Thus the problem has two levels of parallelism, an outer one which is
+embarrassingly parallel and an inner one which is irregular, and the
+interesting question is how to map the pair onto the device.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] Exact and sampled betweenness centrality of unweighted graphs with
+  $10^5$ to $10^7$ vertices, on the CPU and on the GPU, from one CSR graph.
+\item[Builds on.] Chapter~\ref{ch:graphs} (the CSR form of
+  Figure~\ref{fig:ch11-repr} and the frontier view of shortest paths),
+  Section~\ref{cudax:sec:datascience:cugraph} (cuGraph and the R-MAT graphs),
+  and the nested data parallelism of Chapter~\ref{ch:nesl}.
+\item[Axes.] \exAlgo{} \exProg{} \exArch{}
+\item[Deliverables.] A CPU reference, a GPU code which processes one source at
+  a time, a batched variant, and a short report with traversed edges per second
+  against graph size and diameter, and the error of the sampled estimate
+  against the number of sources.
+\item[How to check.] Hand-computed values on small graphs, the path-length
+  identity of the Checking section, NetworkX or cuGraph on graphs of up to
+  $10^5$ vertices, and agreement between the CPU and GPU codes.
+\item[Effort and hardware.] Two to three weeks; any recent NVIDIA GPU (double
+  precision \code{atomicAdd} needs compute capability 6.0 or later). The CPU
+  code alone, with OpenMP over the sources, is a complete project on a machine
+  without a GPU.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Let $G=(V,E)$ be a graph with $n$ vertices and $m$ edges, let $\sigma_{st}$ be
+the number of shortest paths from $s$ to $t$, and let $\sigma_{st}(v)$ be the
+number of those which pass through $v$. The betweenness centrality of $v$,
+introduced by Freeman, is
+\begin{equation}
+  C_B(v) = \sum_{s\ne v\ne t} \frac{\sigma_{st}(v)}{\sigma_{st}} ,
+\end{equation}
+where the sum runs over ordered pairs with $s\ne t$; for an undirected graph
+every unordered pair is thus counted twice, and the usual convention halves the
+sum. Computed literally this needs all pairs of shortest paths, which is the
+$O(n^3)$ Floyd--Warshall of the chapter together with path counts. Brandes
+observed that the inner sum over $t$ can be accumulated recursively. Define
+the \emph{dependency} of a source $s$ on a vertex $v$ as
+$\delta_s(v)=\sum_{t}\sigma_{st}(v)/\sigma_{st}$. Then
+\begin{equation}
+  \delta_s(v) = \sum_{w:\; v\in P_s(w)} \frac{\sigma_{sv}}{\sigma_{sw}}
+  \bigl(1+\delta_s(w)\bigr), \qquad C_B(v)=\sum_{s\ne v}\delta_s(v),
+  \label{proj:ch11:eq:dep}
+\end{equation}
+where $P_s(w)$ is the set of predecessors of $w$ on shortest paths from $s$; in
+an unweighted graph these are the neighbors $v$ of $w$ with
+$d(s,v)=d(s,w)-1$. For every source we therefore need two passes. The forward
+pass is a breadth-first search which computes the distances $d(s,\cdot)$ and
+the path counts $\sigma_{s\cdot}$, with $\sigma_{ss}=1$ and $\sigma_{sw}$ the
+sum of $\sigma_{sv}$ over the predecessors $v$ of $w$. The backward pass visits
+the levels of that search in reverse order and applies
+(\ref{proj:ch11:eq:dep}). Each pass costs $O(m)$, so that the whole
+computation costs $O(nm)$ time, and $O(n+m)$ memory for each source in flight.
+Figure~\ref{proj:ch11_graphs:fig:levels} shows both passes for one source of a
+small graph.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=2.5cm, y=1.15cm, font=\footnotesize]
+  \begin{scope}[every node/.style={circle, draw=black!70, fill=hostc,
+      inner sep=1pt, minimum size=6.5mm}]
+    \node (s) at (0,1)    {$s$};
+    \node (a) at (1,1.8)  {$a$};
+    \node (b) at (1,0.2)  {$b$};
+    \node (c) at (2,1.8)  {$c$};
+    \node (d) at (2,0.2)  {$d$};
+    \node (t) at (3,1)    {$t$};
+  \end{scope}
+  \draw[flow] (s) -- (a); \draw[flow] (s) -- (b);
+  \draw[flow] (a) -- (c); \draw[flow] (b) -- (c); \draw[flow] (b) -- (d);
+  \draw[flow] (c) -- (t); \draw[flow] (d) -- (t);
+  \draw[black!40, dashed, thick] (c) -- (d);
+  \foreach \x/\l in {0/0, 1/1, 2/2, 3/3}
+    \node[note] at (\x,-0.65) {level \l};
+  \node[note, above=1pt of s] {$\sigma=1$};
+  \node[note, above=1pt of a] {$\sigma=1,\ \delta=\tfrac56$};
+  \node[note, below=1pt of b] {$\sigma=1,\ \delta=\tfrac{13}{6}$};
+  \node[note, above=1pt of c] {$\sigma=2,\ \delta=\tfrac23$};
+  \node[note, below=1pt of d] {$\sigma=1,\ \delta=\tfrac13$};
+  \node[note, above=1pt of t] {$\sigma=3,\ \delta=0$};
+  \draw[flow, gpudark] (-0.2,2.75) -- node[note, above] {forward: distances and $\sigma$, one launch per level} (3.2,2.75);
+  \draw[flow, accent] (3.2,-1.1) -- node[note, below] {backward: dependencies $\delta$, levels in reverse order} (-0.2,-1.1);
+\end{tikzpicture}
+\caption{The two passes of Brandes' algorithm for one source $s$ of an
+undirected graph. The forward pass labels each level of the breadth-first
+search with path counts $\sigma$; the backward pass accumulates the
+dependencies $\delta$ from the deepest level up. The dashed edge joins two
+vertices of the same level and lies on no shortest path from $s$.}
+\label{proj:ch11_graphs:fig:levels}
+\end{figure}
+
+\projectpart{The Problem}
+
+The input is an unweighted graph in CSR form, read from an edge list or
+generated with the R-MAT parameters of
+Section~\ref{cudax:sec:datascience:cugraph}, together with a two-dimensional
+grid graph and a road network of similar size. The grid and the road network
+are chosen because their diameter is in the hundreds or thousands, whereas an
+R-MAT graph of the same size has a diameter of a few tens; the number of
+levels, and hence of launches, differs by two orders of magnitude between them.
+The output is the vector $C_B$, in double precision. Exact centrality costs
+$n$ searches, which is affordable up to some $10^5$ vertices; beyond that we
+estimate $C_B$ from $k$ sources drawn uniformly at random and scale the sum by
+$n/k$, as proposed by Brandes and Pich. The rate to report is traversed edges
+per second, counting the $2m$ directed edges once in each pass and for each
+source.
+
+\projectpart{Getting Started}
+
+Write the sequential algorithm first, exactly as Brandes gives it, with a FIFO
+queue for the search and a stack which records the vertices in the order of
+discovery; popping the stack visits them in order of non-increasing distance,
+which is all the backward pass needs. On the device we replace the queue by
+\emph{level-synchronous} frontiers. Each level is an array of vertex numbers,
+and the levels are concatenated into one array with an offset per level, which
+is precisely a segmented vector in the sense of Chapter~\ref{ch:nesl}. The
+forward kernel below takes the frontier of level $\ell$ and produces that of
+level $\ell+1$:
+
+\begin{lstlisting}[style=cuda]
+// dist[] = -1 initially, dist[s] = 0, sigma[s] = 1; front = vertices at level lev
+__global__ void bc_forward(const int *rowptr, const int *col, const int *front,
+                           int nf, int lev, int *dist, double *sigma,
+                           int *next, int *nnext) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= nf) return;
+  int v = front[i];
+  for (int e = rowptr[v]; e < rowptr[v + 1]; e++) {
+    int w = col[e];
+    int old = atomicCAS(&dist[w], -1, lev + 1);     // the first visit claims w
+    if (old == -1) { next[atomicAdd(nnext, 1)] = w; old = lev + 1; }
+    if (old == lev + 1) atomicAdd(&sigma[w], sigma[v]);   // v precedes w
+  }
+}
+\end{lstlisting}
+
+The kernel is correct because $\sigma_{sv}$ is final for every vertex of level
+$\ell$ before the launch for level $\ell$ begins. The backward kernel is
+simpler, and needs no atomics if we \emph{pull} rather than push: thread $i$
+takes vertex $v$ of level $\ell$, sums $(1+\delta(w))/\sigma(w)$ over its
+neighbors $w$ with $d(w)=\ell+1$, multiplies the sum by $\sigma(v)$, stores it
+as $\delta(v)$ and adds it to $C_B(v)$. Note that the order in which vertices
+enter \code{next} is nondeterministic, and so is the order of the additions
+into \code{sigma}; the counts are integers, however, and they are exact in a
+\code{double} as long as they stay below $2^{53}$. Path counts grow quickly (on
+a grid graph they are binomial coefficients), and a 32-bit integer counter
+overflows on graphs of modest size, which is the first pitfall to expect.
+
+Three further pitfalls are worth knowing in advance. First, on a low-diameter
+graph most of the work falls on two or three levels, in which the frontier
+holds a large fraction of all vertices, whereas the first and last levels hold
+a handful; one thread per vertex then leaves a hub with $10^5$ neighbors to a
+single thread, which is the imbalance discussed with the CSR form in the
+chapter, and the remedy is to give long adjacency lists to a warp or to a
+block. Second, on a high-diameter graph the frontiers are small and the
+launches many, and the launch costs of Chapter~\ref{ch:optimization} dominate
+unless we run many sources at once. Third, the memory per source in flight is
+three arrays of length $n$ (\code{dist}, \code{sigma} and the dependencies),
+so that a batch of $B$ sources needs about $20Bn$ bytes, and this sets the
+batch size.
+
+\projectpart{Milestones}
+
+\begin{enumerate}\setlength{\itemsep}{1pt}
+\item A sequential CPU code which reproduces the values of
+  Figure~\ref{proj:ch11_graphs:fig:levels} and agrees with NetworkX's
+  \code{betweenness\_centrality} (with \code{normalized=False}) on small
+  random graphs.
+\item The coarse-grained CPU version, with OpenMP over the sources and a private
+  $C_B$ array per thread, merged at the end (the pattern of the histogram in
+  Chapter~\ref{ch:optimization}).
+\item A GPU version for one source at a time, with the two kernels above and the
+  frontier size read back by the host after every level. Measure it on the
+  R-MAT and the grid graphs, and explain the difference.
+\item Batched sources: a two-dimensional launch in which \code{blockIdx.y}
+  selects the source, with the per-source arrays laid out so that the threads
+  of a warp still read consecutive words. Measure the traversed edges per
+  second against the batch size $B$.
+\item Load balancing for hubs (a warp per vertex above a degree threshold, or a
+  scan over the degrees of the frontier followed by one thread per edge), and a
+  comparison with cuGraph's \code{betweenness\_centrality} on the same graphs.
+\item Sampling: for $k=2^4,\ldots,2^{12}$ sources, the relative error of the
+  estimate for the 100 most central vertices against the exact values, on a
+  graph where the exact values are affordable.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Two identities make good unit tests. For every source,
+$\sum_{v\ne s}\delta_s(v)=\sum_{t}\bigl(d(s,t)-1\bigr)$, where $t$ runs over
+the vertices other than $s$ which are reachable from it, since a shortest path
+of length $d$ has $d-1$ interior vertices; in
+Figure~\ref{proj:ch11_graphs:fig:levels} both sides equal 4. On a path graph
+with $n$ vertices the vertex at position $i$ (counting from 0) has
+$C_B=2i(n-1-i)$ over ordered pairs, and on a star every leaf has $C_B=0$. For
+larger graphs, compare the CPU and GPU results with a relative tolerance of
+about $10^{-12}$ (the sums are taken in different orders), and compare both
+with NetworkX or cuGraph, paying attention to whether a library halves the sum
+for undirected graphs and whether it normalizes by $(n-1)(n-2)$.
+
+\projectpart{Extensions}
+
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item Weighted graphs, in which the breadth-first search becomes a
+  shortest-path computation with ties; the bucketed relaxation of the chapter
+  replaces Dijkstra's queue, and equality of distances must be decided exactly
+  (integer weights make this easy).
+\item The search as a sparse matrix--vector product over a semiring, with the
+  frontier as a sparse vector and a batch of sources as a sparse matrix; this
+  is the formulation of Section~\ref{sp:spmv}.
+\item Edge betweenness and the Girvan--Newman method for community detection,
+  which repeatedly removes the edge of highest betweenness and recomputes.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item U.~Brandes, \emph{A faster algorithm for betweenness centrality}, Journal
+  of Mathematical Sociology 25(2), 2001. The recursion
+  (\ref{proj:ch11:eq:dep}) and the sequential algorithm.
+\item L.~C. Freeman, \emph{A set of measures of centrality based on
+  betweenness}, Sociometry 40(1), 1977. The definition.
+\item U.~Brandes and C.~Pich, \emph{Centrality estimation in large networks},
+  International Journal of Bifurcation and Chaos 17(7), 2007. Estimation from
+  sampled sources.
+\item A.~McLaughlin and D.~A. Bader, \emph{Scalable and high performance
+  betweenness centrality on the GPU}, International Conference for High
+  Performance Computing, Networking, Storage and Analysis (SC), 2014. Work
+  distribution for the two levels of parallelism on a GPU.
+\end{itemize}

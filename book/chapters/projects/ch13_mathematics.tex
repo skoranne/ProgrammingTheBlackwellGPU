@@ -1,0 +1,265 @@
+% Suggested project for ch13_mathematics.
+\suggestedproject{Finite Elements for the Poisson Equation on Triangles}\label{proj:ch13_mathematics}
+
+In this project we solve the Poisson equation on an unstructured triangular
+mesh with the simplest finite element there is, the continuous piecewise
+linear (P1) element, and we do every stage on the device: the computation of
+the element matrices, their assembly into one sparse matrix, the treatment of
+the boundary, and the solution of the linear system by preconditioned conjugate
+gradients. It belongs after this chapter because it is built from the
+chapter's own ingredients. The element matrices are small dense computations,
+one per thread, in the style of the per-item functions which we wrote once for
+host and device; the assembly is a reduction into shared locations, which
+raises the question of reproducibility that the $\pi$ kernel answered by
+fixing the order of the sums; and the solver is a sequence of sparse
+matrix--vector products and dot products. Moreover, the project is the second
+half of a pair. The mesh comes from the Delaunay mesh generator of the
+geometry project (Section~\ref{proj:ch14_geometry}), and a student who has
+done both has a complete, if small, finite element code of his or her own.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A P1 finite element solver for $-\nabla^2u=f$ with Dirichlet
+  boundary conditions on meshes of $10^4$ to $10^7$ triangles, with three
+  assembly strategies and a Jacobi-preconditioned CG, verified by its
+  convergence rate.
+\item[Builds on.] Sections~\ref{ch13:sec:pi} (the order of a reduction) and
+  \ref{ch13:sec:matmul}, Sections~\ref{cudax:sec:sparse:model}
+  and~\ref{cudax:sec:sparse:cusparse} (the CG solver and its finite-difference
+  model problem), the coloring by Luby's rule in Chapter~\ref{ch:graphs}, and
+  the mesh of Section~\ref{proj:ch14_geometry}.
+\item[Axes.] \exAlgo{} \exProg{} \exArch{}
+\item[Deliverables.] Code for the three assembly strategies and the solver, a
+  table of assembly and solve times against mesh size, a log-log plot of the
+  error against the mesh size $h$, and a note on which variants give
+  bitwise-reproducible matrices.
+\item[How to check.] A manufactured solution with known convergence rates,
+  the zero row sums of the stiffness matrix, symmetry, and agreement of the
+  three assemblies with a CPU assembly.
+\item[Effort and hardware.] Three weeks; any recent NVIDIA GPU (the atomic
+  variant needs double-precision \code{atomicAdd}, compute capability 6.0 or
+  later). Everything can be developed on the CPU first. Until the Delaunay
+  project is done, a structured mesh of a square, each cell cut along a
+  diagonal, serves as input.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Consider $-\nabla^2u=f$ in a polygonal domain $\Omega$, with $u=g$ on its
+boundary. Multiplying by a test function $v$ which vanishes on the boundary and
+integrating by parts gives the weak form: find $u$ with the boundary values $g$
+such that
+\begin{equation}
+  \int_\Omega \nabla u\cdot\nabla v \,dx = \int_\Omega f\,v\,dx
+  \qquad\text{for all such } v.
+\end{equation}
+On a triangulation, let $\varphi_i$ be the piecewise linear ``hat'' function
+which is 1 at vertex $i$ and 0 at every other vertex. Writing
+$u_h=\sum_j u_j\varphi_j$ and taking $v=\varphi_i$ for every interior vertex
+$i$ gives the linear system $Ku=F$ with
+$K_{ij}=\int\nabla\varphi_i\cdot\nabla\varphi_j$ and $F_i=\int f\varphi_i$.
+Since $\nabla\varphi_i$ is constant on each triangle, $K$ is a sum of $3\times3$
+element matrices. For a triangle with counterclockwise vertices
+$(x_a,y_a)$, $a=0,1,2$, area $A$, and with $(a,b,c)$ a cyclic permutation of
+$(0,1,2)$, define $\beta_a=y_b-y_c$ and $\gamma_a=x_c-x_b$; then
+\begin{equation}
+  K^e_{ab}=\frac{\beta_a\beta_b+\gamma_a\gamma_b}{4A},\qquad
+  2A=\beta_0\gamma_1-\beta_1\gamma_0,\qquad
+  F^e_a\approx\frac{A}{3}f(x_e),
+  \label{proj:ch13:eq:ke}
+\end{equation}
+where $x_e$ is the centroid. The global entry $K_{ij}$ is nonzero only when
+$i=j$ or when $i$ and $j$ share an edge, so the sparsity pattern of $K$ is the
+vertex graph of the mesh, and a row has about seven nonzeros on a reasonable
+mesh. $K$ is symmetric, and positive definite once the boundary rows are
+removed. Thus conjugate gradients applies, and with a condition number which
+grows like $h^{-2}$ it needs $O(h^{-1})$ iterations, as for the
+finite-difference model problem of Section~\ref{cudax:sec:sparse:model}. For
+a smooth solution the P1 error behaves like $O(h^2)$ in the $L^2$ norm and
+like $O(h)$ in the energy norm.
+
+\projectpart{The Problem}
+
+Input: a mesh as two coordinate arrays (a structure of arrays, as in
+Figure~\ref{ch14:fig:soa}) and three vertex-index arrays for the triangles,
+listed counterclockwise, together with a flag per vertex for the boundary.
+Output: the nodal values $u_j$. The test problem is the unit square with
+$u=\sin(\pi x)\sin(\pi y)$, for which $f=2\pi^2\sin(\pi x)\sin(\pi y)$ and $g=0$,
+followed by an L-shaped domain on which the solution has a corner
+singularity. Solve in double precision to a relative residual of $10^{-10}$, on
+meshes from $h=1/32$ to the largest which fits in memory, and report assembly
+time, setup time, iterations and solve time separately.
+
+\projectpart{Getting Started}
+
+Build the sparsity pattern once, on the host if you like: collect the pairs
+$(i,j)$ of every triangle, sort and remove duplicates (or use the edges which
+the Delaunay code produces), and form the CSR arrays. Then compute, for every
+triangle, the nine CSR positions of its entries in an array \code{map}, which
+turns assembly into pure arithmetic. Three assembly strategies are worth
+comparing, and Figure~\ref{proj:ch13_mathematics:fig:assembly} shows the
+problem which they solve in different ways. Since a vertex belongs to several
+triangles, several threads add to the same entry.
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item \emph{Atomics:} one thread per triangle, nine \code{atomicAdd}s into the
+  CSR values and three into the right-hand side (the listing below).
+\item \emph{Coloring:} color the triangles so that no two triangles of one color
+  share a vertex, and launch one kernel per color without atomics. Luby's rule
+  of Chapter~\ref{ch:graphs}, applied to the graph whose vertices are the
+  triangles, gives the colors.
+\item \emph{Gather:} one thread per row, which loops over the triangles around
+  its vertex (a vertex-to-triangle list in CSR form) and computes its own row;
+  each element matrix is then computed three times, but there is no conflict at
+  all.
+\end{itemize}
+
+\begin{lstlisting}[style=cuda]
+// one thread per triangle; map[9*e + 3*a + b] is the CSR slot of (v[a], v[b])
+__global__ void assemble(const double *x, const double *y, const int *t0,
+                         const int *t1, const int *t2, const int *map,
+                         const double *fc, double *val, double *rhs, int ne) {
+  int e = blockIdx.x * blockDim.x + threadIdx.x;
+  if (e >= ne) return;
+  int v[3] = {t0[e], t1[e], t2[e]};
+  double be[3], ga[3];
+  for (int a = 0; a < 3; a++) {
+    int p = v[(a + 1) % 3], q = v[(a + 2) % 3];
+    be[a] = y[p] - y[q];  ga[a] = x[q] - x[p];
+  }
+  double area = 0.5 * (be[0] * ga[1] - be[1] * ga[0]);   // > 0 if counterclockwise
+  for (int a = 0; a < 3; a++) {
+    for (int b = 0; b < 3; b++)
+      atomicAdd(&val[map[9 * e + 3 * a + b]],
+                (be[a] * be[b] + ga[a] * ga[b]) / (4.0 * area));
+    atomicAdd(&rhs[v[a]], fc[e] * area / 3.0);   // fc[e] = f at the centroid
+  }
+}
+\end{lstlisting}
+
+For the Dirichlet condition, replace each boundary row by the identity row with
+$g$ on the right-hand side, and remove the boundary columns from the interior
+rows by moving $K_{ij}g_j$ to the right-hand side; this keeps the matrix
+symmetric and the pattern unchanged. For the solver, either reuse the cuSPARSE
+and cuBLAS CG of Section~\ref{cudax:sec:sparse:cusparse} with a diagonal
+(Jacobi) preconditioner, or write the three kernels yourself (SpMV, a dot
+product and the vector updates). Note that, unlike the model problem of that
+section, the diagonal of $K$ is not constant on an unstructured mesh, so the
+Jacobi preconditioner does help a little. Two pitfalls deserve a warning. A
+triangle listed clockwise gives a negative area, and with it a matrix which is
+not positive definite; check the sign in the kernel during development. And
+the atomic variant adds in an order that changes from run to run, so its
+matrix is not bitwise reproducible, which matters if the iteration count is
+part of your regression test.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1.15cm, y=1.15cm]
+  \begin{scope}
+    \filldraw[fill=hostc, draw=black!60] (0,0) -- (1,0) -- (1,1) -- cycle; \node[font=\scriptsize] at (0.67,0.33) {1};
+    \filldraw[fill=devc, draw=black!60] (0,0) -- (1,1) -- (0,1) -- cycle; \node[font=\scriptsize] at (0.33,0.67) {2};
+    \filldraw[fill=devc, draw=black!60] (1,0) -- (2,0) -- (2,1) -- cycle; \node[font=\scriptsize] at (1.67,0.33) {2};
+    \filldraw[fill=memc, draw=black!60] (1,0) -- (2,1) -- (1,1) -- cycle; \node[font=\scriptsize] at (1.33,0.67) {3};
+    \filldraw[fill=hostc, draw=black!60] (2,0) -- (3,0) -- (3,1) -- cycle; \node[font=\scriptsize] at (2.67,0.33) {1};
+    \filldraw[fill=cpuone, draw=black!60] (2,0) -- (3,1) -- (2,1) -- cycle; \node[font=\scriptsize] at (2.33,0.67) {4};
+    \filldraw[fill=cpuone, draw=black!60] (0,1) -- (1,1) -- (1,2) -- cycle; \node[font=\scriptsize] at (0.67,1.33) {4};
+    \filldraw[fill=hostc, draw=black!60] (0,1) -- (1,2) -- (0,2) -- cycle; \node[font=\scriptsize] at (0.33,1.67) {1};
+    \filldraw[fill=series3!35, draw=black!60] (1,1) -- (2,1) -- (2,2) -- cycle; \node[font=\scriptsize] at (1.67,1.33) {5};
+    \filldraw[fill=xeonc!40, draw=black!60] (1,1) -- (2,2) -- (1,2) -- cycle; \node[font=\scriptsize] at (1.33,1.67) {6};
+    \filldraw[fill=xeonc!40, draw=black!60] (2,1) -- (3,1) -- (3,2) -- cycle; \node[font=\scriptsize] at (2.67,1.33) {6};
+    \filldraw[fill=hostc, draw=black!60] (2,1) -- (3,2) -- (2,2) -- cycle; \node[font=\scriptsize] at (2.33,1.67) {1};
+    \filldraw[fill=devc, draw=black!60] (0,2) -- (1,2) -- (1,3) -- cycle; \node[font=\scriptsize] at (0.67,2.33) {2};
+    \filldraw[fill=memc, draw=black!60] (0,2) -- (1,3) -- (0,3) -- cycle; \node[font=\scriptsize] at (0.33,2.67) {3};
+    \filldraw[fill=memc, draw=black!60] (1,2) -- (2,2) -- (2,3) -- cycle; \node[font=\scriptsize] at (1.67,2.33) {3};
+    \filldraw[fill=series3!35, draw=black!60] (1,2) -- (2,3) -- (1,3) -- cycle; \node[font=\scriptsize] at (1.33,2.67) {5};
+    \filldraw[fill=devc, draw=black!60] (2,2) -- (3,2) -- (3,3) -- cycle; \node[font=\scriptsize] at (2.67,2.33) {2};
+    \filldraw[fill=cpuone, draw=black!60] (2,2) -- (3,3) -- (2,3) -- cycle; \node[font=\scriptsize] at (2.33,2.67) {4};
+    \draw[accent, very thick] (1,1) -- (2,1) -- (2,2) -- cycle;
+    \foreach \i in {0,...,3} \foreach \j in {0,...,3} {
+      \pgfmathtruncatemacro{\v}{4*\j+\i}
+      \fill (\i,\j) circle (1.2pt);
+      \node[font=\tiny, text=black!60, below left=-1.5pt] at (\i,\j) {\v};
+    }
+    \node[note] at (1.5,-0.55) {(a) 18 triangles in 6 colors;\\no two triangles of one color share a vertex};
+  \end{scope}
+  \begin{scope}[shift={(4.6,0.2)}, x=0.17cm, y=0.17cm]
+    \draw[fill=black!3, draw=black!60] (0,0) rectangle (16,16);
+    % rows/columns 5, 6, 10 of a 16 x 16 matrix (row 0 at the top)
+    \foreach \r in {5,6,10} \foreach \c in {5,6,10}
+      \fill[accent] (\c,15-\r) rectangle (\c+1,16-\r);
+    \foreach \r in {5,6,10} \node[font=\tiny, anchor=east] at (0,15.5-\r) {\r};
+    \foreach \c in {5,6,10} \node[font=\tiny, anchor=south] at (\c+0.5,16) {\c};
+    \node[note] at (8,-3.2) {(b) the red triangle $\{5,6,10\}$ adds its\\
+      $3\times3$ matrix $K^e$ at these nine entries\\ of the $16\times16$ matrix $K$};
+  \end{scope}
+\end{tikzpicture}
+\caption{Assembly. (a) A structured mesh of a square, colored greedily so that
+triangles of one color can be assembled concurrently without atomics; the
+vertex numbers are $4j+i$. (b) The scatter of one element matrix into the
+global matrix; the six triangles around vertex 5 all add to entry $(5,5)$,
+which is why the strategies of the text are needed.}
+\label{proj:ch13_mathematics:fig:assembly}
+\end{figure}
+
+\projectpart{Milestones}
+
+\begin{enumerate}\setlength{\itemsep}{1pt}
+\item A CPU code (a few hundred lines in C++, Julia or Fortran) which assembles
+  $K$ on the structured mesh of the square, solves with CG, and shows the
+  expected convergence rates.
+\item The atomic assembly on the device, checked against the CPU matrix entry
+  by entry (to a relative $10^{-14}$, since the order of the sums differs).
+\item The colored and the gather assemblies; measure all three for $10^5$ to
+  $10^7$ triangles, and test each for bitwise reproducibility over ten runs.
+\item The device PCG, first with library calls and then with your own kernels,
+  keeping the scalars on the device so that an iteration does not wait for the
+  host.
+\item Meshes from the Delaunay project: the square with random interior points,
+  and the L-shaped domain. Compare the iteration counts with those on the
+  structured mesh of the same number of vertices.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Every row of an element matrix sums to zero, since the hat functions of a
+triangle sum to one and the gradient of a constant vanishes; hence every row of
+the assembled $K$, before the boundary is imposed, sums to zero, and $K$ is
+symmetric. On the right triangle with vertices $(0,0)$, $(1,0)$, $(0,1)$,
+formula (\ref{proj:ch13:eq:ke}) gives the rows $(1,-\frac12,-\frac12)$,
+$(-\frac12,\frac12,0)$ and $(-\frac12,0,\frac12)$. With the manufactured
+solution, compute the maximum nodal error and a discrete $L^2$ error for a
+sequence of meshes in which $h$ halves; the slopes on a log-log plot should
+approach 2, and the iteration count of CG should roughly double each time $h$
+halves. On the L-shaped domain the rate drops below 2, which is a property of
+the solution and not a bug. Finally, the solution should be independent of the
+assembly strategy to within the tolerance of the solver.
+
+\projectpart{Extensions}
+
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item A matrix-free solver, which recomputes $Ku$ from the element formula in
+  every iteration instead of storing $K$; compare bytes moved per iteration.
+\item An algebraic multigrid preconditioner (AmgX,
+  Section~\ref{cudax:sec:sparse:amgx}) instead of Jacobi, and the iteration
+  count against $h$.
+\item Quadratic (P2) elements, three-dimensional tetrahedra and linear
+  elasticity, which are the subject of Section~\ref{sp:fem}; and other Krylov
+  methods for nonsymmetric problems in Section~\ref{sp:krylov}.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item C.~Johnson, \emph{Numerical Solution of Partial Differential Equations by
+  the Finite Element Method}, Cambridge University Press, 1987 (reprinted by
+  Dover). The P1 element, its assembly and its error estimates.
+\item J.~Alberty, C.~Carstensen and S.~A. Funken, \emph{Remarks around 50 lines
+  of Matlab: short finite element implementation}, Numerical Algorithms 20,
+  1999. A complete P1 code in a few dozen lines, a good model for the CPU
+  reference.
+\item C.~Cecka, A.~J. Lew and E.~Darve, \emph{Assembly of finite element
+  methods on graphics processors}, International Journal for Numerical Methods
+  in Engineering 85(5), 2011. Assembly strategies on the GPU compared.
+\item Y.~Saad, \emph{Iterative Methods for Sparse Linear Systems}, second
+  edition, SIAM, 2003. Conjugate gradients and preconditioning.
+\end{itemize}

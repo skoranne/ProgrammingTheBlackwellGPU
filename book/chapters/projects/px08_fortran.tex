@@ -1,0 +1,258 @@
+% Suggested project for px08_fortran.
+\suggestedproject{A Shallow-Water Dam Break in Fortran}\label{proj:px08_fortran}
+
+The shallow-water equations describe a thin layer of fluid whose depth is small
+compared with the horizontal scales of the flow: rivers, tides, tsunamis far from
+the shore, and the classical \emph{dam break}, in which a wall holding back still
+water is removed at $t = 0$. They are the simplest hyperbolic system with
+shocks, and they are solved in practice with finite-volume methods, which update
+cell averages by the fluxes through cell faces. In this project we write such a
+solver in Fortran, first in one dimension and then in two, once with
+\code{do concurrent} and once with explicit CUDA Fortran kernels, and we compare
+both with the exact solution of the one-dimensional problem.
+
+The project belongs after this chapter for two reasons. First, the computation
+is a sequence of maps (one over faces, one over cells) and a reduction (the
+largest wave speed, which sets the time step), exactly the constructs whose
+placement we examined there. Second, it is the kind of code for which Fortran was
+made, and you will be able to judge from your own measurements whether standard
+parallelism alone is enough, or whether the explicit style earns its extra lines.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A first-order (then second-order) finite-volume solver for the
+  shallow-water equations in 1D and 2D, in \code{do concurrent} Fortran and in
+  CUDA Fortran, validated against the exact dam-break solutions.
+\item[Builds on.] Chapter~\ref{ch:fortran} (the three routes of
+  Figure~\ref{fig:px08-fortran-paths}, the \code{REDUCE} clause, and the cautions
+  about where an intrinsic runs) and Section~\ref{sec:px10-data} on memory modes.
+\item[Axes.] \exAlgo{} \exProg{} \exArch{}
+\item[Deliverables.] The two codes (one source with preprocessor variants is
+  fine); plots of depth and velocity against the exact solution; an error table
+  against the grid size; timings of the two styles in the
+  \code{-gpu=mem:separate} and unified or managed modes, each with the evidence
+  of where it ran.
+\item[How to check.] The Ritter and Stoker solutions in 1D; exact conservation of
+  mass; symmetry of the 2D circular dam break; agreement of the GPU builds with a
+  \code{gfortran} CPU build.
+\item[Effort and hardware.] Two to three weeks; the NVIDIA HPC SDK and any recent
+  NVIDIA GPU. The \code{do concurrent} version runs on a CPU with
+  \code{-stdpar=multicore} or \code{gfortran}.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+With depth $h(x,t)$, velocity $u$ and discharge $q = hu$, the one-dimensional
+shallow-water equations over a flat bottom are the conservation laws
+\[
+  \partial_t \begin{pmatrix} h \\ q \end{pmatrix}
+  + \partial_x \begin{pmatrix} q \\ q^2/h + \tfrac12 g h^2 \end{pmatrix} = 0,
+\]
+whose characteristic speeds are $u \pm c$, with $c = \sqrt{gh}$. A
+finite-volume scheme stores the cell averages $U_i = (h_i, q_i)$ on cells of
+width $\Delta x$ and updates them by
+\[
+  U_i^{n+1} = U_i^n - \frac{\Delta t}{\Delta x}\bigl(F_{i+1/2} - F_{i-1/2}\bigr),
+\]
+where $F_{i+1/2}$ is a numerical flux computed from the states $U_L = U_i$ and
+$U_R = U_{i+1}$ on the two sides of the face. Because every flux is added to one
+cell and subtracted from its neighbor, the scheme conserves $\sum_i h_i$ exactly,
+up to rounding and the boundary fluxes. The simplest robust flux is the
+\emph{Rusanov} (local Lax--Friedrichs) flux,
+\[
+  F_{i+1/2} = \tfrac12\bigl(F(U_L) + F(U_R)\bigr) - \tfrac12\,a\,(U_R - U_L),
+  \qquad a = \max\bigl(|u_L| + c_L,\; |u_R| + c_R\bigr),
+\]
+and the HLL flux, with wave-speed estimates $S_L = \min(u_L - c_L, u_R - c_R)$ and
+$S_R = \max(u_L + c_L, u_R + c_R)$, is less diffusive. Both are stable under the
+CFL condition $\Delta t \max_i (|u_i| + c_i) \le C\,\Delta x$ with $C \le 1$; in two
+dimensions, with the unsplit update, a sufficient condition is
+$\Delta t \max\bigl((|u| + c)/\Delta x + (|v| + c)/\Delta y\bigr) \le 1$, and in
+practice we take a safety factor below that, say $C = 0.45$.
+
+For the dam break, $h = h_L$ for $x < x_0$ and $h = h_R$ for $x > x_0$, with the
+fluid at rest. When the downstream bed is dry ($h_R = 0$) the exact solution is
+Ritter's: with $c_0 = \sqrt{g h_L}$ and $\xi = (x - x_0)/t$,
+\[
+  h = \frac{(2c_0 - \xi)^2}{9g}, \qquad u = \tfrac23\,(\xi + c_0)
+  \qquad \text{for } -c_0 \le \xi \le 2c_0,
+\]
+with $h = h_L$, $u = 0$ to the left and $h = 0$ to the right
+(Figure~\ref{proj:px08_fortran:fig:ritter}). When $h_R > 0$ (Stoker's problem) a
+rarefaction moves upstream and a bore (a shock) moves downstream, and the
+intermediate depth $h_m$ is the root of
+\[
+  2\bigl(\sqrt{g h_L} - \sqrt{g h_m}\bigr) =
+  (h_m - h_R)\sqrt{\frac{g\,(h_m + h_R)}{2\,h_m h_R}},
+\]
+which you can find by bisection or Newton's method; the left side is the velocity
+behind the rarefaction and the right side the velocity behind the shock, and they
+must agree.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.82\textwidth, height=5.2cm, xmin=-1, xmax=1.4, ymin=0, ymax=1.15,
+    xlabel={$x - x_0$ (m)}, ylabel={$h$ (m)}, legend pos=north east,
+    legend style={font=\scriptsize}, tick label style={font=\scriptsize},
+    label style={font=\small}]
+  \addplot[black!60, thick] coordinates {(-1,1) (0,1) (0,0) (1.4,0)};
+  \addlegendentry{$t = 0$}
+  \foreach \t/\c in {0.05/series1, 0.1/series2, 0.2/series3} {
+    \edef\temp{\noexpand\addplot[\c, thick, domain=-1:1.4, samples=241]
+      {min(1, (2*3.1321 - min(x/\t, 2*3.1321))^2/(9*9.81))};
+      \noexpand\addlegendentry{$t = \t$\,s}}
+    \temp
+  }
+\end{axis}
+\end{tikzpicture}
+\caption{Ritter's exact solution of the dam break onto a dry bed, for $h_L = 1$\,m
+and $g = 9.81$\,m/s$^2$, at three times. The rarefaction reaches upstream at speed
+$c_0 = \sqrt{g h_L} \approx 3.13$\,m/s, and the front advances at $2c_0$. A
+numerical solution should approach these curves as $\Delta x \to 0$; the corners
+at both ends of the fan are where the error concentrates.}
+\label{proj:px08_fortran:fig:ritter}
+\end{figure}
+
+\projectpart{The Problem}
+
+\emph{One dimension.} On $[0, 1000]$\,m with $x_0 = 500$\,m, $h_L = 10$\,m and
+$h_R \in \{2, 0.1, 0\}$\,m, compute $h$ and $u$ at $t = 20$\,s on grids of
+$10^3$ to $10^7$ cells, with transmissive boundaries (ghost cells copied from
+their neighbors). \emph{Two dimensions.} On a square of $N \times N$ cells,
+$N$ from 256 to 8192, start with $h = 2$ inside a circle and $h = 1$ outside,
+the fluid at rest, and run until the bore approaches the boundary. Report the
+$L^1$ error of $h$ against the exact solution in 1D and its order of convergence,
+and the time per cell update in both dimensions.
+
+\projectpart{Getting Started}
+
+Store $h$, $q$ (and $q_y$ in 2D) as separate arrays with one layer of ghost
+cells, \code{h(0:n+1)}, so that every face has two neighbors without branches
+(Figure~\ref{proj:px08_fortran:fig:cells}). Compute the fluxes in one loop over
+faces into arrays \code{fh(0:n)}, \code{fq(0:n)}, and update the cells in a second
+loop; fusing the two loops would make each face be computed twice, or require
+care with races. A \code{pure} flux routine can be called from a
+\code{do concurrent} body:
+
+\begin{lstlisting}[style=fortran]
+pure subroutine rusanov(hl, ql, hr, qr, fh, fq)
+  real(8), intent(in)  :: hl, ql, hr, qr
+  real(8), intent(out) :: fh, fq
+  real(8), parameter :: g = 9.81d0
+  real(8) :: ul, ur, a
+  ul = ql/hl;  ur = qr/hr
+  a  = max(abs(ul) + sqrt(g*hl), abs(ur) + sqrt(g*hr))
+  fh = 0.5d0*(ql + qr) - 0.5d0*a*(hr - hl)
+  fq = 0.5d0*(ql*ul + 0.5d0*g*hl**2 + qr*ur + 0.5d0*g*hr**2) &
+       - 0.5d0*a*(qr - ql)
+end subroutine rusanov
+
+do concurrent (i = 0:n)                 ! faces i+1/2
+  call rusanov(h(i), q(i), h(i+1), q(i+1), fh(i), fq(i))
+end do
+do concurrent (i = 1:n)                 ! cells
+  h(i) = h(i) - dt/dx*(fh(i) - fh(i-1))
+  q(i) = q(i) - dt/dx*(fq(i) - fq(i-1))
+end do
+\end{lstlisting}
+
+\noindent Three pitfalls are worth knowing in advance. The divisions
+\code{ql/hl} fail on a dry cell, so define $u = 0$ when $h$ falls below a small
+threshold, and clip negative depths; start with $h_R > 0$ and turn to the dry case
+only when the wet one is right. The time step needs the maximum of $|u| + c$ over
+all cells; this is a reduction (with \code{reduce(max:smax)} where the compiler
+accepts it, or the chunked form of \code{px08\_portable.f90}), and reading its
+result on the host every step forces a synchronization, so measure the cost and
+consider computing $\Delta t$ every few steps with a smaller $C$. Finally, a
+\code{maxval} or an array expression between the loops may quietly run on the
+host, as the chapter's \code{matmul} did; check with \code{-Minfo} and by timing.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1.45cm, y=1cm, font=\footnotesize]
+  \foreach \i/\lab/\fill in {0/0/memc, 1/1/hostc, 2/2/hostc, 3/{\cdots}/white,
+                             4/i/devc, 5/i{+}1/hostc, 6/{\cdots}/white,
+                             7/n/hostc, 8/n{+}1/memc} {
+    \draw[fill=\fill, draw=black!70] (\i, 0) rectangle ++(1, 1);
+    \node at (\i+0.5, 0.5) {$\lab$};
+  }
+  \node[note, anchor=north] at (0.5, -0.05) {ghost};
+  \node[note, anchor=north] at (8.5, -0.05) {ghost};
+  \foreach \x/\lab in {4/{F_{i-1/2}}, 5/{F_{i+1/2}}} {
+    \draw[accent, very thick] (\x, -0.15) -- (\x, 1.15);
+    \node[accent, anchor=south] at (\x, 1.15) {$\lab$};
+  }
+  \draw[flow, accent] (3.75, 0.25) -- (4.25, 0.25);
+  \draw[flow, accent] (4.75, 0.25) -- (5.25, 0.25);
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}]
+    (4, -0.55) -- (6, -0.55) node[midway, below=4pt, note]
+    {$U_L = U_i$, $U_R = U_{i+1}$ determine $F_{i+1/2}$};
+\end{tikzpicture}
+\caption{The one-dimensional finite-volume layout. Cells $1, \ldots, n$ hold
+averages of $h$ and $q$; ghost cells $0$ and $n{+}1$ implement the boundary
+conditions. One loop computes a flux on each of the $n + 1$ faces from the two
+adjacent cells, and a second loop updates cell $i$ from the fluxes on its two
+faces. In two dimensions the same holds for the $x$ and the $y$ faces.}
+\label{proj:px08_fortran:fig:cells}
+\end{figure}
+
+\projectpart{Milestones}
+
+\begin{enumerate}
+\item The exact Stoker and Ritter solutions as a small Fortran module, and plots
+  of them.
+\item The 1D Rusanov solver compiled with \code{gfortran}; mass conservation to
+  rounding, and the $L^1$ error against the exact solution on a sequence of grids.
+  Expect first order or less near the shock.
+\item The same source with \code{nvfortran -stdpar=gpu}; agreement with the CPU
+  build, and timings in the memory modes, with the \code{-Minfo} report showing
+  which loops became kernels.
+\item A CUDA Fortran version with \code{attributes(global)} kernels for the face
+  and cell loops and a device reduction for $\Delta t$; compare the time and the
+  number of lines with the \code{do concurrent} version.
+\item The 2D circular dam break in both styles, with HLL fluxes; check the
+  symmetry and the mass.
+\item Second order: MUSCL reconstruction with a minmod limiter and a two-stage
+  Runge--Kutta step; measure the new order on the smooth parts and what it costs.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Mass must be conserved to rounding with transmissive boundaries until a wave
+reaches them; any drift means a flux is applied to only one of its cells. The 1D
+profiles must approach the exact ones, with the shock position correct even on
+coarse grids (a scheme in conservation form gets shock speeds right; a wrong
+speed points to a non-conservative update). In 2D, the solution of the circular
+problem must be symmetric under the reflections of the square to rounding error,
+and the depth along a diagonal must match the depth along an axis at the same
+radius to within the discretization error. A run with $h_R = h_L$ must stay at
+rest exactly.
+
+\projectpart{Extensions}
+
+\begin{itemize}
+\item Add bottom topography and make the scheme well balanced (a lake at rest
+  stays at rest) with the hydrostatic reconstruction of Audusse et al.
+\item Write the 2D solver with OpenACC as a third style, and compare the three
+  in lines, time and evidence of placement.
+\item The full Godunov treatment with HLLC fluxes, and the compressible Euler
+  equations, are Section~\ref{sp:fvm}.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}
+\item R.~J.~LeVeque, \emph{Finite Volume Methods for Hyperbolic Problems},
+  Cambridge University Press, 2002. Conservation form, Riemann problems and the
+  shallow-water equations.
+\item E.~F.~Toro, \emph{Shock-Capturing Methods for Free-Surface Shallow Flows},
+  Wiley, 2001. The exact dam-break solutions, wet and dry, and the HLL family
+  of fluxes.
+\item E.~Audusse, F.~Bouchut, M.-O.~Bristeau, R.~Klein and B.~Perthame, ``A Fast
+  and Stable Well-Balanced Scheme with Hydrostatic Reconstruction for Shallow
+  Water Flows'', \emph{SIAM Journal on Scientific Computing} 25(6), 2004.
+\item G.~Ruetsch and M.~Fatica, \emph{CUDA Fortran for Scientists and
+  Engineers}, Morgan Kaufmann, 2013.
+\end{itemize}

@@ -1,0 +1,205 @@
+% Suggested project for bw07_decode: a quantized KV cache.
+\suggestedproject{A Quantized Key--Value Cache}\label{proj:bw07_decode}
+
+In this chapter the weights set the floor: every decoding step reads all 7.07 billion of them,
+and at 230\gbs{} no step can be faster than the time this takes. The key--value cache is the
+other stream of bytes in a step, small at the start of a generation and growing by one entry
+per layer with every token, and it was the subject of two of our sessions. Session~4 replaced
+the FP64 key cache by PolarQuant codes and was at first slower, not faster, while in
+Table~\ref{tab:bw07-results} Ollama with a Q8\_0 key cache decoded 44.5 tokens/s at 1024 tokens
+against 45.9 with an F16 cache. A smaller cache, then, is not automatically a faster one, and
+it is never a free one, since it changes the numbers which the model sees. In this project we
+study both sides: how much decoding speed a quantized cache can buy as the context grows, what
+it costs in accuracy, and what the attention kernel must do so that the saved bytes become
+saved time.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A decode-attention kernel which reads a cache quantized to 8 or 4 bits at close to
+  the streaming bandwidth, a measurement of decode speed against context length, and a
+  measurement of the accuracy cost of each cache format.
+\item[Builds on.] Sections~\ref{sec:bw07-floor}, \ref{sec:bw07-design},
+  \ref{sec:bw07-s4} and \ref{sec:bw07-results}; block scaling in
+  Section~\ref{sec:bw03-blockscale}.
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] A NumPy (or PyTorch) model of the quantizers, the attention kernel for at
+  least three cache formats, a figure of tokens/s against context length (model and
+  measurement), and a table of accuracy metrics per format.
+\item[How to check.] The attention output against an FP32 cache on recorded queries, keys and
+  values; greedy token agreement and the divergence of the logits over a long generation.
+\item[Effort and hardware.] Three weeks; any recent NVIDIA GPU (the FP8 conversion
+  instructions need compute capability 8.9 or later; INT8 and INT4 work everywhere). Without a
+  GPU, run the accuracy part with simulated quantization on the CPU, and the speed part with the
+  CPU build of llama.cpp and its cache-type options (\code{--cache-type-k},
+  \code{--cache-type-v}).
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Consider the model of this chapter: 28 layers, grouped-query attention with 4 key--value heads
+of 128 dimensions. Each token of context adds, in every layer, one key and one value of
+$4 \times 128 = 512$ numbers, so that the cache grows by
+\[
+  c = 28 \times 2 \times 512 \times b = 28\,672\, b \ \text{bytes per token}
+\]
+for $b$ bytes per number: 57\,344 bytes (56~KiB) in BF16, 229\,376 in FP64 as in our engine,
+and about 16\,128 bytes for 4-bit codes with one FP16 scale per 32 numbers (4.5 bits per
+number). Every decoding step at context length $T$ reads the whole cache once. With $W$ bytes
+of weights and a streaming bandwidth $B$, the floor of Section~\ref{sec:bw07-floor} becomes
+\[
+  \text{tokens/s} \;\le\; \frac{B}{W + T c},
+  \qquad\text{and, for a batch of } n \text{ sequences,}\qquad
+  \frac{n B}{W + n T c}
+\]
+tokens per second in total, since the weights are read once per step for the whole batch but
+each sequence has its own cache. The cache equals the weights at $T^\ast = W/c$: for the Q4\_0
+weights (3.98~GB) and a BF16 cache this is about 69\,000 tokens at batch one, but only about
+4\,300 tokens per sequence at a batch of 16. Thus the cache matters little to a single user with
+a short prompt, and a great deal to a server or to a long document
+(Figure~\ref{proj:bw07_decode:fig:floor}).
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.82\linewidth, height=62mm, xmin=0, xmax=32, ymin=0, ymax=62,
+  xlabel={context length $T$ (thousands of tokens)}, ylabel={tokens/s at the floor (model)},
+  grid=major, grid style={black!10}, tick label style={font=\scriptsize},
+  label style={font=\small}, legend style={font=\scriptsize, at={(0.02,0.02)}, anchor=south west},
+  legend cell align=left]
+  \addplot[black!60, densely dashed, domain=0:32] {230/3.98};
+  \addlegendentry{weights only (57.8)}
+  \addplot[series4, thick, domain=0:32, samples=40] {230/(3.98 + 0.016128*x)};
+  \addlegendentry{4-bit cache + FP16 scale per 32}
+  \addplot[series2, thick, domain=0:32, samples=40] {230/(3.98 + 0.028672*x)};
+  \addlegendentry{FP8 / INT8 cache}
+  \addplot[series1, thick, domain=0:32, samples=40] {230/(3.98 + 0.057344*x)};
+  \addlegendentry{BF16 cache}
+  \addplot[series3, thick, domain=0:32, samples=40] {230/(3.98 + 0.229376*x)};
+  \addlegendentry{FP64 cache}
+\end{axis}
+\end{tikzpicture}
+\caption{The decoding floor of Qwen2.5-7B with Q4\_0 weights (3.98~GB) at 230\gbs{} as a
+function of the context length, for five cache formats, from the model
+$B/(W + Tc)$ at batch one. These are model curves, not measurements; your measured points
+belong on the same axes, and the distance between them and the curve is what the attention
+kernel loses.}\label{proj:bw07_decode:fig:floor}
+\end{figure}
+
+The accuracy side depends on how the numbers are grouped. Keys of real models have a few
+channels with consistently large magnitude, so that a scale per channel (shared by a group of
+consecutive positions) suits them, whereas values have no such structure and are better scaled
+per token (a group of consecutive dimensions); this is the observation behind KIVI. Keys are
+usually cached after the rotary embedding, which mixes pairs of channels position by position,
+and whether the per-channel structure survives the rotation in your model is one of the things
+to measure. Block-scaled FP8 and FP4 formats with the scales of Section~\ref{sec:bw03-blockscale}
+are the other family, and the polar codes of Session~4 a third.
+
+\projectpart{The Problem}
+
+For the model of this chapter (or any model with grouped-query attention which you can run),
+implement and compare at least three cache formats from: BF16 (the reference), FP8 E4M3 with a
+per-head scale, INT8 per token, INT4 with keys per channel and values per token in groups of
+32, and NVFP4. For each format, measure (i) the time of the attention part of a decoding step
+for $T$ from 1024 to 32\,768 at batch 1 and 16, as a fraction of the time to read the cache
+bytes at the copy bandwidth; (ii) the end-to-end tokens/s against the model of
+Figure~\ref{proj:bw07_decode:fig:floor}; and (iii) the accuracy: the relative error of the
+attention output per layer, the Kullback--Leibler divergence of the next-token distribution
+from that of the BF16 cache over a long teacher-forced text, and the number of greedy tokens
+which agree with the reference.
+
+\projectpart{Getting Started}
+
+Separate the two questions. For accuracy, quantize and immediately dequantize the cache in a
+reference implementation of the model (the NESL engine, a PyTorch implementation, or a dump of
+$q$, $K$ and $V$ per layer from any engine), so that the model runs on exactly the numbers a
+quantized kernel would see without needing that kernel; Listing~\ref{lst:proj-bw07-quant} is a
+NumPy quantizer for the INT4 case. For speed, write the attention kernel for one decoding step
+in isolation and feed it synthetic caches of every length, then insert it into an engine only
+when it is fast.
+
+\begin{lstlisting}[style=pysql, caption={Symmetric group quantization of one layer's cache,
+for simulation. Keys are grouped along positions (per channel), values along dimensions
+(per token).}, label={lst:proj-bw07-quant}]
+import numpy as np
+
+def quant(x, bits, group, axis):
+    x = np.moveaxis(x, axis, -1)
+    shp = x.shape
+    xg = x.reshape(*shp[:-1], shp[-1] // group, group)
+    qmax = 2 ** (bits - 1) - 1
+    s = (np.abs(xg).max(axis=-1, keepdims=True) / qmax).astype(np.float16)
+    s = np.where(s == 0, np.float16(1), s)                # stored scales
+    q = np.clip(np.rint(xg / s.astype(np.float32)), -qmax, qmax).astype(np.int8)
+    return q, s, shp, axis
+
+def dequant(q, s, shp, axis):
+    x = (q.astype(np.float32) * s.astype(np.float32)).reshape(shp)
+    return np.moveaxis(x, -1, axis)
+
+# K, V of one layer: (positions, kv_heads, head_dim), keys after rotary embedding
+Kh = dequant(*quant(K, 4, 32, axis=0))   # per channel, 32 positions per group
+Vh = dequant(*quant(V, 4, 32, axis=2))   # per token, 32 dimensions per group
+\end{lstlisting}
+
+Grouping keys along positions means that the newest positions do not yet fill a group; keep
+them in BF16 in a small residual buffer, as KIVI does, and quantize a group when it is full.
+For the kernel, the lessons of Session~4 apply directly. Split the positions into chunks so that
+every SM has work even at batch one (28 query heads would give only 28 blocks); serve all seven
+query heads of a key--value group from one block, so that each code is read and decoded once;
+dequantize in registers into FP32, never into a buffer in memory; and merge the chunks with the
+same running maximum and sum as the online softmax of the attention project of
+Chapter~\ref{ch:tile} (Section~\ref{proj:bw05_tile}), so that no chunk needs the others. Check in the SASS that the
+decode of a 4-bit code is a few integer instructions per value and not a conversion through
+FP64, which on the \GB{} would cost 1/64 of the FP32 rate, the trap of Session~4.
+
+\projectpart{Milestones}
+\begin{enumerate}[itemsep=1pt]
+\item Measure the copy bandwidth of your GPU and draw the curves of
+  Figure~\ref{proj:bw07_decode:fig:floor} for your weights and your $B$.
+\item Dump $q$, $K$ and $V$ of every layer for a long text (4096 tokens or more), and measure the
+  per-layer attention error of each format with the simulated quantizers.
+\item Run the model with simulated quantization and measure KL divergence and greedy agreement
+  for each format; decide which formats are acceptable before you optimize any of them.
+\item Write the BF16 split-position decode-attention kernel and bring it close to the copy
+  bandwidth for $T \ge 4096$; then add the INT8, FP8 and INT4 variants.
+\item Insert the best kernel into an engine (or use llama.cpp's cache types as the comparison)
+  and measure tokens/s against $T$ at batch 1 and 16; place the points on your version of
+  Figure~\ref{proj:bw07_decode:fig:floor}.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Each quantized kernel must reproduce, to rounding error in FP32, the attention output computed
+in NumPy from the \emph{dequantized} cache; this separates bugs in the kernel from the error of
+the format, which you measure against the unquantized cache. The INT8 and FP8 formats should
+change greedy outputs late or not at all over a few hundred tokens (our PolarQuant run agreed
+with the FP64 run over the first 150 tokens), and if a 4-bit format changes the first few tokens
+something is wrong. The speed check is the model itself: the attention time should be within a
+small factor of the cache bytes divided by the copy bandwidth, and if the 4-bit cache is not
+faster than the 8-bit one at long contexts, find out with Nsight Compute which pipe is busy.
+
+\projectpart{Extensions}
+\begin{itemize}[itemsep=1pt]
+\item Store the cache in fixed-size pages with a page table, as in PagedAttention, and measure
+  what the indirection costs the kernel.
+\item Quantize keys before the rotary embedding and apply the rotation after dequantization, and
+  compare the accuracy with post-rotary quantization.
+\item Use the block-scaled tensor-core instructions of Section~\ref{sec:bw03-blockscale} for the
+  prefill attention over a quantized cache, where many queries share each key.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}[itemsep=1pt]
+\item R.~Pope, S.~Douglas, A.~Chowdhery, J.~Devlin, J.~Bradbury, A.~Levskaya, J.~Heek,
+  K.~Xiao, S.~Agrawal and J.~Dean, \emph{Efficiently Scaling Transformer Inference}, MLSys
+  2023. The memory model of decoding, including the cost of the cache at large batches.
+\item J.~Ainslie, J.~Lee-Thorp, M.~de~Jong, Y.~Zemlyanskiy, F.~Lebr\'on and S.~Sanghai,
+  \emph{GQA: Training Generalized Multi-Query Transformer Models from Multi-Head Checkpoints},
+  EMNLP 2023. Grouped-query attention, which already divides the cache by the group size.
+\item W.~Kwon, Z.~Li, S.~Zhuang, Y.~Sheng, L.~Zheng, C.\,H.~Yu, J.\,E.~Gonzalez, H.~Zhang and
+  I.~Stoica, \emph{Efficient Memory Management for Large Language Model Serving with
+  PagedAttention}, SOSP 2023. The paged cache of the first extension.
+\item Z.~Liu, J.~Yuan, H.~Jin, S.~Zhong, Z.~Xu, V.~Braverman, B.~Chen and X.~Hu, \emph{KIVI: A
+  Tuning-Free Asymmetric 2bit Quantization for KV Cache}, ICML 2024. Per-channel keys,
+  per-token values and a full-precision residual window.
+\end{itemize}

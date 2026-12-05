@@ -83,7 +83,12 @@ Mojo, GPU                            & 0.194 & 4.25 & 2.12 & -- & -- \\
 Mojo, CPU, 8 threads$^\ast$          & 0.586 & 15.7 & 7.84 & -- & -- \\
 NESL, \code{vx-cpp} CPU              & 2.00  & 16.5 & 8.25 & 1.77 & 25.0 \\
 NESL, \code{vx-cpp} CUDA             & 0.598 & 10.0 & 5.01 & -- & -- \\
-NESL, CUDA, \code{--fp=blocked}      & 0.403 & 5.92 & 2.96 & -- & -- \\
+NESL, CUDA, prior \code{--fp=blocked} & 0.403 & 5.92 & 2.96 & -- & -- \\
+NESL, cuTile (\code{tileiras}), \code{--fp=blocked} & 0.368 & 5.51 & 2.75 & -- & -- \\
+NESL, CCCL Coop, \code{--fp=blocked} & 0.371 & 5.54 & 2.77 & -- & -- \\
+NESL, Triton, \code{--fp=blocked}    & 0.368 & 5.52 & 2.76 & -- & -- \\
+\textbf{NESL, CCCL Coop, \code{--fp=fast}} & 0.249 & \textbf{4.19} & \textbf{2.09} & -- & -- \\
+\textbf{NESL, Triton, \code{--fp=fast}} & 0.248 & \textbf{3.78} & \textbf{1.89} & -- & -- \\
 \bottomrule
 \end{tabular}
 \caption{POT3D validation solve time in seconds (and milliseconds per iteration on the medium grid). The
@@ -121,9 +126,16 @@ stencil with the AXPY.
 
 \paragraph{Mojo.} On the GPU the Mojo port runs the medium solve in 4.25\,s, level with nvfortran and
 14\% ahead of CUDA.jl. On the small grid it takes 0.194\,s, behind the 0.160\,s of CUDA.jl, which
-suggests that its kernel launches cost somewhat more. In the same interleaved rounds NESL with blocked
+suggests that its kernel launches cost somewhat more. In the same interleaved rounds prior NESL with two-pass blocked
 reductions took 6.10\,s, $1.44\times$ behind Mojo; bear in mind that the NESL program is 149 lines long
-and makes no GPU-specific choice whatsoever.
+and makes no GPU-specific choice whatsoever. Fusing the 256-chunk blocked dot product into a single
+on-device pass lowers bit-reproducible \code{--fp=blocked} to 5.51--5.54\,s (with 16\,KB of D2H traffic in
+place of 525\,MB) across CUDA, cuTile (\code{tileiras}), CCCL \code{cuda-coop-cutlass}~0.1.0 and Triton~3.9.
+Under \code{--fp=fast}, CCCL \code{cuda-coop-cutlass}~0.1.0 (\code{vx-cpp --backend=coop}, 12{,}307
+cooperative cubin launches) reaches \textbf{4.19\,s} (2.09\,ms/iteration) and Triton~3.9
+(\code{vx-cpp --backend=triton}, 12{,}307 \code{sm\_121} cubin launches) reaches \textbf{3.78\,s}
+(1.89\,ms/iteration), overtaking both Mojo GPU (4.25\,s) and \code{nvfortran} GPU offload (4.32\,s) while
+agreeing in magnetic energy ($W=3.921894194475$) to 13 digits.
 
 \section{Correctness first}
 A wrong answer delivered faster is of no use to anyone, so we check every run against the following
@@ -176,4 +188,5 @@ a GPU and on custom silicon, with the same bits wherever the summation order is 
   devices.
 \end{itemize}
 
+\input{chapters/projects/ch20b_pot3d}
 \input{chapters/exercises/ch20b_pot3d}

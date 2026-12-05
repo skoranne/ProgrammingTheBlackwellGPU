@@ -1,0 +1,277 @@
+\suggestedproject{Volumes and Lattice Points of Polytopes}\label{proj:ch18_polytopes}
+
+In this chapter we treated a polytope purely combinatorially, as a graph and
+a face lattice, and we never needed its coordinates. In this project we take
+the other view, and ask two metric questions about a polytope given by its
+inequalities $Ax\le b$: how large is it, and how many integer points does it
+contain? Both questions are hard in general. Computing the exact volume of a
+polytope given by inequalities is \#P-hard, and so is counting its lattice
+points, yet both have good algorithms for the sizes which arise in practice,
+and both have a part which runs very well on a GPU. For the volume we use a
+randomized method, hit-and-run random walks inside a sequence of nested
+bodies, in which every GPU thread is a walker; for the lattice points we use
+a flat enumeration over an index range, which is the chunked scan of
+Figure~\ref{ch18:fig:cut} applied to integer points instead of vertex
+subsets.
+
+The two halves check each other. If $P$ has integer vertices, the number of
+integer points in the dilation $tP$ is a polynomial in $t$ of degree $d$,
+the Ehrhart polynomial, whose leading coefficient is the volume of $P$; thus
+a lattice-point count of a large dilation must agree with the random-walk
+estimate of the volume, and the agreement is a test of both programs.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] Estimate the volume of $d$-dimensional polytopes ($d$ up to
+  about 20) to 1\,\% by multiphase Monte Carlo with hit-and-run walkers on
+  the GPU, and count lattice points exactly in low dimensions by a flat GPU
+  enumeration.
+\item[Builds on.] The definitions at the start of this chapter and the
+  chunked scan of Figure~\ref{ch18:fig:cut}; the merit-factor search of
+  Chapter~\ref{ch:basic}; counter-based random numbers
+  (Section~\ref{cudax:sec:curand}).
+\item[Axes.] \exAlgo{} \exProg{} \exArch{}
+\item[Deliverables.] A walker kernel, a volume driver with error bars, a
+  lattice-point counter with exact 64-bit results, tables of accuracy and
+  time against $d$ and the number of walkers, and a short report.
+\item[How to check.] Polytopes with known volumes and lattice-point counts
+  (cube, simplex, cross-polytope, randomly rotated cubes), the Ehrhart
+  leading coefficient, and a CPU version of every kernel.
+\item[Effort and hardware.] Three weeks; any recent NVIDIA GPU, and the CPU
+  versions suffice for $d\le8$.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+\paragraph{Uniform sampling by hit-and-run.} Consider a convex body $K$ and a
+point $x$ inside it. One step of \emph{hit-and-run} draws a direction $u$
+uniformly on the unit sphere (a vector of $d$ standard normal numbers,
+normalized), finds the chord of $K$ through $x$ along $u$, and moves to a
+point drawn uniformly on that chord. For a polytope the chord is cheap: the
+constraint $a_j^{\mathsf T}(x+tu)\le b_j$ bounds $t$ from above by
+$(b_j-a_j^{\mathsf T}x)/(a_j^{\mathsf T}u)$ when $a_j^{\mathsf T}u>0$, and
+from below when $a_j^{\mathsf T}u<0$, so that the chord $[t_-,t_+]$ is a
+minimum and a maximum over the $m$ rows. The uniform distribution on $K$ is
+stationary for this walk, and Lov\'asz showed that it mixes in a number of
+steps polynomial in $d$ from a good starting distribution. A cheaper variant,
+\emph{coordinate} hit-and-run, uses only the $d$ coordinate directions; then
+$a_j^{\mathsf T}u$ is a single entry of $A$, and if we keep the slack vector
+$s=b-Ax$, a step costs $O(m)$ instead of $O(md)$.
+
+\paragraph{Volume by multiphase Monte Carlo.} Sampling alone does not give
+the volume, but ratios of volumes it gives easily. Suppose that the ball
+$B(0,r)$ lies inside $K$, and $K$ inside $B(0,R)$. Define the radii
+$r_i=r\,2^{i/d}$ for $i=0,\dots,q$ with $q=\lceil d\log_2(R/r)\rceil$, and
+the bodies $K_i=K\cap B(0,r_i)$, so that $K_0=B(0,r)$ and $K_q=K$. Then
+\begin{equation}
+  \mathrm{vol}(K) = \mathrm{vol}\bigl(B(0,r)\bigr)\,
+     \prod_{i=1}^{q}\frac{\mathrm{vol}(K_i)}{\mathrm{vol}(K_{i-1})} ,
+  \label{proj:ch18_polytopes:eq:telescope}
+\end{equation}
+and since $K$ is convex and contains the origin, each ratio lies between 1
+and $(r_i/r_{i-1})^d=2$. We estimate the $i$-th ratio by sampling uniformly
+from $K_i$ and counting the fraction $\rho_i$ of samples which fall into
+$B(0,r_{i-1})$; the ratio is $1/\rho_i$. Since no ratio exceeds two, a
+moderate number of samples per phase gives a good relative error, and the
+errors of the $q$ phases add up. The ball constraint makes the chord
+computation solve one quadratic equation besides the $m$ linear bounds.
+
+\paragraph{Rounding.} The number of phases grows with $\log(R/r)$, and the
+mixing time of the walk grows with the elongation of the body; a long thin
+simplex is a poor shape for both. In practice one first brings $K$ into
+approximately \emph{isotropic position}: sample, estimate the covariance
+$\Sigma$ of the samples, and apply the affine map $x\mapsto
+\Sigma^{-1/2}(x-\bar x)$, which changes $A$ and $b$, and multiplies the
+volume by $\det\Sigma^{-1/2}$, a factor we must divide out at the end.
+
+\paragraph{Lattice points.} Let $P=\{x:Ax\le b\}$ with integer $A$ and $b$.
+If we fix the first $d-1$ coordinates $(x_1,\dots,x_{d-1})$, the admissible
+values of $x_d$ form an interval, whose ends follow from the rows of $A$ in
+exactly the way the chord did, but with floor and ceiling in integer
+arithmetic. Thus the count over a box of $d-1$ coordinates needs no
+innermost loop, and the box is a flat index range which can be cut into
+chunks, one per thread, as in Figure~\ref{ch18:fig:cut}. The \emph{Ehrhart
+polynomial} $L_P(t)=\#(tP\cap\mathbb{Z}^d)$ of a polytope with integer
+vertices has degree $d$ and leading coefficient $\mathrm{vol}(P)$, which
+connects the two halves of the project.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[scale=0.62]
+  % polygon K and the body K_i = K cap B(c, r_i)
+  \fill[black!6] (0,0) -- (5,-0.6) -- (6.4,2.2) -- (3.2,4.6) -- (-0.6,2.6) -- cycle;
+  \begin{scope}
+    \clip (0,0) -- (5,-0.6) -- (6.4,2.2) -- (3.2,4.6) -- (-0.6,2.6) -- cycle;
+    \fill[devc] (2.8,1.9) circle (2.6);
+    \draw[series2, thick] (2.8,1.9) circle (2.6);
+  \end{scope}
+  \draw[black!70, thick] (0,0) -- (5,-0.6) -- (6.4,2.2) -- (3.2,4.6) -- (-0.6,2.6) -- cycle;
+  \draw[series2, dashed] (2.8,1.9) circle (1.84);
+  \fill[black] (2.8,1.9) circle (1pt);
+  \node[note, text=series2] at (2.8,0.3) {$r_{i-1}$};
+  \node[note, text=series2] at (5.35,1.1) {$r_i$};
+  \node[note] at (5.9,3.4) {$K$};
+  % hit-and-run step
+  \coordinate (x) at (2.2,2.6);
+  \coordinate (a) at (0.254,1.374);
+  \coordinate (b) at (4.193,3.855);
+  \draw[accent, thick] (a) -- (b);
+  \fill[black] (x) circle (2.2pt) node[note, anchor=south east, text=black] {$x$};
+  \fill[accent] (3.011,3.111) circle (2.2pt) node[note, anchor=north west, text=accent] {next};
+  \draw[flow] (x) -- ++(0.55,0.35) node[note, anchor=south, pos=1] {$u$};
+  \fill[accent] (a) circle (1.5pt) node[note, anchor=north, text=accent] {$t_-$};
+  \fill[accent] (b) circle (1.5pt) node[note, anchor=south west, text=accent] {$t_+$};
+  \node[note] at (2.9,-1.4) {hit-and-run in $K_i = K\cap B(0,r_i)$};
+\end{tikzpicture}\hfill
+\begin{tikzpicture}[scale=0.62]
+  % lattice polygon x >= 0, y >= 0, x + 2y <= 8, 3x + y <= 15
+  \fill[devc] (0,0) -- (5,0) -- (4.4,1.8) -- (0,4) -- cycle;
+  \draw[black!70, thick] (0,0) -- (5,0) -- (4.4,1.8) -- (0,4) -- cycle;
+  \foreach \x in {0,...,6} \foreach \y in {0,...,5}
+     \fill[black!25] (\x,\y) circle (1.2pt);
+  \foreach \x/\top in {0/4,1/3,2/3,3/2,4/2,5/0}
+     {\draw[gpudark, very thick] (\x,0) -- (\x,\top);
+      \foreach \y in {0,...,\top} \fill[gpudark] (\x,\y) circle (2pt);}
+  \draw[flow] (-0.2,-0.9) -- (6.4,-0.9) node[note, anchor=west] {$x_1$};
+  \node[note] at (3,-1.5) {one thread per chunk of $x_1$};
+  \node[note, anchor=west] at (5.1,3.6) {count per column:\\$\lfloor\mathrm{hi}\rfloor-\lceil\mathrm{lo}\rceil+1$};
+  \node[note, rotate=90] at (-0.8,2) {$x_2$};
+\end{tikzpicture}
+\caption{Left: one hit-and-run step in the body $K_i$ of the multiphase
+method (shaded). From $x$ a random direction $u$ defines a chord
+$[t_-,t_+]$, which ends on the ball of radius $r_i$ at one end and on a facet
+at the other; the next point is uniform on
+the chord, and the walker reports whether it lies in the smaller ball of
+radius $r_{i-1}$. Right: lattice points of the polygon $x_1,x_2\ge0$, $x_1+2x_2\le8$,
+$3x_1+x_2\le15$ counted column by column; for every value of the outer
+coordinates the admissible innermost values form an interval, so only the
+outer coordinates are enumerated (here 20 points in six columns).}
+\label{proj:ch18_polytopes:fig:walk}
+\end{figure}
+
+\projectpart{The Problem}
+
+The polytopes are given as $(A,b)$ with $m$ rows. For the volume, take $d$
+from 2 to 20 and these test bodies: the cube $[-1,1]^d$ (volume $2^d$), the
+same cube after a random rotation (the same volume, but no longer aligned
+with the coordinate axes), the standard simplex $\{x\ge0,\ \sum x_i\le1\}$
+(volume $1/d!$), the cross-polytope $\{\sum|x_i|\le1\}$ (volume $2^d/d!$, with
+$m=2^d$ rows, so keep $d\le12$), and random polytopes made of a few hundred
+random half-spaces around a ball. Report the volume with a 95\,\% confidence
+interval of $\pm1\,\%$, and the time to reach it.
+
+For the lattice points, take $d\le8$ and the dilations $tP$ of the simplex
+and of the cross-polytope. Their counts are known in closed form,
+\[
+  \#(t\Delta_d\cap\mathbb{Z}^d)=\binom{t+d}{d},\qquad
+  \#(tC_d\cap\mathbb{Z}^d)=\sum_{k=0}^{d}2^k\binom{d}{k}\binom{t}{k},
+\]
+and they must be reproduced exactly, with 64-bit counters. Then count the
+lattice points of polytopes for which no formula is at hand, such as
+$\{x\in[0,t]^d : \sum_i i\,x_i\le s\}$ (a knapsack polytope), and check
+that $L_P(t)/t^d$ approaches the volume measured by the first half.
+
+\projectpart{Getting Started}
+
+Put each walker in a thread, with its point $x$ in registers (for $d\le20$)
+and the polytope in shared or constant memory; for $d=20$ and $m=400$ the
+matrix $A$ occupies 32\,KB in \code{float}. Each thread draws its own random
+numbers from a counter-based generator (Philox, through the cuRAND device
+API), keyed by the walker number, so that a run can be repeated exactly. One
+step of the coordinate variant, with the slack vector, reads as follows.
+
+\begin{lstlisting}[style=cuda]
+// One coordinate hit-and-run step in K_i = {Ax <= b} cap B(0, R).
+int   k = rand_int(rng, d);                    // direction e_k
+float lo = -INFINITY, hi = INFINITY;
+for (int j = 0; j < m; j++) {                  // linear constraints
+  float ajk = A[j*d + k];                      // a_j^T u
+  if      (ajk > 0.f) hi = fminf(hi, s[j] / ajk);
+  else if (ajk < 0.f) lo = fmaxf(lo, s[j] / ajk);
+}
+// ball: (x_k + t)^2 + (|x|^2 - x_k^2) <= R^2
+float rest = R*R - (nrm2 - x[k]*x[k]);
+float w = sqrtf(fmaxf(rest, 0.f));
+lo = fmaxf(lo, -w - x[k]);  hi = fminf(hi, w - x[k]);
+float t = lo + (hi - lo) * rand_unif(rng);
+x[k] += t;  nrm2 += t * (2.f*x[k] - t);        // |x|^2 updated in O(1)
+for (int j = 0; j < m; j++) s[j] -= t * A[j*d + k];
+inside += (nrm2 <= Rprev*Rprev);               // counts toward rho_i
+\end{lstlisting}
+
+The slack vector $s$ has $m$ entries per walker, too many for registers when
+$m$ is in the hundreds; keep it in local memory at first, and measure what
+moving it to shared memory (with fewer walkers per block) gains. Note also
+the drift: after many thousands of steps the incrementally updated $s$ and
+$\lVert x\rVert^2$ no longer match $b-Ax$ and $x^{\mathsf T}x$, and they
+must be recomputed now and then.
+
+Three statistical pitfalls deserve care. Consecutive points of one walker are
+correlated, so the variance of $\rho_i$ must be estimated by batch means (or
+from independent walkers only), and not from the raw count. The walkers
+must start from points already distributed nearly uniformly in $K_i$; the
+standard trick is to carry the walkers of phase $i-1$ into phase $i$ and
+let them walk a while before counting. Finally, the random-direction
+variant becomes a matrix product when the walkers are batched,
+$AU$ with one column of $U$ per walker; this is the natural place for
+cuBLAS, and in reduced precision for the tensor cores, provided the error of
+the chord ends stays well below the chord length.
+
+\projectpart{Milestones}
+\begin{enumerate}
+\item A CPU multiphase estimator with coordinate hit-and-run, checked on the
+  cube and the simplex for $d\le6$.
+\item The GPU walker kernel with Philox streams, one block of walkers per
+  phase or all phases at once; error bars from batch means.
+\item Rounding to near-isotropic position, and its effect on the number of
+  phases, the steps per sample and the total time for the simplex and the
+  rotated cube.
+\item The lattice-point counter: a flat index over the box of the first
+  $d-1$ coordinates, interval counting for $x_d$, per-chunk 64-bit sums and a
+  final reduction; exact agreement with the formulas above.
+\item The Ehrhart check and a comparison of coordinate and random-direction
+  walks (time per step against steps to a given accuracy).
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+The exact volumes and counts above are the first line of defense, and the
+rotated cube is the most useful of them, since it has the volume of the
+cube but none of its alignment with the coordinate directions. Run each
+estimate with several seeds, and check that the true value falls inside the
+95\,\% interval about 95\,\% of the time; an estimator which is
+consistently a few percent off with tight error bars has an under-mixed
+walk or correlated samples. For the lattice counter, compare the GPU count
+with a direct triple loop on the CPU for small $t$, and check that the
+count of $tP$ is a polynomial of degree $d$ in $t$ by fitting $d+1$ values
+and predicting the next.
+
+\projectpart{Extensions}
+\begin{itemize}
+\item \emph{Annealing instead of balls.} Lov\'asz and Vempala replace the
+  nested balls by a sequence of exponential densities $e^{-a_i x_1}$ with
+  decreasing $a_i$, which needs fewer phases; implement it and compare.
+\item \emph{Barvinok's algorithm.} For larger $d$ the flat enumeration is
+  hopeless (the box grows as $t^{d-1}$); the algorithm of Barvinok, as
+  implemented in the LattE package, counts lattice points in polynomial time
+  for fixed dimension. Study which of its steps would batch on a GPU.
+\item \emph{Polytopes from the chapter.} Realize some of the simple
+  3-polytopes enumerated in the chapter with integer coordinates, and
+  compute their volumes and Ehrhart polynomials.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}
+\item R.~L. Smith, ``Efficient Monte Carlo procedures for generating points
+  uniformly distributed over bounded regions'', \emph{Operations Research}
+  32(6), 1984, 1296--1308.
+\item M.~Dyer, A.~Frieze and R.~Kannan, ``A random polynomial-time algorithm
+  for approximating the volume of convex bodies'', \emph{Journal of the ACM}
+  38(1), 1991, 1--17.
+\item L.~Lov\'asz and S.~Vempala, ``Simulated annealing in convex bodies and
+  an $O^*(n^4)$ volume algorithm'', \emph{Journal of Computer and System
+  Sciences} 72(2), 2006, 392--417.
+\item M.~Beck and S.~Robins, \emph{Computing the Continuous Discretely:
+  Integer-Point Enumeration in Polyhedra}, Springer, 2007 (Ehrhart theory).
+\end{itemize}

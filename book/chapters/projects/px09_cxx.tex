@@ -1,0 +1,233 @@
+% Suggested project for px09_cxx.
+\suggestedproject{A GPU Hash Table with libcu++ Atomics}\label{proj:px09_cxx}
+
+A hash table is the data structure we reach for whenever we must count, join,
+deduplicate or look up keys which have no useful order. On a CPU it is a solved
+problem; on a GPU, with tens of thousands of threads inserting at once, it is a
+good exercise in concurrency, because every insertion is a race for a slot and
+the only arbiter is an atomic compare-and-swap. In this project we build a
+static (insert, then query) hash table for 32-bit keys and values in CUDA C++,
+with the atomics of libcu++ (\code{cuda::atomic\_ref}), in two designs: open
+addressing with linear probing, and cuckoo hashing. We then sweep the load factor
+and see how theory, contention and the memory system each shape the throughput.
+
+The project belongs after this chapter because it is C++ in the sense of the
+chapter: the table is a class template over the key type, the hash function and
+the probing policy, it is instantiated at compile time just as
+\code{transform\_k} was, and its reference solution is written with the Thrust
+algorithms of the same chapter.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A GPU hash table (bulk insert, bulk find) with linear probing and
+  with cuckoo hashing, generic over the hash function, measured against a sort-based
+  alternative, over load factors from 0.1 to 0.95.
+\item[Builds on.] Chapter~\ref{ch:cxx} (kernel templates, Thrust/CCCL, and the
+  standard algorithms), the sorting of Chapter~\ref{ch:basic}, and the
+  memory hierarchy of Chapter~\ref{ch:memory}.
+\item[Axes.] \exAlgo{} \exProg{} \exArch{}
+\item[Deliverables.] The table as a header-only template; a report with plots of
+  insert and find throughput (keys per second) and of the average number of probes
+  against the load factor, for both designs, for hits and misses.
+\item[How to check.] Every inserted key is found with its value; keys never
+  inserted are not found; the number of distinct keys equals that computed by
+  \code{thrust::sort} and \code{thrust::unique}; the measured probe counts follow
+  the analysis of linear probing.
+\item[Effort and hardware.] Two weeks; \code{nvcc} and any recent NVIDIA GPU. A
+  CPU version with \code{std::atomic\_ref} (C++20) and threads makes a useful
+  reference.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+A table of $m$ slots holding $n$ keys has load factor $\alpha = n/m$. With
+\emph{linear probing}, a key $k$ is placed in the first free slot of the sequence
+$h(k), h(k)+1, h(k)+2, \ldots \pmod m$, and a lookup follows the same sequence
+until it finds $k$ or an empty slot. Knuth's analysis, for a hash function that
+behaves randomly, gives the expected number of probes
+\[
+  C_n \approx \frac12\Bigl(1 + \frac{1}{1 - \alpha}\Bigr) \text{ (hit)}, \qquad
+  C'_n \approx \frac12\Bigl(1 + \frac{1}{(1 - \alpha)^2}\Bigr) \text{ (miss)},
+\]
+which stay small up to $\alpha \approx 0.7$ and then grow very quickly
+(Figure~\ref{proj:px09_cxx:fig:probes}). What makes linear probing attractive on
+a GPU is that consecutive probes touch consecutive addresses, so that the first
+several probes of a key usually fall in one 32-byte sector or one 128-byte line.
+
+\emph{Cuckoo hashing} gives every key a small fixed set of candidate slots, one
+per hash function $h_1, \ldots, h_d$. A key is always found in at most $d$
+probes. To insert, we place the key in one of its slots; if that slot was
+occupied, the evicted key moves to one of its \emph{other} slots, possibly
+evicting a third, and so on. With two hash functions this succeeds with high
+probability only for $\alpha < 1/2$; with three functions the threshold rises to
+about 0.91. A chain of evictions which is too long (say $c\log n$ moves) signals
+a cycle, and the remedy is to rebuild with new hash functions, or to put the
+homeless key in a small stash.
+
+On the GPU both designs rest on one primitive. A slot holds the key and the
+value packed into one 64-bit word, with an all-ones word marking an empty slot,
+and a thread claims a slot with \code{compare\_exchange\_strong} (linear probing)
+or swaps its key in with \code{exchange} (cuckoo). Because the key and the value
+travel together in one atomic word, a reader can never see a key without its
+value.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+\begin{semilogyaxis}[width=0.8\textwidth, height=5.6cm, xmin=0, xmax=0.95,
+    ymin=1, ymax=250, xlabel={load factor $\alpha$}, ylabel={expected probes},
+    legend pos=north west, legend style={font=\scriptsize},
+    tick label style={font=\scriptsize}, label style={font=\small}]
+  \addplot[series1, thick, domain=0.01:0.95, samples=120] {0.5*(1 + 1/(1-x))};
+  \addlegendentry{linear probing, hit}
+  \addplot[series3, thick, domain=0.01:0.95, samples=120] {0.5*(1 + 1/((1-x)^2))};
+  \addlegendentry{linear probing, miss}
+  \addplot[series1, dashed, domain=0.01:0.95, samples=120] {-ln(1-x)/x};
+  \addlegendentry{uniform probing, hit}
+  \addplot[series3, dashed, domain=0.01:0.95, samples=120] {1/(1-x)};
+  \addlegendentry{uniform probing, miss}
+  \addplot[gpudark, thick, dotted] coordinates {(0,3) (0.95,3)};
+  \addlegendentry{cuckoo, $d=3$, worst case}
+\end{semilogyaxis}
+\end{tikzpicture}
+\caption{The expected number of probes for linear probing and for idealized
+uniform probing, from the classical analysis, against the load factor; a cuckoo
+table with three hash functions never needs more than three probes for a lookup.
+These are probe counts and not times: on the GPU the first few linear probes
+usually share a cache line, while the three cuckoo probes are three random
+accesses. Your measured probe counts should follow the solid curves.}
+\label{proj:px09_cxx:fig:probes}
+\end{figure}
+
+\projectpart{The Problem}
+
+Given $n$ distinct 32-bit keys with 32-bit values ($n$ from $2^{20}$ to $2^{28}$,
+as far as memory allows), build a table of capacity $m = n/\alpha$ for $\alpha$
+from 0.1 to 0.95, then look up $n$ query keys of which a fraction $p \in \{0,
+0.5, 1\}$ are present. Report insert and find throughput, and the average and
+maximum probe counts. Keys come from three distributions: uniform random,
+consecutive integers (which a weak hash function maps badly), and a skewed set
+with many duplicates for the insertion phase (where the semantics must be ``the
+first value wins'' or ``any value wins'', stated by you).
+
+\projectpart{Getting Started}
+
+Choose $m$ a power of two so that the reduction modulo $m$ is a mask, and use a
+good integer mixer such as the finalizer of MurmurHash3. The heart of the
+linear-probing insert is a dozen lines:
+
+\begin{lstlisting}[style=cuda]
+#include <cuda/atomic>
+constexpr uint64_t EMPTY = ~0ull;           // key 0xFFFFFFFF is reserved
+__device__ uint32_t mix(uint32_t k) {        // MurmurHash3 finalizer
+  k ^= k >> 16; k *= 0x85ebca6bu; k ^= k >> 13; k *= 0xc2b2ae35u;
+  return k ^ (k >> 16); }
+
+__global__ void insert_lp(uint64_t* slots, uint32_t mask,
+                          const uint32_t* keys, const uint32_t* vals, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  uint64_t kv = (uint64_t(keys[i]) << 32) | vals[i];
+  for (uint32_t s = mix(keys[i]) & mask;; s = (s + 1) & mask) {
+    cuda::atomic_ref<uint64_t, cuda::thread_scope_device> slot(slots[s]);
+    uint64_t seen = EMPTY;
+    if (slot.compare_exchange_strong(seen, kv, cuda::memory_order_relaxed))
+      return;                                // claimed an empty slot
+    if ((seen >> 32) == keys[i]) return;     // key already present
+  }
+}
+\end{lstlisting}
+
+\noindent Relaxed ordering is enough here because the table is built in one
+kernel and read in another, and the kernel boundary orders them. The loop never
+terminates if the table is full, so bound it by $m$ in a debugging build. Fill
+the table with \code{EMPTY} by \code{cudaMemset} to \code{0xFF} before the first
+insert. The \code{find} kernel is the same loop with a plain load, ending at the
+key or at an empty slot.
+
+For cuckoo hashing with $d = 3$, the insert loop is: compute the slot for the
+current function, \code{exchange} the key in, and if the old word was empty
+stop; otherwise take the evicted key, determine which of its functions sent it
+here, and continue with its next function. Count the moves, and give up (and
+report it) after a bound. A useful variant processes one key per warp and
+examines a whole bucket of 32 slots at once with a ballot, which turns the probes
+into coalesced reads; this is the bucketized design of several published GPU
+tables.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=0.95cm, y=0.85cm, font=\footnotesize]
+  \foreach \i/\k in {0/{}, 1/B, 2/{}, 3/{}, 4/C, 5/{}, 6/{}, 7/{}, 8/D, 9/{}, 10/{}, 11/{}} {
+    \draw[fill=hostc, draw=black!60] (\i, 0) rectangle ++(1, 1);
+    \node at (\i+0.5, 0.5) {\k};
+    \node[note] at (\i+0.5, -0.25) {\i};
+  }
+  \node[dev, minimum width=8mm] (A) at (0.4, 2.6) {A};
+  \draw[flow, accent] (A) -- node[left, note, accent] {$h_1(A)$} (1.35, 1.05);
+  \draw[flow] (1.65, 1.05) to[out=60, in=120] node[above, note] {$B$ moves to $h_2(B)$} (4.45, 1.05);
+  \draw[flow] (4.65, 1.05) to[out=60, in=120] node[above, note] {$C$ moves to $h_3(C)$} (9.4, 1.05);
+  \node[note, anchor=west] at (9.0, 2.1) {slot 9 empty: done};
+\end{tikzpicture}
+\caption{A cuckoo insertion with three hash functions. Key A takes its first
+slot and evicts B, which moves to another of its slots and evicts C, which finds
+an empty slot. On the GPU each move is one atomic \code{exchange}, and many such
+chains run at the same time; a chain that grows too long indicates a cycle.}
+\label{proj:px09_cxx:fig:cuckoo}
+\end{figure}
+
+\projectpart{Milestones}
+
+\begin{enumerate}
+\item A CPU reference with \code{std::unordered\_map}, and the Thrust reference:
+  sort the key-value pairs by key, and answer queries by
+  \code{thrust::lower\_bound}. This is also your baseline for speed.
+\item Linear probing on the GPU: insert and find kernels, correctness on the three
+  key distributions, and a probe-count histogram compared with
+  Figure~\ref{proj:px09_cxx:fig:probes}.
+\item The load-factor sweep for linear probing: throughput of inserts, of hits and
+  of misses. Explain the shape with the probe counts and with the bytes moved per
+  query.
+\item Cuckoo hashing with $d = 3$ and a stash; the same sweep, and the rate of
+  failed builds near the threshold.
+\item The bucketized, warp-per-key variant of either design; compare.
+\item Template the table on the key type and the hash, and add 64-bit keys with a
+  128-bit slot (or separate key and value arrays) and discuss what you lose.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+After every build, find all inserted keys and compare the values; query an equal
+number of keys known to be absent and check that none is found. Count the
+occupied slots with \code{thrust::count\_if} and compare with the number of
+distinct keys from \code{thrust::unique}; a difference means two threads claimed
+slots for the same key. For linear probing, the mean probe count of hits and of
+misses must agree with the formulas within a few percent for uniform keys; a large
+excess points to a poor hash function, which consecutive keys expose at once.
+
+\projectpart{Extensions}
+
+\begin{itemize}
+\item Deletion with tombstones, and a mixed workload of inserts, finds and deletes
+  running concurrently, with the memory orders it then requires.
+\item A GPU group-by: count the occurrences of each key, with \code{fetch\_add} on
+  the value field.
+\item Cuckoo hashing and the peeling of random hypergraphs, which leads to minimal
+  perfect hashing, is Section~\ref{sp:cuckoo}.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}
+\item D.~E.~Knuth, \emph{The Art of Computer Programming, Volume 3: Sorting and
+  Searching}, 2nd ed., Addison-Wesley, 1998, Section~6.4. Hashing, and the
+  analysis of linear probing.
+\item R.~Pagh and F.~F.~Rodler, ``Cuckoo Hashing'', \emph{Journal of Algorithms}
+  51(2), 2004.
+\item D.~A.~Alcantara, A.~Sharf, F.~Abbasinejad, S.~Sengupta, M.~Mitzenmacher,
+  J.~D.~Owens and N.~Amenta, ``Real-Time Parallel Hashing on the GPU'', \emph{ACM
+  Transactions on Graphics} 28(5), 2009.
+\item S.~Ashkiani, M.~Farach-Colton and J.~D.~Owens, ``A Dynamic Hash Table for
+  the GPU'', \emph{IEEE International Parallel and Distributed Processing
+  Symposium (IPDPS)}, 2018.
+\end{itemize}

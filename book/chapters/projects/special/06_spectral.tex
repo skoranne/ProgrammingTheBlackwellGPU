@@ -1,0 +1,311 @@
+\section{The Spectral Test with Batched Lattice Reduction}\label{sp:spectral}
+
+Every Monte Carlo program in this book, from the estimate of $\pi$ in Chapter~\ref{ch:math} to
+the generators of cuRAND which we measured in Chapter~\ref{ch:cudax}, trusts a pseudorandom
+generator. The oldest family, the linear congruential generators, has a defect which no amount of
+statistical testing on short samples reveals reliably: their successive $t$-tuples lie on a
+lattice, and therefore on a small number of parallel hyperplanes. The \emph{spectral test}
+measures how far apart those hyperplanes are; as Knuth observes in Volume~2 of \emph{The Art of
+Computer Programming} (Section~3.3.4), the good generators pass it and the generators known to be
+bad fail it. Computing it is a problem in the geometry of numbers: find the
+shortest nonzero vector of an integer lattice of dimension $t\le 8$ or so. For one generator this
+takes microseconds on a CPU; to \emph{search} for good multipliers among the $2^{30}$ candidates
+of a 32-bit modulus, or to map the figure of merit over a whole family, we need millions of small,
+independent and very irregular lattice reductions, which is a good description of a GPU workload
+that does not look like one at first sight.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] Compute the spectral test $\nu_t$, $2\le t\le 8$, for large batches of linear
+  congruential generators on the GPU, by LLL reduction followed by a short-vector enumeration,
+  and use it to search a parameter space for good multipliers.
+\item[Builds on.] The random-number generators of Chapters~\ref{ch:libraries} and
+  \ref{ch:cudax}; divergence and data-dependent loops (Sections~\ref{sec:px01-div} and
+  \ref{sec:px01-collatz}); 128-bit integer arithmetic in PTX (Chapter~\ref{ch:ptx}); packing
+  frontiers in NESL (Chapters~\ref{ch:nesl} and \ref{ch:nesl-language}).
+\item[Axes.] \exAlgo{} \exProg{} \exArch{}
+\item[Deliverables.] A CPU reference (exact, in 128-bit or arbitrary-precision integers);
+  a batched GPU implementation; a table of $\nu_t^2$ and figures of merit for well-known
+  generators; a map or histogram of the merit over a family of multipliers; a report on the
+  divergence and how you contained it.
+\item[How to check.] Brute-force search in dimension~2 and~3 for small moduli; known values
+  (RANDU); published tables of good multipliers; the invariance of $\nu_t$ under basis changes.
+\item[Effort and hardware.] Four weeks; any recent NVIDIA GPU, with a CPU fallback for every
+  stage.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+A linear congruential generator produces $x_{n+1} = (a x_n + c) \bmod m$. Consider the points
+$\mathbf{u}_n = (x_n, x_{n+1}, \dots, x_{n+t-1})/m$ in the unit cube. Since
+$x_{n+k} \equiv a^k x_n + c_k \pmod m$ for constants $c_k$, every such point lies in a translate of
+the lattice
+\[
+  L_t \;=\; \Bigl\{\, \tfrac{y}{m}\,(1, a, a^2, \dots, a^{t-1}) + \mathbf{z} \;:\;
+              y\in\mathbb{Z},\ \mathbf{z}\in\mathbb{Z}^t \Bigr\}.
+\]
+The \emph{dual lattice} consists of the integer vectors $\mathbf{s}$ with
+$\mathbf{s}\cdot\mathbf{x}\in\mathbb{Z}$ for all $\mathbf{x}\in L_t$, that is
+\[
+  L_t^{*} \;=\; \bigl\{\, \mathbf{s}\in\mathbb{Z}^t \;:\;
+     s_1 + s_2 a + s_3 a^2 + \cdots + s_t a^{t-1} \equiv 0 \pmod m \,\bigr\}.
+\]
+Every nonzero $\mathbf{s}\in L_t^*$ defines a family of parallel hyperplanes
+$\mathbf{s}\cdot\mathbf{x} = k$, $k\in\mathbb{Z}$, which covers all the points, and the distance
+between adjacent planes is $1/\lvert\mathbf{s}\rvert$. The largest gap is thus $1/\nu_t$, where
+\[
+  \nu_t \;=\; \min\bigl\{\, \lvert\mathbf{s}\rvert \;:\; \mathbf{s}\in L_t^*,\ \mathbf{s}\neq 0 \,\bigr\}
+\]
+is the length of the shortest nonzero vector of the dual lattice; a good generator has a large
+$\nu_t$ in every dimension that matters. Figure~\ref{sp:spectral:fig:lattice} shows the
+two-dimensional case for a toy generator. A basis of $L_t^*$ is given by the rows of
+\[
+  B \;=\; \begin{pmatrix}
+     m        & 0 & 0 & \cdots & 0\\
+     -a       & 1 & 0 & \cdots & 0\\
+     -a^2     & 0 & 1 & \cdots & 0\\
+     \vdots   &   &   & \ddots & \\
+     -a^{t-1} & 0 & 0 & \cdots & 1
+  \end{pmatrix},
+\]
+(each row satisfies the congruence, and subtracting $s_2$ times the second row, $s_3$ times the
+third and so on from any $\mathbf{s}\in L^*_t$ leaves a multiple of the first), with
+$\det B = m$. The entries $a^k$ are of course reduced modulo $m$. The size of $\nu_t$ is bounded
+by Hermite's constant $\gamma_t$, $\nu_t \le \gamma_t^{1/2} m^{1/t}$, and $\gamma_t^t$ is known
+exactly for $t\le 8$: $4/3, 2, 4, 8, 64/3, 64, 256$ for $t=2,\dots,8$. Two normalized figures of
+merit are in use. Knuth's
+\[
+  \mu_t \;=\; \frac{\pi^{t/2}\,\nu_t^{\,t}}{\Gamma(t/2+1)\, m}
+\]
+is the volume of the ball of radius $\nu_t$ divided by the determinant, and the ratio
+$S_t = \nu_t / (\gamma_t^{1/2} m^{1/t})\in(0,1]$, used in L'Ecuyer's tables, compares $\nu_t$ with
+the best that any lattice of that determinant could achieve.
+
+The classic cautionary example is IBM's RANDU, with $a = 65539 = 2^{16}+3$, $c=0$ and $m=2^{31}$.
+Since $a^2 \equiv 6a - 9 \pmod{2^{31}}$, the vector $(9,-6,1)$ lies in $L_3^*$, so
+$\nu_3^2 \le 118$; it is in fact the shortest, its triples fall on 15 planes, and $\mu_3$ is about
+$2.5\times10^{-6}$, whereas TAOCP regards a value of $0.1$ or more as acceptable. (For a multiplicative
+generator modulo $2^e$ the relevant modulus and lattice need a small adjustment, which TAOCP
+explains; for a first version restrict yourself to full-period mixed generators, $c$ odd and
+$a\equiv1 \pmod 4$, and to prime moduli.)
+
+Computing $\nu_t$ is a shortest-vector problem. In dimension~2 it is solved exactly by Gauss's
+(Lagrange's) reduction, a Euclid-like algorithm. In general one first reduces the basis with the
+algorithm of Lenstra, Lenstra and Lov\'asz (LLL), which in polynomial time produces a basis whose
+first vector is within a factor $2^{(t-1)/2}$ of the shortest, and then finds the true shortest
+vector by an exhaustive enumeration of the integer combinations inside a ball whose radius is the
+length of that first vector (the method of Fincke and Pohst, refined by Schnorr and Euchner). The
+spectral-test algorithm of TAOCP Section~3.3.4 follows the same plan, a reduction phase and then a
+bounded search; in dimension $t\le8$ the enumeration is cheap once the basis is well reduced.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[scale=0.7]
+  \begin{scope}[x=0.09cm, y=0.09cm]
+    \draw[black!60] (0,0) rectangle (101,101);
+    \begin{scope}
+      \clip (0,0) rectangle (101,101);
+      \foreach \k in {-3,...,4}
+        \draw[series1!70, thin] (-10,{(101*\k-40)/5}) -- (111,{(101*\k+444)/5});
+    \end{scope}
+    \foreach \x in {0,...,100} {
+      \pgfmathtruncatemacro{\y}{mod(21*\x,101)}
+      \fill[accent] (\x,\y) circle (0.9);
+    }
+    \draw[-{Stealth[length=2mm]}, very thick, gpudark] (50.5,50.5) -- ++(-4*2.4,5*2.4)
+      node[left=1mm, fill=white, inner sep=1pt, font=\scriptsize] {$\mathbf{s}=(-4,5)$};
+    \node[below, font=\scriptsize] at (50.5,-1) {$x_n$};
+    \node[left, font=\scriptsize] at (-1,50.5) {$x_{n+1}$};
+    \node[below left, font=\scriptsize] at (0,0) {0};
+    \node[below, font=\scriptsize] at (101,0) {101};
+  \end{scope}
+\end{tikzpicture}
+\caption{The pairs $(x_n, x_{n+1})$ of the toy generator $x_{n+1}=21\,x_n \bmod 101$ (all 101
+pairs $(x, 21x \bmod 101)$ are shown). The shortest dual vector is $\mathbf{s}=(-4,5)$, with
+$\nu_2^2=41$: every point lies on one of the eight lines $5x_{n+1}-4x_n = 101k$, $k=-3,\dots,4$,
+which are perpendicular to $\mathbf{s}$. The spectral test asks for the largest gap between such
+lines in every dimension $t$.}
+\label{sp:spectral:fig:lattice}
+\end{figure}
+
+\projectpart{The Problem}
+
+Given a modulus $m$ (first $m=2^{32}$ and a prime near $2^{31}$, then $m=2^{64}$ as an
+extension), a set of multipliers $a$ (millions of them) and a maximum dimension $T\le 8$,
+compute $\nu_t^2$ exactly for $2\le t\le T$ and every $a$, together with $\mu_t$ and $S_t$, and
+return the multipliers whose worst normalized merit $\min_t S_t$ exceeds a threshold. The
+values $\nu_t^2$ are integers and must be exact; floating point may be used for guidance inside
+the reduction, but never to decide the answer. Report the throughput (generators per second per
+dimension), the distribution of LLL iteration counts and of enumeration-tree sizes, and the best
+multipliers you find, with their merits in every dimension.
+
+\projectpart{Formulation as Nested Data Parallelism}
+
+The computation has three levels of nesting, and each level has a different shape. The outer
+level, over candidate multipliers, is embarrassingly parallel. The middle level, the LLL loop, is
+sequential within one candidate and has a data-dependent length: some bases are nearly reduced on
+arrival and others need many swaps. The inner level, the row operations of size reduction and the
+Gram--Schmidt update, is a vector operation of length $t$. The enumeration is a fourth structure,
+a search tree whose size differs by orders of magnitude between candidates. This is the Collatz
+problem of Section~\ref{sec:px01-collatz} again, a loop of unequal length per element, and the
+cure is the same as the breadth-first searches of Chapter~\ref{ch:nesl-language}: advance every
+unfinished candidate by one step, then \emph{pack} the unfinished ones so that the next step runs
+on a dense vector.
+\begin{lstlisting}[style=nesl]
+function reduce_all(bases) =                % bases: a sequence of t x t bases
+  if #bases == 0 then []
+  else
+    let stepped = {lll_step(b) : b in bases};      % one size-reduce/swap each
+        done    = {is_lll_reduced(b) : b in stepped};
+        fin     = {b : b in stepped; d in done | d};
+        rest    = {b : b in stepped; d in done | not(d)};
+    in fin ++ reduce_all(rest);
+
+function spectral(m, as, t) =
+  let red  = reduce_all({dual_basis(m, a, t) : a in as});
+      nu2  = {enum_shortest(b) : b in red};        % ragged search trees
+  in nu2;
+\end{lstlisting}
+Two remarks make this practical. First, a pack after every single step costs more than the step;
+pack every $k$ steps, or when the fraction of finished lanes in a block exceeds a threshold, and
+measure the trade-off. Second, the candidates must carry their identity through the packs (the
+result of \code{reduce\_all} is not in input order); keep an index vector alongside and scatter at
+the end. The enumeration flattens in the same way as the N-queens search: expand all the live
+nodes of all candidates by one level, as a segmented sequence with one segment per candidate,
+prune the children outside the current radius, pack, and repeat, shrinking each candidate's radius
+(a segmented minimum) whenever a shorter vector appears. Figure~\ref{sp:spectral:fig:pipeline}
+shows the whole search as a cascade of such packs.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[node distance=4mm and 5mm, font=\footnotesize]
+  \node[host] (gen) {candidate\\multipliers $a$};
+  \node[dev, right=of gen] (t2) {$t=2$\\Gauss\\reduction};
+  \node[dev, right=of t2] (t3) {$t=3$\\LLL +\\enumeration};
+  \node[dev, right=of t3] (t4) {$t=4\dots T$\\LLL +\\enumeration};
+  \node[mem, right=of t4] (out) {survivors,\\$\nu_t^2$, $S_t$};
+  \draw[flow] (gen) -- (t2);
+  \draw[flow] (t2) -- node[above, font=\scriptsize] {pack} (t3);
+  \draw[flow] (t3) -- node[above, font=\scriptsize] {pack} (t4);
+  \draw[flow] (t4) -- (out);
+  % frontier widths
+  \fill[series1!60] ($(t2.south west)+(0,-3mm)$) rectangle ($(t2.south east)+(0,-6mm)$);
+  \fill[series1!60] ($(t3.south west)+(3mm,-3mm)$) rectangle ($(t3.south east)+(-3mm,-6mm)$);
+  \fill[series1!60] ($(t4.south west)+(6mm,-3mm)$) rectangle ($(t4.south east)+(-6mm,-6mm)$);
+  \node[note, anchor=east] at ($(t2.south west)+(-1mm,-4.5mm)$) {live candidates};
+  \node[note, text width=120mm, anchor=north] at ($(t3.south)!0.5!(t4.south)+(0,-8mm)$)
+    {inside each stage: step all live bases by one LLL iteration, pack the unfinished every $k$
+    steps; then expand the enumeration trees level by level, one segment per candidate, pruning
+    against a segmented minimum};
+\end{tikzpicture}
+\caption{The multiplier search as a cascade of filters. The cheap exact test in two dimensions
+removes most candidates, and each later dimension works on the packed survivors of the previous
+one; the bars indicate the shrinking width of the frontier. Within a stage, the irregular LLL
+loops and enumeration trees are flattened by repeated packing.}
+\label{sp:spectral:fig:pipeline}
+\end{figure}
+
+\projectpart{Getting Started}
+
+Write the CPU reference first, with exact integers throughout: Python's integers, Julia's
+\code{BigInt} or \code{Int128}, or C with \code{\_\_int128}. Implement Gauss reduction for $t=2$
+and check it against brute force for small $m$ (Figure~\ref{sp:spectral:fig:lattice} is a test
+case: $\nu_2^2=41$ for $a=21$, $m=101$). Then implement textbook LLL with $\delta=3/4$ (and try
+$0.99$, which reduces further at a higher cost), followed by Schnorr--Euchner enumeration, and
+check the RANDU value $\nu_3^2=118$ and a brute-force search in dimension~3 for moduli up to a
+few thousand. Only then think about the GPU.
+
+The questions to settle before writing the kernel are about widths and precision.
+\begin{itemize}[leftmargin=1.4em,itemsep=1pt]
+  \item \emph{Integer width.} For $m=2^{32}$ the basis entries are below $2^{32}$ and their squares
+    and dot products below $2^{67}$; 128-bit integers (two 64-bit words, built from
+    \code{mul.lo}/\code{mul.hi} and the carry chain of Chapter~\ref{ch:ptx}, or \code{\_\_int128}
+    in recent \code{nvcc}) hold them with room to spare. For $m=2^{64}$ the first row alone has
+    squared length $2^{128}$, so the first steps need wider integers; plan this rather than
+    discover it.
+  \item \emph{Gram--Schmidt in floating point.} The exact rational Gram--Schmidt coefficients are
+    expensive. The standard practical approach keeps the basis exact in integers and the
+    Gram--Schmidt data approximately in floating point, recomputing it when precision is lost
+    (Schnorr and Euchner). Recall from Chapter~\ref{ch:gpu} that the \GB{} runs FP64 at 1/64 of
+    the FP32 rate; whether FP32 with careful recomputation suffices for $t\le8$ and $m\le2^{32}$
+    is one of the questions this project should answer by measurement.
+  \item \emph{Register pressure.} A basis of $8\times8$ 128-bit integers is 1\,KB, too much for
+    one thread's registers. Either give each candidate a group of $t$ lanes (lane $j$ holds column
+    $j$, and the dot products are shuffle reductions), or keep the basis in shared memory with one
+    thread per candidate. Compare both; the first suits small $t$ badly, the second suffers bank
+    conflicts (Section~\ref{sec:bw02-swizzle}) unless you pad.
+  \item \emph{The cascade.} Most random multipliers fail in dimension~2 or~3. Testing $t=2$ for
+    all candidates and passing only the survivors on (Figure~\ref{sp:spectral:fig:pipeline}) is a
+    larger saving than any kernel optimization.
+\end{itemize}
+
+\projectpart{Mapping to Blackwell}
+
+This is an integer and control-flow workload, so the relevant parts of the book are the execution
+model rather than the tensor cores. The matrices are tiny and must be exact, so the MMA
+instructions of Chapter~\ref{ch:bwtensor} do not help in any obvious way (and it is a fair
+question for your report whether a batched Gram matrix computed exactly from INT8 slices, in the
+manner of Section~\ref{nesl:sec:ozaki}, could ever pay off for $t\le8$). What matters is the
+integer multiply throughput (\code{mul.hi}, \code{mad.hi} and the carry instructions of
+Chapter~\ref{ch:ptx}), the divergence within a warp (Section~\ref{sec:px01-div}), the occupancy
+which the register footprint of a basis allows (Section~\ref{sec:px01-occ}), and the cost of
+packing. For the packs, use CUB's \code{DeviceSelect} or a warp-aggregated compaction
+(Section~\ref{cudax:sec:cccl}), or write the search in NESL and let the runtime's pack and
+segmented primitives do it (Chapter~\ref{ch:nesl-runtimes}). A persistent-thread design, in which
+each warp pulls new candidates from a global counter when its lanes finish, is the natural
+alternative to level-synchronous packing, and you should measure both.
+
+\projectpart{Milestones}
+\begin{enumerate}[leftmargin=1.6em,itemsep=1pt]
+  \item An exact CPU reference: Gauss reduction, LLL, enumeration; checked against brute force for
+    small $m$ and against RANDU.
+  \item A GPU kernel for $t=2$ alone, one candidate per thread, over all $2^{30}$ full-period
+    multipliers of $m=2^{32}$; a histogram of $S_2$.
+  \item Batched LLL for $t=3,\dots,8$ with exact integer bases, and a first version of the
+    enumeration; agreement with the CPU on a random sample of $10^5$ candidates.
+  \item Divergence control: packing every $k$ steps versus persistent warps; report lane
+    utilization and throughput as functions of $k$.
+  \item The full cascade; a table of the best multipliers you find, with $\nu_t^2$, $\mu_t$ and
+    $S_t$ for $t=2,\dots,8$, compared with published tables.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+The answer of a spectral test is a set of integers, so checking is a matter of independent
+computation. Every vector your program reports as shortest must satisfy the congruence (check it
+in exact arithmetic) and have the reported squared length. Minimality can be confirmed by brute
+force for small $m$ and $t\le 3$, and by an independent enumeration with a larger radius on a
+random sample. Basis-independence is a further test: multiply the input basis by a random
+unimodular matrix and the result must not change. For well-known generators, compare your
+$\nu_t^2$ with the tables in TAOCP Section~3.3.4 and in L'Ecuyer's paper; for RANDU,
+$\nu_3^2 = 118$. Finally, the figures of merit must respect Hermite's bound, $S_t \le 1$, for
+every candidate, which catches a surprising number of indexing errors.
+
+\projectpart{Extensions}
+\begin{itemize}[leftmargin=1.4em,itemsep=1pt]
+  \item Extend to $m=2^{64}$ and to multiple recursive generators and combined generators, whose
+    lattices have the same structure in a higher dimension.
+  \item Compute the spectral test of a generator \emph{as it is used}: the lattice of the points
+    taken with a lag, or of the leapfrogged subsequences given to the threads of a GPU, which may
+    be much worse than the full sequence.
+  \item Replace enumeration by BKZ reduction and study the trade-off between reduction strength
+    and enumeration cost as $t$ grows beyond 8.
+  \item Use the same batched machinery for another lattice problem: the search for good lattice
+    points (Korobov rules) for multidimensional quasi-Monte Carlo integration, whose quality is
+    measured by the shortest vectors of a dual lattice of exactly this form.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}[leftmargin=1.4em,itemsep=1pt]
+  \item D.~E. Knuth, \emph{The Art of Computer Programming, Volume~2: Seminumerical Algorithms},
+    3rd ed., Addison-Wesley, 1997, Section~3.3.4.
+  \item A.~K. Lenstra, H.~W. Lenstra and L.~Lov\'asz, Factoring polynomials with rational
+    coefficients, \emph{Mathematische Annalen} 261 (1982), 515--534.
+  \item C.~P. Schnorr and M.~Euchner, Lattice basis reduction: improved practical algorithms and
+    solving subset sum problems, \emph{Mathematical Programming} 66 (1994), 181--199.
+  \item P.~L'Ecuyer, Tables of linear congruential generators of different sizes and good lattice
+    structure, \emph{Mathematics of Computation} 68 (1999), 249--260.
+  \item G.~Marsaglia, Random numbers fall mainly in the planes, \emph{Proceedings of the National
+    Academy of Sciences} 61 (1968), 25--28.
+\end{itemize}

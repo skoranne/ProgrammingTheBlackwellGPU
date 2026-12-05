@@ -1,0 +1,209 @@
+\suggestedproject{A New Segmented Primitive: Segmented Sort and Top-$k$}\label{proj:nd02_runtimes}
+
+In this chapter we have looked inside three vector runtimes and seen that a faithful interpreter is
+the easy part; the performance comes from the kernels behind each opcode and from the machinery
+(fusion, segment tables, warp-per-segment reductions) around them. The natural next step is to add an
+operation of your own, and to discover what it takes to make it both \emph{correct} in the strict
+sense of the differential test and \emph{fast} across the whole range of segment shapes. I suggest
+two closely related primitives, a segmented stable sort and a segmented top-$k$ (the $k$ largest
+elements of every segment, in order). Both appear constantly in practice (sorting the neighbors of
+every vertex, keeping the $k$ best candidates of every query in a search, selecting experts in a
+mixture-of-experts layer), both can already be \emph{composed} from the existing VCODE operations, and
+in both cases the composition is far slower than a dedicated kernel. You may do the project in
+\texttt{vx-cpp}, \texttt{vx-fortran} or \texttt{vx-julia} if you have the sources; if you do not, build
+a small runtime of your own with the same contract (a flat value vector, a vector of segment lengths,
+strict semantics, and a reference to compare against).
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] Specify, implement and measure a segmented primitive (\texttt{SEG\_SORT}, or
+  \texttt{SEG\_TOPK} with a parameter $k$) which is bit-exact against a reference composition and
+  efficient for many short segments, a few long ones, and everything in between.
+\item[Builds on.] Sections~\ref{nesl:sec:runtimes} (the runtimes, their semantics and their rank
+  operations), \ref{nesl:sec:deepdive-lazy} (barriers and lazy inputs), \ref{nesl:sec:deepdive-uniform}
+  and \ref{nesl:sec:deepdive-warp} (segment shapes and warp-per-segment kernels); sorting in
+  Chapter~\ref{ch:basic}.
+\item[Axes.] \exProg{} \exAlgo{} \exArch{}
+\item[Deliverables.] A written specification of the primitive (stack effect, ordering of ties, NaN
+  and signed zero); the implementation; corpus programs for the differential test; a table and a plot
+  of throughput against segment length for at least three length distributions.
+\item[How to check.] Byte-for-byte agreement with a composition of existing primitives; sortedness,
+  stability and permutation checks; CUB's segmented sort as a second reference on the GPU.
+\item[Effort and hardware.] Three weeks; any recent NVIDIA GPU, with an OpenMP CPU path as the fallback.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+Consider a segmented vector of $n$ keys in $S$ segments of lengths $\ell_0, \ldots, \ell_{S-1}$.
+\texttt{SEG\_SORT} returns the keys of every segment in ascending order, with equal keys in their
+original order (stability), and with the segment descriptor unchanged. \texttt{SEG\_TOPK}$(k)$ returns,
+for every segment, its $\min(k, \ell_s)$ largest keys in descending order, ties broken by the smaller
+original index, together with the new segment descriptor of lengths $\min(k, \ell_s)$. A useful
+variant returns the indices rather than the keys, so that a payload can be gathered afterwards.
+
+In NESL both are one-liners over a nested sequence, using any sort, for instance the \texttt{qsort}
+of Chapter~\ref{ch:nesl-language}:
+\begin{lstlisting}[style=nesl]
+function seg_sort(xss)    = {qsort(xs) : xs in xss};
+function seg_topk(xss, k) = {take(reverse(qsort(xs)), min(k, #xs)) : xs in xss};
+\end{lstlisting}
+(Note that \texttt{reverse} of a stable ascending sort does not give the tie order I asked for above;
+writing the specification carefully is part of the project.) Flattening turns the outer comprehension
+into segmented operations, so this \emph{is} a segmented sort, but its cost is that of a quicksort run
+level by level, with a pack and a segmented reduction at every level.
+
+A better composition is Blelloch's split radix sort. One pass of a radix sort on bit $b$ is a stable
+\emph{split}: the keys whose bit is 0 go first, in order, followed by the keys whose bit is 1. A split
+needs only scans and a permutation,
+\begin{lstlisting}[style=nesl]
+function split(v, f) =                  % f: one flag per element
+let i0  = enumerate({not(b) : b in f}); % rank among the 0s
+    n0  = count({not(b) : b in f});
+    i1  = {i + n0 : i in enumerate(f)}; % rank among the 1s, after the 0s
+in permute(v, {if b then j else i : b in f; i in i0; j in i1});
+
+function rsort(v, b, nbits) =
+if b == nbits then v
+else rsort(split(v, {oddp(rshift(x, b)) : x in v}), b + 1, nbits);
+\end{lstlisting}
+and \texttt{\{rsort(xs, 0, 32) : xs in xss\}} is a segmented radix sort, in which \texttt{enumerate}
+and \texttt{count} become a segmented \texttt{+\_SCAN} and a segmented \texttt{+\_REDUCE}. Its work is
+$O(32\,n)$ and its depth $O(32 \log n)$, and on a GPU it makes several passes over memory for every
+\emph{bit}. A native radix sort with 8-bit digits makes a small number of passes for every
+\emph{eight} bits, and a small segment sorted entirely in registers or shared memory makes one pass in
+total. That is the
+gap you will close.
+
+Floating-point keys need a transformation before they can be radix sorted. If $u$ is the bit pattern
+of a \texttt{float}, then flipping all the bits when the sign bit is set, and only the sign bit
+otherwise, gives an unsigned integer whose order is the IEEE~754 \emph{totalOrder}: $-0$ sorts before
+$+0$, and NaNs sort below $-\infty$ or above $+\infty$ according to their sign bit. A comparison sort
+with \texttt{<} treats $-0$ and $+0$ as equal and leaves NaNs unordered, and so the two compositions
+can disagree. You must choose a semantics, write it down, and then make every implementation follow it.
+
+\projectpart{The Problem}
+Implement one of the two primitives (or both) for 32-bit integer and 32-bit float keys, with an
+optional 32-bit payload, for $n$ up to $2^{28}$ and any segment lengths, including empty segments.
+Integrate it into a runtime as a new opcode: decide its stack effect (for \texttt{SEG\_TOPK}, it pops
+a vector, a segment descriptor and an integer, and pushes a vector and a new segment descriptor), make
+it a barrier for lazy fusion while still allowing a lazy input to be fused into its first pass, and
+add corpus programs for the differential test. Measure it on four length distributions with the same
+total $n = 2^{26}$: constant lengths of 4, 32, 1024 and $2^{20}$; lengths uniform in $[0, 2\bar\ell]$;
+Zipf lengths (exponent 1.1); and one segment holding half of the elements with the rest in segments of
+length 8 (the ``skewed'' shape of Chapter~\ref{ch:nesl-results}). For top-$k$ use $k = 1, 8, 32, 256$.
+
+\projectpart{Getting Started}
+Start with the reference: a sequential loop over the segments with \texttt{std::stable\_sort} (or
+Julia's \texttt{sort!} with \texttt{alg=MergeSort}) on the transformed keys, and the composition
+\texttt{rsort} above written with the existing opcodes of your runtime. The two must agree byte for
+byte before anything else is written. Then build the native kernel as a \emph{dispatcher} over
+segment lengths, since no single mapping of segments to threads is good at both ends of the range
+(Figure~\ref{proj:nd02_runtimes:fig:dispatch}):
+\begin{itemize}[leftmargin=1.4em, itemsep=1pt]
+\item \emph{Short segments} ($\ell \le 32$): one warp per group of segments, each segment sorted in
+  registers by a bitonic network or an odd--even transposition sort with \texttt{\_\_shfl\_sync}; for
+  top-$k$ with $\ell \le k$ this is a plain copy.
+\item \emph{Medium segments} ($32 < \ell \le$ a few thousand): one thread block per segment, a
+  shared-memory radix or bitonic sort; for top-$k$, a block-wide selection keeps the $k$ best.
+\item \emph{Long segments}: a device-wide radix sort over a composite key, the segment id in the high
+  bits and the transformed key in the low bits; for top-$k$, a \emph{radix select} which builds, per
+  segment, a histogram of the top digit, finds the digit of the $k$-th largest key, and repeats on the
+  next digit only for the elements which tie, so that a threshold is found in four passes of 8 bits.
+\end{itemize}
+The dispatcher itself is a small nested-data-parallel program: classify the segments by length,
+pack the segment ids into three lists with a scan, and launch one kernel per non-empty class. Since
+the classes are disjoint, the kernels may run concurrently on separate streams.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize]
+  \foreach \l [count=\k from 0] in {0.35,0.2,0.9,0.15,0.3,2.6,0.25,0.5,0.1,1.4} {
+    \fill[series1!30] (0,-\k*0.34) rectangle (\l*1.2,-\k*0.34-0.26);
+    \draw[black!50] (0,-\k*0.34) rectangle (\l*1.2,-\k*0.34-0.26);
+  }
+  \node[anchor=south west] at (0,0.05) {segment lengths};
+  \node[box, fill=memc, text width=1.7cm] (cls) at (4.7,-1.6) {classify by length (scan, pack)};
+  \node[dev, text width=4.2cm] (sh) at (9.2,-0.2) {short, $\ell \le 32$:\\ warp sorts in registers};
+  \node[dev, text width=4.2cm] (md) at (9.2,-1.6) {medium:\\ block per segment, shared memory};
+  \node[dev, text width=4.2cm] (lg) at (9.2,-3.0) {long:\\ device-wide radix sort or select};
+  \draw[flow] (3.35,-1.6) -- (cls.west);
+  \draw[flow] (cls.east) -- (sh.west);
+  \draw[flow] (cls.east) -- (md.west);
+  \draw[flow] (cls.east) -- (lg.west);
+  \begin{scope}[yshift=-4.6cm]
+    \draw[fill=memc] (0,0) rectangle (4.2,0.5); \draw[fill=devc] (4.2,0) rectangle (8.4,0.5);
+    \node at (2.1,0.25) {segment id (32 bits)};
+    \node at (6.3,0.25) {transformed key (32 bits)};
+    \node[anchor=west] at (8.6,0.25) {composite key};
+    \draw[decorate, decoration={brace, mirror, amplitude=4pt}] (4.2,-0.08) -- (8.4,-0.08)
+      node[midway, below=5pt, note] {$u \oplus (\text{sign set} \;?\; \text{all ones} : \text{sign bit})$};
+  \end{scope}
+\end{tikzpicture}
+\caption{The dispatcher of a segmented sort. Segments are classified by length with a scan and a
+pack, and each class goes to the kernel whose mapping suits it; the long class is sorted by a
+device-wide radix sort over the 64-bit composite key shown below, whose low half is the float key
+transformed so that unsigned order equals IEEE totalOrder.}
+\label{proj:nd02_runtimes:fig:dispatch}
+\end{figure}
+
+Expect the following difficulties. The class boundaries are machine dependent, so make them
+parameters and sweep them rather than guessing. A Zipf distribution puts most segments in the short
+class and most \emph{elements} in the long one, so a dispatcher which balances segments rather than
+elements will leave the machine idle. Empty segments must produce empty output segments, and in the
+composite-key sort they simply contribute no keys. For top-$k$, the elements equal to the threshold
+must be taken in index order, which needs one more segmented scan over the tie flags; this is where a
+careless implementation becomes non-deterministic. Finally, if your runtime fuses lazily, check that a
+lazy input (say \texttt{SEG\_TOPK} of a fused expression) is evaluated once, inside the first pass,
+and is not materialized twice.
+
+\projectpart{Milestones}
+\begin{enumerate}[leftmargin=1.6em, itemsep=1pt]
+\item Write the specification: stack effect, tie order, the treatment of NaN and of signed zeros,
+  behavior for $k = 0$ and for empty segments. Write the sequential reference and the segment-length
+  generators.
+\item Implement the composition (the split radix sort above, or the runtime's rank operations
+  followed by a permutation) with existing opcodes, and add twenty corpus programs, among them all
+  the corner cases; this composition is the oracle.
+\item Implement the three kernels and the dispatcher on the GPU (and the CPU path with OpenMP), and
+  check them against the oracle on all the corpus programs and on random inputs.
+\item Add top-$k$ by radix select, with the stable treatment of ties, and compare it with a full
+  segmented sort followed by a \texttt{take}.
+\item Integrate the primitive into the runtime as an opcode (or into your own runtime), with lazy
+  inputs fused into the first pass, and rerun the full differential corpus.
+\item Measure: keys per second against mean segment length for the four distributions, for the
+  composition, for your native primitive and for \texttt{cub::DeviceSegmentedSort}; for top-$k$, the
+  same against $k$.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+The composition and the native primitive must agree byte for byte on every input, including those
+with NaNs, signed zeros and repeated keys; anything else is a bug in one of them or in the
+specification. In addition, check three properties independently of any reference: each output
+segment is sorted in totalOrder (non-increasing for top-$k$); equal keys appear with increasing
+original indices; and the output of \texttt{SEG\_SORT} is a permutation of the input of each segment
+(compare segmented sums of the keys' bit patterns modulo $2^{64}$ and segmented counts, which is cheap
+and catches almost every lost or duplicated element). For top-$k$, check that no element outside the
+output is larger than the smallest element inside it.
+
+\projectpart{Extensions}
+\begin{itemize}[leftmargin=1.4em, itemsep=1pt]
+\item A segmented \emph{merge} of two sorted segmented vectors, the building block of a merge-based
+  sort and of sparse matrix addition.
+\item 64-bit keys, and keys with a payload of arbitrary width carried by index.
+\item The radix sort of Section~\ref{sp:radix} develops the split formulation fully, and the sorting
+  networks of Section~\ref{sp:sortnet} are the right tool for the short class; use a verified network
+  for $\ell \le 32$.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}[leftmargin=1.4em, itemsep=1pt]
+\item Guy E. Blelloch, \emph{Vector Models for Data-Parallel Computing}, MIT Press, 1990. The split
+  operation, the split radix sort and segmented scans.
+\item Shubhabrata Sengupta, Mark Harris, Yao Zhang and John D. Owens, \emph{Scan Primitives for GPU
+  Computing}, Graphics Hardware, 2007. Segmented scans and their use on GPUs.
+\item Nadathur Satish, Mark Harris and Michael Garland, \emph{Designing Efficient Sorting Algorithms
+  for Manycore GPUs}, IEEE IPDPS, 2009.
+\item Donald E. Knuth, \emph{The Art of Computer Programming}, Vol.~3, \emph{Sorting and
+  Searching}, 2nd edition, Addison-Wesley, 1998: Section~5.2.5 (radix sorting) and Section~5.3.4
+  (networks for sorting).
+\end{itemize}

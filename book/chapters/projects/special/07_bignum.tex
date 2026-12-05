@@ -1,0 +1,308 @@
+\section{Million-Digit Multiplication: Karatsuba, NTT and Carries as a Scan}\label{sp:bignum}
+
+Multiplying two integers of a million decimal digits each is a small problem by the standards of
+this book (each operand is about 415\,KB) and a deep one by the standards of algorithm design. The
+schoolbook method needs $10^{12}$ digit products; Karatsuba's trick reduces the exponent from 2 to
+$\log_2 3\approx1.585$; and a number-theoretic transform turns the product into a convolution and
+the convolution into $O(n\log n)$ modular butterflies. Knuth's Volume~2 of \emph{The Art of
+Computer Programming} (Section~4.3.3) tells this story, from the first subquadratic method to the
+transforms. What makes it a GPU project is that each method has a different parallel shape: a
+dense, regular grid of products for the schoolbook method, an unbalanced recursion tree for
+Karatsuba, a sequence of strided butterfly stages for the transform, and, at the end of all three,
+a carry propagation which looks inherently sequential and turns out to be a scan. In this project
+we build all of them, measure where each one wins, and make the carries parallel.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] Multiply two integers of $10^3$ to $10^7$ decimal digits exactly on the GPU, with a
+  schoolbook kernel, a breadth-first Karatsuba and an NTT, and resolve the carries with a parallel
+  scan; find the crossover points between the methods.
+\item[Builds on.] Integer arithmetic and the carry chain in PTX (Chapter~\ref{ch:ptx}); scans and
+  CUB (Section~\ref{cudax:sec:cccl}); cuFFT (Section~\ref{cudax:sec:cufft}); flattening of
+  recursion (Chapters~\ref{ch:nesl} and \ref{ch:nesl-runtimes}); integer tensor cores and the
+  residue arithmetic of the Ozaki scheme (Chapter~\ref{ch:bwtensor},
+  Section~\ref{nesl:sec:ozaki}).
+\item[Axes.] \exAlgo{} \exProg{} \exArch{}
+\item[Deliverables.] The three multipliers and the carry scan; a log-log plot of time against size
+  for each, with a CPU reference (GMP) on the same plot; a short analysis of the crossovers and of
+  the time spent in transforms, pointwise products and carries.
+\item[How to check.] Bit-for-bit comparison with GMP; residues modulo random primes; algebraic
+  identities such as $(2^k-1)^2 = 2^{2k}-2^{k+1}+1$.
+\item[Effort and hardware.] Four weeks; any recent NVIDIA GPU. GMP on any CPU is the reference.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+We represent a nonnegative integer as $A=\sum_{i=0}^{n-1} a_i B^i$ with limbs $0\le a_i<B$, where
+$B=2^w$. The product $C=AB'$ (we write $B'$ for the second operand to keep $B$ for the base) has
+the \emph{convolution} coefficients
+\[
+  c_k \;=\; \sum_{i+j=k} a_i\, b'_j, \qquad 0\le k\le 2n-2,
+\]
+and $C=\sum_k c_k B^k$ once the $c_k$, which may be much larger than $B$, have been normalized by
+carrying. All the algorithms differ only in how they compute the $c_k$.
+
+\emph{Schoolbook.} Computing every $a_i b'_j$ costs $n^2$ limb products; on the GPU it is a
+perfectly regular two-dimensional grid with a reduction along the anti-diagonals, the same shape as
+a matrix product.
+
+\emph{Karatsuba.} Split each operand in halves, $A=A_1X+A_0$ and $B'=B'_1X+B'_0$ with $X=B^{h}$.
+Then
+\[
+  AB' = A_1B'_1X^2 + \bigl[(A_0+A_1)(B'_0+B'_1) - A_0B'_0 - A_1B'_1\bigr]X + A_0B'_0,
+\]
+three half-size products instead of four, so $T(n)=3T(n/2)+O(n)$ and $T(n)=O(n^{\log_2 3})$.
+Toom--Cook splits into $k$ parts and evaluates at $2k-1$ points; Toom-3 gives $O(n^{\log_3 5})$,
+about $n^{1.465}$.
+
+\emph{Number-theoretic transform.} Choose a prime $p$ such that $p-1$ is divisible by a large
+power of two, so that $\mathbb{Z}_p$ contains a primitive $N$-th root of unity $\omega$ for
+$N=2^r$. The transform $\hat a_k = \sum_i a_i\omega^{ik} \bmod p$ has the convolution property,
+$\widehat{a * b'} = \hat a\cdot\hat b'$ pointwise, and the fast algorithm is the FFT with complex
+arithmetic replaced by arithmetic modulo $p$. If $N\ge 2n-1$ and every true coefficient satisfies
+$c_k<p$, the cyclic convolution modulo $p$ \emph{is} the exact convolution. A convenient prime is
+$p=2^{64}-2^{32}+1$: $p-1$ is divisible by $2^{32}$, and reduction modulo $p$ needs no
+division, since $2^{64}\equiv2^{32}-1$ and $2^{96}\equiv-1 \pmod p$. For a 128-bit product
+$x = x_0 + 2^{64}(x_\ell + 2^{32}x_h)$ (with $x_0<2^{64}$, $x_\ell,x_h<2^{32}$) we therefore have
+\[
+  x \;\equiv\; x_0 + (2^{32}-1)\,x_\ell - x_h \pmod p,
+\]
+a few additions and one conditional correction. For a million decimal digits,
+$10^6\log_2 10\approx3.32\times10^6$ bits, so with 16-bit limbs $n=207\,621$, the product has
+$2n-1=415\,241$ coefficients and $N=2^{19}$ suffices; each $c_k$ is below
+$n(2^{16})^2<2^{50}<p$, so one prime is enough. Larger limbs need two or three primes and a
+reconstruction by the Chinese remainder theorem (Garner's algorithm, exactly as in the Ozaki
+scheme of Section~\ref{nesl:sec:ozaki}). The same idea with complex floating-point FFTs works too,
+but the limbs must then be small enough that the rounding error of the transform stays below
+$1/2$, which needs an error analysis and, for large $n$, double precision.
+
+\emph{Carries.} After the convolution we must turn the $c_k$ into limbs. Let each $c_k$ be split
+into base-$B$ digits and the digits be added into positions $k, k+1, k+2,\dots$; a few such
+rounds, each fully parallel, leave a sequence of digit sums $s_k\in[0,2B-2]$ whose carries are
+0 or 1. The remaining carry propagation is the classic adder problem. Classify each position as
+\emph{generate} ($G$, if $s_k\ge B$), \emph{propagate} ($P$, if $s_k=B-1$) or \emph{kill} ($K$,
+otherwise), and define the operator
+\[
+  x \circ y \;=\; \begin{cases} x & \text{if } y = P,\\ y & \text{otherwise,}\end{cases}
+\]
+where $y$ is the more significant position. The operator is associative, so an exclusive scan of
+the statuses from the least significant position, starting from $K$, gives the carry into every
+position ($G$ means 1), and the final limb is $(s_k + \mathrm{carry}_k)\bmod B$.
+Figure~\ref{sp:bignum:fig:carry} works through a small example. This is the carry-lookahead adder
+of hardware design written as a scan, and it is the one step which every method shares.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=12mm, y=6.5mm, font=\footnotesize]
+  \foreach \lab [count=\r from 0] in {position $k$, digit sum $s_k$, status, carry in, result digit} {
+    \node[anchor=east] at (-0.6,-\r) {\lab};
+  }
+  \foreach \k/\s/\st/\c/\d [count=\i from 0] in
+     {5/4/K/1/5, 4/15/G/0/5, 3/3/K/1/4, 2/9/P/1/0, 1/9/P/1/0, 0/12/G/0/2} {
+    \node at (\i,0) {\k};
+    \draw[fill=memc] (\i-0.4,-1.35) rectangle (\i+0.4,-0.65); \node at (\i,-1) {\s};
+    \draw[fill=devc] (\i-0.4,-2.35) rectangle (\i+0.4,-1.65); \node at (\i,-2) {$\st$};
+    \node at (\i,-3) {\c};
+    \draw[fill=hostc] (\i-0.4,-4.35) rectangle (\i+0.4,-3.65); \node at (\i,-4) {\d};
+  }
+  \draw[-{Stealth[length=2mm]}, thick, series3] (5.5,-2.5) -- (-0.4,-2.5);
+  \node[anchor=west, align=left, font=\scriptsize, text=series3] at (5.6,-2.5)
+     {exclusive scan of $\circ$\\from position 0,\\initial value $K$};
+\end{tikzpicture}
+\caption{Carry resolution as a scan, in base $B=10$ for readability. The digit sums
+$12, 9, 9, 3, 15, 4$ (least significant first) represent $554\,002$. Each position is classified
+as generate, propagate or kill; the exclusive scan with the operator $\circ$ gives every carry at
+once (the carry generated at position 0 travels through the two propagating 9s), and
+$(s_k+\mathrm{carry}_k)\bmod 10$ gives the digits $5,5,4,0,0,2$.}
+\label{sp:bignum:fig:carry}
+\end{figure}
+
+\projectpart{The Problem}
+
+Given two random integers of $D$ decimal digits (generate them in binary, as integers of
+$\lceil D\log_2 10\rceil$ bits), compute their product exactly on the GPU, for $D=10^3,10^4,
+\dots,10^7$, with each of the three methods where it is feasible. The headline case is
+$D=10^6$. The output is the product in the same limb format; conversion to decimal is an
+extension. Report the time of each method as a function of $D$, the crossovers, the share of the
+time in each phase (splitting, transforms or recursion, pointwise products or leaves, carries),
+and a comparison with GMP's \code{mpz\_mul} on one core and, if you like, with a multithreaded
+CPU implementation of your own.
+
+\projectpart{Formulation as Nested Data Parallelism}
+
+Karatsuba is the interesting case. Written recursively, a product spawns three independent
+products of half the size; written as nested data parallelism, the three calls are one
+apply-to-each over a sequence of three pairs, and the flattening transformation turns the whole
+recursion into a breadth-first schedule in which level $\ell$ is a single batch of $3^\ell$
+products of size $n/2^\ell$:
+\begin{lstlisting}[style=nesl]
+function kmul(a, b) =                       % a, b: limb sequences of length 2^r
+  if #a <= LEAF then school(a, b)
+  else
+    let h  = #a / 2;
+        a0 = take(a, h);  a1 = drop(a, h);
+        b0 = take(b, h);  b1 = drop(b, h);
+        ps = {kmul(x, y) : x in [a0, a1, vadd(a0, a1)];
+                           y in [b0, b1, vadd(b0, b1)]};
+        z0 = ps[0];  z2 = ps[1];
+        z1 = vsub(vsub(ps[2], z0), z2);
+    in combine(z0, z1, z2, h);              % shifted adds; carries deferred
+\end{lstlisting}
+Here \code{vadd} and \code{vsub} are limb-wise, without carries. After flattening, the descent
+is a sequence of segmented operations on a vector whose length grows by a factor $3/2$ per level
+(the sums $a_0+a_1$ are new data), the leaves are one batched schoolbook product, and the ascent
+is a sequence of segmented shifted additions. Deferring the carries is what keeps every level
+parallel; the price is that limbs grow by about one bit per level on the way down and the
+coefficients grow on the way up, so you must choose the limb size and the word size together and
+prove that nothing overflows. The NTT flattens trivially (each stage is $N/2$ independent
+butterflies), and the carry step is the scan of Figure~\ref{sp:bignum:fig:carry}:
+\begin{lstlisting}[style=nesl]
+function carry_resolve(s, B) =              % s: digit sums in [0, 2B-2]
+  let st  = {if x >= B then G else if x == B-1 then P else K : x in s};
+      cin = exclusive_scan(lookahead, K, st);
+  in {mod(x + (if c == G then 1 else 0), B) : x in s; c in cin};
+\end{lstlisting}
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[node distance=3mm and 4mm, font=\footnotesize]
+  \node[host] (in) {$A$, $B'$\\16-bit limbs};
+  \node[dev, right=of in] (f1) {forward NTT\\$N=2^{19}$, each};
+  \node[dev, right=of f1] (pw) {pointwise\\product mod $p$};
+  \node[dev, right=of pw] (inv) {inverse NTT\\and $N^{-1}$};
+  \node[dev, below=8mm of inv] (norm) {split $c_k$ into\\digits, add (2--3\\rounds)};
+  \node[dev, left=of norm] (scan) {classify $K/P/G$,\\exclusive scan};
+  \node[dev, left=of scan] (fix) {$(s_k+\text{carry})$\\$\bmod B$};
+  \node[host, left=of fix] (out) {$C$};
+  \draw[flow] (in) -- (f1); \draw[flow] (f1) -- (pw); \draw[flow] (pw) -- (inv);
+  \draw[flow] (inv) -- (norm); \draw[flow] (norm) -- (scan); \draw[flow] (scan) -- (fix);
+  \draw[flow] (fix) -- (out);
+  \node[note, above=1mm of pw] {all modulo $p=2^{64}-2^{32}+1$};
+  \node[note, below=1mm of scan] {the only step with a long-range dependence};
+\end{tikzpicture}
+\caption{The NTT multiplier as a pipeline of kernels. The transforms and the pointwise product are
+modular arithmetic on 64-bit words; the coefficients leave the inverse transform as exact integers
+below $2^{50}$, a few local rounds reduce them to digit sums with carries of 0 or 1, and one scan
+resolves the remaining carries.}
+\label{sp:bignum:fig:pipeline}
+\end{figure}
+
+\projectpart{Getting Started}
+
+Install GMP and write a host harness that generates operands, calls \code{mpz\_mul}, and compares
+limb arrays; you will use it for every milestone. Then proceed from the simplest kernel up.
+\begin{itemize}[leftmargin=1.4em,itemsep=1pt]
+  \item \emph{Schoolbook.} One thread block computes a tile of output coefficients
+    $c_k$, $k\in[k_0,k_0+T)$, by staging the needed limbs of both operands in shared memory and
+    summing along anti-diagonals in 64-bit accumulators (with 32-bit limbs use a 128-bit
+    accumulator, built from \code{mad.lo.cc}/\code{madc.hi} as in Chapter~\ref{ch:ptx}).
+  \item \emph{Carries.} Implement the normalization rounds and the $K/P/G$ scan with CUB's
+    \code{DeviceScan} and a custom operator, before writing your own; a single-pass scan is
+    essential when it is the last kernel of a fast multiply.
+  \item \emph{NTT.} Start with an iterative radix-2 transform, one kernel per stage, with the
+    Goldilocks reduction above; precompute the twiddle factors. Then fuse stages in shared
+    memory: a block can do ten stages of a 1024-point sub-transform before it has to touch global
+    memory, and the remaining stages follow after a transpose (Bailey's four-step method,
+    $N=N_1N_2$).
+  \item \emph{Karatsuba.} Implement the breadth-first version with explicit level buffers; pick
+    the leaf size by measurement against your schoolbook kernel.
+\end{itemize}
+The heart of the NTT is the modular multiply, and it is worth writing it carefully once:
+\begin{lstlisting}[style=cuda]
+__device__ __forceinline__ uint64_t mulmod_goldilocks(uint64_t a, uint64_t b)
+{
+  const uint64_t P = 0xFFFFFFFF00000001ull;       // 2^64 - 2^32 + 1
+  uint64_t lo = a * b, hi = __umul64hi(a, b);     // x = lo + 2^64 hi
+  uint64_t xl = hi & 0xFFFFFFFFull, xh = hi >> 32;
+  uint64_t t  = lo - xh;                          // lo - x_h
+  if (lo < xh) t += P;                            // borrow: add p back
+  uint64_t u  = (xl << 32) - xl;                  // (2^32 - 1) x_l < p
+  uint64_t r  = t + u;
+  if (r < t || r >= P) r -= P;                    // overflow past 2^64 or >= p
+  return r;
+}
+\end{lstlisting}
+Check it against \code{\_\_int128} arithmetic on the host for random and adversarial inputs
+($0$, $p-1$, values near $2^{64}$) before using it. (The listing assumes $a,b<p$; satisfy
+yourself that the two conditional corrections suffice, which is a pleasant exercise in modular
+bounds.)
+
+\projectpart{Mapping to Blackwell}
+
+The three methods exercise three different parts of the machine. The \emph{NTT} is a
+bandwidth-and-integer workload: a $2^{19}$-point transform of 64-bit words is 4\,MB, so it lives in
+L2 and global memory, and the four-step decomposition with sub-transforms in shared memory is the
+same design as cuFFT's large transforms (Section~\ref{cudax:sec:cufft}); the transposes between
+the steps are a natural use of TMA tensor maps and multistage pipelines
+(Sections~\ref{sec:bw02-tensormap} and \ref{sec:bw02-pipeline}), and a thread-block cluster can
+hold a larger sub-transform in distributed shared memory (Section~\ref{sec:bw02-cluster}). The
+integer multiply-high throughput decides the speed of the butterflies; read the SASS of your
+\code{mulmod} and count the instructions. A floating-point FFT through cuFFT is the obvious
+alternative, but on the \GB{} FP64 runs at 1/64 of the FP32 rate (Chapter~\ref{ch:gpu}), and FP32
+has too few mantissa bits for useful limb sizes; measure and explain.
+
+The \emph{schoolbook} product, on the other hand, is a matrix product in disguise, and that opens
+the door to the tensor cores. Write the operands in limbs of 8 bits, balanced to
+$[-127,127]$; then the products of a block of limbs of $A$ with a block of limbs of $B'$ form an
+integer GEMM (each block of $A$ expanded into a Toeplitz matrix), and an
+INT8$\times$INT8$\to$INT32 MMA is exact as long as the inner dimension $K$ satisfies
+$K\cdot127^2<2^{31}$, the same condition as in Section~\ref{nesl:sec:ozaki}. The Karatsuba leaves,
+or the whole product for moderate sizes, can then run on the integer tensor cores
+(Chapter~\ref{ch:bwtensor}, Section~\ref{sec:bw03-mmabench}), with the anti-diagonal sums and the
+carries done afterwards. Whether this beats the NTT at a million digits is a genuine question;
+the tensor cores have enormous integer throughput but the method is still quadratic.
+
+\projectpart{Milestones}
+\begin{enumerate}[leftmargin=1.6em,itemsep=1pt]
+  \item The GMP harness, a CPU schoolbook and a CPU NTT; agreement with GMP up to $10^5$ digits.
+  \item The parallel carry: normalization rounds and the $K/P/G$ scan on the GPU, tested in
+    isolation on adversarial inputs (long runs of $B-1$).
+  \item The GPU schoolbook kernel and the breadth-first Karatsuba with schoolbook leaves; the
+    leaf-size sweep.
+  \item The GPU NTT: one kernel per stage, then fused stages and the four-step method; the
+    million-digit product.
+  \item The crossover plot from $10^3$ to $10^7$ digits for the three methods and GMP, with the
+    phase breakdown at $10^6$.
+  \item Optional: tensor-core schoolbook leaves; a three-prime NTT with 32-bit limbs and Garner
+    reconstruction.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Exactness is the only acceptable standard, and it is cheap to check. Compare every product with
+GMP limb by limb. For sizes where GMP is slow to call from your harness, compare residues: for a
+few random 61-bit primes $q$, $C \bmod q$ must equal $(A\bmod q)(B'\bmod q)\bmod q$, and both
+sides are a linear pass over the limbs. Use structured operands which stress the carries:
+$(2^k-1)^2 = 2^{2k}-2^{k+1}+1$ produces a long run of ones and of zeros, and the product of
+operands whose limbs are all $B-1$ produces the largest possible coefficients, which tests your
+overflow bounds. Squaring ($A=B'$) and commutativity ($AB'=B'A$, computed with the operands
+swapped) are further free checks. In the NTT, the inverse of the forward transform must return the
+input exactly; test that separately, for every size you use.
+
+\projectpart{Extensions}
+\begin{itemize}[leftmargin=1.4em,itemsep=1pt]
+  \item Convert the product to decimal with a divide-and-conquer radix conversion, which itself
+    needs fast multiplication, and compute a million digits of a constant such as $\pi$ or $e$ by
+    binary splitting.
+  \item Implement Toom-3 breadth-first, and compare its level-by-level batches with those of
+    Karatsuba.
+  \item Use the multiplier for modular exponentiation of very large numbers, the core of
+    primality tests on numbers of special form, in combination with Section~\ref{sp:sieve}.
+  \item Study the Sch\"onhage--Strassen method, which avoids the bound on $p$ by recursing on the
+    pointwise products, and discuss whether its recursion suits the GPU.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}[leftmargin=1.4em,itemsep=1pt]
+  \item D.~E. Knuth, \emph{The Art of Computer Programming, Volume~2: Seminumerical Algorithms},
+    3rd ed., Addison-Wesley, 1997, Section~4.3.3.
+  \item A.~Karatsuba and Yu.~Ofman, Multiplication of multidigit numbers on automata,
+    \emph{Soviet Physics Doklady} 7 (1963), 595--596.
+  \item J.~M. Pollard, The fast Fourier transform in a finite field, \emph{Mathematics of
+    Computation} 25 (1971), 365--374.
+  \item A.~Sch\"onhage and V.~Strassen, Schnelle Multiplikation gro\ss{}er Zahlen,
+    \emph{Computing} 7 (1971), 281--292.
+  \item D.~H. Bailey, FFTs in external or hierarchical memory, \emph{The Journal of
+    Supercomputing} 4 (1990), 23--35.
+\end{itemize}

@@ -1,0 +1,270 @@
+% Suggested project for ch24_conclusion: the capstone guide to the special projects.
+\suggestedproject{The Capstone: Carrying Out a Special Project}\label{proj:ch24_conclusion}
+
+The suggested projects of the earlier chapters each practice one idea. The
+special projects of Appendix~\ref{app:projects} are larger: each needs the
+execution model, the memory hierarchy, a library or two, and often the
+flattening of nested parallelism, and each is the size of a term project or a
+chapter of a thesis. In this last project I describe how I would carry one of
+them out, from the choice of the problem to the written report, in the way
+this book itself was made: plan, model, implement, measure and report, with a
+check value at every step. The method is general, and so we work it through
+for one concrete project, the segmented sieve of Section~\ref{sp:sieve}, whose
+answer is known exactly and whose cost can be predicted with pencil and paper.
+You should then apply the same plan to the special project of your choice.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] One special project from Appendix~\ref{app:projects}, carried
+from a written plan and a performance model to a measured, reproducible
+implementation and a report which compares the measurements with the model.
+\item[Builds on.] The optimization loop of Figure~\ref{ch15:fig:loop}, the
+profiling method of Section~\ref{sec:prof-method}, Amdahl's law
+(Equation~\eqref{ch06:eq:amdahl}), and the reproduction pipeline of
+Figure~\ref{fig:appB-flow}.
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] A two-page plan with a performance model, written before
+any GPU code; the code with its CPU reference, its check values and a script
+which reruns every measurement; a report of ten to twenty pages.
+\item[How to check.] The checks named by the chosen project; here, the known
+values of the prime-counting function $\pi(x)$ for $x = 10^7, \ldots, 10^{10}$.
+\item[Effort and hardware.] Six to ten weeks; any recent NVIDIA GPU and its
+host CPU.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Figure~\ref{proj:ch24_conclusion:fig:flow} shows the workflow. It has five
+phases, and each phase ends with something written down which the next phase
+uses.
+
+\emph{Plan.} Read the special project and the chapters named in its
+``Builds on'' line, and state the problem precisely: inputs, outputs, sizes,
+and the accuracy which counts as correct. Choose the \emph{check values} before
+anything else, that is, the numbers which a correct program must print: an
+analytic solution, a conserved quantity, a published table, or the result of a
+slow but obviously correct program. Decide what will be measured and on which
+machines, and what the comparison is (the GPU against all the cores of its
+host, the hand-written kernel against a library, the flat formulation against
+the nested one).
+
+\emph{Model.} Before writing GPU code, predict its time. Count the work (the
+operations of the dominant kind) and the traffic (the bytes which must cross
+the slowest level of memory they cannot avoid), divide each by the
+corresponding rate of the device, and take the larger as the bound; count the
+launches and synchronizations and multiply by their costs; apply Amdahl's law
+to the part which stays on the host. The rates come from the reference
+numbers of Chapter~\ref{ch:optimization} or from your own microbenchmarks. A
+model which is wrong by a factor of two is still valuable, because the
+discrepancy tells you where to look.
+
+\emph{Implement.} Write the CPU reference first, in the one-source style of the
+suite, and make it print the check values. Then write the simplest correct GPU
+version, and improve it one change at a time with the loop of
+Figure~\ref{ch15:fig:loop}, keeping every version that you measure.
+
+\emph{Measure.} Time synchronized runs, discard the first, take the best (or
+the median, with the spread) of several, and record the machine, the
+compiler, the driver and the clock state. Write one machine-readable result
+line per run, as the suite does, so that the tables and plots of the report
+are generated rather than typed.
+
+\emph{Report.} Compare each measurement with its prediction and explain the
+difference with a profile, not with a guess. State what you did not measure
+and what remains unexplained; the \code{measured} boxes of this book are
+examples.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[node distance=5mm and 7mm,
+  ph/.style={box, minimum width=21mm, minimum height=9mm, font=\small},
+  art/.style={box, fill=white, minimum width=21mm, font=\scriptsize}]
+  \node[ph, fill=hostc] (p) {1. Plan};
+  \node[ph, fill=hostc, right=of p] (m) {2. Model};
+  \node[ph, fill=devc, right=of m] (i) {3. Implement};
+  \node[ph, fill=devc, right=of i] (me) {4. Measure};
+  \node[ph, fill=memc, right=of me] (r) {5. Report};
+  \foreach \a/\b in {p/m, m/i, i/me, me/r} \draw[flow] (\a) -- (\b);
+  \node[art, below=of p] (pa) {problem, sizes,\\check values};
+  \node[art, below=of m] (ma) {predicted time,\\named bound};
+  \node[art, below=of i] (ia) {CPU reference,\\GPU v0, v1, \ldots};
+  \node[art, below=of me] (mea) {result lines,\\profiles};
+  \node[art, below=of r] (ra) {model against\\measurement};
+  \foreach \a in {p, m, i, me, r} \draw[black!40] (\a) -- (\a a);
+  \draw[flow, accent, thick] (me.north) -- ++(0,5mm) -| node[note, text=accent, above, pos=0.25] {measurement disagrees with the model: profile, revise the model or the code} (m.north);
+  \draw[flow, gpudark, thick] (ia.south) -- ++(0,-4mm) -| node[note, text=gpudark, below, pos=0.25] {every version prints the check values} (pa.south);
+\end{tikzpicture}
+\caption{The workflow of a special project. Each phase leaves a written
+artifact (bottom row) which the next phase uses. The upper loop is the
+optimization loop of Figure~\ref{ch15:fig:loop}, with the model in place of
+guesswork; the lower one ties every implementation back to the check values
+chosen in the plan.}
+\label{proj:ch24_conclusion:fig:flow}
+\end{figure}
+
+\projectpart{The Problem}
+
+Choose one of the eighteen special projects, from cuckoo hashing
+(Section~\ref{sp:cuckoo}) to SAR imaging (Section~\ref{sp:sar}). Write the plan
+and the model before the GPU code, and hand them in (to your instructor, or
+to yourself, dated) so that the report can later compare them honestly with
+the outcome. The code must build on the CPU and the GPU from one source where
+the project allows it, must print its check values, and must come with a
+script which reruns every measurement in the report. The report must contain,
+for the main kernel, the predicted and the measured time, the bound you
+believe in and the evidence for it, and a comparison with the best CPU version
+you could write in the same time.
+
+\projectpart{Getting Started: a Worked Plan for the Sieve}
+
+Consider Section~\ref{sp:sieve}, counting the primes up to $N = 10^{10}$ with
+a segmented sieve of Eratosthenes. The plan writes itself quickly.
+
+\emph{Problem and checks.} The output is $\pi(N)$. The check values are the
+known counts $\pi(10^7) = 664{,}579$, $\pi(10^8) = 5{,}761{,}455$,
+$\pi(10^9) = 50{,}847{,}534$ and $\pi(10^{10}) = 455{,}052{,}511$; the first
+three also come from a plain sieve on the CPU in a few seconds, and a program
+which gets all four right is very unlikely to be wrong. Count the primes in
+each segment separately, too, and compare the per-segment counts of the CPU and
+GPU builds; a disagreement then points at the segment, and hence at the
+offending sieving prime.
+
+\emph{Data layout.} Sieving needs the primes up to $\sqrt{N} = 10^5$, of which
+there are 9{,}592, computed on the host. A wheel modulo $30 = 2 \cdot 3 \cdot
+5$ keeps only the 8 residues coprime to 30, one bit each, so the whole range
+would need $10^{10} \cdot 8/30 \approx 2.67 \times 10^9$ bits, or 333\,MB.
+Segments avoid storing it at all. A segment of 32\,KiB of shared memory holds
+262{,}144 bits and covers $262{,}144 \cdot 30 / 8 = 983{,}040$ integers, so
+$N$ needs about 10{,}173 segments, one per thread block (or several per block,
+looping).
+
+\emph{Work.} A prime $p \ge 7$ crosses off the multiples of $p$ that are
+coprime to 30, about $(8/30)\,N/p$ of them, so the total is
+\[
+  \frac{8}{30}\, N \sum_{7 \le p \le 10^5} \frac{1}{p}
+  \approx \frac{8}{30} \cdot 10^{10} \cdot 1.672
+  \approx 4.46 \times 10^{9}
+\]
+bit updates in shared memory. Locating the first multiple of every prime in
+every segment adds about $9{,}589 \times 10{,}173 \approx 9.8 \times 10^7$
+start computations, and counting adds one population count per 32-bit word,
+about $8.3 \times 10^7$ in all.
+
+\emph{Traffic and bound.} The device memory traffic is negligible: the list of
+sieving primes is 38\,KB and the output is one count per segment. Thus the
+kernel is bound neither by device memory nor by floating-point arithmetic, but
+by the rate $R$ at which the multiprocessors can perform scattered read-modify-write
+updates of bits in shared memory (with \code{atomicOr}, or without atomics if
+each warp owns its words). The model predicts $T \approx 4.46 \times 10^9 / R$,
+so for every $10^{11}$ updates per second which the device sustains the sieve
+takes about 45\,ms. Do not guess $R$: measure it with a microbenchmark of
+scattered shared-memory \code{atomicOr} at the strides the sieve produces,
+in the manner of the microbenchmarks of Chapter~\ref{ch:bwchip}. The model
+also says what to try first, since the small primes dominate the sum (the
+primes 7, 11 and 13 contribute about a fifth of it): pre-sieve them by copying
+a precomputed periodic bit pattern into each segment, and the model predicts
+how much that saves before you write it.
+
+\emph{Measurements.} The CPU reference is the same segmented algorithm with
+OpenMP over segments and a segment size chosen to fit the first- or
+second-level cache, and the main table compares it with the GPU at
+$N = 10^8, 10^9$ and $10^{10}$. The plots show the time against $N$ and the
+achieved update rate against the segment size.
+
+A plan of this kind fits on two pages, and it takes a day to write. The
+schedule of Figure~\ref{proj:ch24_conclusion:fig:gantt} is the one I would
+propose for a project of eight weeks; note that the report is begun in the
+first week, as a skeleton of the plan, and grows with the work.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1.25cm, y=0.55cm]
+  \foreach \w in {1,...,8} {
+    \node[note] at (\w-0.5, 0.6) {week \w};
+    \draw[black!20] (\w,0.2) -- (\w,-6.2);
+  }
+  \draw[black!20] (0,0.2) -- (0,-6.2);
+  \foreach \y/\l/\a/\b/\c in {
+      -0.5/plan and model/0/1/hostc,
+      -1.5/{CPU reference, checks}/0.5/2/hostc,
+      -2.5/GPU v0 (correct)/1.5/3/devc,
+      -3.5/{optimize, profile}/3/6/devc,
+      -4.5/final measurements/5.5/7/memc,
+      -5.5/report/0/8/memc} {
+    \node[note, anchor=east] at (-0.1,\y) {\l};
+    \fill[\c, draw=black!50] (\a,\y-0.35) rectangle (\b,\y+0.35);
+  }
+  \fill[accent!35] (0.5,-5.85) rectangle (1,-5.15);
+  \fill[accent!35] (7,-5.85) rectangle (8,-5.15);
+  \node[note, anchor=west] at (6.05,-3.5) {model revised};
+\end{tikzpicture}
+\caption{A schedule for an eight-week special project. The plan and the model
+come first and are written down; the CPU reference and its check values
+precede any GPU code; and the report runs through the whole project, from a
+skeleton in the first week to the final text in the last (the two shaded
+blocks).}
+\label{proj:ch24_conclusion:fig:gantt}
+\end{figure}
+
+\projectpart{Milestones}
+
+\begin{enumerate}
+\item \emph{The plan}: problem statement, check values, sizes, machines, and
+the comparison to be made; reviewed by someone else before you go on.
+\item \emph{The model}: work, traffic, launches and host fraction, with the
+rates you will use and where they come from (and a microbenchmark for any rate
+which is not in the book); the predicted time and the predicted bound.
+\item \emph{The CPU reference}, printing every check value, and a
+machine-readable result line per run.
+\item \emph{A correct GPU version}, agreeing with the reference, before any
+optimization; then one change at a time, each measured and kept.
+\item \emph{The final measurements}, rerun from the script on a quiet machine,
+with the spread of repeated runs; profiles of the main kernel.
+\item \emph{The report}, with model and measurement side by side.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Before handing the report in, check it against the following questions, which
+are the ones I would ask of it. Does every table and plot come from result
+lines produced by the script, and can a reader rerun them? Does every version
+of the code print the same check values, and does the report say so (with the
+tolerance, where floating-point order matters)? Is every speed-up stated
+against a named baseline, preferably all the threads of the host and a library
+where one exists, rather than against one CPU thread? Is each time converted
+into a rate and compared with the bound the model named? Are the unexplained
+results reported as unexplained? A report which passes these questions is
+worth more than one with larger numbers which does not.
+
+\projectpart{Extensions}
+
+\begin{itemize}
+\item \emph{A second machine.} Run the final version on a second, different
+GPU and explain the ratio of the times with the model, as
+Table~\ref{tab:ch24gen} does for the \TX{} and the \GB.
+\item \emph{A second route.} Rewrite the main kernel through another route of
+the book (Julia, Fortran, cuTile, or the NESL back ends of Part~\ref{part:ndp})
+and compare the generated code and the time.
+\item \emph{Energy.} Add the energy column of Project~R\thechapter.1 to your
+results, and extend the model to predict joules as well as seconds.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}
+\item S.~Williams, A.~Waterman and D.~Patterson, ``Roofline: an insightful
+visual performance model for multicore architectures'', \emph{Communications of
+the ACM}, 52(4), 2009. The bound-based model of the second phase.
+\item R.~Jain, \emph{The Art of Computer Systems Performance Analysis},
+Wiley, 1991. Experimental design, measurement and the statistics of
+performance data.
+\item D.~H.~Bailey, ``Twelve ways to fool the masses when giving performance
+results on parallel computers'', \emph{Supercomputing Review}, 4(8), 1991. What
+a report must not do.
+\item T.~Hoefler and R.~Belli, ``Scientific benchmarking of parallel computing
+systems: twelve ways to tell the masses when reporting performance results'',
+\emph{Proceedings of the International Conference for High Performance
+Computing, Networking, Storage and Analysis (SC)}, 2015. Rules for reporting
+measurements, with the statistics to support them.
+\end{itemize}

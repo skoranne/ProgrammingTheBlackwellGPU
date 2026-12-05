@@ -1,0 +1,229 @@
+% Suggested project for bw06_gemm: grouped GEMM for mixture-of-experts layers.
+\suggestedproject{Grouped GEMM for Mixture-of-Experts Layers}\label{proj:bw06_gemm}
+
+In this chapter every GEMM was square, large and alone on the GPU, which is the best case for
+everything we built: the tiles fill the waves, the panels stay in L2 when the order is right,
+and the pipeline runs for thousands of iterations. A mixture-of-experts (MoE) layer is the
+opposite case. Its router sends each token to $k$ of $E$ expert networks, so that a batch of
+$T$ tokens turns into $E$ independent matrix products whose row counts $M_e$ are known only at
+run time, sum to $kT$, and are often very unequal. Launching $E$ separate GEMMs pays $E$
+launches and $E$ partial last waves; padding them to one batched GEMM pays for rows that do
+not exist. A \emph{grouped GEMM}, one persistent kernel which takes tiles from all the
+problems as from one list, avoids both, and in this project we build one from the tensor-core
+kernel of this chapter and measure it against these alternatives and against the dense GEMM
+with the same number of useful operations.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] The expert computation of an MoE layer (permute, grouped GEMMs, combine) for BF16
+  or FP16, as one grouped kernel which reaches a large fraction of the dense-GEMM rate across
+  realistic routing imbalances.
+\item[Builds on.] Sections~\ref{sec:bw06-problem}, \ref{sec:bw06-step4},
+  \ref{sec:bw06-step5}, \ref{sec:bw06-step6} and \ref{sec:bw06-waves}; persistent kernels and
+  Cluster Launch Control in Sections~\ref{sec:bw06-k8} and~\ref{sec:bw02-clc}.
+\item[Axes.] \exAlgo{} \exProg{} \exArch{}
+\item[Deliverables.] A router simulator, the permutation and combine kernels, three versions of
+  the expert GEMMs (a loop of library calls, a padded batched call, your grouped kernel), and a
+  table of useful TFLOP/s against token count and imbalance for two model shapes.
+\item[How to check.] A dense reference which evaluates every token with its experts one by one
+  in FP32; a CPU model of the tile schedule; cuBLAS for each group.
+\item[Effort and hardware.] Three weeks. Any NVIDIA GPU with FP16 tensor cores (BF16 needs
+  compute capability 8.0); the TMA producer path needs 9.0 or later and Cluster Launch Control
+  a Blackwell GPU (10.x or 12.x, the \GB{} included); on earlier GPUs use an atomic tile counter.
+  Without a GPU, the tile-schedule model and a NumPy version of the layer remain.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Consider one MoE feed-forward layer with model width $d$, expert width $f$, $E$ experts and
+top-$k$ routing. For each token $x \in \mathbb{R}^d$ the router computes logits $x W_r$ (with
+$W_r \in \mathbb{R}^{d\times E}$), selects the $k$ largest, and normalizes their weights $g_e$
+with a softmax over the selected ones; the output is
+\[
+  y = \sum_{e \in \mathrm{top}_k(x)} g_e\, \mathrm{FFN}_e(x), \qquad
+  \mathrm{FFN}_e(x) = \bigl(\sigma(x W^{g}_e) \odot x W^{u}_e\bigr) W^{d}_e ,
+\]
+with a gated (SwiGLU) expert, $\sigma$ being the SiLU function, as in the model of
+Chapter~\ref{ch:bwdecode}. If expert $e$
+receives $M_e$ of the $T$ tokens, the layer performs $\sum_e 2M_e\cdot 3df = 6kTdf$ useful
+operations, $k/E$ of a dense layer with all experts; the GEMMs are $(M_e\times d)(d\times 2f)$
+for the gate and up projections together and $(M_e\times f)(f\times d)$ for the down
+projection, for every $e$ at once.
+
+Three facts make this harder than one GEMM. First, the $M_e$ vary from call to call, and for
+small $T$ (decoding) many are zero or a handful of rows, so that a $128$-row tile is mostly
+empty; the arithmetic intensity of Equation~(\ref{eq:bw06-intensity}) then falls with $M_e$
+and the expert weights, read once per call, dominate the traffic. Second, the tokens must be
+gathered into contiguous per-expert blocks before the GEMM and scattered back after it; the
+gather is a counting sort by expert (a histogram, an exclusive scan of the counts, and a
+scatter), and the combine is a weighted sum of $k$ rows per token. Third, the work is
+imbalanced in a way which no static assignment of tiles to SMs can anticipate, which is the
+situation for which persistent kernels with a dynamic tile counter, or Cluster Launch Control,
+were made.
+
+\projectpart{The Problem}
+
+Implement the expert part of the layer for two shapes, a coarse one ($E = 8$, $k = 2$,
+$d = 4096$, $f = 14336$, the shape of Mixtral~8$\times$7B) and a fine-grained one ($E = 64$,
+$k = 8$, $d = 2048$, $f = 1024$), in BF16 with FP32 accumulation, for
+$T \in \{16, 128, 1024, 8192\}$ tokens. Route with three distributions of expert popularity:
+uniform, a Zipf law with exponent 1, and the case in which half the tokens go to one expert.
+Report the useful TFLOP/s ($6kTdf$ divided by the time of permute, GEMMs and combine), the
+fraction of it spent outside the GEMMs, and the ratio to one dense GEMM of shape
+$(kT \times d)(d \times 2f)$ plus $(kT\times f)(f\times d)$, which is the rate the grouped
+kernel would reach with perfect balance and no overhead.
+
+\projectpart{Getting Started}
+
+Begin with the bookkeeping on the CPU. From the router output (an array of $kT$ expert
+indices) compute the counts $M_e$, their exclusive scan $o_e$ (the start of expert $e$'s block
+in the permuted array), and the permutation; then the tile counts
+$n_e = \lceil M_e / B_M\rceil \lceil N / B_N \rceil$ and their exclusive scan $s_e$, so that the
+whole layer is a flat list of $s_E$ tiles. A persistent CTA which has claimed tile $t$ finds
+its expert by a binary search for the largest $e$ with $s_e \le t$, which skips experts with no
+tokens automatically. Listing~\ref{lst:proj-bw06-grouped} shows the scheduler loop with an
+atomic counter; on Blackwell you may replace the counter by Cluster Launch Control as in
+Section~\ref{sec:bw02-clc}, and \code{gemm\_tile} is the TMA or \code{mma.sync} tile of
+Section~\ref{sec:bw06-step5} or~\ref{sec:bw06-step4}, with predicated rows for the last,
+partial tile of each expert.
+
+\begin{lstlisting}[style=cuda, caption={The tile scheduler of a grouped GEMM with an atomic
+counter. \code{tile\_start} is the exclusive scan of the tile counts of the groups.},
+label={lst:proj-bw06-grouped}]
+struct Group { const bf16 *A, *B; bf16 *C; int M, N, K; };
+
+__device__ int find_group(const int *tile_start, int G, int t) {
+  int lo = 0, hi = G;                     // largest g with tile_start[g] <= t
+  while (hi - lo > 1) { int mid = (lo + hi) / 2; (tile_start[mid] <= t ? lo : hi) = mid; }
+  return lo;
+}
+
+__global__ void grouped_gemm(const Group *gr, const int *tile_start, int G, int *next) {
+  __shared__ int t;
+  for (;;) {
+    if (threadIdx.x == 0) t = atomicAdd(next, 1);  // or clusterlaunchcontrol
+    __syncthreads();
+    if (t >= tile_start[G]) return;
+    int g = find_group(tile_start, G, t), local = t - tile_start[g];
+    int tiles_n = (gr[g].N + BN - 1) / BN;
+    gemm_tile(gr[g], local / tiles_n, local % tiles_n);  // rows >= M predicated off
+    __syncthreads();                               // t is reused by the next claim
+  }
+}
+\end{lstlisting}
+
+Figure~\ref{proj:bw06_gemm:fig:moe} shows the data flow. Before you write the GPU kernel,
+simulate the schedule on the CPU: give each tile a cost proportional to its useful rows (plus a
+constant), assign tiles to 48 (or your GPU's number of) SMs in claim order, and compute the
+makespan for each routing distribution. This model tells you how much a sorted tile order
+(largest experts first, a longest-processing-time heuristic) can gain over the natural order,
+and it is the reference against which you judge the measured times.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
+  % tokens
+  \node[font=\footnotesize\bfseries, anchor=west] at (0,62) {tokens};
+  \foreach \i/\c in {0/series1,1/series3,2/series4,3/series1,4/series2,5/series3,6/series1,7/series4} {
+    \draw[fill=\c!35] (0,52-\i*6) rectangle ++(14,5);
+  }
+  \node[note, anchor=north] at (7,3) {$T$ tokens, top-$k$};
+  \draw[flow] (16,30) -- node[above, font=\tiny] {count, scan,} node[below, font=\tiny] {scatter} (30,30);
+  % permuted blocks per expert
+  \node[font=\footnotesize\bfseries, anchor=west] at (32,62) {per-expert blocks};
+  \draw[fill=series1!35] (32,40) rectangle ++(18,17);  \node at (41,48.5) {$M_1$};
+  \draw[fill=series3!35] (32,29) rectangle ++(18,10);  \node at (41,34) {$M_2$};
+  \draw[fill=series2!35] (32,25) rectangle ++(18,3);   \node[font=\tiny] at (41,26.5) {$M_3$};
+  \draw[fill=series4!35] (32,13) rectangle ++(18,11);  \node at (41,18.5) {$M_4$};
+  \draw[dashed, black!50] (32,12) -- (50,12);          \node[note, anchor=north] at (41,11) {$M_5 = 0$};
+  \foreach \y in {44,51} \draw[black!40] (32,\y) -- (50,\y);
+  \draw[black!40] (32,34) -- (50,34);
+  \draw[black!40] (32,18) -- (50,18);
+  \node[note, text width=24mm, anchor=north] at (41,6) {rows split into $B_M$ tiles; last tile of each block partial};
+  \draw[flow] (52,34) -- node[above, font=\tiny] {scan of} node[below, font=\tiny] {tile counts} (66,34);
+  % flat tile list
+  \node[font=\footnotesize\bfseries, anchor=west] at (68,62) {one flat tile list};
+  \foreach \i/\c in {0/series1,1/series1,2/series1,3/series1,4/series1,5/series1,
+                     6/series3,7/series3,8/series3,9/series3,10/series2,11/series2,
+                     12/series4,13/series4,14/series4,15/series4} {
+    \pgfmathtruncatemacro{\r}{\i/4}
+    \pgfmathtruncatemacro{\cc}{\i-4*\r}
+    \draw[fill=\c!35] (68+\cc*8,50-\r*8) rectangle ++(7,7);
+    \node[font=\tiny] at (71.5+\cc*8,53.5-\r*8) {\i};
+  }
+  \node[note, anchor=north, text width=34mm] at (83,17) {tile $t$ belongs to the largest $e$ with $s_e \le t$};
+  \draw[flow] (101,34) -- (110,34);
+  % SMs
+  \node[font=\footnotesize\bfseries, anchor=west] at (110,62) {persistent CTAs};
+  \foreach \s in {0,...,3} {
+    \draw[fill=devc] (112,50-\s*10) rectangle ++(16,7);
+    \node at (120,53.5-\s*10) {SM \s};
+  }
+  \node[note, anchor=north, text width=24mm] at (120,17) {claim tiles with \code{atomicAdd} or CLC, then combine};
+\end{tikzpicture}
+\caption{The expert computation of an MoE layer as a grouped GEMM. Tokens are counted and
+scattered into contiguous blocks per expert (of very different sizes, some empty); the tiles of
+all experts form one list, numbered through the scan of the per-expert tile counts; persistent
+CTAs claim tiles from the list until it is empty, and a final kernel combines the $k$ expert
+outputs of each token with the router weights.}\label{proj:bw06_gemm:fig:moe}
+\end{figure}
+
+Expect two surprises. For small $T$ the tiles of the token dimension are nearly empty, and the
+kernel is bound by reading the expert weights; there it pays to swap the operands, computing
+$C^T = B^T A^T$ so that the tokens become the narrow $N$ dimension of the tile (a tile of
+$128 \times 16$ wastes far less than one of $128\times128$), which is the same reasoning as for
+the decoding GEMVs of Chapter~\ref{ch:bwdecode}. For large $T$ the grouped kernel should
+approach the dense rate, and the remaining gap is in the permutation and combine kernels,
+which are pure data movement and should be measured against the copy bandwidth.
+
+\projectpart{Milestones}
+\begin{enumerate}[itemsep=1pt]
+\item Write the layer in NumPy (router, top-$k$, permutation, experts, combine), and keep it as
+  the reference for every later step.
+\item Implement the permute and combine kernels on the GPU and the ``loop of library calls''
+  version (one \code{cublasGemmEx} per non-empty expert); measure it as the baseline.
+\item Implement the padded batched version (all experts padded to $\max_e M_e$) and, if your
+  cuBLAS provides it, the grouped batched interface (\code{cublasGemmGroupedBatchedEx}).
+\item Write the grouped kernel of Listing~\ref{lst:proj-bw06-grouped} with the tensor-core
+  tile of this chapter; verify it, then measure it for all shapes, token counts and
+  distributions.
+\item Add the swapped-operand tile for small $M_e$ and the largest-first tile order; compare
+  the measured makespan with your CPU model of the schedule.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+The reference evaluates each token with each of its $k$ experts separately in FP32, so it shares
+no code with the permutation; compare the final $y$ with a relative tolerance suited to BF16
+inputs with FP32 accumulation (a few times $10^{-3}$). Test the corner cases deliberately:
+experts with no tokens, an expert with exactly $B_M$ tokens and one with $B_M + 1$, a single
+token, and $T$ not a multiple of anything. Check that the sum of the useful operations which the
+kernel reports equals $6kTdf$, and that no configuration exceeds the dense-GEMM rate measured
+on the same GPU.
+
+\projectpart{Extensions}
+\begin{itemize}[itemsep=1pt]
+\item Fuse the permutation into the GEMM, gathering the rows of $A$ by index (with TMA's gather
+  mode on GPUs which have it, or \code{cp.async} per row), so that the permuted copy of the
+  tokens is never written.
+\item Quantize the expert weights to FP8 or NVFP4 (Section~\ref{sec:bw03-blockscale}) and
+  measure the decoding case, which is bound by the weights.
+\item The counting sort of the tokens is a radix sort with one digit; read
+  Section~\ref{sp:radix} and compare its split-and-scan formulation with yours. The imbalance
+  of the experts resembles that of the rows of a power-law graph in Section~\ref{sp:spmv}.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}[itemsep=1pt]
+\item N.~Shazeer, A.~Mirhoseini, K.~Maziarz, A.~Davis, Q.~Le, G.~Hinton and J.~Dean,
+  \emph{Outrageously Large Neural Networks: The Sparsely-Gated Mixture-of-Experts Layer},
+  ICLR 2017. The sparsely gated MoE layer and its top-$k$ router.
+\item W.~Fedus, B.~Zoph and N.~Shazeer, \emph{Switch Transformers: Scaling to Trillion
+  Parameter Models with Simple and Efficient Sparsity}, Journal of Machine Learning Research
+  23, 2022. Top-1 routing, expert capacity and load balancing.
+\item T.~Gale, D.~Narayanan, C.~Young and M.~Zaharia, \emph{MegaBlocks: Efficient Sparse
+  Training with Mixture-of-Experts}, MLSys 2023. Block-sparse kernels which avoid padding and
+  dropping tokens, the alternative to a grouped GEMM.
+\item A.\,Q.~Jiang et al., \emph{Mixtral of Experts}, arXiv:2401.04088, 2024. The coarse model
+  shape used in this project.
+\end{itemize}

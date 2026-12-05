@@ -1,0 +1,422 @@
+% Appendix F special project 18: large-scene SAR imaging.
+\section{Large-Scene SAR Imaging: Backprojection, Factorization and Autofocus}\label{sp:sar}
+
+In Chapter~\ref{ch:sar} we implemented range compression, the first and simplest stage of a
+synthetic aperture radar processor, and in Section~\ref{cudax:sec:sarfft} we made it three times
+faster by fusing the FFTs with the filter. Both were correlations of every line with one reference
+function, the kind of work at which a GPU excels. In this project we form the image itself, and we
+do it for a large scene and with the method which the range--Doppler processor of
+Chapter~\ref{ch:sar} approximates: \emph{backprojection}, which focuses every pixel with its own
+exact range history, for any flight path. Backprojection is simple and exact, but for an image of
+$N\times N$ pixels from $N$ pulses it costs $O(N^3)$ operations, and so we shall also build
+\emph{fast factorized backprojection}, which reduces the cost to $O(N^2\log N)$ by a recursion
+over subapertures, and \emph{phase-gradient autofocus}, which repairs the image when the flight
+path was not known as precisely as the wavelength requires. Together they make a real imaging
+chain, with an interesting trade between speed and accuracy at every step.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A GPU image former for simulated spotlight or stripmap SAR data of a scene of about
+  $8192\times8192$ pixels: direct backprojection as the reference, fast factorized
+  backprojection with a measured accuracy--speed trade, and phase-gradient autofocus which
+  removes injected phase errors.
+\item[Builds on.] Chapter~\ref{ch:sar} (geometry, chirp and matched filter,
+  equation~\eqref{ch19:eq:mf}), Section~\ref{cudax:sec:sarfft} (the FFT route and its fusion),
+  Sections~\ref{sec:bw02-bulk} and \ref{sec:bw02-cluster} (bulk copies and clusters) and
+  Chapter~\ref{ch:nesl}.
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] A simulator, the three algorithms on CPU and GPU, images of the test scenes,
+  and a report with the measured impulse responses, the image error of the fast algorithm against
+  direct backprojection, the residual phase error after autofocus, and the times and rates of all
+  stages.
+\item[How to check.] The theoretical resolution and sidelobes of a point target, the coherent gain
+  of backprojection, agreement of the fast and the direct algorithm, and the recovery of a known,
+  injected phase error.
+\item[Effort and hardware.] Five to seven weeks; any recent NVIDIA GPU (a scene of $4096^2$ pixels
+  if memory is short), with a multithreaded CPU fallback for small scenes.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+\emph{The signal model.} Let the antenna phase center be at the position $\mathbf p_n$ when pulse
+$n$ is transmitted, $n=0,\dots,N_p-1$, and let the received echo be demodulated to baseband and
+range-compressed as in Chapter~\ref{ch:sar}, with the fast time $t$ converted to range $r=ct/2$.
+A point scatterer of complex reflectivity $a$ at the position $\mathbf x$, at the distance
+$R_n(\mathbf x)=\lVert\mathbf p_n-\mathbf x\rVert$ from the antenna, then contributes to the
+compressed line $n$ the signal
+\begin{equation}
+  s_n(r) = a\;P\bigl(r-R_n(\mathbf x)\bigr)\;e^{-i4\pi R_n(\mathbf x)/\lambda},
+  \label{sp:sar:eq:model}
+\end{equation}
+where $\lambda=c/f_c$ is the wavelength at the carrier frequency $f_c$ and $P$ is the compressed
+pulse, a peak of width about $c/(2B)$ for a chirp of bandwidth $B$ (the autocorrelation of
+Figure~\ref{ch19:fig:chirp}, now in meters). The scene is a sum of such scatterers, and the data
+are a sum of such terms plus noise. Note the two scales: the envelope $P$ varies over the range
+resolution, half a meter for $B=300$\,MHz, whereas the phase turns once every half wavelength, a
+centimeter and a half at 10\,GHz. All the difficulty of SAR image formation lies in the second
+scale.
+
+\emph{Backprojection.} To form the image at a pixel $\mathbf x$, we undo the phase of every pulse
+and sum:
+\begin{equation}
+  I(\mathbf x) = \sum_{n=0}^{N_p-1} s_n\bigl(R_n(\mathbf x)\bigr)\;e^{+i4\pi R_n(\mathbf x)/\lambda}.
+  \label{sp:sar:eq:bp}
+\end{equation}
+For a scatterer at $\mathbf x$ every term equals $a\,P(0)$, and they add coherently to
+$N_pa\,P(0)$; at other pixels the phases disagree and the terms largely cancel. The value
+$s_n(R_n(\mathbf x))$ falls between range samples and must be interpolated; since the phase
+factor turns quickly, the usual practice is to upsample each compressed line by a factor of four
+to eight (by zero padding in the frequency domain, which is nearly free if range compression is
+done by FFT) and then to interpolate linearly. Equation~\eqref{sp:sar:eq:bp} is valid for any flight
+path, curved or not, which is its great advantage over the frequency-domain algorithms; its cost
+is $N_p$ interpolations, phase rotations and complex additions per pixel.
+
+\emph{Resolution and sampling.} The slant-range resolution is $\delta_r\approx c/(2B)$. The
+cross-range resolution is $\delta_x\approx\lambda/(2\Delta\theta)$, where $\Delta\theta$ is the
+angle through which the scene is seen during the synthetic aperture (in stripmap mode, where the
+angle is that of the beam, this is about $D/2$ for an antenna of length $D$). The pulses must be
+close enough that the phase history of every scatterer in the scene is not aliased: for a scene of
+width $W$ seen from a distance $R_0$, a pulse spacing $\Delta u\lesssim\lambda R_0/(2W)$ along
+the track. With $f_c=10$\,GHz, $B=300$\,MHz, $R_0=10$\,km and $\delta_x=\delta_r=0.5$\,m, we need
+$\Delta\theta=0.03$\,rad, an aperture of about 300\,m, and for a scene of $W=4$\,km a pulse
+spacing of at most 3.75\,cm, that is, about 8000 pulses. Thus an image of
+$8192\times8192$ pixels of 0.5\,m from 8192 pulses is a natural problem size, and direct
+backprojection costs $8192^3\approx5.5\times10^{11}$ pixel--pulse updates.
+
+\emph{Fast factorized backprojection.} The idea of Ulander, Hellsten and Stenstr\"om is that a
+short piece of the aperture cannot distinguish nearby directions. Consider a subaperture of length
+$\ell$ with center $\mathbf c$ on a straight track, and describe a point of the scene by its
+distance $\rho$ from $\mathbf c$ and by the cosine $\alpha$ of its angle to the track. For a pulse
+at the offset $u$ from $\mathbf c$ along the track, the distance to the point is exactly
+\begin{equation}
+  R(u;\rho,\alpha) = \sqrt{\rho^2 - 2u\rho\alpha + u^2},
+  \label{sp:sar:eq:polar}
+\end{equation}
+which depends on $\rho$ and $\alpha$ only, so the subaperture image is naturally a function on a
+polar grid $(\rho,\alpha)$. Its variation in $\alpha$ is slow: the phase $4\pi R/\lambda$ changes
+with $\alpha$ at the rate of about $4\pi u/\lambda$, at most $2\pi\ell/\lambda$ over the
+subaperture, so that the image (after removing the phase $4\pi\rho/\lambda$ of the center) is band
+limited in $\alpha$ and needs only about $2\ell/\lambda$ samples per unit of $\alpha$, a spacing
+$\Delta\alpha\lesssim\lambda/(2\ell)$. A short subaperture therefore needs few \emph{beams}. The
+algorithm starts from subapertures of a few pulses, each backprojected directly onto a coarse polar
+grid, and then repeatedly merges $K$ (often two or four) neighboring subapertures into one $K$
+times longer: every sample of the new, $K$ times finer polar grid is the sum of values
+interpolated from the $K$ children's grids, each with its phase brought to the new center.
+Figure~\ref{sp:sar:fig:ffbp} shows the recursion. At every stage the number of subapertures falls
+by $K$ and the number of beams per subaperture grows by $K$, so that the work per stage stays
+about $N_\rho N_p$; after $\log_K(N_p/\ell_0)$ stages one subaperture covers the whole aperture,
+and its polar image is interpolated once more onto the Cartesian output grid. The total is
+$O(N_\rho N_p\log N_p)$, against $O(N_xN_yN_p)$ for the direct sum. The price is the
+interpolation error of every merge, which is controlled by oversampling the beams and the range,
+and by the order of the interpolator; the art lies in choosing these so that the image error stays
+below what the application tolerates.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[every node/.style={font=\footnotesize}]
+  % flight track split into 8 subapertures
+  \draw[flow] (-0.3,4.2) -- (8.3,4.2) node[note, anchor=south] {track};
+  \foreach \k in {0,...,8} \draw (\k,4.05) -- (\k,4.35);
+  \node[note] at (4,4.6) {aperture of $N_p$ pulses, split into subapertures of $\ell_0$ pulses};
+  % merge tree
+  \foreach \k in {0,...,7} {
+    \node[dev, minimum width=8mm, minimum height=5mm, inner sep=1pt] (a\k) at (\k+0.5,3.2) {2};
+    \draw[black!40] (\k+0.5,4.05) -- (a\k.north);
+  }
+  \foreach \k in {0,...,3} {
+    \pgfmathtruncatemacro{\l}{2*\k}\pgfmathtruncatemacro{\r}{2*\k+1}
+    \node[dev, minimum width=10mm, minimum height=5mm, inner sep=1pt] (b\k) at (2*\k+1,2.2) {4};
+    \draw[flow] (a\l.south) -- (b\k.north); \draw[flow] (a\r.south) -- (b\k.north);
+  }
+  \foreach \k in {0,1} {
+    \pgfmathtruncatemacro{\l}{2*\k}\pgfmathtruncatemacro{\r}{2*\k+1}
+    \node[dev, minimum width=12mm, minimum height=5mm, inner sep=1pt] (c\k) at (4*\k+2,1.2) {8};
+    \draw[flow] (b\l.south) -- (c\k.north); \draw[flow] (b\r.south) -- (c\k.north);
+  }
+  \node[dev, minimum width=14mm, minimum height=5mm, inner sep=1pt] (d) at (4,0.2) {16};
+  \draw[flow] (c0.south) -- (d.north); \draw[flow] (c1.south) -- (d.north);
+  \node[mem] (img) at (7.6,0.2) {Cartesian image};
+  \draw[flow] (d) -- node[note, below] {interpolate} (img);
+  \node[note, anchor=east] at (-0.4,3.2) {stage 0:\\direct BP};
+  \node[note, anchor=east] at (-0.4,2.2) {stage 1};
+  \node[note, anchor=east] at (-0.4,1.2) {stage 2};
+  \node[note, anchor=east] at (-0.4,0.2) {stage 3};
+  % polar grid of one subaperture
+  \begin{scope}[xshift=10.9cm, yshift=3.9cm]
+    \draw[very thick, series1] (-0.4,0) -- (0.4,0);
+    \fill[accent] (0,0) circle (0.06);
+    \node[note, anchor=south] at (0,0.05) {subaperture, center $\mathbf c$};
+    \foreach \a in {-45,-30,-15,0,15,30,45}
+      \draw[gpudark] (0,0) -- ++(-90+\a:3.4);
+    \foreach \rr in {1.6,2.2,2.8,3.4}
+      \draw[black!40] (-90-47:\rr) arc (-90-47:-90+47:\rr);
+    \node[note] at (0,-3.95) {beams (constant $\alpha$)\\$\times$ range bins ($\rho$)};
+  \end{scope}
+\end{tikzpicture}
+\caption{Fast factorized backprojection with $K=2$. Left: each subaperture is first backprojected
+onto a polar grid with few beams (the numbers in the boxes); every merge combines two neighbors
+into a subaperture twice as long, with twice as many beams, so that the work per stage stays
+constant. Right: the polar grid of one subaperture, centered on its middle; the beams become finer
+as the subaperture grows.}
+\label{sp:sar:fig:ffbp}
+\end{figure}
+
+\emph{Autofocus.} Equation~\eqref{sp:sar:eq:bp} assumes that we know $\mathbf p_n$ to a small
+fraction of a wavelength, and a navigation system rarely delivers millimeters. An unknown error
+$\Delta R_n$ in the range to the scene adds a phase $\phi_n=4\pi\Delta R_n/\lambda$ to pulse $n$,
+which defocuses the image in cross range: a quadratic $\phi_n$ broadens the point responses, a
+sinusoidal one creates ghost images, and a random one raises the sidelobes everywhere. For a patch
+of the scene that is small compared with its range, the image along cross range is approximately
+the Fourier transform of the phase history over the pulses, and the per-pulse error becomes the
+same one-dimensional phase function multiplying the cross-range spectrum of every range bin. That
+is the model of \emph{phase-gradient autofocus} (PGA) of Wahl, Eichel, Ghiglia and Jakowatz. It
+assumes nothing about the error except that it is common to all range bins, and it estimates it
+from the image itself, iteratively, in four steps (Figure~\ref{sp:sar:fig:pga}):
+\begin{enumerate}[itemsep=1pt]
+\item \emph{Center shift.} In every range bin $m$ (a row of the patch along cross range), shift the
+  row circularly so that its brightest pixel comes to the center.
+\item \emph{Windowing.} Multiply all rows by a window centered there, whose width is set from the
+  average shifted intensity profile and shrinks from one iteration to the next; it keeps the
+  blurred response of the dominant scatterer and removes the clutter around it.
+\item \emph{Phase-gradient estimation.} Transform each row to the cross-range frequency domain,
+  $G_m(k)$, and estimate the phase difference between neighboring frequencies by the maximum-likelihood
+  estimator
+  \begin{equation}
+    \Delta\hat\phi(k) = \arg\sum_m G_m(k)\,\overline{G_m(k-1)} ,
+    \label{sp:sar:eq:pga}
+  \end{equation}
+  which weights the bright range bins most.
+\item \emph{Integration and correction.} The phase estimate is the running sum
+  $\hat\phi(k)=\sum_{j\le k}\Delta\hat\phi(j)$, from which the mean and the linear trend are
+  removed (a linear phase only shifts the image, and PGA cannot determine it); multiply every row's
+  spectrum by $e^{-i\hat\phi(k)}$, transform back, and iterate until the estimate changes by less
+  than a set tolerance.
+\end{enumerate}
+For a large scene the phase error varies across the image, because the navigation error projects
+differently onto different look directions, and one runs PGA on overlapping patches; combining
+this with the subaperture images of the factorized algorithm is one of the extensions.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[node distance=4mm and 5mm, every node/.style={font=\footnotesize}]
+  \node[mem] (img) {image patch\\(range bins $\times$\\cross range)};
+  \node[dev, right=of img] (cs) {center shift\\(segmented\\arg max)};
+  \node[dev, right=of cs] (win) {window};
+  \node[dev, right=of win] (fft) {FFT along\\cross range\\(batched)};
+  \node[dev, below=8mm of fft] (est) {$\Delta\hat\phi(k)$:\\sum over\\range bins};
+  \node[dev, left=of est] (int) {$\hat\phi$ by scan,\\remove trend};
+  \node[dev, left=of int] (cor) {multiply by\\$e^{-i\hat\phi}$,\\inverse FFT};
+  \node[mem, left=of cor] (out) {focused\\patch};
+  \draw[flow] (img) -- (cs); \draw[flow] (cs) -- (win); \draw[flow] (win) -- (fft);
+  \draw[flow] (fft) -- (est); \draw[flow] (est) -- (int); \draw[flow] (int) -- (cor);
+  \draw[flow] (cor) -- (out);
+  \draw[flow, dashed] (cor.north) -- node[note, right, pos=0.4] {iterate, narrower window}
+    (cs.south);
+\end{tikzpicture}
+\caption{One iteration of phase-gradient autofocus on an image patch. The arg max per row is a
+segmented reduction, the estimate~\eqref{sp:sar:eq:pga} a reduction over rows at each frequency,
+and the integration a scan; the FFTs are batched over all range bins.}
+\label{sp:sar:fig:pga}
+\end{figure}
+
+\projectpart{The Problem}
+
+Build a simulator and an image former for the following scenario: carrier 10\,GHz, bandwidth
+300\,MHz, a straight track at a standoff range of about 10\,km, 8192 pulses over an aperture of
+about 300\,m, and a scene of $4\times4$\,km imaged at 0.5\,m, that is, $8192\times8192$ pixels.
+The scene consists of a few hundred point targets of known positions and amplitudes on top of a
+distributed clutter of random complex reflectivity. Generate the data already range-compressed,
+from \eqref{sp:sar:eq:model} with $P$ the band-limited compressed pulse, summing the clutter
+cells' contributions in the frequency domain if direct summation is too slow (the simulator is
+itself a backprojection run backward, and as expensive). Then:
+\begin{enumerate}[itemsep=1pt]
+\item form the image by direct backprojection \eqref{sp:sar:eq:bp}, the reference;
+\item form it by fast factorized backprojection, for several merge factors and oversampling
+  ratios, and report the time and the relative image error against the reference, both over the
+  whole image and in the point responses;
+\item add a known phase error $\phi_n$ (a quadratic, a sinusoid, and random noise) to the data,
+  form the image, and remove the error with PGA on patches.
+\end{enumerate}
+Aim for point responses within 5\,\% of the theoretical widths and with the theoretical sidelobe
+level, an image error of the fast algorithm below $-30$\,dB relative to the image energy, and a
+residual phase error after autofocus below $\pi/8$ rms. The data are about $8192\times10^4$
+complex samples (some 650\,MB in single precision before upsampling), and the image 512\,MiB.
+
+\projectpart{Formulation as nested data parallelism}
+
+Direct backprojection is a flat map over pixels with a reduction over pulses, the most regular
+computation in this book after the matrix product. The factorized algorithm is a tree, and it is
+naturally written as a recursion in which every level is a nested map, over subaperture pairs and
+then over the samples of the parent's polar grid:
+
+\begin{lstlisting}[style=nesl]
+function ffbp(subs) =                    % subs: polar subimages %
+  if #subs == 1 then subs[0]
+  else ffbp({merge(subs[2*i], subs[2*i+1]) : i in [0:#subs/2]});
+
+function merge(a, b) =
+  let g = parent_grid(a, b)              % twice as many beams %
+  in {interp(a, rho, al) + interp(b, rho, al) : (rho, al) in g};
+
+function pga_step(rows) =                % rows: range bins of a patch %
+  let sh  = {center_shift(r) : r in rows};       % segmented arg max %
+      G   = {fft(window(r)) : r in sh};
+      dph = {arg(sum({g[k] * conj(g[k-1]) : g in G})) : k in [1:#G[0]]};
+      ph  = remove_trend(plus_scan(dph))
+  in {ifft({x * expi(-p) : x in g; p in ph}) : g in G};
+\end{lstlisting}
+
+The tree is perfectly balanced, so the flattening is regular: at every level all the
+subapertures have grids of the same shape, and the nested map becomes one kernel over a
+three-dimensional index (subaperture, beam, range bin). The parent grid sizes double while the
+number of parents halves, which is exactly the shape that a flattened, segmented representation
+handles without any load imbalance. In \code{pga\_step} the arg max per row is a segmented
+reduction, the sum over rows at each frequency is a reduction along the other axis, and the
+integration is a \code{plus\_scan}.
+
+\projectpart{Getting Started}
+
+Start small: a $512\times512$ scene of a few point targets, 512 pulses and a CPU backprojection in
+double precision, and check the point responses against the theory before writing any GPU code.
+Then write the GPU kernel with one thread per pixel and a loop over the pulses. Two things decide
+its accuracy and speed.
+
+The first is \emph{precision}. At a range of 10\,km a single-precision number has a spacing of
+about a millimeter, which is already a phase error of about $0.4$\,rad at $\lambda=3$\,cm; a
+kernel which computes $R_n(\mathbf x)$ in \code{float} produces a visibly degraded image. Do not
+compute the absolute range at all. Let $\mathbf q_n=\mathbf p_n-\mathbf c$ and
+$\mathbf x'=\mathbf x-\mathbf c$ be the positions relative to the scene center $\mathbf c$, and
+$r_n=\lVert\mathbf q_n\rVert$, computed once per pulse in double precision on the host. Then the
+differential range
+\begin{equation}
+  \Delta R_n(\mathbf x) = R_n(\mathbf x) - r_n
+  = \frac{\lVert\mathbf x'\rVert^2 - 2\,\mathbf q_n\cdot\mathbf x'}{R_n(\mathbf x)+r_n}
+  \label{sp:sar:eq:diff}
+\end{equation}
+is a difference of moderate numbers divided by a large one which needs only modest relative
+accuracy, and it is accurate in single precision to a small fraction of a millimeter. Fold the constant phase
+$e^{i4\pi r_n/\lambda}$ into line $n$ once, in double precision, and index the line by
+$\Delta R_n$ relative to the sample of range $r_n$; then the kernel needs only differential
+quantities.
+
+The second is \emph{data reuse}. Each pulse is read by every pixel, and the pixels of a tile read
+only a short window of each line, since their ranges differ by little. Give each thread block a
+tile of pixels and loop over the pulses in chunks: stage the positions and constants of a chunk of
+pulses, and the window of each line that the tile needs, in shared memory, then let every thread
+accumulate its pixels from there.
+
+\begin{lstlisting}[style=cuda]
+// one block per tile of pixels; each thread owns PX pixels of the tile
+for (int n0 = 0; n0 < Np; n0 += CHUNK) {
+  stage_pulses(sm, data, geom, n0, tile);     // positions, windows of lines
+  __syncthreads();
+  for (int n = 0; n < CHUNK; ++n) {
+    float3 q = sm.q[n];
+    for (int k = 0; k < PX; ++k) {
+      float dR = (x2[k] - 2.f * dot(q, xp[k])) / (sm.r[n] + norm(q - xp[k]));
+      float f  = (dR - sm.win0[n]) * inv_dr;    // index into the window
+      int   j  = (int)f;  float w = f - j;
+      float2 s = lerp(sm.line[n][j], sm.line[n][j + 1], w);
+      float sn, cs; __sincosf(k4pi_lambda * dR, &sn, &cs);
+      acc[k] += cmul(s, make_float2(cs, sn));
+    }
+  }
+  __syncthreads();
+}
+\end{lstlisting}
+
+Here \code{x2[k]} is $\lVert\mathbf x'\rVert^2$, and the denominator may use the absolute range
+computed in single precision, since its error of a millimeter or so enters $\Delta R$ only
+relative to $2R$; \code{inv\_dr} is the inverse of the upsampled range spacing, and \code{k4pi\_lambda} the constant $4\pi/\lambda$. The fast
+\code{\_\_sincosf} is accurate only for small arguments; since $\Delta R$ is at most a few
+kilometers, the argument can reach $10^6$ radians, so reduce it first, for instance by computing
+$\Delta R/(\lambda/2)$ and keeping only its fractional part, and measure the phase error of the
+variant you choose against a double-precision reference. Count the work in pixel--pulse updates
+per second, which is the natural unit for comparing implementations.
+
+For the factorized algorithm, write the merge as a kernel over the parent grid: each thread computes
+$(\rho,\alpha)$ of its sample, maps it to each child's coordinates with \eqref{sp:sar:eq:polar}
+and the offset of the child's center, interpolates in the child's grid, corrects the phase from
+the child's center to the parent's, and sums. The children's beams that one block of parents
+needs form a contiguous band, so the same staging in shared memory applies.
+
+\projectpart{Mapping to Blackwell}
+
+Range compression and the upsampling of the lines are the fused FFT kernels of
+Section~\ref{cudax:sec:sarfft}, extended by a zero-padded inverse transform. Direct backprojection
+is bound by the issue rate of the arithmetic and the special-function units once the staging is
+right, which you should verify with the roofline of Chapter~\ref{ch:optimization} and Nsight
+Compute. The staging of pulse chunks is a natural use of the bulk copies of
+Section~\ref{sec:bw02-bulk} in a multistage pipeline (Section~\ref{sec:bw02-pipeline}), and the
+pulse positions and constants are the same for every tile, so that a cluster can receive them by
+multicast (Section~\ref{sec:bw02-multicast}) while each block loads its own windows of the lines.
+The merges of the factorized algorithm are gathers with interpolation; when the children's bands of
+neighboring blocks overlap, distributed shared memory (Section~\ref{sec:bw02-dsmem}) lets them be
+loaded once per cluster. The texture units can also interpolate the lines in hardware, but their
+linear filter computes the weight with a coarse fixed-point fraction, so measure the phase error
+before you adopt them. PGA is a sequence of batched FFTs, reductions and scans over a patch, which
+cuFFT and CUB (Section~\ref{cudax:sec:cccl}) provide directly. I see no natural use for the tensor
+cores here: the work is gathers, interpolations and transcendental functions, not products of
+matrices.
+
+\projectpart{Milestones}
+
+\begin{enumerate}[itemsep=1pt]
+\item The simulator and a CPU backprojection in double precision on a small scene; point
+  responses measured against the theoretical resolution and sidelobes.
+\item A GPU backprojection with one thread per pixel in single precision, absolute ranges first
+  and differential ranges second, with the phase error of each; then the tiled, staged kernel,
+  and its rate in pixel--pulse updates per second at $8192^2$.
+\item Fast factorized backprojection on the CPU, then on the GPU; the image error and the time for
+  merge factors $K=2$ and $4$ and several oversampling ratios, plotted as a trade-off curve
+  against direct backprojection.
+\item Injected phase errors and PGA on a single patch, then on overlapping patches of the whole
+  scene, with the residual phase error against the iteration.
+\item The whole chain from raw (uncompressed) data: fused range compression and upsampling,
+  factorized backprojection and autofocus, with the time of every stage and its share.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+A single point target at the scene center must give a peak of magnitude $N_p\lvert a\rvert P(0)$,
+the coherent gain of \eqref{sp:sar:eq:bp}; any shortfall is a phase error, and its size tells you
+how large. Its response must have the 3\,dB widths of the theory in range and cross range, and,
+without any weighting of the spectra, the sidelobes of a sinc, the first at about $-13.3$\,dB; with
+a Taylor or Hamming weighting the sidelobes fall and the main lobe widens by the known factor.
+Targets placed at the corners of the scene test the geometry and the interpolation where the
+ranges differ most. The factorized image must converge to the direct one as the oversampling
+grows. For autofocus, the injected error is known: compare the estimate $\hat\phi$ with
+$\phi_n$ after removing the mean and the linear trend from both, and check that the focused
+point responses return to the error-free ones.
+
+\projectpart{Extensions}
+
+\begin{itemize}[itemsep=1pt]
+\item A curved or perturbed flight path: direct backprojection handles it unchanged, whereas
+  the factorized algorithm must be generalized, which tests your understanding of
+  \eqref{sp:sar:eq:polar}.
+\item Autofocus inside the factorized algorithm, estimating the phase errors on the subaperture
+  images at an intermediate stage, before they are merged.
+\item Moving targets, as in the suggested project of Chapter~\ref{ch:sar}: their energy is
+  displaced and smeared, and a bank of backprojections with assumed velocities refocuses them.
+\item Scenes larger than device memory, processed in tiles of the image with the data streamed
+  through the GPU, in the manner of Chapter~\ref{ch:transfer}.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}[itemsep=1pt]
+\item C.~V.~Jakowatz, Jr., D.~E.~Wahl, P.~H.~Eichel, D.~C.~Ghiglia and P.~A.~Thompson,
+  \emph{Spotlight-Mode Synthetic Aperture Radar: A Signal Processing Approach}, Kluwer, 1996.
+\item W.~G.~Carrara, R.~S.~Goodman and R.~M.~Majewski, \emph{Spotlight Synthetic Aperture Radar:
+  Signal Processing Algorithms}, Artech House, 1995.
+\item I.~G.~Cumming and F.~H.~Wong, \emph{Digital Processing of Synthetic Aperture Radar Data},
+  Artech House, 2005.
+\item L.~M.~H.~Ulander, H.~Hellsten and G.~Stenstr\"om, ``Synthetic-aperture radar processing
+  using fast factorized back-projection'', \emph{IEEE Trans.\ Aerospace and Electronic Systems}
+  39(3):760--776, 2003.
+\item D.~E.~Wahl, P.~H.~Eichel, D.~C.~Ghiglia and C.~V.~Jakowatz, Jr., ``Phase gradient
+  autofocus---a robust tool for high resolution SAR phase correction'', \emph{IEEE Trans.\
+  Aerospace and Electronic Systems} 30(3):827--835, 1994.
+\end{itemize}

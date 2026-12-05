@@ -1,0 +1,227 @@
+\suggestedproject{A Kernel-Variant Autotuner}\label{proj:px03_nvcc_pipeline}
+
+In this chapter we followed one source file through the toolkit and saw how
+many decisions are taken on the way: the virtual and real architectures, the
+images which go into the fat binary, the register budget which \code{ptxas}
+is given, and whether the device code is compiled when we build or when we
+first launch. In this project we turn those decisions into parameters, and
+write a small \emph{autotuner}, a program which builds a family of variants of
+the same kernel, runs each one on the GPU at hand, checks its result, times
+it, and records which variant is fastest for which problem size. At run time
+the application asks the record for the best variant and launches it. Libraries
+such as ATLAS and FFTW have done this for decades, and cuBLAS makes a similar
+choice internally; building one ourselves is the best way to learn which knobs
+of the compiler matter, which do not, and how much of the measured differences
+is noise.
+
+We tune two kernels which are simple enough to get right quickly and
+different enough to reward different variants: the sum of a long array (a
+reduction) and the product of a dense matrix with a vector (GEMV). Both are
+limited by memory bandwidth when they are written well, so that the best
+variant is the one which comes closest to the bandwidth of the device; this
+gives us an absolute yardstick and not merely a ranking.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A tuner which generates variants of a reduction and of a GEMV from
+  templates and compiler options, verifies and times them, stores the best per
+  device and problem shape, and dispatches to it at run time.
+\item[Builds on.] Sections~\ref{sec:px03-arch}, \ref{sec:px03-inside},
+  \ref{sec:px03-jit} and~\ref{sec:px03-opt} of this chapter, and the occupancy
+  limits of Section~\ref{sec:px01-occ}.
+\item[Axes.] \exProg{} \exArch{}
+\item[Deliverables.] The tuner, a results database (CSV or JSON), a table of
+  the best variants for at least six problem shapes, plots of time against the
+  main parameters, and a page on what the compiler options changed in the SASS.
+\item[How to check.] Exact integer sums; GEMV against a CPU reference in double
+  precision and against cuBLAS; achieved bandwidth below the device's copy rate.
+\item[Effort and hardware.] Two to three weeks; any recent NVIDIA GPU and a
+  CUDA toolkit. The build and SASS parts need no GPU.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+A variant is defined by two kinds of parameters. \emph{Source parameters} are
+template arguments: the block size $B$, the number of elements each thread
+handles before the block cooperates (the coarsening factor $C$), the way the
+block combines its partial sums (a shared-memory tree, or warp shuffles), and
+how the blocks combine theirs (an atomic, or a second kernel). \emph{Build
+parameters} are options of \code{nvcc}: the target architectures
+(Table~\ref{tab:px03-gencode}), the register limit \code{-maxrregcount}, and
+the per-kernel attribute \code{\_\_launch\_bounds\_\_(B, M)}, which promises
+\code{ptxas} at most $B$ threads per block and asks it to fit at least $M$ blocks
+on an SM, so that it may trade registers for occupancy. The Programming Guide
+states that launch bounds take precedence over \code{-maxrregcount}; verify this
+with \code{-Xptxas -v} on your toolkit, which also reports spills.
+
+The two kinds of parameters are built differently. Template instantiations
+can all live in one translation unit, behind a table of function pointers.
+Build options, on the other hand, apply to a whole compilation, so that two
+register limits for the same kernel need two compilations and two objects;
+either rename the kernel per object, or build each variant into its own cubin
+and load it with the driver API (\code{cuModuleLoad},
+Section~\ref{sec:px03-inside}). Note also, from Section~\ref{sec:px03-opt},
+that \code{-O3} does not reach the device compiler at all, and that a build with
+\code{-G} must never be timed; your tuner should refuse such variants.
+
+For a memory-bound kernel the yardstick is simple. A reduction of $n$ floats
+reads $4n$ bytes; a GEMV with an $M \times N$ matrix reads at least
+$4(MN + N)$ bytes and writes $4M$. Dividing by the measured time gives an
+achieved bandwidth which we compare with that of a plain copy on the same GPU.
+
+\projectpart{The Problem}
+
+Tune a reduction of $n$ FP32 values for $n = 2^{16}, 2^{20}, 2^{24}, 2^{28}$, and
+an FP32 GEMV $y = Ax$ with $A$ stored row by row, for three shapes of equal
+size: tall ($M = 2^{20}$, $N = 64$), square ($M = N = 8192$) and wide
+($M = 64$, $N = 2^{20}$). For GEMV provide at least three algorithms: one thread
+per row, one warp per row (coalesced loads and a shuffle reduction), and a
+split of each row among several blocks, whose partial sums are combined
+afterwards. The tuner must report, for each problem, the best variant, its time
+and bandwidth, and the spread of the measurement, and it must choose the same
+variant again when it is run twice on a quiet machine.
+
+\projectpart{Getting Started}
+
+Begin with the source parameters, since they need only one build. A sketch of
+the reduction and of its variant table is as follows:
+
+\begin{lstlisting}[style=cuda]
+template <int B, int C>
+__global__ void __launch_bounds__(B) reduce_k(const float *x, size_t n, float *out)
+{
+  float s = 0.0f;
+  for (size_t g = (size_t)blockIdx.x * B * C + threadIdx.x; g < n;
+       g += (size_t)gridDim.x * B * C)
+#pragma unroll
+    for (int k = 0; k < C; ++k)
+      if (g + (size_t)k * B < n) s += x[g + (size_t)k * B];
+  for (int o = 16; o > 0; o >>= 1) s += __shfl_down_sync(0xffffffffu, s, o);
+  __shared__ float w[B / 32];
+  if (threadIdx.x % 32 == 0) w[threadIdx.x / 32] = s;
+  __syncthreads();
+  if (threadIdx.x < 32) {
+    s = threadIdx.x < B / 32 ? w[threadIdx.x] : 0.0f;
+    for (int o = 16; o > 0; o >>= 1) s += __shfl_down_sync(0xffffffffu, s, o);
+    if (threadIdx.x == 0) atomicAdd(out, s);
+  }
+}
+using RedFn = void (*)(const float *, size_t, float *);
+struct Variant { const char *name; RedFn fn; int block, coarsen; };
+static const Variant reduce_variants[] = {
+  {"b128c4", reduce_k<128, 4>, 128, 4}, {"b256c4", reduce_k<256, 4>, 256, 4},
+  {"b256c8", reduce_k<256, 8>, 256, 8}, {"b512c8", reduce_k<512, 8>, 512, 8},
+};
+\end{lstlisting}
+
+\noindent The harness launches each entry for each problem size with a few grid
+sizes (a small multiple of the number of SMs is a good start), discards the
+first launch, which may include JIT compilation and module loading
+(Section~\ref{sec:px03-jit}), and then times a fixed number of repetitions with
+CUDA events. Record the minimum and the median; the chapter's measurements were
+taken while other processes shared the GPU, and you should expect the same
+kind of noise. Figure~\ref{proj:px03_nvcc_pipeline:fig:flow} shows the parts of
+the tuner and the files which pass between them.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\footnotesize, >=Stealth, node distance=4mm and 7mm,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=9mm, fill=devc!50, text width=23mm},
+  file/.style={draw, align=center, minimum height=7mm, fill=memc, text width=21mm}]
+  \node[box, fill=hostc] (spec) {variant space\\{\scriptsize $B, C$, combine,}\\{\scriptsize regs, targets}};
+  \node[box, right=of spec] (gen) {generator\\{\scriptsize templates, flags}};
+  \node[box, right=of gen] (nvcc) {\code{nvcc} builds\\{\scriptsize one per flag set}};
+  \node[file, below=of nvcc] (bin) {executable +\\cubins / fatbins};
+  \node[box, left=of bin] (harn) {harness:\\verify, warm up,\\time};
+  \node[file, left=of harn] (db) {results\\database};
+  \node[box, below=of harn, fill=hostc] (app) {application:\\look up and launch};
+  \node[file, right=of app] (rep) {\code{-Xptxas -v},\\SASS listings};
+  \draw[->] (spec) -- (gen); \draw[->] (gen) -- (nvcc); \draw[->] (nvcc) -- (bin);
+  \draw[->] (bin) -- (harn); \draw[->] (harn) -- (db);
+  \draw[->] (db) |- (app) node[pos=0.25, left, font=\scriptsize, align=right] {key: GPU,\\shape, size};
+  \draw[->, dashed] (nvcc.east) -- ++(0.4,0) |- (rep.east);
+  \draw[->] (bin.south) -- ++(0,-0.25) -| ([xshift=4mm]app.north);
+\end{tikzpicture}
+\caption{The parts of the autotuner. The variant space is expanded into
+template instantiations and compiler options, each set of options is one
+\code{nvcc} build, the harness verifies and times every variant on the GPU at
+hand and writes the database, and the application looks up the best variant
+for its device and problem shape at run time. The register and SASS reports of
+each build are kept to explain the results.}
+\label{proj:px03_nvcc_pipeline:fig:flow}
+\end{figure}
+
+Three pitfalls are common. First, a variant which is fast and wrong must lose,
+so verify every variant before you time it, and reset the output (the atomic
+accumulates) between repetitions. Second, the floating-point sum depends on the
+order of the additions, which differs between variants and, because of the
+atomic, between runs; check exactness with an integer version of the same
+kernel and use a tolerance for the float one. Third, the space grows
+multiplicatively; with four block sizes, five coarsening factors, two combining
+methods and three register limits there are already 120 variants per problem.
+Prune it with what you know; two variants which differ only in a register
+limit that leaves the occupancy unchanged (by the arithmetic of
+Section~\ref{sec:px01-occ}) and causes no spills usually compile to the same
+code, and only one of them needs to be timed.
+
+\projectpart{Milestones}
+\begin{enumerate}\setlength{\itemsep}{1pt}
+\item A CPU reference for both kernels, and a copy kernel to measure the
+  bandwidth yardstick.
+\item The reduction with template variants only, the harness, and a results
+  file; a plot of bandwidth against $C$ for each $B$ at $n = 2^{24}$.
+\item The three GEMV algorithms as templates, tuned for the three shapes;
+  compare each winner with \code{cublasSgemv}.
+\item Build parameters: \code{-maxrregcount}, launch bounds with $M>1$, and two
+  targets (the default and your GPU's \code{sm\_XY}, as in
+  Section~\ref{sec:px03-steady}); load the separate builds through the driver
+  API and include them in the search.
+\item Dispatch at run time from the database, with a fallback for an unknown
+  device, and a test which shows that the dispatcher picks the recorded winner.
+\item A report which explains, from \code{-Xptxas -v} and the SASS, why the
+  winners win.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+For the reduction, fill the array with small integers stored as floats, so
+that every partial sum is exact below $2^{24}$ and the result must equal the
+integer sum; then repeat with random values and compare against a sum in
+double precision, accepting a relative error of a few times $n\epsilon$ in the
+worst case (in practice much less). For GEMV, compare every element with a CPU
+result in double precision and with cuBLAS. No variant may report a bandwidth
+above the copy rate of your GPU; if one does, it is not doing all its reads,
+and its verification is too weak. Finally, run the whole tuner twice and
+compare the choices; where they differ, the two variants are within the noise
+and either is acceptable.
+
+\projectpart{Extensions}
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item Replace the exhaustive search by a model: predict the time from the
+  bytes moved and the occupancy, measure only the most promising variants, and
+  report how often the model's choice is the true winner.
+\item Tune for several GPUs and build a single fat binary which contains each
+  GPU's winner (Figure~\ref{fig:px03-select}), with the dispatcher keyed on
+  the compute capability.
+\item Generate the variants at run time with NVRTC instead of at build time,
+  and measure the cost of compiling against the time saved.
+\item Apply the tuner to a kernel of the book which is not memory bound, such
+  as the tiled matrix product, and find out whether the same parameters matter.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item R.~C.~Whaley and J.~J.~Dongarra, \emph{Automatically Tuned Linear Algebra
+  Software}, Proc.\ ACM/IEEE Conference on Supercomputing (SC98), 1998. The
+  ATLAS approach of generating, timing and selecting kernels at install time.
+\item M.~Frigo and S.~G.~Johnson, \emph{The Design and Implementation of FFTW3},
+  Proceedings of the IEEE 93(2), 2005. A planner which chooses among generated
+  codelets by measurement.
+\item J.~Ansel, S.~Kamil, K.~Veeramachaneni, J.~Ragan-Kelley, J.~Bosboom,
+  U.-M.~O'Reilly and S.~Amarasinghe, \emph{OpenTuner: An Extensible Framework
+  for Program Autotuning}, Proc.\ PACT, 2014. Search strategies for spaces too
+  large to enumerate.
+\item NVIDIA, \emph{NVIDIA CUDA Compiler Driver NVCC} and \emph{CUDA C++
+  Programming Guide}. The options \code{-maxrregcount} and \code{-gencode}, and
+  the semantics of \code{\_\_launch\_bounds\_\_}.
+\end{itemize}

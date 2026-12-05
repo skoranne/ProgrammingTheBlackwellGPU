@@ -1,0 +1,220 @@
+% Suggested project for bw03_tensor_cores: mixed-precision iterative refinement.
+\suggestedproject{Mixed-Precision Iterative Refinement}\label{proj:bw03_tensor_cores}
+
+In this chapter we measured tensor cores which, on the \GB, complete 1024 FP16 or BF16
+operations per clock and SM, and FP64 units which complete 1.7 fused multiply-adds per
+clock and SM (Chapter~\ref{ch:bwchip}). A difference of more than two orders of magnitude
+invites the question whether the fast, inaccurate units can do the work of the slow, accurate
+ones. For the solution of a dense linear system $Ax=b$ the answer is a qualified yes, and the
+method is a classic: \emph{iterative refinement}, in which we factorize $A$ once in low
+precision and then recover full double-precision accuracy with a few cheap correction steps
+whose residuals are computed in FP64. In this project we build such a solver with the LU
+factorization on the tensor cores, measure how far it can go as the matrix becomes
+ill-conditioned, and compare it with the FP64 solver of cuSOLVER. The project belongs here
+because it turns the accuracy tables of this chapter into a working numerical algorithm,
+whose correctness we can prove and whose speed we can measure.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A solver for dense $Ax=b$ ($n$ up to 16\,384 or as memory allows) which factorizes
+  in FP16 or BF16 on the tensor cores and refines in FP64 to a backward error of order
+  $10^{-16}$, with a map of where it converges and how fast it is.
+\item[Builds on.] Sections~\ref{sec:bw03-what}, \ref{sec:bw03-formats},
+  \ref{sec:bw03-mmabench} and \ref{sec:bw03-cublaslt}; cuSOLVER and cuBLAS
+  (Chapter~\ref{ch:libraries}).
+\item[Axes.] \exAlgo{} \exProg{} \exArch{}
+\item[Deliverables.] A CPU prototype, a GPU solver, a table of time to solution against FP64
+  and FP32 LU for several $n$, and plots of iterations and final error against $\kappa(A)$
+  for each factorization precision.
+\item[How to check.] Matrices with a prescribed condition number and a known solution;
+  backward and forward error against the FP64 solve; cuSOLVER's own refinement solver as a
+  second implementation.
+\item[Effort and hardware.] Two to three weeks; any NVIDIA GPU with FP16 tensor cores
+  (compute capability 7.0 or later; BF16 needs 8.0). The CPU prototype, with Julia's
+  \code{Float16} (and the \code{BFloat16s} package), needs no GPU at all.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Let $\widehat L \widehat U = PA + \Delta A$ be an LU factorization with partial pivoting
+computed in a precision with unit roundoff $u_f$, and consider the iteration
+\[
+  r_i = b - A x_i \ \ (\text{in FP64}), \qquad \widehat L \widehat U\, d_i = P r_i, \qquad
+  x_{i+1} = x_i + d_i .
+\]
+Since $d_i$ solves the correction equation $A d = r_i$ only approximately, with a relative
+error of order $\kappa(A)\,u_f$, the error $e_i = x - x_i$ satisfies, to first order,
+\[
+  \|e_{i+1}\| \lesssim c\,\kappa(A)\,u_f\,\|e_i\|,
+\]
+where $c$ depends mildly on $n$ and on the growth in the factorization. Thus the iteration
+converges whenever $c\,\kappa(A)\,u_f < 1$, it gains a fixed number of digits per step, and it
+stops improving at a limiting accuracy which is set by the precision of the residual and of
+the update, not by $u_f$ (Moler's analysis for the classical case; Carson and Higham for three
+precisions). For BF16, $u_f = 2^{-8} \approx 3.9\times10^{-3}$; for FP16 and for TF32,
+$u_f = 2^{-11} \approx 4.9\times10^{-4}$; for FP32, $u_f = 2^{-24}$. The plain iteration
+therefore stops converging somewhere around $\kappa(A) \approx 10^2$ for BF16 and $10^3$ for
+FP16. Carson and Higham showed that the range can be extended considerably if the correction
+equation is solved by GMRES preconditioned with the low-precision factors (GMRES-IR), and
+this is one of the extensions below.
+
+Two practical matters decide whether the scheme works on real hardware. The first is the
+range of the formats: FP16 overflows above 65\,504 and loses precision below
+$6.1\times10^{-5}$, so that $A$ must be scaled before it is rounded (Higham, Pranesh and
+Zounon give a two-sided diagonal scaling for this purpose), and so must every residual, which
+becomes tiny as the iteration converges. The second is where the flops are. A right-looking
+blocked LU spends almost all of its $\tfrac23 n^3$ operations in the trailing update
+$A_{22} \leftarrow A_{22} - L_{21}U_{12}$, which is a GEMM and can run on the tensor cores
+with FP16 or BF16 inputs and FP32 accumulation, whereas the panel factorization and the
+triangular solves are a lower-order term which we may keep in FP32
+(Figure~\ref{proj:bw03_tensor_cores:fig:lu}).
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
+  % blocked LU at step k
+  \draw[fill=black!6] (0,0) rectangle (48,48);
+  \draw[fill=black!15] (0,32) rectangle (16,48);           % done L/U
+  \draw[fill=black!15] (16,40) rectangle (48,48);
+  \draw[fill=black!15] (0,0) rectangle (8,32);
+  \draw[fill=cpuone] (8,0) rectangle (16,40);             % panel
+  \draw[fill=memc] (16,32) rectangle (48,40);             % U12
+  \draw[fill=gpu!40] (16,0) rectangle (48,32);            % A22
+  \node[rotate=90, font=\tiny] at (12,18) {panel (FP32)};
+  \node[font=\tiny] at (32,36) {$U_{12}$: TRSM (FP32)};
+  \node[align=center, font=\tiny] at (32,16) {$A_{22} \mathrel{-}= L_{21} U_{12}$\\GEMM on tensor cores\\FP16/BF16 in, FP32 acc.};
+  \node[note] at (8,44) {factored};
+  \draw[decorate, decoration={brace, amplitude=3pt}] (8,49) -- node[above=3pt] {$n_b$} (16,49);
+  \node[note, anchor=north] at (24,-1) {step $k$ of a right-looking blocked LU};
+  % model plot
+  \begin{scope}[shift={(68,0)}]
+  \begin{axis}[width=68mm, height=56mm, ymode=log, xmin=0, xmax=30, ymin=1e-17, ymax=1,
+    xlabel={refinement step $i$}, ylabel={relative error (model)},
+    tick label style={font=\scriptsize}, label style={font=\scriptsize},
+    legend style={font=\tiny, at={(0.98,0.98)}, anchor=north east}, grid=major,
+    grid style={black!10}, ytick={1e-16,1e-12,1e-8,1e-4,1}]
+    \addplot[series3, thick, domain=0:30, samples=31] {max((0.39)^x, 1.1e-16*100)};
+    \addlegendentry{BF16 LU, $\kappa u_f = 0.39$}
+    \addplot[series1, thick, domain=0:30, samples=31] {max((0.049)^x, 1.1e-16*100)};
+    \addlegendentry{FP16 LU, $\kappa u_f = 0.049$}
+    \addplot[series4, thick, dashed, domain=0:30, samples=31] {max((6.0e-6)^x, 1.1e-16*100)};
+    \addlegendentry{FP32 LU, $\kappa u_f = 6\cdot10^{-6}$}
+  \end{axis}
+  \end{scope}
+\end{tikzpicture}
+\caption{Left: one step of the blocked LU factorization, with the trailing update (green),
+which holds almost all of the flops, on the tensor cores. Right: the first-order model of
+iterative refinement for $\kappa(A) = 100$ with $c = 1$, in which the error contracts by
+$\kappa(A)\,u_f$ per step until it reaches a floor of about $\kappa(A)\,u$ for FP64 residuals
+and updates; this is a model to compare your measurements with, not a measurement.}
+\label{proj:bw03_tensor_cores:fig:lu}
+\end{figure}
+
+\projectpart{The Problem}
+
+Given $A \in \mathbb{R}^{n\times n}$ and $b$ in FP64, compute $x$ with a normwise backward
+error $\|b - Ax\|_\infty / (\|A\|_\infty \|x\|_\infty + \|b\|_\infty)$ below $n\,u$ for FP64,
+using an LU factorization whose trailing updates run in FP16 or BF16 (and, optionally, TF32
+or FP8) on the tensor cores. Report the time to solution for $n = 4096$, 8192 and 16\,384,
+the number of refinement steps, and the forward error, for test matrices with
+$\kappa_2(A) = 10, 10^2, \ldots, 10^8$; state for each factorization precision the largest
+$\kappa$ at which the solver still converges, and what it does beyond that (it must detect
+divergence and fall back to an FP64 or FP32 solve, not return a wrong answer).
+
+\projectpart{Getting Started}
+
+Generate test matrices as $A = U\Sigma V^T$, with $U$ and $V$ the orthogonal factors of QR
+decompositions of Gaussian matrices and singular values $\sigma_i = \kappa^{-(i-1)/(n-1)}$
+(geometrically distributed, as in LAPACK's test generators), and set $b = Ax_\star$ for a
+known $x_\star$. Then write the algorithm on the CPU, where every intermediate quantity is
+easy to inspect. Listing~\ref{lst:proj-bw03-ir} is a complete prototype in Julia; note the
+two scalings, one of $A$ into the range of the low precision, and one of each residual,
+without which the residual underflows to zero in FP16 after a few steps and the iteration
+stalls.
+
+\begin{lstlisting}[style=julia, caption={A CPU prototype of LU-based iterative refinement
+in Julia. \code{Tf} is the factorization precision; everything else is FP64.},
+label={lst:proj-bw03-ir}]
+using LinearAlgebra
+function lu_ir(A::Matrix{Float64}, b::Vector{Float64}; Tf=Float16, maxit=50)
+    s  = maximum(abs, A)                    # scale A into the range of Tf
+    F  = lu(Tf.(A ./ s))                    # the O(n^3) work, in low precision
+    x  = Float64.(F \ Tf.(b ./ s))
+    nA = opnorm(A, Inf)
+    for i in 1:maxit
+        r = b - A * x                       # residual in FP64
+        berr = norm(r, Inf) / (nA * norm(x, Inf) + norm(b, Inf))
+        berr <= length(b) * eps() && return x, i - 1
+        rn = norm(r, Inf)                   # scale the residual as well
+        x += rn .* Float64.(F \ Tf.(r ./ (s * rn)))
+    end
+    return x, -1                            # no convergence: fall back
+end
+\end{lstlisting}
+
+On the GPU, the simplest correct route is a blocked LU of your own whose trailing update calls
+\code{cublasGemmEx} with \code{CUDA\_R\_16F} (or \code{CUDA\_R\_16BF}) operands and
+\code{CUBLAS\_COMPUTE\_32F}, with the panel factored in FP32 by \code{cusolverDnSgetrf} on
+an $n \times n_b$ slab and the row interchanges applied with a small kernel. Keep $A$ in FP64
+(for the residuals) and a working copy in FP32 for the factorization, and round the operands
+of each GEMM to 16 bits just before the call. The residual $b - Ax$ is one FP64 GEMV,
+$O(n^2)$ work, and so even at 1/64 of the FP32 rate it is cheap next to the factorization;
+measure it nevertheless, since on the \GB{} it is the part that runs on the slowest unit.
+cuSOLVER also provides refinement solvers of its own (the \code{cusolverDnIRSXgesv} family),
+which you should run as a reference but not take apart; the point of the project is to
+understand each step.
+
+\projectpart{Milestones}
+\begin{enumerate}[itemsep=1pt]
+\item Run the prototype for $n = 500$ with \code{Float16}, \code{BFloat16} and
+  \code{Float32}, and draw the error against the step for $\kappa = 10^2$ and $10^4$ beside
+  the model of Figure~\ref{proj:bw03_tensor_cores:fig:lu}.
+\item Find the largest $\kappa$ at which each precision converges, for $n = 500$ and 2000, and
+  compare with $1/u_f$.
+\item Write the GPU blocked LU with an FP32 trailing update first, verify it against
+  \code{cusolverDnSgetrf}, then switch the update to FP16 and BF16 tensor cores.
+\item Add the FP64 refinement loop on the GPU, with the divergence test and the fallback.
+\item Measure the time to solution against \code{cusolverDnDgetrf}/\code{getrs} and
+  \code{cusolverDnSgetrf} for the three sizes, and explain the ratios with the rates of
+  Table~\ref{tab:bw03-mma} and the measured GEMM throughput of Section~\ref{sec:bw03-cublaslt}.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Report both the backward error, which the refinement drives to the FP64 level whenever it
+converges, and the forward error $\|x - x_\star\|_\infty/\|x_\star\|_\infty$, which cannot be
+better than about $\kappa(A)\,u$ with FP64 residuals; confusing the two is the commonest
+mistake in reports on this subject. Compare your solution with that of the FP64 solve; at
+convergence the two should agree to roughly the same forward error. Check that the
+factorization is a factorization: $\|PA - \widehat L\widehat U\|/\|A\|$ should be of the
+order of $u_f$ times a modest growth factor. Finally, deliberately break the solver (omit the
+residual scaling, or skip the matrix scaling for a matrix with entries near $10^6$) and
+confirm that your divergence test catches it.
+
+\projectpart{Extensions}
+\begin{itemize}[itemsep=1pt]
+\item Implement GMRES-IR, in which the correction equation is solved by GMRES preconditioned
+  with $\widehat L \widehat U$, and measure how far it extends the convergent range of BF16;
+  the Krylov machinery is that of Section~\ref{sp:krylov}.
+\item Factorize with FP8 E4M3 GEMMs (on GPUs which have them) and per-block scales, and find
+  out whether any useful range of $\kappa$ remains.
+\item Replace the trailing GEMM by the Strassen recursion of Section~\ref{sp:strassen} and
+  study whether its weaker error bound changes the convergence.
+\item Apply the solver to the stiffness matrices of Chapter~\ref{ch:math}, whose condition
+  number grows like $h^{-2}$, and find the mesh size at which FP16 refinement stops working.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}[itemsep=1pt]
+\item C.\,B.~Moler, \emph{Iterative Refinement in Floating Point}, Journal of the ACM 14(2),
+  1967. The classical analysis of refinement with a factorization of limited precision.
+\item E.~Carson and N.\,J.~Higham, \emph{Accelerating the Solution of Linear Systems by
+  Iterative Refinement in Three Precisions}, SIAM Journal on Scientific Computing 40(2), 2018.
+  The modern theory, including GMRES-IR.
+\item A.~Haidar, S.~Tomov, J.~Dongarra and N.\,J.~Higham, \emph{Harnessing GPU Tensor Cores
+  for Fast FP16 Arithmetic to Speed up Mixed-Precision Iterative Refinement Solvers}, SC 2018.
+  The first large-scale demonstration on tensor cores.
+\item N.\,J.~Higham, S.~Pranesh and M.~Zounon, \emph{Squeezing a Matrix into Half Precision,
+  with an Application to Solving Linear Systems}, SIAM Journal on Scientific Computing 41(4),
+  2019. The scaling which keeps a matrix within the range of FP16.
+\end{itemize}

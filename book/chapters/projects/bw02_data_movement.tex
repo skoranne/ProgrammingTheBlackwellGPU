@@ -1,0 +1,230 @@
+% Suggested project for bw02_data_movement: a 3D 7-point stencil with TMA and clusters.
+\suggestedproject{A 3D Stencil with TMA and Thread Block Clusters}\label{proj:bw02_data_movement}
+
+The explicit finite-difference stencil is the oldest workload of scientific computing on
+GPUs, and also one of the most instructive, since almost all of its cost is data movement.
+In this project we write a 3D 7-point stencil for the heat equation three times: with
+ordinary loads and a shared-memory tile, with a TMA producer warp feeding a ring of planes
+through mbarriers, and with thread block clusters in which neighboring tiles take their halos
+from each other's shared memory instead of from the L2. Each version uses a mechanism of this
+chapter for the purpose for which it was designed, and the measurements decide whether the
+mechanism pays on your GPU. It is worth saying at the outset that on the \GB{} the answer for
+DSMEM is not obvious, since we measured only 0.5--1.9 bytes per clock and SM to a neighbor
+(Table~\ref{tab:bw02-dsmem}); predicting, before you measure, which version wins is part of
+the exercise.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A 7-point heat-equation stencil on an $N^3$ grid in single precision which runs
+  close to the streaming bandwidth of the GPU, and a measured comparison of plain loads,
+  a TMA pipeline, and DSMEM halo exchange within clusters.
+\item[Builds on.] Sections~\ref{sec:bw02-tensormap}, \ref{sec:bw02-mbarrier},
+  \ref{sec:bw02-pipeline}, \ref{sec:bw02-cluster} and \ref{sec:bw02-dsmem}.
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] Three or four kernels with a common driver, a table of points per
+  second and achieved bandwidth for $N = 256$ and 512, a roofline placement, and a short
+  report which explains, with Nsight Compute data, why the winning version wins.
+\item[How to check.] An exact discrete solution (a product of sines decays by a known factor
+  per step), a CPU reference, and bitwise agreement between the GPU versions.
+\item[Effort and hardware.] Two to three weeks. TMA and clusters need compute
+  capability 9.0 or later (Hopper, any Blackwell, the \GB{} included). On an Ampere GPU build
+  the ring with \code{cp.async} and replace the cluster version by halos read from L2; on
+  older GPUs, or without a GPU, the first version and the analysis still apply.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Consider the heat equation $u_t = \kappa \nabla^2 u$ on the unit cube with $u = 0$ on the
+boundary, discretized on a grid of $N^3$ interior points with spacing $h = 1/(N+1)$. The
+forward-time, centered-space scheme is
+\[
+  u^{n+1}_{i,j,k} = u^n_{i,j,k} + r\bigl(u^n_{i\pm1,j,k} + u^n_{i,j\pm1,k} + u^n_{i,j,k\pm1}
+  - 6u^n_{i,j,k}\bigr), \qquad r = \frac{\kappa\,\Delta t}{h^2},
+\]
+where $u_{i\pm1,j,k}$ stands for the sum of the two neighbors. A von Neumann analysis gives
+the stability condition $r \le 1/6$. The scheme has an exact discrete solution which we
+shall use as the test: if $u^0_{i,j,k} = \sin(\pi i h)\sin(\pi j h)\sin(\pi k h)$, then
+$u^n = g^n u^0$ with
+\[
+  g = 1 - 12\,r \sin^2(\pi h/2),
+\]
+since the product of sines is an eigenvector of the discrete Laplacian. A correct kernel
+therefore reproduces $g^n u^0$ to rounding error, at every point and every step.
+
+Each point update performs about eight floating-point operations and must, at the very
+least, read one value and write one, that is, 8 bytes in single precision. The arithmetic
+intensity is thus about one flop per byte, far below the ridge point of any GPU, and the
+speed of a good kernel is set by bytes alone: at a streaming bandwidth $B$ it updates at most
+$B/8$ points per second. The difficulty lies in the halos. A tile of $B_x \times B_y$ points
+which marches along $z$ (the ``2.5D'' blocking of Micikevicius) must also read a ring of
+$2B_x + 2B_y$ halo points per plane (a rectangular box adds the four corners), a relative
+overhead of about $2/B_x + 2/B_y$, which for a $32 \times 8$ tile is about 31\,\%. Larger tiles reduce it but cost shared memory;
+halos from a neighbor's shared memory, if they are cheap enough, remove it from the L2 traffic
+altogether.
+
+\projectpart{The Problem}
+
+Write a kernel which advances $u$ by one step (and, later, by $T$ steps) for $N = 256$ and
+$N = 512$ in FP32, with the boundary condition supplied by the TMA's out-of-bounds fill, so
+that the array holds only interior points. Report points per second, effective bandwidth
+(8 bytes per point per step) as a fraction of the copy bandwidth you measure on the same GPU,
+and the L2 and DRAM traffic per step from Nsight Compute, for
+\begin{enumerate}[itemsep=1pt]
+\item a plain kernel in which each thread loads its seven values (the baseline);
+\item a 2.5D kernel with a shared-memory tile and a register queue along $z$;
+\item a TMA kernel in which a producer warp loads one $x$--$y$ plane (with halo) per stage
+  into a ring of $S$ planes with full and empty mbarriers, for $S = 3, 4, 6$;
+\item a cluster kernel in which a $2\times2$ (or $4\times1$) cluster of neighboring tiles loads
+  only interiors and reads the halo rows and columns through DSMEM.
+\end{enumerate}
+
+\projectpart{Getting Started}
+
+Begin with the tensor map. The grid is a 3D tensor with dimension~0 along $x$ (contiguous);
+\code{globalStrides} are in bytes and must be multiples of 16, so $N$ must be a multiple of
+4 in FP32. A plane box for a tile of $32 \times 8$ points needs $x$ from $x_0-1$ to $x_0+32$,
+that is, 34 values, but \code{boxDim[0]} times 4 bytes must be a multiple of 16
+(Table~\ref{tab:bw02-mapparams}), so we load 36 and ignore the last two. Since coordinates
+are signed and out-of-range elements are filled with zero, the planes $z=-1$ and $z=N$ and
+the edges of the domain arrive as the boundary condition, without a single test in the
+kernel. Listing~\ref{lst:proj-bw02-ring} sketches the roles, with the helpers of
+\code{bw02\_common.h} and a \code{tma\_load\_3d} written in the same way as
+\code{tma\_load\_2d}.
+
+\begin{lstlisting}[style=cuda, caption={The producer and consumers of the TMA stencil
+(sketch). Ring slot $s$ holds plane $z$ with $s = (z+1) \bmod S$.},
+label={lst:proj-bw02-ring}]
+if (warp == 0) {                                  // producer: one elected lane
+  if (lane == 0)
+    for (int z = -1; z <= NZ; z++) {              // planes -1 and NZ are zero-filled
+      int s = (z + 1) % S, ph = ((z + 1) / S) & 1;
+      mbar_wait(&empty[s], ph ^ 1);               // slot released by the consumers
+      mbar_expect_tx(&full[s], PLANE_BYTES);
+      tma_load_3d(ring[s], &map_u, x0 - 1, y0 - 1, z, &full[s]);
+    }
+} else {                                          // consumers: warps 1 .. W
+  for (int z = 0; z < NZ; z++) {
+    int sm = z % S, sc = (z + 1) % S, sp = (z + 2) % S;   // planes z-1, z, z+1
+    if (z == 0) { mbar_wait(&full[sm], 0); mbar_wait(&full[sc], 0); }
+    mbar_wait(&full[sp], ((z + 2) / S) & 1);
+    float v = update7(ring[sm], ring[sc], ring[sp], tx, ty, r);  // the stencil
+    out[idx(x0 + tx, y0 + ty, z)] = v;            // or stage and TMA-store
+    consumer_sync();                              // named barrier, consumer warps
+    if (warp == 1 && lane == 0) mbar_arrive(&empty[sm]);  // plane z-1 is done
+  }
+}
+\end{lstlisting}
+
+Figure~\ref{proj:bw02_data_movement:fig:stencil} shows the two ideas together. On the left,
+the planes move through the ring while the consumers always hold three of them; on the right,
+a cluster of four tiles shares halos, so that each CTA reads from global memory only its own
+interior plane and fetches the halo strips of its inner sides from its two neighbors over the SM-to-SM
+network. Before you write the cluster version, compute what it can save: with a $32\times8$
+tile the halo is about a quarter of the bytes read, and the DSMEM reads must replace them at
+a rate which keeps up with the TMA. Compare that rate with Table~\ref{tab:bw02-dsmem} (or
+with your own measurement, using \code{bw02\_dsmem.cu}) before you invest in the code.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
+  % ---- left: ring of planes along z
+  \node[font=\footnotesize\bfseries, anchor=west] at (0,53) {(a) a ring of $S=4$ planes};
+  \foreach \k/\lab/\col in {0/{$z-1$}/devc, 1/{$z$}/devc, 2/{$z+1$}/devc, 3/{$z+2$ (TMA in flight)}/memc} {
+    \begin{scope}[shift={(\k*3,\k*11)}]
+      \draw[fill=\col, draw=black!70] (0,0) -- (30,0) -- (38,6) -- (8,6) -- cycle;
+      \node[anchor=west] at (40,3) {\lab};
+    \end{scope}
+  }
+  \draw[-{Stealth[length=1.8mm]}, thick, black!70] (-4,1) -- (-4,40) node[midway, left] {$z$};
+  \draw[decorate, decoration={brace, amplitude=3pt, mirror}] (54,0) -- node[right=4pt, align=left] {read by the\\consumers} (54,28);
+  \node[note, text width=55mm, anchor=north west] at (0,-3) {each plane is one TMA box of
+    $36 \times (B_y{+}2)$ floats; planes $-1$ and $N$ and the domain edges arrive as
+    out-of-bounds zeros, which is the boundary condition};
+  % ---- right: 2x2 cluster with DSMEM halo exchange
+  \begin{scope}[shift={(82,8)}]
+    \node[font=\footnotesize\bfseries, anchor=west] at (-2,45) {(b) a $2\times2$ cluster};
+    \foreach \i/\j/\r in {0/0/0, 1/0/1, 0/1/2, 1/1/3} {
+      \draw[fill=gpu!30, draw=black!70] (\i*24,\j*22) rectangle ++(20,18);
+      \draw[fill=accent!20, draw=accent!60] (\i*24,\j*22) rectangle ++(20,1.6);
+      \draw[fill=accent!20, draw=accent!60] (\i*24,\j*22+16.4) rectangle ++(20,1.6);
+      \draw[fill=accent!20, draw=accent!60] (\i*24,\j*22) rectangle ++(1.6,18);
+      \draw[fill=accent!20, draw=accent!60] (\i*24+18.4,\j*22) rectangle ++(1.6,18);
+      \node at (\i*24+10,\j*22+9) {CTA \r};
+    }
+    \draw[{Stealth[length=1.6mm]}-{Stealth[length=1.6mm]}, accent, thick] (19,9) -- (25,9);
+    \draw[{Stealth[length=1.6mm]}-{Stealth[length=1.6mm]}, accent, thick] (19,31) -- (25,31);
+    \draw[{Stealth[length=1.6mm]}-{Stealth[length=1.6mm]}, accent, thick] (10,17) -- (10,23);
+    \draw[{Stealth[length=1.6mm]}-{Stealth[length=1.6mm]}, accent, thick] (34,17) -- (34,23);
+    \node[note, text width=48mm, anchor=north west] at (-2,-3) {interior points from global
+      memory by TMA; edge strips (red) of the inner sides read from the neighbor with
+      \code{ld.shared::cluster}; outer edges still come from L2};
+  \end{scope}
+\end{tikzpicture}
+\caption{The two data-movement ideas of this project. (a) Planes of the grid stream through a
+ring of shared-memory slots filled by a TMA producer; the consumers compute plane $z$ from the
+three slots $z-1$, $z$ and $z+1$ while plane $z+2$ is in flight. (b) In a cluster of four
+neighboring tiles, the halo strips on the shared sides are read from the neighbor's shared
+memory (DSMEM) instead of being loaded again from L2.}\label{proj:bw02_data_movement:fig:stencil}
+\end{figure}
+
+There are three pitfalls which nearly everyone meets. First, the consumers must not overwrite
+a slot which the producer will refill, and the producer must not refill a slot which a slow
+consumer warp still reads; the empty barrier with one arrival per plane (after a named barrier
+of the consumer warps) handles both. Second, in the cluster version a CTA must not leave while
+a neighbor may still read its shared memory, so a cluster barrier ends each plane (or a pair
+of planes, with double buffering), exactly as at the end of the DSMEM test of
+Section~\ref{sec:bw02-dsmem}. Third, for $T$ time steps per launch you need the double
+buffer $u^n$, $u^{n+1}$ in global memory, and a grid-wide ordering between steps, which is
+most simply provided by one launch per step (or, later, a CUDA graph).
+
+\projectpart{Milestones}
+\begin{enumerate}[itemsep=1pt]
+\item Write a CPU reference with OpenMP, and check it against $g^n u^0$ for $N = 64$ and
+  $r = 1/6$; then add a little random noise to $u^0$ and confirm that $r = 0.17$ eventually
+  blows up.
+\item Write the plain and 2.5D kernels, verify them against the CPU, and measure them; with
+  Nsight Compute, find the L2 and DRAM bytes per point and compare with 8 bytes and with the
+  halo overhead you predicted.
+\item Add the TMA ring and sweep $S$ and the tile shape; compare the instruction count with the
+  2.5D kernel, as Section~\ref{sec:bw02-exp1} did for the copy.
+\item Add the cluster version; measure it with clusters of 2 and 4, and explain the result with
+  your DSMEM measurement and the placement of Figure~\ref{fig:bw02-placement}.
+\item Fuse two to four time steps inside a cluster (temporal blocking), exchanging only the
+  halos between steps through DSMEM, and find the number of steps at which the saving in
+  global traffic outweighs the redundant work and the cluster barriers.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+The exact solution checks the arithmetic, the boundary handling and the indexing in one
+test: after 100 steps the maximum relative difference from $g^{100}u^0$ should be a small
+multiple of the single-precision unit roundoff. Since every version computes the same
+sum in the same order, insist on bitwise agreement between them; a difference means a halo
+read from the wrong plane or a race on a slot. Run the cluster and ring versions under
+\code{compute-sanitizer --tool racecheck} and \code{synccheck} at a small $N$. Finally, the
+effective bandwidth must never exceed the copy bandwidth of the same GPU; if it does, the
+timing or the byte count is wrong.
+
+\projectpart{Extensions}
+\begin{itemize}[itemsep=1pt]
+\item Replace the 7-point stencil by the 27-point or the fourth-order 13-point stencil,
+  where the halo is wider and the case for DSMEM correspondingly stronger.
+\item Use the stencil as the smoother of a geometric multigrid solver for the Poisson
+  equation, as in Section~\ref{sp:fdm}.
+\item Give each thread several $x$ points with 16-byte shared-memory reads and measure the
+  bank conflicts with and without a swizzled box (Section~\ref{sec:bw02-swizzle}).
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}[itemsep=1pt]
+\item P.~Micikevicius, \emph{3D Finite Difference Computation on GPUs using CUDA},
+  Proceedings of the 2nd Workshop on General Purpose Processing on Graphics Processing Units
+  (GPGPU-2), ACM, 2009. The 2.5D blocking with a register queue along $z$.
+\item K.~Datta, M.~Murphy, V.~Volkov, S.~Williams, J.~Carter, L.~Oliker, D.~Patterson,
+  J.~Shalf and K.~Yelick, \emph{Stencil Computation Optimization and Auto-tuning on
+  State-of-the-art Multicore Architectures}, SC 2008. The roofline view of stencils and a
+  systematic search over their blockings.
+\item A.~Nguyen, N.~Satish, J.~Chhugani, C.~Kim and P.~Dubey, \emph{3.5-D Blocking
+  Optimization for Stencil Computations on Modern CPUs and GPUs}, SC 2010. Temporal blocking
+  combined with 2.5D spatial blocking, the idea of the last milestone.
+\end{itemize}

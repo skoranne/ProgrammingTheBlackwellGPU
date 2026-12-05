@@ -1,0 +1,201 @@
+\suggestedproject{N-Queens and Sudoku by Breadth-First Expansion and Pack}\label{proj:nd04_language}
+
+The examples of this chapter (the order statistic, quicksort and the sieve) all share one idiom: a
+comprehension produces, for every element, a sequence of data-dependent length, a filter throws some
+of the results away, and the survivors become the input of the next step. Backtracking search is the
+same idiom applied to a tree of partial solutions. Instead of descending the tree depth first, one
+branch at a time, as every textbook backtracking program does, we can expand \emph{all} the partial
+solutions of one level at once, with a nested comprehension over their children, and then keep only
+the consistent children with a pack. The frontier of the search is then a segmented vector, and
+each level is a handful of flat operations. In this project you will apply the idiom to two classical
+puzzles: placing $n$ queens on an $n \times n$ board so that no two attack each other, and completing
+Sudoku grids, many at once. You will also run into the limitation of the idiom, which is memory: a
+breadth-first frontier can be enormous, and the interesting part of the project is to decide when to
+stop expanding breadth first and hand each subtree to a sequential search, the same trade-off between
+flattening and depth-first search that the subgraph-isomorphism results of
+Chapter~\ref{ch:nesl-results} measured.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] Count all solutions of the $n$-queens problem for $n \le 16$, and solve large batches of
+  Sudoku puzzles, by breadth-first expansion and pack, first in NESL style and then on the GPU, with a
+  hybrid switch to depth-first search when the frontier outgrows the memory.
+\item[Builds on.] Section~\ref{nesl:sec:neslfeatures} (comprehensions, filters, recursion,
+  \texttt{flatten}); flattening and segmented vectors in Chapter~\ref{ch:nesl}; the subiso study of
+  Section~\ref{nesl:sec:exp-subiso}.
+\item[Axes.] \exAlgo{} \exProg{} \exArch{}
+\item[Deliverables.] The NESL-style programs; a GPU implementation of both puzzles; a table of
+  frontier sizes per level; a plot of time against the depth at which the search switches from breadth
+  first to depth first; throughput in puzzles per second for a Sudoku batch.
+\item[How to check.] The known solution counts of $n$-queens; a direct check of every reported
+  Sudoku solution; a CPU depth-first solver as the reference for the solution counts.
+\item[Effort and hardware.] Two to three weeks; any recent NVIDIA GPU, with a multicore CPU fallback.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+A backtracking search builds a solution one decision at a time. A \emph{partial solution} at depth
+$r$ has made $r$ decisions; its \emph{children} are the partial solutions at depth $r+1$ which extend
+it consistently, and a full solution is a consistent partial solution at the final depth. Depth-first
+search keeps a single path of this tree in memory, which is economical but inherently sequential, and
+which on a GPU leads to the load imbalance we saw with the thread-per-root search: one thread finishes
+an empty subtree at once while its neighbor explores a deep one. Breadth-first search keeps the whole
+level, the \emph{frontier}, in memory; it gives perfectly uniform work per level, at the cost of
+storing every node of the widest level.
+
+For $n$ queens, place one queen per row; a partial solution at depth $r$ is the list of columns of the
+queens in rows $0, \ldots, r-1$. A new queen in row $r$ and column $c$ is safe when no earlier queen
+shares its column or a diagonal, that is, when $q_i \ne c$ and $|q_i - c| \ne r - i$ for all $i < r$.
+The well-known bit-board formulation keeps three $n$-bit masks per partial solution: the occupied
+columns, and the diagonals and antidiagonals attacked in the next row; the free columns of row $r$
+are then the complement of their union, the number of children is the population count of that mask,
+and each child updates the masks with two shifts and three ORs. The numbers of solutions are known
+(sequence A000170 of the OEIS): 92 for $n=8$, 724 for $n=10$, 14\,200 for $n=12$, 365\,596 for $n=14$
+and 14\,772\,512 for $n=16$. The frontier is far wider than the final count, as
+Figure~\ref{proj:nd04_language:fig:frontier} shows for $n=12$: it peaks at 222\,720 partial solutions
+at depth~9, more than fifteen times the number of solutions.
+
+For Sudoku, a state is the $9 \times 9$ grid together with a 9-bit \emph{candidate mask} per cell.
+Constraint propagation removes from every cell the digits already placed in its row, column and
+$3 \times 3$ box, and places a digit wherever only one candidate remains, repeating until nothing
+changes; a cell with an empty mask means that the state is contradictory. When propagation stalls, we
+branch on the cell with the fewest candidates (more than one), and the number of children is the
+population count of its mask. A puzzle in the usual sense has exactly one solution, and for the
+hardest ones, with 17 clues (the minimum, as McGuire, Tugemann and Civario proved), propagation alone
+rarely suffices.
+
+\projectpart{The Problem}
+\emph{Part~A:} count the solutions of $n$ queens for $n = 8, \ldots, 16$, exploiting the left--right
+mirror symmetry (restrict the first queen to the left half of the first row and double the count,
+taking care of the middle column when $n$ is odd). Report the frontier size at every depth, the time,
+and the peak memory. \emph{Part~B:} solve a batch of $10^4$ to $10^6$ Sudoku puzzles, reporting for each
+the number of solutions found (stop at two) and the first solution, and measure the throughput in
+puzzles per second for easy puzzles, for 17-clue puzzles, and for a mixture of the two.
+
+\projectpart{Getting Started}
+Write the NESL-style specification of the queens search first. The nested comprehension in
+\texttt{expand} creates, for every partial solution, the sequence of its safe extensions, and
+\texttt{flatten} turns the nested result back into the next frontier; after flattening, the filter is
+a \texttt{PACK} over all (state, column) pairs of the level.
+\begin{lstlisting}[style=nesl]
+function safe(qs, c) =
+let r = #qs;
+in all({(q /= c) and (abs(q - c) /= r - i) : q in qs; i in [0:r]});
+
+function expand(states, n) =
+  flatten({{qs ++ [c] : c in [0:n] | safe(qs, c)} : qs in states});
+
+function frontier(states, r, n) =
+  if r == n then states
+  else frontier(expand(states, n), r + 1, n);
+
+function queens(n) = #frontier([[] int], 0, n);
+\end{lstlisting}
+Run it for $n \le 10$ in NESL, with \texttt{@nesl}, or as nested Julia comprehensions, print the
+length of the frontier at every level, and compare with Figure~\ref{proj:nd04_language:fig:frontier}.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.52\linewidth, height=5.2cm, ymode=log, xlabel={depth $r$},
+  ylabel={partial solutions}, xmin=0, xmax=12, ymin=1, ymax=1e6,
+  xtick={0,2,...,12}, grid=major, grid style={black!12}, tick label style={font=\scriptsize},
+  label style={font=\footnotesize}]
+  \addplot[series1, thick, mark=*, mark size=1.3pt] coordinates {(0,1) (1,12) (2,110) (3,756)
+    (4,4080) (5,16852) (6,52856) (7,120104) (8,195270) (9,222720) (10,160964) (11,68264) (12,14200)};
+\end{axis}
+\begin{scope}[xshift=8.3cm, yshift=0.4cm, x=0.36cm, y=0.5cm, font=\scriptsize]
+  \node[anchor=west] at (0,7.6) {level $r$: frontier (3 states)};
+  \foreach \k in {0,1,2} { \fill[series1!30] (\k*3,6.5) rectangle ++(3,0.8);
+    \draw[black!50] (\k*3,6.5) rectangle ++(3,0.8); \node at (\k*3+1.5,6.9) {$s_{\k}$}; }
+  \node[anchor=west] at (0,5.6) {free masks, popcounts $2,0,3$};
+  \node[anchor=west] at (0,4.8) {offsets (exclusive scan): $0,2,2$};
+  \node[anchor=west] at (0,3.7) {level $r{+}1$: children};
+  \foreach \c/\l in {0/s_0,1/s_0,2/s_2,3/s_2,4/s_2} { \fill[series3!25] (\c*1.8,2.5) rectangle ++(1.8,0.8);
+    \draw[black!50] (\c*1.8,2.5) rectangle ++(1.8,0.8); \node at (\c*1.8+0.9,2.9) {$\l$}; }
+  \draw[very thick] (0,2.4) -- (0,3.4); \draw[very thick] (3.6,2.4) -- (3.6,3.4);
+  \draw[very thick] (9,2.4) -- (9,3.4);
+  \node[anchor=west, text width=3.3cm] at (0,1.4) {$s_1$ has no children: an empty segment, dropped by the pack};
+\end{scope}
+\end{tikzpicture}
+\caption{Left: the width of the breadth-first frontier of 12 queens, by depth (exact counts of the
+consistent partial placements, from a short enumeration; your program must reproduce them). It peaks
+at depth~9 with 222\,720 states, against 14\,200 solutions. Right: one expansion step. The population
+counts of the free masks are the segment lengths of the next level, their exclusive scan gives the
+positions of the children, and a state with no children simply disappears.}
+\label{proj:nd04_language:fig:frontier}
+\end{figure}
+
+Then flatten by hand for the GPU, with the bit-board state $(\mathit{cols}, \mathit{diag},
+\mathit{anti})$ in three 32-bit words. One level is: (1) compute the free mask and its population count
+for every state; (2) an exclusive scan of the counts gives the offset of every state's children and the
+size of the next frontier; (3) each child is written by its own thread, which finds its parent by a
+binary search in the offsets (or from a segment-id vector) and its column as the $j$-th set bit of the
+parent's free mask (the CUDA intrinsic \texttt{\_\_fns} finds the $j$-th set bit directly). At the
+last level only the count is needed, so replace the write by a reduction. Note that the pack is
+implicit here: we never generate the unsafe children, because the mask tells us in advance which
+columns are free. For Sudoku the expansion has the same shape, with a propagation step in front of it:
+propagate every state to a fixed point (a map over states and cells, with a flag reduction to detect
+the fixed point), pack away the contradictory states and move the solved ones to the output, choose
+the branching cell of each remaining state by a segmented arg-min over its 81 cells, and expand.
+
+The frontier will not always fit. For $n = 16$ the widest level of the queens search (at depth~12)
+holds about $2.6 \times 10^8$ states, some 3\,GB of bit-board state
+before the children are even written, and a batch of hard Sudoku puzzles can explode as well. Use a \emph{hybrid}: expand
+breadth first only until the frontier holds enough states to fill the GPU several times over (say
+$10^5$ to $10^6$), and then give each state to one thread which finishes its subtree depth first, with
+the masks in registers and an explicit stack of at most $n$ entries. The imbalance between the
+subtrees is now the problem, and the deeper you switch, the smaller it becomes, but the more memory you
+need. That trade-off is what Milestone~5 measures. For Sudoku a complementary trick is to process the
+frontier in chunks of bounded size, depth first over the chunks and breadth first within each one.
+
+\projectpart{Milestones}
+\begin{enumerate}[leftmargin=1.6em, itemsep=1pt]
+\item A sequential depth-first bit-board solver for $n$ queens and a depth-first Sudoku solver with
+  propagation, on the CPU: these are your references for every count.
+\item The NESL-style queens program above, run for $n \le 10$; record the frontier per level and
+  check the totals against A000170.
+\item The flat GPU version of the queens search, breadth first all the way, with the bit-board
+  state; find the largest $n$ for which the frontier fits in your device memory.
+\item The Sudoku version: propagation to a fixed point, pack, segmented arg-min, expansion, for a
+  batch of puzzles which share one frontier (every state carries the index of its puzzle).
+\item The hybrid for both puzzles: switch to per-thread depth-first search at a depth (or frontier
+  size) given as a parameter; plot the time against the switch depth for 14 and 16 queens, and
+  report the occupancy and the imbalance (the ratio of the longest to the mean subtree time).
+\item The report: frontier tables, the switch-depth plot, Sudoku throughput for easy, hard and mixed
+  batches, and a comparison with the CPU references running on all cores.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+The queens counts are known exactly, and your program must reproduce them for every $n$, with and
+without the symmetry reduction (the latter for $n \le 12$ only). The frontier sizes per level must
+also agree between the NESL-style program, the flat GPU version and the CPU reference, which counts the
+nodes it visits at every depth; a disagreement localizes a bug to one level. For Sudoku, check every
+reported solution directly (every row, column and box is a permutation of $1, \ldots, 9$, and every
+clue is respected), and compare the number of solutions, capped at two, with the CPU solver for every
+puzzle in the batch. Puzzles with several solutions, made by deleting a clue from a proper puzzle,
+are a good test that your search does not stop too early.
+
+\projectpart{Extensions}
+\begin{itemize}[leftmargin=1.4em, itemsep=1pt]
+\item Both puzzles are instances of exact cover, and Knuth's dancing-links formulation, recast as
+  flat arrays and bitmasks, is the subject of Section~\ref{sp:exactcover}.
+\item Count the solutions of $n$ queens up to rotations and reflections as well, using Burnside's lemma
+  on the symmetry group of the square.
+\item Generate Sudoku puzzles on the GPU: random full grids from the solver with randomized branching,
+  then clue removal while the solution stays unique.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}[leftmargin=1.4em, itemsep=1pt]
+\item Donald E. Knuth, \emph{The Art of Computer Programming}, Vol.~4B, \emph{Combinatorial
+  Algorithms, Part~2}, Addison-Wesley, 2022: Section~7.2.2 (backtrack programming, with the $n$-queens
+  problem as its first example) and Section~7.2.2.1 (dancing links, with Sudoku).
+\item Jordan Bell and Brett Stevens, \emph{A Survey of Known Results and Research Areas for
+  n-Queens}, Discrete Mathematics 309(1), 2009.
+\item Gary McGuire, Bastian Tugemann and Gilles Civario, \emph{There Is No 16-Clue Sudoku: Solving
+  the Sudoku Minimum Number of Clues Problem via Hitting Set Enumeration}, Experimental Mathematics
+  23(2), 2014.
+\item Guy E. Blelloch, \emph{Programming Parallel Algorithms}, Communications of the ACM 39(3), 1996.
+  The work and depth of nested comprehensions with filters.
+\end{itemize}

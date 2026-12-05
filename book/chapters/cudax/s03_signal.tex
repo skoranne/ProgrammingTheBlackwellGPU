@@ -482,7 +482,7 @@ pointer, a row pitch in bytes and a size, and, since CUDA~13, only the variants
 with the \code{\_Ctx} suffix remain; they take an \code{NppStreamContext} which
 the program must fill itself from \code{cudaGetDeviceProperties}
 (Listing~\ref{cudax:lst:npp}). The functions are spread over a dozen libraries
-(\code{nppc} for the core, \code{nppicc} for colour conversion, \code{nppif}
+(\code{nppc} for the core, \code{nppicc} for color conversion, \code{nppif}
 for filters, \code{nppig} for geometry, \code{nppist} for statistics,
 \code{nppisu} for allocation and so on), and my first link failed simply because
 \code{nppiMalloc\_8u\_C3} lives in \code{nppisu}.
@@ -506,7 +506,7 @@ floating point where NPP and CV-CUDA work on bytes.
 To compare the three libraries I chose five primitives which every image library
 has, and applied them to a synthetic 3840$\times$2160 RGB image of 8-bit pixels
 (gradients, a disc and a pseudo-random texture): conversion to grey, a 5$\times$5
-Gaussian filter on the colour image, a bilinear resize to 1920$\times$1080, a
+Gaussian filter on the color image, a bilinear resize to 1920$\times$1080, a
 3$\times$3 horizontal Sobel filter on the grey image and a 256-bin histogram
 (\code{npp\_bench.cu}, \code{image\_ops.py}). CV-CUDA has no Sobel filter, so
 for it I used its 3$\times$3 Laplacian, which has the same footprint; cuCIM's
@@ -537,7 +537,7 @@ histogram, 256 bins     & 0.027 & 0.024 & 0.036 & 0.27 & 311 & 0.586 & 4.58 \\
 
 Table~\ref{cudax:tab:img} shows two things. First, NPP and CV-CUDA are equally
 good: both run at the speed of memory, and the effective bandwidth of NPP's
-operations (224--228~GB/s for the colour conversion and the resize) is the triad
+operations (224--228~GB/s for the color conversion and the resize) is the triad
 bandwidth of the chip. The Sobel filter and the histogram appear even faster,
 at 311--458~GB/s, because the 8~MiB grey image stays in the L2 cache from one
 repetition to the next; in a real pipeline, where the grey image has just been
@@ -548,7 +548,7 @@ quality but its contract: it reproduces scikit-image, which converts to floating
 point (\code{rgb2gray} returns \code{float64}), so it moves up to eight times as many
 bytes per pixel. For scientific images which are floating point anyway, that is
 the right library; for 8-bit video it is not. Secondly, the GPU's advantage over
-20 Arm cores depends on the arithmetic per pixel: for the memory-bound colour
+20 Arm cores depends on the arithmetic per pixel: for the memory-bound color
 conversion and resize it is only 2.5, since the CPU shares the same memory, but
 for the Gaussian filter, the Sobel filter and the histogram it is 11, 19 and 22.
 
@@ -557,7 +557,7 @@ for the Gaussian filter, the Sobel filter and the histogram it is 11, 19 and 22.
 
 nvJPEG is the toolkit's JPEG library. Decoding a JPEG file has an inherently
 serial part, the Huffman decoding of the entropy-coded bit stream, and a parallel
-part, the inverse DCT, the upsampling of the chroma planes and the colour
+part, the inverse DCT, the upsampling of the chroma planes and the color
 conversion; nvJPEG accordingly offers a ``hybrid'' decoder, in which the CPU
 decodes the Huffman stream and the GPU does the rest, a GPU-only decoder which
 does Huffman decoding on the GPU as well (with parallel bit-stream tricks, and
@@ -826,7 +826,7 @@ CUDA-X on the \GB{}, and a single theme runs through the results. Nearly every o
 of these operations is limited by memory bandwidth, so the GPU's advantage over
 the 20 Arm cores, which share the same memory, is largest where there is
 arithmetic per byte (normal random numbers, filters, histograms) and smallest
-for pure data movement (colour conversion, resize), while for serial work, the
+for pure data movement (color conversion, resize), while for serial work, the
 Huffman decoding of JPEG and dictionary-based compression, it shrinks to a small
 factor or vanishes. For the same
 reason the most effective optimization is to avoid passes through memory, and

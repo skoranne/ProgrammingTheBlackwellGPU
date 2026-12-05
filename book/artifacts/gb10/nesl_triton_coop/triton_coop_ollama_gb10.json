@@ -1,0 +1,95 @@
+{
+  "end_to_end": [
+    {
+      "engine": "ollama",
+      "model": "qwen2.5:7b-instruct-fp16",
+      "prefill_tps": 187.47926911928008,
+      "decode_tps": 16.61423232252171
+    },
+    {
+      "engine": "ollama",
+      "model": "qwen2.5:7b-instruct",
+      "prefill_tps": 441.5610882782514,
+      "decode_tps": 47.236760237276144
+    },
+    {
+      "engine": "ollama",
+      "model": "qwen3-coder:latest",
+      "prefill_tps": 278.993905056228,
+      "decode_tps": 84.30492564700738
+    },
+    {
+      "engine": "nesl_vcode_qwen7b_bf16",
+      "baseline_prefill_ms": 349.070072174072,
+      "coop_tc_prefill_ms": 292.855978012085,
+      "triton_tc_prefill_ms": 205.67512512207,
+      "coop_prefill_tps": 133.17126139863404,
+      "coop_decode_tps": 15.1725028717404,
+      "prefill_speedup": 1.697191490545567,
+      "baseline_prefill_tps": 111.72541878798403,
+      "triton_tc_prefill_tps": 189.6194300446063,
+      "decode_tps": 15.864595243259469,
+      "token_match": true
+    },
+    {
+      "engine": "nesl_vcode_qwen3moe_30b",
+      "base_prefill_tps": 122.06639136348574,
+      "coop_prefill_tps": 105.24520701900829,
+      "new_prefill_tps": 210.40066321331076,
+      "base_decode_tps": 42.02806145494649,
+      "coop_decode_tps": 37.41766566351136,
+      "new_decode_tps": 40.80701106842773,
+      "token_match": false
+    }
+  ],
+  "triton_batched": [
+    {
+      "B": 1,
+      "mode": "Decode (B= 1)",
+      "bf16_ms": 68.53019696427509,
+      "bf16_tps": 14.592107483965087,
+      "q4_ms": 50.15350499888882,
+      "q4_tps": 19.938785933747912
+    },
+    {
+      "B": 4,
+      "mode": "Decode (B= 4)",
+      "bf16_ms": 67.96060700435191,
+      "bf16_tps": 58.85762615015867,
+      "q4_ms": 50.70784600684419,
+      "q4_tps": 78.88325604404706
+    },
+    {
+      "B": 8,
+      "mode": "Decode (B= 8)",
+      "bf16_ms": 67.99558503553271,
+      "bf16_tps": 117.65469766631774,
+      "q4_ms": 52.024703996721655,
+      "q4_tps": 153.77309980474124
+    },
+    {
+      "B": 16,
+      "mode": "Decode (B=16)",
+      "bf16_ms": 68.11616098275408,
+      "bf16_tps": 234.89286197516245,
+      "q4_ms": 52.71584598813206,
+      "q4_tps": 303.5140516117694
+    },
+    {
+      "B": 32,
+      "mode": "Decode (B=32)",
+      "bf16_ms": 69.19674598611891,
+      "bf16_tps": 462.4494915760822,
+      "q4_ms": 52.15152102755383,
+      "q4_tps": 613.5966769424244
+    },
+    {
+      "B": 512,
+      "mode": "Prefill (T=512)",
+      "bf16_ms": 382.93882802827284,
+      "bf16_tps": 1337.0281687972326,
+      "q4_ms": 297.85120498854667,
+      "q4_tps": 1718.9791124722428
+    }
+  ]
+}

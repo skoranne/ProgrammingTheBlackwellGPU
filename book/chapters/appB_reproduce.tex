@@ -247,3 +247,27 @@ that all configurations produced the same counts and writes the tables and chart
 of Chapter~\ref{ch:gold}, while \code{book/data/gold\_prof.py} draws the profiling
 figures from \code{book/artifacts/gb10/gold\_prof/}; \code{build.sh} runs
 both of them.
+
+\section{NESL/VCODE tiled back ends: cuTile, Triton and CCCL \code{cuda-coop-cutlass}}
+
+The NESL/VCODE runtime and compiler sources of Part~\ref{part:ndp} and Chapter~\ref{ch:pot3d}
+live in the companion repository \code{nesl} (linked into \code{book/nesl}). On the \GB{}
+(\code{spark-bc08.local}), the unified Python environment holds \code{triton}~3.9.0,
+\code{jax}~0.12.1 and \code{cuda-coop-cutlass[cu13]}~0.1.0 (\code{nvidia-cutlass-dsl}~4.9.0),
+alongside CUDA~13.0 NVRTC and \code{tileiras}. Building the runtimes, running the 35-program
+differential VCODE gate at threshold~0, and reproducing the Laplace, POT3D and Qwen/Ollama
+tables uses:
+\begin{lstlisting}[style=shell]
+pip install "cuda-coop-cutlass[cu13]" triton cupy-cuda13x numpy
+make cpp triton -j8
+python tools/vcdiff.py --ref "$PWD/build/aarch64/vx-cpp --backend=cpu" \
+  "$PWD/build/aarch64/vx-cpp --backend=triton --gpu-threshold=0" \
+  "$PWD/build/aarch64/vx-cpp --backend=coop --gpu-threshold=0" \
+  "$PWD/build/aarch64/vx-triton --backend=triton --gpu-threshold=0" \
+  "$PWD/build/aarch64/vx-triton --backend=coop --gpu-threshold=0" \
+  -- tests/corpus/*.vc
+python kbench/bench_coop_vs_triton.py --reps 10 --json results/coop_vs_triton_gb10.json
+python workloads/laplace/bench_laplace_tiled.py --reps 3 --json results/triton_coop_laplace_gb10.json
+python workloads/pot3d/bench_triton_pot3d.py --cases small,medium --rounds 2 --json results/triton_coop_pot3d_gb10.json
+python kbench/llm/bench_triton_ollama.py --reps 3 --json results/triton_coop_ollama_gb10.json
+\end{lstlisting}

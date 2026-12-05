@@ -1,0 +1,237 @@
+\suggestedproject{Histograms and Histogram Equalization}\label{proj:px01_execution}
+
+In this project we compute the histogram of a large gray-scale image and then
+use it to equalize the image, that is, to remap its gray levels so that they
+are spread more evenly over the range $0,\dots,255$. The computation is small
+and easy to state, and for that reason it is a good laboratory for the
+execution model of this chapter. Every pixel produces one increment of one of
+256 counters, so that the kernel is a stream of atomic operations whose
+addresses are chosen by the data; how well it runs depends on how many lanes
+of a warp, how many warps of a block and how many blocks of the device name
+the same counter at the same time. The cure, which goes by the name of
+\emph{privatization}, is to give each block (or each warp) a copy of the
+histogram of its own and to merge the copies at the end. Once the histogram is
+known, equalization needs a prefix sum over 256 values and a table lookup per
+pixel, which are, respectively, a tiny serial-looking step and a perfectly
+parallel one; thus a complete program also teaches us how to schedule a
+pipeline of kernels of very different shapes.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A histogram and equalization pipeline for 8-bit images of up to
+  $2^{28}$ pixels, with five histogram kernels (global atomics, one shared
+  histogram per block, several shared copies per block, warp aggregation, and
+  a combination), measured on images with very different value distributions.
+\item[Builds on.] Sections~\ref{sec:px01-warp}, \ref{sec:px01-occ}
+  and~\ref{sec:px01-sync} of this chapter, and the histogram experiment of
+  Chapter~\ref{ch:devmem}.
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] The code, a CPU reference, and a short report with a table
+  of times and achieved bandwidth per kernel and per image, a plot of time
+  against the number of private copies, and the equalized test images.
+\item[How to check.] The histogram must sum to the number of pixels and agree
+  bin for bin with the CPU; the equalized image must agree with the CPU in
+  every pixel, since all the arithmetic is integer arithmetic.
+\item[Effort and hardware.] Two weeks; any NVIDIA GPU of compute capability
+  7.0 or later (for \code{\_\_match\_any\_sync}). The CPU reference runs
+  anywhere.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Let an image have $N$ pixels with gray levels $v \in \{0, \dots, L-1\}$,
+$L=256$. Its histogram is $h(v) = |\{p : \mathrm{img}(p) = v\}|$, and its
+cumulative distribution is
+\[
+  c(v) = \sum_{u=0}^{v} h(u), \qquad c(L-1) = N .
+\]
+Histogram equalization replaces each gray level $v$ by
+\[
+  T(v) = \operatorname{round}\!\left( \frac{c(v) - c_{\min}}{N - c_{\min}}\,(L-1) \right),
+\]
+where $c_{\min}$ is the smallest nonzero value of $c$, that is, the count of
+the darkest level present in the image. If the levels were continuous, the
+transformed levels would be uniformly distributed; with 256 discrete levels
+the output histogram is only approximately flat, since a level which holds
+many pixels cannot be split. Note that $T$ is a lookup table of 256 entries,
+so that the whole transformation of the image is one gather per pixel. The
+formula breaks down when $N = c_{\min}$, which happens for an image of a
+single gray level, and your program has to treat that case separately.
+
+The interesting part of the computation is the histogram. Consider a warp in
+which all 32 lanes have read the same gray level. Section~\ref{sec:px01-sync}
+tells us that the 32 increments to one address are serialized (or combined)
+and none of them is lost; whether the hardware combines them, and at what
+cost, is what we have to measure. The same question arises between the warps
+of a block, which contend for one shared-memory counter, and between the
+blocks of the device, which contend for one global counter in the L2 cache.
+Chapter~\ref{ch:devmem} measured the extreme cases for global and shared
+histograms on the \GB; in this project we build the intermediate designs and
+explain where each one stands.
+
+\projectpart{The Problem}
+
+The input is an 8-bit image of $W \times H$ pixels, stored row by row, with
+$W H \le 2^{28}$ (a $16384 \times 16384$ image is 256\,MB). The
+outputs are the 256-bin histogram (32-bit counts suffice up to $2^{32}-1$
+pixels), the table $T$, and the equalized image. Compute $T$ with integer
+arithmetic only, for example as
+\[
+  T(v) = \left\lfloor \frac{(c(v)-c_{\min})(L-1) + \lfloor (N-c_{\min})/2 \rfloor}{N - c_{\min}} \right\rfloor
+\]
+in 64-bit integers, so that the GPU and the CPU agree exactly. Use at least
+four test images: uniform random bytes; a low-contrast image whose values are
+drawn from a narrow normal distribution (mean 100, standard deviation 10, say);
+a constant image, which is the worst case for contention; and one natural
+photograph of your choice, converted to gray levels.
+
+\projectpart{Getting Started}
+
+Write the CPU version first; it is a dozen lines and it is your oracle. Then
+write the GPU histogram in its simplest form, one global \code{atomicAdd} per
+pixel, and read four pixels per thread as one 32-bit word so that the loads
+are coalesced. The privatized kernel keeps $R$ copies of the histogram in
+shared memory, and the warp with index $w$ in its block updates copy
+$w \bmod R$; at the end the block adds its copies and performs 256 global
+atomics. Figure~\ref{proj:px01_execution:fig:pipeline} shows the data flow of
+the whole pipeline. A sketch of the shared-memory part is as follows:
+
+\begin{lstlisting}[style=cuda]
+template <int R>
+__global__ void hist_priv(const uchar4 *img, size_t n4, unsigned *hist)
+{
+  __shared__ unsigned sh[R][256];
+  for (int k = threadIdx.x; k < R * 256; k += blockDim.x) (&sh[0][0])[k] = 0;
+  __syncthreads();
+  unsigned *mine = sh[(threadIdx.x / 32) % R];
+  for (size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x; i < n4;
+       i += (size_t)gridDim.x * blockDim.x) {
+    uchar4 p = img[i];
+    atomicAdd(&mine[p.x], 1u); atomicAdd(&mine[p.y], 1u);
+    atomicAdd(&mine[p.z], 1u); atomicAdd(&mine[p.w], 1u);
+  }
+  __syncthreads();
+  for (int b = threadIdx.x; b < 256; b += blockDim.x) {
+    unsigned s = 0;
+    for (int r = 0; r < R; ++r) s += sh[r][b];
+    if (s) atomicAdd(&hist[b], s);
+  }
+}
+\end{lstlisting}
+
+{\sloppy\noindent The warp-aggregated variant replaces each \code{atomicAdd} by a
+vote. The call \code{\_\_match\_any\_sync(m, v)}, with
+\code{m = \_\_activemask()}, returns the mask of the
+lanes holding the same value $v$, the lowest lane of the mask (found with
+\code{\_\_ffs}) performs one \code{atomicAdd} of \code{\_\_popc(mask)}, and the
+others do nothing. This trades a contended atomic for a few extra
+instructions, and it pays only when lanes often agree. Consider also what
+$R$ costs: $R$ copies of 256 counters take $1024R$ bytes of shared memory per
+block, and Section~\ref{sec:px01-occ} tells you how many blocks still fit on
+an SM.\par}
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\footnotesize, >=Stealth,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=8mm, fill=devc!30},
+  hst/.style={draw, align=center, minimum width=13mm, minimum height=6mm, fill=hostc!40}]
+  \foreach \r in {0,1,2} \foreach \c in {0,1,2} {
+    \pgfmathtruncatemacro{\g}{10+12*\r+7*\c}
+    \draw[fill=black!\g] (\c*0.55, -\r*0.55) rectangle ++(0.55,0.55);}
+  \node[above] at (0.825,0.6) {image, $N$ pixels};
+  \node[below, align=center] at (0.825,-1.15) {one grid-stride\\slice per block};
+  \node[hst] (p0) at (3.3, 0.55) {block 0: $R$ copies};
+  \node[hst] (p1) at (3.3,-0.25) {block 1: $R$ copies};
+  \node at (3.3,-0.85) {$\vdots$};
+  \node[hst] (p2) at (3.3,-1.35) {block $B{-}1$};
+  \foreach \p in {p0,p1,p2} \draw[->] (1.75,-0.25) -- (\p.west);
+  \node[box] (g) at (5.85,-0.25) {global\\histogram $h$\\(256 bins)};
+  \foreach \p in {p0,p1,p2} \draw[->] (\p.east) -- (g.west);
+  \node[font=\scriptsize, align=center, fill=white, inner sep=1pt] at (4.75,1.0) {256 atomics\\per block};
+  \node[box] (s) at (7.85,-0.25) {scan:\\$c(v)$, $T(v)$};
+  \draw[->] (g) -- (s);
+  \node[box] (m) at (9.85,-0.25) {map:\\$T[\mathrm{img}]$};
+  \draw[->] (s) -- (m);
+  \draw[->, dashed] (1.75,0.7) .. controls (5,1.8) and (8.8,1.7) .. (m.north)
+     node[pos=0.6, above, font=\scriptsize] {second pass over the image};
+  \node[below=1mm of s, font=\scriptsize, align=center] {one block,\\256 threads};
+  \node[below=1mm of m, font=\scriptsize, align=center] {$T$ in shared\\memory};
+\end{tikzpicture}
+\caption{Data flow of histogram equalization. Each block accumulates its slice
+of the image into $R$ private copies of the histogram in shared memory, merges
+them and adds them to the global histogram with 256 atomics; a single small
+block scans the histogram into the table $T$, and a final kernel reads the
+image again and maps every pixel through $T$.}
+\label{proj:px01_execution:fig:pipeline}
+\end{figure}
+
+Three pitfalls are worth knowing in advance. First, a histogram kernel which
+reads one byte per thread is limited by the loads before the atomics matter,
+so read at least four bytes per thread. Second, the scan of 256 values is so
+small that its launch costs more than its work (Section~\ref{sec:px01-launch});
+do it with one block and a shared-memory scan, or fold it into the first
+blocks of the mapping kernel, and measure both. Third, the grid size of the
+histogram kernel matters twice, since every block pays for zeroing and merging
+its copies, so that a grid of a few blocks per SM, each striding over the
+image, is usually better than one block per tile.
+
+\projectpart{Milestones}
+\begin{enumerate}\setlength{\itemsep}{1pt}
+\item CPU histogram, scan and mapping, and a generator for the four test
+  images; save the reference histograms and outputs.
+\item The global-atomic GPU histogram with \code{uchar4} loads; time it on
+  every image and express the time as bytes read per second.
+\item The privatized kernel for $R = 1, 2, 4, 8, 16$; plot time against $R$
+  for each image, and record the occupancy which the profiler reports.
+\item The warp-aggregated kernel, alone and combined with privatization.
+\item The scan and the mapping kernel, and the whole pipeline timed end to end,
+  with the share of each kernel.
+\item A short explanation, for each image, of why the fastest variant wins,
+  in terms of contention, occupancy and bandwidth.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Integer histograms make checking simple and exact. The GPU histogram must equal
+the CPU histogram bin for bin, and its sum must be $N$. The table $T$ must be
+monotone non-decreasing, with $T(v) = 0$ for the darkest level present and
+$T(L-1) = L-1$, and the equalized image must equal the CPU output in every
+pixel. As a check of the method itself, the cumulative histogram of the output
+should lie close to the straight line $c(v) \approx N(v+1)/L$ for the
+low-contrast image. For timing, compare the best histogram kernel with the time
+needed simply to read the image once (a kernel which sums the bytes, for
+instance); the ratio tells you how much of the remaining cost is due to the
+atomics.
+
+\projectpart{Extensions}
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item Contrast-limited adaptive equalization (CLAHE): one histogram per tile
+  of $64 \times 64$ pixels, clipped and redistributed, with bilinear
+  interpolation between the tables of neighboring tiles. Now there are
+  thousands of small histograms, and the balance between privatization and
+  parallelism changes completely.
+\item Histograms of 16-bit images (65536 bins), which no longer fit in shared
+  memory once per block; try sorting the values first, or a two-level scheme
+  on the high and low bytes.
+\item Color images, equalized on the luminance channel only, with the
+  conversion to and from YCbCr fused into the histogram and mapping kernels.
+\item The pair-distribution histogram of Chapter~\ref{ch:pdf}, with the same
+  set of variants; compare what you learn with the image case.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item R.~C.~Gonzalez and R.~E.~Woods, \emph{Digital Image Processing}, 4th ed.,
+  Pearson, 2018. The chapter on intensity transformations derives histogram
+  equalization from the cumulative distribution.
+\item K.~Zuiderveld, \emph{Contrast Limited Adaptive Histogram Equalization},
+  in P.~S.~Heckbert (ed.), \emph{Graphics Gems IV}, Academic Press, 1994. The
+  algorithm of the first extension, with code.
+\item J.~G\'omez-Luna, J.~M.~Gonz\'alez-Linares, J.~I.~Benavides and N.~Guil,
+  \emph{Performance Modeling of Atomic Additions on GPU Scratchpad Memory},
+  IEEE Transactions on Parallel and Distributed Systems 24(11), 2013. A model
+  of shared-memory atomics, applied to histograms with replication.
+\item D.~B.~Kirk, W.~W.~Hwu and I.~El~Hajj, \emph{Programming Massively
+  Parallel Processors: A Hands-on Approach}, 4th ed., Morgan Kaufmann, 2022.
+  Its chapter on histograms develops privatization and coarsening step by step.
+\end{itemize}

@@ -8,7 +8,7 @@ selection, predication, memory operations and control flow. In this chapter I de
 
 \section{From cubin to readable SASS}
 
-NVIDIA provides \code{cuobjdump --dump-sass} and \code{nvdisasm} ; however,
+NVIDIA provides \code{cuobjdump --dump-sass} and \code{nvdisasm}; however,
 their raw listings include encoding bytes, padding NOPs and wide columns.
 \code{src/compilers/px05\_sass\_clean.py} cleans them without changing
 any instruction text:
@@ -16,7 +16,7 @@ any instruction text:
 \lstinputlisting[style=base, language=Python, linerange={1-39}]{../src/compilers/px05_sass_clean.py}
 
 It can emit cleaned SASS, retain hex encodings, remove padding NOPs, count
-instructions per function, or produce mnemonic histograms; its companion \code{px05\_sass\_plr.py}, narrows the
+instructions per function, or produce mnemonic histograms; its companion \code{px05\_sass\_plr.py} narrows the
 live-range output of \code{nvdisasm -plr} so that register lifetimes can be
 read next to the instructions.
 
@@ -65,4 +65,5 @@ namely \code{STACK:512} for \code{power\_k} (its 64-word window) and
 whole suite. Compare the SASS across compiler versions or flags before attributing
 performance to a change in the source.
 
+\input{chapters/projects/px05_sass}
 \input{chapters/exercises/px05_sass}

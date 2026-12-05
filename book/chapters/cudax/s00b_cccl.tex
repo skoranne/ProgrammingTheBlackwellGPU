@@ -566,6 +566,51 @@ of the C++ kernel and 3.8 times faster than the same softmax written as four CuP
 (Table~\ref{cudax:tab:cccl:fused}). For a long-running Python program this is a very good
 bargain; for a short script which calls each algorithm once, it is not.
 
+\paragraph{Cooperative primitives on CuTe DSL: \code{cuda.coop.cutlass}~0.1.0.}
+The removal of the numba-cuda \code{cuda.coop} module from \code{cuda-cccl}~1.2+ has a clean
+explanation: NVIDIA rebuilt Python cooperative primitives on top of the CuTe DSL
+(\code{nvidia-cutlass-dsl}~4.9.0, Chapter~\ref{ch:cute}) and shipped them as the standalone
+package \code{cuda-coop-cutlass}~0.1.0 (\code{import cuda.coop.cutlass as coop}). Inside a
+\code{@cute.kernel}, \code{coop.this\_block()} and \code{coop.this\_warp()} name the active
+thread group, \code{coop.ThreadData(K, dtype=...)} holds $K$ register-tiled items per thread,
+\code{coop.load} and \code{coop.store} perform coalesced predicated tile transfers with
+\code{valid\_items}, \code{oob\_default} and \code{offset}, and \code{coop.sum},
+\code{coop.reduce}, \code{coop.exclusive\_sum}, \code{coop.exclusive\_scan} and
+\code{coop.radix\_sort\_keys}/\code{coop.radix\_sort\_pairs} lower directly through MLIR to
+native \code{sm\_121a} SASS cubins. Unlike \code{cuda.compute}, \code{cute.compile(...,
+options="--keep-cubin")} exposes \code{cc.artifacts.CUBIN} as raw ELF bytes together with the
+kernel symbol and dynamic shared-memory size in \code{CUlaunchConfig}, so a C++ or Python
+runtime can cache the \code{sm\_121a} cubin on disk and replay it via \code{cuModuleLoadData}
+and \code{cuLaunchKernel} with zero runtime Python overhead (Chapter~\ref{ch:nesl-backends}).
+Table~\ref{cudax:tab:cccl:coop-cutlass} compares \code{cuda.coop.cutlass}~0.1.0 head to head
+with Triton~3.9 on an idle \GB{} across four $2^{24}$-element ($16{,}777{,}216$-item) block
+primitives. On bandwidth-bound fused maps, reductions and exclusive scans,
+\code{cuda.coop.cutlass}~0.1.0 reaches 219.9--237.3\,GB/s and edges out Triton by 1\%; on
+batched 512-key segmented sorts, Triton's in-register bitonic \code{tl.sort} reaches
+27.1\,Gkeys/s against 16.0\,Gkeys/s for the multi-pass shared-memory
+\code{coop.radix\_sort\_keys}, which trades shared-memory exchanges for $O(n)$ radix scaling at
+wider key tiles.
+
+\begin{table}[tbp]\centering\small
+\caption{Block-cooperative primitives on an idle \GB{} (\code{sm\_121a}, $N=2^{24}=16{,}777{,}216$
+elements, 128 threads $\times$ 4 items/thread $= 512$-element tiles, best of 10 cached cubin
+launches): \code{cuda-coop-cutlass}~0.1.0 (\code{nvidia-cutlass-dsl}~4.9.0) versus Triton~3.9
+(\code{kbench/bench\_coop\_vs\_triton.py}).}
+\label{cudax:tab:cccl:coop-cutlass}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+& \multicolumn{2}{c}{\code{cuda.coop.cutlass}~0.1.0} & \multicolumn{2}{c}{Triton~3.9} \\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+primitive ($N = 16.78\text{\,M}$) & ms & rate & ms & rate \\
+\midrule
+Fused FMA triad (\code{double}, 402.7\,MB) & \textbf{1.80} & \textbf{223.2\,GB/s} & 1.82 & 220.7\,GB/s \\
+Fused dot-product reduce (\code{double}, 268.4\,MB) & \textbf{1.13} & \textbf{237.3\,GB/s} & 1.14 & 235.8\,GB/s \\
+Block exclusive scan (\code{int32}, 134.2\,MB) & \textbf{0.61} & \textbf{219.9\,GB/s} & 0.62 & 217.2\,GB/s \\
+Segmented sort ($32{,}768 \times 512$ \code{int32}) & 1.05 & 16.01\,Gkeys/s & \textbf{0.62} & \textbf{27.09\,Gkeys/s} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
 \subsection{Summary}
 \label{cudax:sec:cccl:summary}
 

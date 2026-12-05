@@ -1,0 +1,263 @@
+% Suggested project for px13_gold.
+\suggestedproject{GPS C/A Code Acquisition}\label{proj:px13_gold}
+
+In this chapter we verified the correlation properties of a Gold family by brute
+force, and we noted that the GPS coarse/acquisition (C/A) codes are such a
+family. In this project we put those codes to the use for which they were
+designed. A GPS receiver which has just been switched on knows neither which
+satellites are above it, nor the delay of their codes, nor the Doppler shifts of
+their carriers. Before it can track anything it must \emph{acquire} each
+satellite, that is, search a two-dimensional grid of code phases and Doppler
+frequencies for a correlation peak which stands out from the noise. The search
+is a large and regular computation, built from FFTs, complex products and a
+reduction, and it is an excellent first signal-processing application for the
+GPU. We write it with cuFFT on synthetic signals of known content, and we derive
+the detection threshold from the statistics of the noise.
+
+The project follows this chapter naturally: the code generator and its
+known-answer test are already in hand (Figure~\ref{fig:gold-lfsr}), the bound on
+the cross-correlation which we verified tells us how strongly a loud satellite
+can mask a weak one, and the third Project of the chapter's exercises (cyclic
+correlation by FFT) is the core of the acquisition engine.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A GPU acquisition engine which, given complex baseband samples,
+  finds the visible satellites among PRN 1--32 with their code phases and Doppler
+  frequencies, using parallel code-phase search by FFT and non-coherent
+  integration, with a threshold set for a chosen false-alarm probability.
+\item[Builds on.] Sections~\ref{sec:gold-theory} and \ref{sec:gold-computation}
+  and the four programs of Section~\ref{sec:gold-programs}; cuFFT from
+  Chapter~\ref{ch:libraries}.
+\item[Axes.] \exAlgo{} \exProg{} \exArch{}
+\item[Deliverables.] A signal simulator, the acquisition code (CPU and GPU), and a
+  report with detection and false-alarm rates against $C/N_0$, measured
+  receiver-operating curves, and the time to search all 32 PRNs.
+\item[How to check.] Synthetic signals with known PRNs, delays, Dopplers and
+  $C/N_0$; the false-alarm rate on pure noise against the formula; a CPU version
+  with FFTW or a direct correlation.
+\item[Effort and hardware.] Two to three weeks; any recent NVIDIA GPU. The whole
+  project runs (more slowly) on a CPU with FFTW; a cheap software-defined radio and
+  an active antenna make an optional final test on live signals.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+After down-conversion and sampling at rate $f_s$, the complex baseband signal of
+satellite $s$ is, over a millisecond,
+\[
+  r[n] = A_s\, d_s\, c_s\bigl((n/f_s - \tau_s) f_c\bigr)\,
+         e^{\,j(2\pi f_{D,s} n / f_s + \phi_s)} + w[n],
+\]
+where $c_s$ is the $\pm1$ C/A code of PRN $s$ (1023 chips at $f_c = 1.023$\,MHz,
+period 1\,ms), $\tau_s$ its delay, $f_{D,s}$ the Doppler shift of the carrier,
+$d_s = \pm1$ the navigation bit (50 bits per second, so constant over 20 codes),
+and $w$ complex Gaussian noise. For a stationary receiver the Doppler stays
+within about $\pm 5$\,kHz; with the uncertainty of a cheap oscillator one
+searches $\pm 10$\,kHz. The correlator
+\[
+  R(\tau, f) = \sum_{n=0}^{N-1} r[n]\, c_s\bigl((n/f_s - \tau) f_c\bigr)\,
+               e^{-j 2\pi f n / f_s}
+\]
+over $N = f_s \times 1$\,ms samples peaks when $\tau = \tau_s$ and $f$ is close to
+$f_{D,s}$. A frequency error $\Delta f$ reduces the peak amplitude by the factor
+$|\sin(\pi \Delta f T)/(\pi \Delta f T)|$ with $T = 1$\,ms; with Doppler bins
+500\,Hz apart the worst error is 250\,Hz and the loss about 0.9\,dB, which is why
+that spacing is the usual choice.
+
+For a fixed $f$, $R(\cdot, f)$ is a cyclic correlation of the Doppler-corrected
+signal with the code, and so it can be computed for all $N$ code phases at once
+(Figure~\ref{proj:px13_gold:fig:pipeline}):
+\[
+  R(\cdot, f) = \mathcal{F}^{-1}\Bigl[\,\mathcal{F}\bigl[r[n] e^{-j2\pi f n/f_s}\bigr]
+     \cdot \overline{\mathcal{F}[c_s]}\,\Bigr].
+\]
+The forward transform of the signal depends on the Doppler bin but not on the
+satellite, and the code transforms depend on the satellite but not on the bin;
+only the product and the inverse transform must be done for every pair. Weak
+signals need more than one millisecond. Coherent sums are limited by the data bits
+and the Doppler bin width, so receivers add the squared magnitudes of $K$
+successive one-millisecond correlations (\emph{non-coherent integration}),
+$S(\tau, f) = \sum_{k=1}^{K} |R_k(\tau, f)|^2$.
+
+Detection is a threshold test on $S$. In a cell with noise only, and with $S$
+normalized by the noise power of one correlation, each $|R_k|^2$ is exponentially
+distributed with mean one and $S$ has a Gamma distribution of shape $K$ (one half
+of a $\chi^2$ variable with $2K$ degrees of freedom), so the probability that it
+exceeds a threshold $\gamma$ is
+\[
+  P_{\mathrm{fa}}(\gamma) = e^{-\gamma} \sum_{i=0}^{K-1} \frac{\gamma^i}{i!}
+\]
+(Figure~\ref{proj:px13_gold:fig:pfa}). Since the search examines $M$ cells per
+satellite (here $41 \times 4096$, about $1.7 \times 10^5$), a per-cell
+probability $P_{\mathrm{fa}}$ gives about $M P_{\mathrm{fa}}$ false detections per
+search, and the threshold must be set accordingly. The signal-to-noise ratio of
+one correlation peak is about $C/N_0 \cdot T$; a strong signal at 45\,dB-Hz gives
+15\,dB in one millisecond, while a weak one at 35\,dB-Hz gives only 5\,dB and needs
+non-coherent integration.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[node distance=4mm and 5mm, font=\footnotesize]
+  \node[mem, text width=17mm] (r) {samples $r[n]$\\1\,ms, $N$};
+  \node[dev, right=of r, text width=18mm] (wipe) {Doppler\\wipe-off\\($F$ bins)};
+  \node[dev, right=of wipe, text width=13mm] (fft) {FFT\\($F$)};
+  \node[dev, right=of fft, text width=16mm] (mul) {$\times\,\overline{C_s}$\\($32F$)};
+  \node[dev, right=of mul, text width=14mm] (ifft) {IFFT\\($32F$)};
+  \node[dev, right=of ifft, text width=17mm] (acc) {$|\cdot|^2$, sum\\over $K$ ms};
+  \node[mem, below=7mm of mul, text width=34mm] (codes) {code spectra $C_s = \mathcal{F}[c_s]$,\\32 PRNs, computed once};
+  \node[host, below=7mm of acc, text width=22mm] (det) {max, threshold\\$\to$ PRN, $\hat\tau$, $\hat f_D$};
+  \draw[flow] (r) -- (wipe); \draw[flow] (wipe) -- (fft); \draw[flow] (fft) -- (mul);
+  \draw[flow] (mul) -- (ifft); \draw[flow] (ifft) -- (acc); \draw[flow] (codes) -- (mul);
+  \draw[flow] (acc) -- (det);
+  % search grid sketch
+  \begin{scope}[shift={(0.2,-5.0)}, x=0.27cm, y=0.27cm]
+    \foreach \i in {0,...,15} \foreach \j in {0,...,6} {
+      \pgfmathsetmacro{\v}{(\i==10 && \j==4) ? 85 : ((abs(\i-10)<=1 && abs(\j-4)<=1) ? 35 : 8)}
+      \fill[series1!\v] (\i,\j) rectangle ++(1,1);
+    }
+    \draw[black!60, step=1] (0,0) grid (16,7);
+    \node[note, anchor=north] at (8,-0.2) {code phase $\tau$ (one column per sample)};
+    \node[note, anchor=east, rotate=90] at (-0.6,6.8) {Doppler $f$};
+    \node[note, anchor=west, text width=55mm, align=left] at (17,3.5)
+      {the search grid of one PRN: one row per Doppler bin, the peak cell
+       (dark) is the estimate, its neighbors share part of the energy};
+  \end{scope}
+\end{tikzpicture}
+\caption{Parallel code-phase acquisition. For each of $F$ Doppler bins the signal
+is mixed down and transformed once; for each of the 32 PRNs its spectrum is
+multiplied by the conjugate code spectrum and transformed back, which gives the
+correlation at all $N$ code phases. Squared magnitudes are summed over $K$
+milliseconds, and the largest cell of each PRN's grid (bottom) is compared with
+the threshold. The numbers in parentheses count transforms or products per
+millisecond.}
+\label{proj:px13_gold:fig:pipeline}
+\end{figure}
+
+\projectpart{The Problem}
+
+Take $f_s = 4.096$\,MHz, so that $N = 4096$ samples cover one code period (not an
+integer number of samples per chip, which is realistic and harmless), Doppler bins
+from $-10$ to $+10$\,kHz in steps of 500\,Hz ($F = 41$), and $K$ from 1 to 20.
+Given $K$ milliseconds of samples, report for each PRN whether it is present and,
+if so, its code phase to the nearest sample and its Doppler to the nearest bin.
+Measure, on simulated data, the probability of detection against $C/N_0$ from 30
+to 50\,dB-Hz for $K = 1, 5, 20$ at a fixed false-alarm rate per search, and the
+time to search all 32 PRNs on the GPU and on the CPU.
+
+\projectpart{Getting Started}
+
+Begin with the simulator, since it gives you the ground truth for everything else.
+Generate the C/A codes with the registers of Figure~\ref{fig:gold-lfsr} (reuse the
+known-answer test of the chapter), sample them at $f_s$ by nearest chip, and form
+$r[n]$ for a handful of satellites with chosen delays, Dopplers, phases and
+$C/N_0$. With complex noise of unit variance per sample, the amplitude for a given
+$C/N_0$ (in dB-Hz) is $A = \sqrt{10^{(C/N_0)/10}/f_s}$. Let the navigation bit flip
+at a random millisecond boundary, so that you meet the problem it causes.
+
+On the GPU, keep everything batched. Precompute the 32 code spectra once with one
+cuFFT plan; mix the signal into all $F$ bins with one kernel which writes an
+$F \times N$ array; transform it with one batched plan (\code{cufftPlanMany});
+form all $32F$ products with one kernel; and run the $32F$ inverse transforms in a
+batch. The array of correlations has $32 \times 41 \times 4096 \approx 5.4 \times
+10^6$ complex values per millisecond, so accumulate the squared magnitudes in
+place rather than storing every millisecond. The final reduction finds, for each
+PRN, the largest cell and its location (an \emph{argmax}, which is a reduction on
+pairs), together with an estimate of the noise floor, for instance the mean of $S$
+over the cells away from the peak.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+\begin{semilogyaxis}[width=0.78\textwidth, height=5.4cm, xmin=0, xmax=40,
+    ymin=1e-12, ymax=1, xlabel={normalized threshold $\gamma$},
+    ylabel={$P_{\mathrm{fa}}$ per cell}, legend pos=north east,
+    legend style={font=\scriptsize}, tick label style={font=\scriptsize},
+    label style={font=\small}]
+  \addplot[series1, thick, domain=0:40, samples=161] {exp(-x)};
+  \addlegendentry{$K = 1$}
+  \addplot[series2, thick, domain=0:40, samples=161] {exp(-x)*(1 + x + x^2/2 + x^3/6 + x^4/24)};
+  \addlegendentry{$K = 5$}
+  \addplot[series3, thick, domain=0:40, samples=161]
+    {exp(-x)*(1 + x + x^2/2 + x^3/6 + x^4/24 + x^5/120 + x^6/720 + x^7/5040
+      + x^8/40320 + x^9/362880)};
+  \addlegendentry{$K = 10$}
+  \addplot[black!50, dashed] coordinates {(0,6.0e-8) (40,6.0e-8)};
+  \node[font=\scriptsize, anchor=south west, text=black!60] at (axis cs:0.5,6.0e-8)
+    {$10^{-2}$ false alarms per search of $1.7\times10^5$ cells};
+\end{semilogyaxis}
+\end{tikzpicture}
+\caption{The probability that a noise-only cell exceeds the threshold $\gamma$
+(in units of the noise power of one correlation) after non-coherent integration
+of $K$ milliseconds. The dashed line is the per-cell probability that gives one
+false alarm in a hundred searches of one PRN's grid; the threshold is where it
+meets the curve of your $K$. A larger $K$ needs a larger $\gamma$, but the signal
+grows in proportion to $K$ while the spread of the noise grows only as
+$\sqrt{K}$.}
+\label{proj:px13_gold:fig:pfa}
+\end{figure}
+
+\projectpart{Milestones}
+
+\begin{enumerate}
+\item The signal simulator and a CPU acquisition by direct correlation for one
+  PRN and one Doppler bin; check the peak position against the truth.
+\item The FFT method on the CPU (FFTW), validated against the direct correlation
+  to rounding for all code phases.
+\item The batched GPU version with cuFFT for all 32 PRNs and 41 bins; agreement
+  with the CPU to rounding, and the time per millisecond of signal.
+\item Non-coherent integration and the threshold: measure $P_{\mathrm{fa}}$ on pure
+  noise for $K = 1, 5, 10$ and compare with Figure~\ref{proj:px13_gold:fig:pfa};
+  then measure the probability of detection against $C/N_0$.
+\item The near-far test: one satellite 20 to 30\,dB stronger than another, and
+  the false peaks its cross-correlation produces in the weak PRN's grid, compared
+  with the bound $t(10) = 65$ of Section~\ref{sec:gold-theory}, that is
+  $20\log_{10}(65/1023) \approx -24$\,dB.
+\item Refinement: after detection, estimate the Doppler to within tens of hertz
+  (by finer bins around the peak, or from the phase change between successive
+  milliseconds) and the code phase to a fraction of a sample by interpolating the
+  peak.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+The simulator is the oracle: every detection must name a PRN that is present, at
+the right code phase (within one sample) and in the right Doppler bin (or its
+neighbor, when the true Doppler lies near a bin edge). On pure noise the number of
+cells above a threshold must agree with $M P_{\mathrm{fa}}(\gamma)$ within its
+statistical error over many trials; a systematic excess means that the noise power
+was estimated wrongly or that the FFT normalization is off by a factor. The GPU and
+CPU correlation grids must agree to rounding, element by element, before any
+statistics are compared. Finally, the probability of detection at a fixed
+$C/N_0$ must rise with $K$, and the loss from a bit flip within the integration
+must appear when you place one there.
+
+\projectpart{Extensions}
+
+\begin{itemize}
+\item Use longer coherent integration (2 to 10\,ms) with a search over the possible
+  bit-transition positions, and measure the gain over non-coherent sums.
+\item Exploit the circular shift theorem: Doppler offsets which are multiples of
+  $f_s/N$ are shifts of the signal spectrum, so one forward FFT serves several
+  bins; quantify the saving and the loss.
+\item Add tracking loops (delay-locked and phase-locked) for the acquired
+  satellites, or apply the same machinery to radar pulse compression; the radar
+  imaging of Section~\ref{sp:sar} is built on the same correlations.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}
+\item K.~Borre, D.~M.~Akos, N.~Bertelsen, P.~Rinder and S.~H.~Jensen, \emph{A
+  Software-Defined GPS and Galileo Receiver: A Single-Frequency Approach},
+  Birkh{\"a}user, 2007. Acquisition and tracking in software, step by step.
+\item E.~D.~Kaplan and C.~J.~Hegarty (eds.), \emph{Understanding GPS/GNSS:
+  Principles and Applications}, 3rd ed., Artech House, 2017. Signal structure,
+  search strategies and detection statistics.
+\item D.~J.~R.~van Nee and A.~J.~R.~M.~Coenen, ``New Fast GPS Code-Acquisition
+  Technique Using FFT'', \emph{Electronics Letters} 27(2), 1991. The parallel
+  code-phase search of Figure~\ref{proj:px13_gold:fig:pipeline}.
+\item P.~Misra and P.~Enge, \emph{Global Positioning System: Signals, Measurements,
+  and Performance}, 2nd ed., Ganga-Jamuna Press, 2006.
+\end{itemize}

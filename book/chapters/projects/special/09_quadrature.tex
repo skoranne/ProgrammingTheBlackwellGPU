@@ -1,0 +1,307 @@
+\section{Adaptive Quadrature of Oscillatory Integrands}\label{sp:quadrature}
+
+A quadrature rule with a fixed set of points is the easiest numerical kernel to put on a GPU; the
+$\pi$ kernel of Chapter~\ref{ch:math} (Section~\ref{ch13:sec:pi}) is one, a single reduction over
+half a billion evaluations. An \emph{adaptive} rule is a different matter. It refines the
+interval where the integrand is difficult and leaves it coarse where it is easy, so the work forms
+a binary tree whose shape depends on the function and is not known in advance. For an integrand
+such as $\sin(1/x)$ on $(0,1]$, which oscillates infinitely often as $x\to0$, the tree is
+extremely unbalanced: a few levels suffice near $x=1$, while near the origin the intervals must
+shrink like $x^2$ to follow the oscillation. The NESL distribution contains an adaptive integrator
+(Section~\ref{nesl:app:nesl-examples}) whose parallel work is a single trapezoidal sum per level
+and whose adaptive loop is a scalar recursion. In this project we make the refinement itself
+parallel: every interval of a level is examined at once, the intervals which need refinement are
+packed into the next level's frontier, and many integrals are refined together, so that the
+unbalanced tree becomes a sequence of dense vectors.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] Compute oscillatory integrals such as $\int_0^1\sin(\omega/x)\,dx$ to an absolute
+  accuracy of $10^{-10}$, for a single $\omega$ and for a batch of thousands of values, by
+  level-synchronous adaptive refinement on the GPU, and compare local and global refinement
+  strategies.
+\item[Builds on.] The $\pi$ kernel and the reproducibility discussion of
+  Chapter~\ref{ch:math}; divergence (Section~\ref{sec:px01-div}); packs, distributes and
+  segmented sums in NESL (Chapters~\ref{ch:nesl}, \ref{ch:nesl-language} and
+  \ref{ch:nesl-runtimes}); CUB's selection and segmented reductions
+  (Section~\ref{cudax:sec:cccl}).
+\item[Axes.] \exAlgo{} \exProg{} \exArch{}
+\item[Deliverables.] A CPU recursive reference; a GPU level-synchronous integrator with Simpson
+  and Gauss--Kronrod rules; a batched version; a report with frontier sizes per level, the number
+  of function evaluations, errors against the exact values, and times.
+\item[How to check.] Closed forms (below), a high-precision reference (\code{mpmath} or Julia's
+  \code{BigFloat}), and the convergence of the error with the tolerance.
+\item[Effort and hardware.] Three weeks; any recent NVIDIA GPU. The algorithm is the same on a
+  multicore CPU, which is a useful second target.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+\emph{The integrals.} With the substitution $t=\omega/x$,
+\[
+  I(\omega) \;=\; \int_0^1 \sin\frac{\omega}{x}\,dx
+  \;=\; \omega\int_\omega^\infty \frac{\sin t}{t^2}\,dt
+  \;=\; \sin\omega - \omega\,\mathrm{Ci}(\omega),
+\]
+where $\mathrm{Ci}(z) = -\int_z^\infty \cos t\,dt/t$ is the cosine integral (integrate by parts
+once). For $\omega=1$ the value is $I(1)=\sin 1-\mathrm{Ci}(1)=0.50406706190692837\ldots$ The
+cosine integral is available in SciPy (\code{scipy.special.sici}), in Julia's
+SpecialFunctions (\code{cosint}) and in \code{mpmath}, so every test case has an exact answer. A
+second integration by parts bounds the contribution of a neighborhood of the origin,
+\[
+  \Bigl|\int_0^\delta \sin\frac1x\,dx\Bigr| \;=\;
+  \Bigl|\int_{1/\delta}^\infty \frac{\sin t}{t^2}\,dt\Bigr| \;\le\; 2\delta^2,
+\]
+so the integrator may stop refining at $x<\delta$ with $\delta$ of the order of $10^{-5}$ for an
+absolute accuracy of $10^{-10}$; but on $[\delta,1]$ the integrand still makes about
+$1/(2\pi\delta)$ oscillations, more than $10^4$, each of which the rule must resolve. Near a point
+$x$ the local wavelength of $\sin(1/x)$ is about $2\pi x^2$, so an interval at depth $d$ (width
+$2^{-d}$) resolves the oscillation only where $2^{-d}\ll x^2$, that is at depth of about
+$2\log_2(1/x)$ and more. That is the unbalanced tree.
+
+\emph{Adaptive Simpson.} On $[a,b]$ with midpoint $m$, Simpson's rule
+$S(a,b)=\frac{b-a}{6}\bigl(f(a)+4f(m)+f(b)\bigr)$ has error $O((b-a)^5f^{(4)})$. Comparing the
+one-panel estimate $S_1=S(a,b)$ with the two-panel estimate $S_2=S(a,m)+S(m,b)$ gives the
+classical error estimate $|S_2-S_1|/15$, and $S_2+(S_2-S_1)/15$ is the Richardson-extrapolated
+value (which is Boole's rule). An interval is \emph{accepted} if $|S_2-S_1|\le 15\,\tau(b-a)$,
+where $\tau$ is a tolerance per unit length, and is otherwise split at $m$; the five function
+values at $a, (a+m)/2, m, (m+b)/2, b$ can be passed down to the children, so each refinement
+costs only two new evaluations.
+
+\emph{Gauss--Kronrod.} The seven-point Gauss rule $G_7$ and its 15-point Kronrod extension
+$K_{15}$ share seven nodes; $K_{15}$ is exact for polynomials of degree 22, and $|K_{15}-G_7|$
+(QUADPACK scales it heuristically) estimates the error of $K_{15}$. Fifteen evaluations per
+interval suit a group of 16 lanes, or a warp handling two intervals.
+
+\emph{Local or global.} The local criterion above decides each interval by itself, which is
+naturally parallel but tends to over-refine, since it divides the tolerance evenly among intervals.
+The global strategy of QUADPACK's \code{QAG} keeps all the intervals in a priority queue and always
+splits the one with the largest error estimate, until the \emph{sum} of the estimates is below the
+tolerance; it uses fewer evaluations but is sequential by construction. A parallel compromise
+splits, at each round, every interval whose estimate exceeds a threshold chosen from the current
+distribution of estimates (for example the top fraction, found by a selection), and this is one of
+the questions the project should answer by measurement. As Lyness, and later Gander and Gautschi,
+discuss, every such estimate can be fooled: an interval may be accepted because $S_1$ and $S_2$
+happen to agree.
+Figure~\ref{sp:quadrature:fig:tree} shows the depths reached by adaptive Simpson on
+$\sin(1/x)$, and also, near $x\approx0.044$, a single interval accepted two levels above its
+neighbors, very probably by such a coincidence.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+  \begin{axis}[name=f, width=0.92\linewidth, height=40mm, xmode=log, log basis x=2,
+      xmin=1/32, xmax=1, ymin=-1.15, ymax=1.15, xticklabels={}, ylabel={$\sin(1/x)$},
+      ytick={-1,0,1}, tick label style={font=\scriptsize}, label style={font=\scriptsize}]
+    \addplot[series1, thin, samples=1200, domain={ln(1/32)}:0, variable=\t]
+      ({exp(\t)}, {sin(deg(1/exp(\t)))});
+  \end{axis}
+  \begin{axis}[at={(f.south west)}, anchor=north west, yshift=-2mm, width=0.92\linewidth,
+      height=34mm, xmode=log, log basis x=2, xmin=1/32, xmax=1, ymin=0, ymax=12,
+      xlabel={$x$}, ylabel={depth}, ytick={0,4,8,12},
+      xtick={0.03125,0.0625,0.125,0.25,0.5,1},
+      xticklabels={$2^{-5}$,$2^{-4}$,$2^{-3}$,$2^{-2}$,$2^{-1}$,$1$},
+      tick label style={font=\scriptsize}, label style={font=\scriptsize}]
+    \addplot[const plot, fill=series3!40, draw=series3] coordinates {
+      (0.03125,10) (0.03220,11) (0.03267,11) (0.03314,10) (0.03409,10) (0.03503,10)
+      (0.03598,10) (0.03693,10) (0.03787,10) (0.03882,10) (0.03976,10) (0.04071,10)
+      (0.04166,10) (0.04260,8) (0.04639,10) (0.04733,10) (0.04828,9) (0.05017,9)
+      (0.05206,9) (0.05396,9) (0.05585,9) (0.05774,9) (0.05963,9) (0.06152,9)
+      (0.06342,9) (0.06531,9) (0.06720,9) (0.06909,8) (0.07288,8) (0.07666,8)
+      (0.08044,8) (0.08423,8) (0.08801,8) (0.09180,7) (0.09937,7) (0.10693,7)
+      (0.11450,7) (0.12207,6) (0.13721,6) (0.15234,6) (0.16748,6) (0.18262,5)
+      (0.21289,5) (0.24316,5) (0.27344,5) (0.30371,5) (0.33398,4) (0.39453,3)
+      (0.51562,3) (0.63672,3) (0.75781,2) (1.0,2)} \closedcycle;
+  \end{axis}
+\end{tikzpicture}
+\caption{Top: $\sin(1/x)$ on $[2^{-5},1]$, with a logarithmic $x$ axis. Bottom: the depth of the
+accepted intervals when recursive adaptive Simpson integrates it on that interval with
+$\tau=10^{-5}$ (51 intervals). The depth grows by about two levels for every halving of $x$,
+as the local wavelength $2\pi x^2$ predicts; continued towards $x=10^{-5}$ the tree is more than
+thirty levels deep on the left and two levels deep on the right. The isolated dip near
+$x\approx0.044$ is an interval accepted early because its two Simpson estimates agreed by
+chance.}
+\label{sp:quadrature:fig:tree}
+\end{figure}
+
+\projectpart{The Problem}
+
+Compute $I(\omega)$ for (a) $\omega=1$, and (b) a batch of $K=1000$ values $\omega_k$ equally
+spaced in $[1,10]$, each to an absolute error of $10^{-10}$, using the truncation bound above
+(scaled for $\omega$) to choose $\delta$. Report, for each strategy (local Simpson, local
+Gauss--Kronrod, and a parallel global variant): the number of function evaluations, the number of
+levels, the frontier size per level, the achieved error against the closed form, and the time. As
+a second family, integrate $\int_0^1 x^\alpha \sin(1/x)\,dx$ for several $\alpha>-1$, which moves
+the difficulty between the oscillation and the singularity, and compare the trees. The results
+must be reproducible: the same input must give the same bits on every run.
+
+\projectpart{Formulation as Nested Data Parallelism}
+
+Level-synchronous refinement turns the tree into a sequence of frontiers
+(Figure~\ref{sp:quadrature:fig:frontier}). An interval carries its endpoints, the function values
+it already has, its integral id and its depth; one level evaluates all the intervals of the
+frontier, accepts some, and produces two children for each of the others:
+\begin{lstlisting}[style=nesl]
+function level(f, ivs, tau) =               % ivs: (id, a, b) triples
+  let est  = {simpson_pair(f, a, b) : (id, a, b) in ivs};       % (S1, S2)
+      ok   = {abs(s2 - s1) <= 15.0 * tau * (b - a)
+                : (s1, s2) in est; (id, a, b) in ivs};
+      acc  = {(id, s2 + (s2 - s1) / 15.0)
+                : (s1, s2) in est; (id, a, b) in ivs; o in ok | o};
+      kids = flatten({[(id, a, (a+b)/2), (id, (a+b)/2, b)]
+                : (id, a, b) in ivs; o in ok | not(o)});
+  in (acc, kids);
+
+function integrate(f, ivs, tau, sums) =
+  if #ivs == 0 then sums
+  else let (acc, kids) = level(f, ivs, tau);
+       in integrate(f, kids, tau, sums <- add_by_id(acc));
+\end{lstlisting}
+Every operation here is one of the primitives of Part~V: an elementwise map over the frontier
+(the rule), a pack of the accepted intervals and a pack of the rejected ones, a distribute that
+doubles each rejected interval into two children (a flatten of pairs), and a reduction of the
+accepted contributions by integral id, which is a segmented sum if the accepted pieces are sorted
+by id, or a scatter-add if they are not. The batch of $K$ integrals costs nothing extra in this
+form: the id is just one more field, and the frontier of all $K$ trees is one vector. The outer
+recursion is sequential, but its depth is the depth of the tree, about forty levels, not its size.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=6mm, y=7mm, font=\scriptsize]
+  % level 0
+  \node[anchor=east] at (-0.3,0.5) {level 0};
+  \draw[fill=series3!40] (0,0) rectangle (16,1); \node at (8,0.5) {$[0,1]$};
+  % level 1
+  \node[anchor=east] at (-0.3,-1.0) {level 1};
+  \draw[fill=series3!40] (0,-1.5) rectangle (8,-0.5);
+  \draw[fill=black!12] (8,-1.5) rectangle (16,-0.5); \node at (12,-1) {accept};
+  % level 2
+  \node[anchor=east] at (-0.3,-2.5) {level 2};
+  \draw[fill=series3!40] (0,-3) rectangle (4,-2);
+  \draw[fill=black!12] (4,-3) rectangle (8,-2); \node at (6,-2.5) {accept};
+  % level 3
+  \node[anchor=east] at (-0.3,-4.0) {level 3};
+  \draw[fill=series3!40] (0,-4.5) rectangle (2,-3.5);
+  \draw[fill=series3!40] (2,-4.5) rectangle (4,-3.5);
+  % packed frontiers
+  \foreach \y/\n/\lab in {0.5/1/{1 interval}, -1.0/1/{1 refined, 1 accepted}, -2.5/1/{1 refined, 1 accepted}, -4.0/2/{2 refined}} {
+    \node[anchor=west] at (16.6,\y) {\lab};
+  }
+  \draw[flow] (4,-0.05) -- (4,-0.45);
+  \draw[flow] (2,-1.55) -- (2,-1.95);
+  \draw[flow] (1,-3.05) -- (1,-3.45);
+  \draw[flow] (3,-3.05) -- (3,-3.45);
+  % frontier vector
+  \begin{scope}[yshift=-46mm]
+    \node[anchor=east] at (-0.3,0.5) {frontier};
+    \foreach \i/\c in {0/series3,1/series3,2/series3,3/series3,4/series2,5/series2,6/series2,7/series4,8/series4,9/series4,10/series4,11/series4}
+      \draw[fill=\c!35] (\i,0) rectangle +(1,1);
+    \node[anchor=west, align=left] at (12.3,0.5) {intervals of integrals 1, 2, 3\\(one vector, ids as a field)};
+    \draw[decorate, decoration={brace, amplitude=4pt, mirror}] (0,-0.1) -- (12,-0.1)
+      node[midway, below=5pt] {map rule $\to$ pack accepted $\to$ segmented sum by id; pack refined $\to$ split in two};
+  \end{scope}
+\end{tikzpicture}
+\caption{Adaptive refinement as a sequence of frontiers. In the tree (top) the intervals near the
+difficult end are refined again and again while the others are accepted; level-synchronous
+execution keeps only the current frontier, packed into a dense vector. With a batch of integrals
+(bottom) the frontiers of all the trees share one vector, and the accepted contributions are
+summed per integral.}
+\label{sp:quadrature:fig:frontier}
+\end{figure}
+
+\projectpart{Getting Started}
+
+Write the recursive adaptive Simpson integrator on the CPU first and reproduce
+Figure~\ref{sp:quadrature:fig:tree}; then write the level-synchronous version on the CPU, with
+explicit frontier arrays, and check that it accepts exactly the same intervals as the recursion
+(it must, for the local criterion, if you pass the tolerance down in the same way). Only then move
+it to the GPU. A few points to settle early:
+\begin{itemize}[leftmargin=1.4em,itemsep=1pt]
+  \item \emph{Frontier storage.} Use a structure of arrays (left end, width, id, and the three or
+    five function values you keep), two buffers which alternate between levels, and a pack with
+    CUB's \code{DeviceSelect::Flagged} or your own warp-aggregated compaction. Store the left end
+    and the width rather than both endpoints: at depth 40 the endpoints of an interval differ in
+    the last bits only.
+  \item \emph{Precision.} The \GB{} runs FP64 at 1/64 of the FP32 rate (Chapter~\ref{ch:gpu}), so
+    it is tempting to evaluate in single precision. Near $x=10^{-5}$ the argument $1/x$ is
+    $10^5$, and an FP32 argument then carries an absolute error of order $10^{-2}$ radians, which
+    makes the sine meaningless; quantify this, and consider FP32 only for the error estimate of
+    the easy intervals, with FP64 for every accepted value.
+  \item \emph{Summation.} Thousands of tiny accepted contributions of both signs must be added;
+    use compensated (Kahan) or pairwise summation, and sort the accepted pieces of each integral
+    by left end before the segmented sum, so that the order, and hence the bits, do not depend on
+    the schedule (Chapter~\ref{ch:math} makes the same point for the $\pi$ kernel).
+  \item \emph{A depth cap.} Stop refining below the cutoff $\delta$ and below a minimum width (say
+    $2^{-45}$ relative to the interval), and report the intervals stopped by the cap separately;
+    they are where the answer may be wrong.
+\end{itemize}
+
+\projectpart{Mapping to Blackwell}
+
+The work per interval is small and the frontier changes size by orders of magnitude between
+levels, so the main design question is the granularity of the launches. At the first levels the
+frontier has a handful of intervals and the GPU is idle; consider doing them on the CPU (on the
+\GB{} the Grace cores share the memory, so there is no copy) and moving to the GPU when the
+frontier exceeds a few thousand. At the deep levels, a persistent kernel which keeps the frontier
+in shared memory, loops over levels inside the kernel, and only spills to global memory when a
+block's frontier overflows avoids a launch per level; compare it with the level-per-launch design
+and with CUDA graphs. For Gauss--Kronrod, map one interval to 16 lanes (15 nodes plus one idle)
+or 32 lanes to two intervals, and reduce with shuffles; for Simpson, one interval per thread is
+natural. Divergence (Section~\ref{sec:px01-div}) is limited, since all lanes evaluate the same rule;
+the irregularity lives entirely in the packs. A thread-block cluster
+(Section~\ref{sec:bw02-cluster}) can share a frontier among its blocks in distributed shared
+memory, which postpones the spill. The tensor cores have no role here, unless you extend the
+project to cubature in many dimensions, where the evaluation of a rule over a batch of boxes can be
+written as a small matrix product. Finally, the same program written in NESL, through one of the
+vector runtimes of Chapter~\ref{ch:nesl-runtimes}, is an excellent test of how well a runtime
+handles many small, shrinking and growing vectors, which is where launch overhead dominates.
+
+\projectpart{Milestones}
+\begin{enumerate}[leftmargin=1.6em,itemsep=1pt]
+  \item CPU recursive Simpson and Gauss--Kronrod; reproduce Figure~\ref{sp:quadrature:fig:tree};
+    errors against the closed form for $\omega=1$.
+  \item CPU level-synchronous version; identical accepted intervals; frontier sizes per level.
+  \item GPU version, one launch per level; the batch of $K=1000$ integrals; reproducibility
+    across runs and block sizes.
+  \item A parallel global strategy (refine the intervals whose estimates are in the top fraction);
+    evaluations and error against the local strategy for the same final accuracy.
+  \item The persistent-kernel or CPU-plus-GPU design; a timing breakdown by level.
+  \item Optional: the $x^\alpha$ family; a version written in NESL.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Every test integral has a closed form, so the achieved error is always known; plot it against the
+requested tolerance, and check that it stays below the tolerance and does not decrease more
+slowly than expected. An integral which is accepted with a small estimated error but a large true
+error is a false acceptance; count them over the batch, and examine one. Check the truncation by
+running with $\delta$ halved: the result must change by less than $2\delta^2/\omega$ (the bound for
+$\sin(\omega/x)$, obtained in the same way). Check conservation of the tree: the accepted
+intervals of each integral must tile $[\delta,1]$ exactly, with no gaps and no overlaps, which a
+sort by left end and a comparison of each right end with the next left end verifies. Finally, the
+CPU and GPU level-synchronous versions, with the same summation order, must agree bit for bit.
+
+\projectpart{Extensions}
+\begin{itemize}[leftmargin=1.4em,itemsep=1pt]
+  \item Remove the difficulty instead of resolving it: substitute $t=\omega/x$, integrate
+    $\omega\sin t/t^2$ period by period on $[\omega,\infty)$, and accelerate the alternating series
+    of period contributions; compare the work with the adaptive method.
+  \item Use a method designed for oscillation, Filon-type or Levin-type quadrature, on the
+    intervals where the adaptive rule needs the most refinement.
+  \item Go to two or three dimensions with adaptive cubature on boxes (a quadtree or octree of
+    regions), which connects with the adaptive meshes of the Part~V suggested project.
+  \item Compare with quasi-Monte Carlo lattice rules, whose quality is measured with the
+    machinery of Section~\ref{sp:spectral}.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}[leftmargin=1.4em,itemsep=1pt]
+  \item J.~N. Lyness, Notes on the adaptive Simpson quadrature routine, \emph{Journal of the ACM}
+    16 (1969), 483--495.
+  \item R.~Piessens, E.~de~Doncker-Kapenga, C.~W. \"Uberhuber and D.~K. Kahaner,
+    \emph{QUADPACK: A Subroutine Package for Automatic Integration}, Springer, 1983.
+  \item W.~Gander and W.~Gautschi, Adaptive quadrature---revisited, \emph{BIT} 40 (2000), 84--101.
+  \item G.~E. Blelloch, Programming parallel algorithms, \emph{Communications of the ACM} 39(3)
+    (1996), 85--97.
+\end{itemize}

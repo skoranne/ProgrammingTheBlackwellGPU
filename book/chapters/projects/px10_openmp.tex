@@ -1,0 +1,236 @@
+% Suggested project for px10_openmp.
+\suggestedproject{Red-Black SOR for the Poisson Equation with Directives}\label{proj:px10_openmp}
+
+The Poisson equation $-\nabla^2 u = f$ is the model problem of numerical
+analysis, and successive over-relaxation (SOR) is one of the oldest methods for
+its discretization. Taken in the natural row-by-row order, SOR is sequential,
+since each point uses the values just updated at its neighbors. Colored like a
+checkerboard, however, the grid splits into two halves, red and black, such that
+every neighbor of a red point is black; all red points can then be updated at
+once, and then all black points. In this project we write red-black SOR with
+OpenMP target directives and with OpenACC, in C++ or in Fortran as you prefer,
+and we compare the two models in the ways this chapter compared them: the mapping
+the compiler chose, the data movement it performed, and the time.
+
+The method suits this chapter well. Each half-sweep is one doubly nested loop,
+the iteration as a whole must keep the grid on the device for thousands of
+sweeps (so the data region is the most important line of the program), and the
+convergence test is a reduction which wants to be done rarely.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A red-black SOR solver for the 2D (then 3D) Poisson equation with
+  Dirichlet boundaries, in OpenMP target and in OpenACC, with the optimal
+  relaxation factor, compared for speed and for the mapping the compilers chose.
+\item[Builds on.] Chapter~\ref{ch:openmp}, in particular
+  Section~\ref{sec:px10-data} on data regions and memory modes and the discussion
+  of loop mappings and \code{-Minfo}.
+\item[Axes.] \exAlgo{} \exProg{} \exArch{}
+\item[Deliverables.] One source with both directive sets selected by the
+  preprocessor (as \code{px10\_omp\_kernels.cpp} does); the \code{-Minfo} reports;
+  plots of the residual against the iteration for several $\omega$, and of time
+  per sweep against the grid size for both models and for a host build.
+\item[How to check.] A manufactured solution with known discretization error of
+  order $h^2$; the iteration counts predicted by the theory of SOR for the model
+  problem; agreement between the OpenMP, OpenACC and host builds.
+\item[Effort and hardware.] Two weeks; the NVIDIA HPC compilers and any recent
+  NVIDIA GPU. The host builds (\code{-mp=multicore}, \code{-acc=multicore}) need
+  only a multicore CPU.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+On the unit square with $N \times N$ interior points and spacing $h = 1/(N+1)$,
+the five-point discretization of $-\nabla^2 u = f$ reads
+\[
+  4u_{i,j} - u_{i-1,j} - u_{i+1,j} - u_{i,j-1} - u_{i,j+1} = h^2 f_{i,j}.
+\]
+Gauss--Seidel solves equation $(i,j)$ for $u_{i,j}$ using the newest values of
+the neighbors, and SOR extrapolates that update by a factor $\omega$:
+\[
+  u_{i,j} \leftarrow (1 - \omega)\,u_{i,j} + \frac{\omega}{4}\bigl(u_{i-1,j} +
+  u_{i+1,j} + u_{i,j-1} + u_{i,j+1} + h^2 f_{i,j}\bigr).
+\]
+Color point $(i,j)$ red when $i + j$ is even and black when it is odd
+(Figure~\ref{proj:px10_openmp:fig:redblack}). Each update reads only points of
+the other color, so a sweep is two fully parallel half-sweeps. The red-black
+ordering is \emph{consistently ordered} in Young's sense, and therefore the
+classical theory holds for it: with $\rho_J = \cos \pi h$ the spectral radius of
+the Jacobi iteration, Gauss--Seidel has $\rho_{GS} = \rho_J^2$, and the optimal
+relaxation factor
+\[
+  \omega_{\mathrm{opt}} = \frac{2}{1 + \sqrt{1 - \rho_J^2}} = \frac{2}{1 + \sin \pi h}
+\]
+gives $\rho_{SOR} = \omega_{\mathrm{opt}} - 1 \approx 1 - 2\pi h$. The number of
+iterations needed to reduce the error by a fixed factor thus grows as $O(N^2)$ for
+Jacobi and Gauss--Seidel but only as $O(N)$ for optimal SOR
+(Figure~\ref{proj:px10_openmp:fig:iters}), and this is what makes SOR worth
+parallelizing at all.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=0.62cm, y=0.62cm]
+  \draw[black!25] (0,0) grid (7,7);
+  \draw[black!70, thick] (0,0) rectangle (7,7);
+  \foreach \i in {1,...,6} \foreach \j in {1,...,6} {
+    \pgfmathparse{mod(\i+\j,2)==0 ? "accent" : "black"}
+    \edef\c{\pgfmathresult}
+    \fill[\c] (\i,\j) circle (3.2pt);
+  }
+  \foreach \i in {0,...,7} {\fill[white, draw=black!60] (\i,0) circle (2.4pt);
+     \fill[white, draw=black!60] (\i,7) circle (2.4pt);}
+  \foreach \j in {1,...,6} {\fill[white, draw=black!60] (0,\j) circle (2.4pt);
+     \fill[white, draw=black!60] (7,\j) circle (2.4pt);}
+  \draw[series1, very thick, rounded corners=2pt] (2.6,3.6) rectangle (3.4,4.4);
+  \foreach \dx/\dy in {-1/0, 1/0, 0/-1, 0/1}
+    \draw[series1, thick, -{Stealth[length=1.6mm]}] (3+\dx*0.85, 4+\dy*0.85) -- (3+\dx*0.25, 4+\dy*0.25);
+  \node[font=\scriptsize, anchor=west, align=left] at (7.6, 5.4)
+    {\textcolor{accent}{$\bullet$} red: $i + j$ even};
+  \node[font=\scriptsize, anchor=west, align=left] at (7.6, 4.5)
+    {$\bullet$ black: $i + j$ odd};
+  \node[font=\scriptsize, anchor=west, align=left] at (7.6, 3.6)
+    {$\circ$ boundary values};
+  \node[font=\scriptsize, anchor=west, align=left, text width=4.6cm] at (7.6, 2.1)
+    {A red update (blue box) reads only its four black neighbors, so all red
+     points may be updated in parallel, and then all black points.};
+\end{tikzpicture}
+\caption{The red-black ordering of the five-point stencil on a grid of
+$6 \times 6$ interior points. The two colors form the two half-sweeps of one SOR
+iteration.}
+\label{proj:px10_openmp:fig:redblack}
+\end{figure}
+
+\projectpart{The Problem}
+
+Solve $-\nabla^2 u = f$ on the unit square with $u = g$ on the boundary for
+$N = 256, 512, \ldots, 8192$, in double precision, to a relative residual
+$\|r\|_2/\|f\|_2 \le 10^{-8}$, with $\omega_{\mathrm{opt}}$ and with a few other
+values of $\omega$. Use the manufactured solution $u = \sin \pi x \sin \pi y$,
+$f = 2\pi^2 \sin \pi x \sin \pi y$, $g = 0$, and a second one with non-zero
+boundary values, such as $u = e^{x} \sin y$ with $f = 0$. Report the time per
+sweep, the number of sweeps, and the total time to solution for each model, and
+the error against the exact solution.
+
+\projectpart{Getting Started}
+
+Store $u$ and $f$ as $(N+2)^2$ arrays including the boundary, and open one data
+region around the whole iteration; the update kernels then name the arrays as
+\code{present}. A half-sweep in OpenMP target form, which visits only the points
+of one color by starting the inner loop at the right parity, might look like this:
+
+\begin{lstlisting}[style=cuda]
+#pragma omp target data map(tofrom: u[0:(N+2)*(N+2)]) map(to: f[0:(N+2)*(N+2)])
+for (int it = 0; it < maxit; ++it) {
+  for (int color = 0; color < 2; ++color) {
+    #pragma omp target teams distribute parallel for collapse(2)
+    for (int i = 1; i <= N; ++i)
+      for (int jj = 0; jj < N / 2; ++jj) {       // N even
+        int j = 1 + 2 * jj + ((i + 1 + color) & 1); // i + j has parity 'color'
+        size_t k = (size_t)i * (N + 2) + j;
+        double gs = 0.25 * (u[k - 1] + u[k + 1] + u[k - (N + 2)] +
+                            u[k + (N + 2)] + h2 * f[k]);
+        u[k] += omega * (gs - u[k]);
+      }
+  }
+  if (it % check_every == 0) { /* residual norm: target reduction(+:...) */ }
+}
+\end{lstlisting}
+
+\noindent The OpenACC version replaces the pragmas by \code{acc data copy(u[...])
+copyin(f[...])} and \code{acc parallel loop collapse(2) present(u, f)}. Note that
+the stride-two access of one color uses only half of every memory transaction, so
+the bandwidth-bound half-sweep reads about twice the bytes it needs. Two remedies
+are worth measuring: storing the red and the black points in two separate arrays
+of $N^2/2$ elements each (a reordering which changes the indexing but not the
+arithmetic), and fusing the black half-sweep of one row with the red half-sweep of
+the row above, which is harder to express with directives. Compute the residual
+only every few dozen sweeps, since it is a full extra pass and a reduction whose
+result must return to the host.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+\begin{loglogaxis}[width=0.78\textwidth, height=5.4cm, xmin=12, xmax=2600,
+    xlabel={$N$ (interior points per side)}, ylabel={iterations for $10^{-6}$},
+    legend pos=north west, legend style={font=\scriptsize},
+    tick label style={font=\scriptsize}, label style={font=\small},
+    log basis x=2]
+  \addplot[series2, thick, mark=*, mark size=1.3pt] coordinates {(16,804) (32,3044)
+    (64,11824) (128,46584) (256,184907) (512,736765) (1024,2941333) (2048,11753871)};
+  \addlegendentry{Jacobi}
+  \addplot[series1, thick, mark=square*, mark size=1.3pt] coordinates {(16,402) (32,1522)
+    (64,5912) (128,23292) (256,92453) (512,368383) (1024,1470667) (2048,5876936)};
+  \addlegendentry{Gauss--Seidel}
+  \addplot[series3, thick, mark=triangle*, mark size=1.6pt] coordinates {(16,37) (32,72)
+    (64,143) (128,284) (256,565) (512,1128) (1024,2254) (2048,4505)};
+  \addlegendentry{SOR, $\omega_{\mathrm{opt}}$}
+\end{loglogaxis}
+\end{tikzpicture}
+\caption{Iterations needed to reduce the error by $10^{-6}$ for the model
+problem, estimated as $\ln 10^{-6}/\ln\rho$ from the spectral radii
+$\rho_J = \cos\pi h$, $\rho_{GS} = \rho_J^2$ and $\rho_{SOR} = \omega_{\mathrm{opt}} - 1$.
+Jacobi and Gauss--Seidel grow as $N^2$, optimal SOR as $N$. These are predictions;
+your measured counts for SOR will be somewhat larger, because its iteration
+matrix is not diagonalizable at $\omega_{\mathrm{opt}}$.}
+\label{proj:px10_openmp:fig:iters}
+\end{figure}
+
+\projectpart{Milestones}
+
+\begin{enumerate}
+\item A serial C++ (or Fortran) reference with the natural ordering and with the
+  red-black ordering; check that the error against the manufactured solution falls
+  as $h^2$, and that the sweeps needed follow Figure~\ref{proj:px10_openmp:fig:iters}.
+\item The OpenMP target version, first without a data region (so that every
+  half-sweep maps the arrays), then with one; time both and count the transfers
+  (with \code{NVCOMPILER\_ACC\_NOTIFY} or an Nsight Systems trace). This is the lesson of
+  Section~\ref{sec:px10-data}, now with numbers of your own.
+\item The OpenACC version from the same source; compare the \code{-Minfo} reports
+  and the time per sweep, and explain any difference by the mapping.
+\item The separated red and black arrays; measure the effective bandwidth of a
+  half-sweep before and after, against the bandwidth of a simple copy kernel.
+\item The residual check as a device reduction every $k$ sweeps; find the $k$ that
+  minimizes time to solution, and run the $\omega$ study.
+\item The 3D seven-point version, whose red-black structure is the same, and the
+  comparison with the host builds.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+All builds (OpenMP target, OpenACC, both multicore variants, and the serial code
+in red-black order) must give the same iterates up to rounding, since the
+red-black update has no race: a red update reads only black values, which no
+thread writes during the red half-sweep. If two builds differ by more than
+rounding, a loop is visiting the wrong color, or a halo is being read before it
+was written. The discretization error for $u = \sin\pi x \sin\pi y$ must fall by a
+factor of four each time $N + 1$ doubles, and the number of SOR iterations at
+$\omega_{\mathrm{opt}}$ must roughly double. A residual that stalls at a level
+well above rounding usually means an error in the boundary values or in the
+scaling by $h^2$.
+
+\projectpart{Extensions}
+
+\begin{itemize}
+\item Use red-black Gauss--Seidel as the smoother of a geometric multigrid
+  V-cycle, and compare the time to solution with SOR; this is the subject of
+  Section~\ref{sp:fdm}.
+\item Use SSOR as a preconditioner for conjugate gradients
+  (Section~\ref{sp:krylov}).
+\item Write the solver a third time in \code{do concurrent} Fortran or C++
+  \code{stdpar}, and add it to the comparison.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}
+\item D.~M.~Young, \emph{Iterative Solution of Large Linear Systems}, Academic
+  Press, 1971. The theory of SOR and consistent orderings.
+\item Y.~Saad, \emph{Iterative Methods for Sparse Linear Systems}, 2nd ed., SIAM,
+  2003. Relaxation methods, multicoloring and their parallel forms.
+\item W.~L.~Briggs, V.~E.~Henson and S.~F.~McCormick, \emph{A Multigrid Tutorial},
+  2nd ed., SIAM, 2000. Why relaxation alone is slow, and how red-black
+  Gauss--Seidel becomes a smoother.
+\item R.~van der Pas, E.~Stotzer and C.~Terboven, \emph{Using OpenMP---The Next
+  Step}, MIT Press, 2017. The device constructs used here.
+\end{itemize}

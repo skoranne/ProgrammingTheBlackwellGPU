@@ -1,0 +1,303 @@
+% Appendix F, special project 02: radix sort from split and scans (Blelloch's NESL
+% formulation; TAOCP Vol. 3, Sec. 5.2.5 theme).
+\section{Radix Sort from Split and Scans}\label{sp:radix}
+
+In Chapter~\ref{ch:basic} I sorted with Batcher's bitonic network, admitted that production GPU
+sorts are radix sorts, and left it there; Section~\ref{cudax:sec:cccl:big} then measured the CUB
+radix sort and found it 58.5 times faster than our network at $2^{26}$ keys. In this project we
+close the gap from the other side. We start from the most elegant parallel sort there is,
+Blelloch's radix sort built from a single primitive, the stable \emph{split} by one bit, which
+needs nothing but two scans and a permutation, and we then make it fast, step by step, until we can
+explain every factor between it and CUB. Along the way we meet the sort as nested data
+parallelism twice: as a sequence of flat operations over the whole array, and as a recursion over
+buckets of irregular size when we sort from the most significant digit downward or sort many
+segments at once.
+
+The theme is Knuth's Section~5.2.5, \emph{sorting by distribution}, of Volume~3, where radix
+sorting is analyzed for the punched-card sorters and the linked lists of its day. The arithmetic of
+that section (how many passes, how large a radix, how much auxiliary storage) is exactly the
+arithmetic of a GPU radix sort; only the costs have moved.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] Sort $2^{20}$ to $2^{28}$ (or more) 32-bit and 64-bit keys, and key--value pairs, by a
+  least-significant-digit radix sort written first as one-bit splits in NESL, then as a sequence of
+  hand-written CUDA kernels with $b$-bit digits; explain the measured gap to CUB; add an MSD
+  variant and a segmented sort.
+\item[Builds on.] Chapter~\ref{ch:basic} (the bitonic network), Section~\ref{cudax:sec:cccl} and
+  in particular Sections~\ref{cudax:sec:cccl:big} and \ref{cudax:sec:cccl:seg} (CUB's scan,
+  radix sort and segmented operations), Chapter~\ref{ch:nesl} and
+  Section~\ref{nesl:sec:runtimes} (flattening and the vector runtimes), Chapter~\ref{ch:bwdata}
+  (bulk copies and clusters), Chapter~\ref{ch:profiling}.
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] The sorts with tests; a table of bytes moved per key and keys per second for
+  every variant; a roofline-style plot that places each variant against the bandwidth bound; a
+  report of about ten pages.
+\item[How to check.] Output non-decreasing and a permutation of the input (the multiset
+  fingerprints of Section~\ref{cudax:sec:cccl:big}); stability checked with pairs; agreement with
+  \code{std::stable\_sort} and with CUB, bit for bit.
+\item[Effort and hardware.] Six weeks; any recent NVIDIA GPU, with CUB from the CUDA toolkit; the
+  NESL version also runs on the CPU back ends.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+\paragraph{Least-significant-digit radix sort.} Write each $w$-bit key as $d=w/b$ digits of $b$
+bits. An LSD radix sort makes $d$ passes, from the least significant digit to the most significant
+one, and each pass sorts the whole array \emph{stably} by the current digit alone. The correctness
+argument is an induction on the passes: after pass $p$ the array is sorted by the $p$ lowest digits,
+because the new pass orders keys by digit $p$, and keys with equal digit $p$ keep their previous
+relative order, which by hypothesis was the order of their lower $p-1$ digits. Stability is thus
+not an optional nicety; without it the induction, and the sort, fail. Each pass costs $O(n+2^b)$
+work, so the whole sort costs $O\bigl((w/b)(n+2^b)\bigr)$, linear in $n$ for fixed $w$; the choice of
+$b$ trades the number of passes against the size of the counting tables, exactly as Knuth's
+analysis of the radix trades passes against piles.
+
+\paragraph{Split.} The case $b=1$ needs no counting tables at all. Let $f_i\in\{0,1\}$ be the
+current bit of key $a_i$. A stable split moves all keys with $f_i=0$ to the front and all keys with
+$f_i=1$ to the back, each group in its original order. The destination of every key follows from
+two exclusive prefix sums:
+\[
+  \mathrm{down}_i = \sum_{j<i}(1-f_j), \qquad
+  \mathrm{up}_i = Z + \sum_{j<i} f_j, \qquad
+  \mathrm{dst}_i = \begin{cases}\mathrm{down}_i & f_i=0,\\ \mathrm{up}_i & f_i=1,\end{cases}
+\]
+where $Z=\sum_j(1-f_j)$ is the number of zero bits. The map $i\mapsto\mathrm{dst}_i$ is a
+permutation, and it preserves the order within each group because the prefix sums are monotone.
+Figure~\ref{sp:radix:fig:split} works through one example. The whole sort is $w$ splits, that is
+$2w$ scans and $w$ permutations; in Blelloch's scan-vector model, where a scan costs as little as
+an elementwise operation, this is $O(w)$ steps of $O(n)$ work, and it is the example with which
+he introduced the model.
+
+\paragraph{Digits of $b$ bits.} With $b>1$ the split generalizes to a \emph{multisplit} into $2^b$
+buckets. Divide the array into tiles of $T$ keys. For every tile $t$ and digit value $v$ count
+$c_{v,t}$, the number of keys of the tile with digit $v$; lay the counts out in \emph{digit-major}
+order, $c_{0,0},c_{0,1},\dots,c_{1,0},\dots$; and take one exclusive scan. The scanned entry
+$s_{v,t}$ is then the position at which the keys of tile $t$ with digit $v$ begin in the output,
+because everything before it is either a smaller digit or the same digit in an earlier tile. A key
+is written to $s_{v,t}$ plus its rank among the keys of its tile with the same digit, a rank which a
+local split inside the tile provides. The table has $2^b\,n/T$ entries, so it stays small as long as
+$2^b\ll T$; with $b=8$ and tiles of a few thousand keys it is a few percent of the keys.
+
+\paragraph{Most-significant-digit radix sort.} Sorting from the top digit down produces $2^b$
+buckets after one pass, each of which can then be sorted independently by the next digit. This is
+a recursion over buckets of very unequal size (a skewed key distribution puts most keys in a few
+buckets), and it needs no stability at all, but it is the natural nested data-parallel sort: every
+level is one segmented multisplit over all live buckets at once, small buckets drop out to a local
+sort, and the recursion ends when every bucket is small or the digits run out.
+
+\paragraph{Keys that are not unsigned integers.} Signed integers sort correctly if we flip the sign
+bit first. IEEE floats sort correctly as unsigned integers if we flip the sign bit of positive
+values and all bits of negative values (and undo both at the end); this maps the order of the
+floats, including $-0<+0$, onto the order of the integers, and puts NaNs at the ends.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=0.95cm, y=0.62cm,
+    cell/.style={draw=black!50, minimum width=0.85cm, minimum height=0.5cm, font=\scriptsize,
+      inner sep=0pt},
+    one/.style={cell, fill=series1!25}, zero/.style={cell, fill=memc}]
+  \def\rowlab#1#2{\node[anchor=east, font=\scriptsize] at (-0.6,#1) {#2};}
+  \rowlab{0}{keys $a$}
+  \rowlab{-1}{bit 0, $f$}
+  \rowlab{-2}{$\mathrm{down}$}
+  \rowlab{-3}{$\mathrm{up}$ ($Z=3$)}
+  \rowlab{-4}{$\mathrm{dst}$}
+  \rowlab{-6.4}{result}
+  \foreach \v/\f [count=\i from 0] in {5/1,7/1,3/1,1/1,4/0,2/0,7/1,2/0} {
+    \ifnum\f=1 \node[one] (k\i) at (\i,0) {\v}; \else \node[zero] (k\i) at (\i,0) {\v}; \fi
+    \node[cell] at (\i,-1) {\f};
+  }
+  \foreach \d [count=\i from 0] in {0,0,0,0,0,1,2,2} { \node[cell] at (\i,-2) {\d}; }
+  \foreach \u [count=\i from 0] in {3,4,5,6,7,7,7,8} { \node[cell] at (\i,-3) {\u}; }
+  \foreach \x/\f [count=\i from 0] in {3/1,4/1,5/1,6/1,0/0,1/0,7/1,2/0} {
+    \ifnum\f=1 \node[one] (d\i) at (\i,-4) {\x}; \else \node[zero] (d\i) at (\i,-4) {\x}; \fi }
+  \foreach \v/\f [count=\i from 0] in {4/0,2/0,2/0,5/1,7/1,3/1,1/1,7/1} {
+    \ifnum\f=1 \node[one] (r\i) at (\i,-6.4) {\v}; \else \node[zero] (r\i) at (\i,-6.4) {\v}; \fi }
+  \foreach \s/\t in {0/3,1/4,2/5,3/6,4/0,5/1,6/7,7/2}
+    \draw[-{Stealth[length=1.4mm]}, black!55] (d\s.south) -- (r\t.north);
+  \node[note, anchor=west] at (8.0,-2) {exclusive scan of $1-f$};
+  \node[note, anchor=west] at (8.0,-3) {$Z$ + exclusive scan of $f$};
+  \node[note, anchor=west] at (8.0,-4) {select by $f$};
+  \node[note, anchor=west] at (8.0,-5.2) {permute};
+\end{tikzpicture}
+\caption{One stable split by bit~0. Two exclusive scans give every key its destination, and one
+permutation moves it there; keys with a zero bit (light) keep their order at the front, keys with a
+one bit (blue) keep theirs at the back. An LSD radix sort repeats this for every bit, or, with
+$b$-bit digits, replaces the two scans by one scan over a digit-major table of per-tile counts.}
+\label{sp:radix:fig:split}
+\end{figure}
+
+\projectpart{The Problem}
+
+Implement and measure, for uniformly random 32-bit keys, 64-bit keys and pairs of 32-bit keys and
+values, at $n=2^{20},2^{22},\dots,2^{28}$:
+\begin{enumerate}[leftmargin=*, itemsep=1pt]
+\item the one-bit split sort in NESL, on one of the book's vector runtimes;
+\item the same algorithm by hand in CUDA, with $w$ passes of (count, scan, scatter);
+\item an LSD sort with $b$-bit digits, $b\in\{2,4,6,8\}$, with tiles ranked in shared memory;
+\item an MSD sort that recurses over buckets and finishes small buckets inside one block;
+\item a segmented sort: $10^{5}$ to $10^{7}$ independent arrays of lengths drawn from a power law,
+  as the rows of a sparse matrix or the adjacency lists of a graph would give.
+\end{enumerate}
+Besides the uniform keys, use at least two adversarial distributions: keys with only a few
+distinct values, and keys whose high bits are constant (an MSD sort makes no progress on them for
+several levels). For every variant report keys per second, the bytes it moves per key (count
+them, from the kernels, before you measure them), and the fraction of the streaming bandwidth of
+Section~\ref{cudax:sec:cccl:big} that this traffic represents.
+
+\projectpart{Formulation as Nested Data Parallelism}
+
+The flat sort is a few lines of NESL. The function \code{plus\_scan} is exclusive, and
+\code{permute(v, i)} writes \code{v[j]} to position \code{i[j]}:
+\begin{lstlisting}[style=nesl]
+function split(v, flags) =
+  let notf  = {if f then 0 else 1 : f in flags};
+      down  = plus_scan(notf);
+      z     = sum(notf);
+      up    = {z + u : u in plus_scan({if f then 1 else 0 : f in flags})};
+      dst   = {if f then u else d : f in flags; u in up; d in down};
+  in permute(v, dst);
+
+function lsd_sort(v, bit, w) =
+  if bit == w then v
+  else lsd_sort(split(v, {(rshift(x, bit) and 1) == 1 : x in v}), bit + 1, w);
+\end{lstlisting}
+Nothing in \code{split} depends on the array being flat, and this is the first payoff of the
+nested model: the segmented sort of item~5 is simply
+\code{\{lsd\_sort(s, 0, w) : s in segs\}}, which the compiler flattens into segmented scans and a
+segmented permutation over all segments at once, however unequal their lengths. The MSD sort is the
+second kind of nesting, a recursion whose parallelism grows level by level:
+\begin{lstlisting}[style=nesl]
+function msd_sort(v, shift) =
+  if #v < 2 or shift < 0 then v
+  else let buckets = {{x in v | (rshift(x, shift) and 255) == d} : d in [0:256]};
+       in flatten({msd_sort(b, shift - 8) : b in buckets});
+\end{lstlisting}
+This version is correct but not work-efficient, and the flaw is instructive: each of the 256
+filters reads all of \code{v}, so a level costs $256n$ work instead of $n$. The flattened
+implementation must replace the 256 filters by one multisplit (a count, a scan and a scatter), and
+then the recursion becomes a loop over levels in which the live buckets form a segmented vector,
+the buckets below a cutoff are packed out to a block-local sort, and the others are split again.
+Writing the efficient form in NESL, with the multisplit as a function of its own, and checking
+that the runtime's work matches $O(n)$ per level, is a part of the project.
+
+\projectpart{Getting Started}
+
+Write the CPU reference first: an LSD sort with 8-bit digits and a counting pass, checked against
+\code{std::stable\_sort} on pairs. Then run the NESL split sort on the smallest size and use it as
+a second reference; its output must be identical. On the GPU, begin with the one-bit sort as three
+kernels per bit: a kernel that computes per-block counts of zero bits, an exclusive scan of the
+block counts (CUB's \code{DeviceScan} is fine at first), and a scatter kernel that recomputes the
+local ranks with a block-wide scan and writes each key to its destination. A sketch of the scatter,
+with the block-wide scan taken from CUB:
+\begin{lstlisting}[style=cuda]
+template <int BLOCK>
+__global__ void split_scatter(const uint32_t *in, uint32_t *out, int bit,
+                              const uint32_t *zero_before, uint32_t Z, uint32_t n) {
+  using Scan = cub::BlockScan<uint32_t, BLOCK>;
+  __shared__ typename Scan::TempStorage tmp;
+  uint32_t i = blockIdx.x * BLOCK + threadIdx.x;
+  uint32_t x = (i < n) ? in[i] : 0;
+  uint32_t f = (i < n) ? (x >> bit) & 1u : 1u;   // padding counts as a one
+  uint32_t zeros_before_me;                      // rank among this block's zeros
+  Scan(tmp).ExclusiveSum(1u - f, zeros_before_me);
+  uint32_t zb  = zero_before[blockIdx.x];        // zeros in earlier blocks
+  uint32_t dst = f ? Z + (i - zb - zeros_before_me)    // ones before me
+                   : zb + zeros_before_me;
+  if (i < n) out[dst] = x;
+}
+\end{lstlisting}
+Note how the number of ones before a key follows from its index and the number of zeros before
+it, so that one scan suffices. Count the traffic of this version before you time it: every bit
+costs at least one read of the keys for counting, one more read and one write for the scatter,
+12~bytes per 32-bit key and bit, or 384~bytes per key for the whole sort, against the 32~bytes per
+key with which Section~\ref{cudax:sec:cccl:big} accounts for CUB. That factor of twelve is the
+first thing your measurements must confirm, and the rest of the project is about removing it.
+
+The pitfalls are familiar ones. The scatter of a one-bit split writes two streams and is nearly
+coalesced; the scatter of an 8-bit digit writes 256 streams, and unless the keys of a tile are
+first sorted locally by digit in shared memory, every warp writes to many scattered segments. The
+digit-major table must be scanned in digit-major order, not tile-major. Padding keys in the last
+tile must go to the end and never be written. Pairs double the scatter traffic, and 64-bit keys
+double the number of passes.
+
+\projectpart{Mapping to Blackwell}
+
+The sort is a bandwidth problem, so the measure of every optimization is bytes per key. Fuse the
+count of the next pass into the scatter of the current one; compute the histograms of all digits in
+a single upfront pass (they depend only on the keys, not on their order); and replace the separate
+scan kernel by a single-pass scan with decoupled look-back, in which each tile publishes its count
+and waits only for its predecessors, the approach of CUB's Onesweep sort (whose kernel
+\code{std::sort} turned into in Chapter~\ref{ch:cxx}). The local ranking of a tile by its digit
+runs in shared memory, of which the \GB{} offers up to 100~KB per SM; within a warp,
+\code{\_\_match\_any\_sync} groups the lanes with equal digits, and a population count of the mask
+below the lane gives each lane its rank among them. Tiles can be brought in by the bulk copies of
+Section~\ref{sec:bw02-bulk}, and the per-tile histograms of a thread-block cluster can be combined
+in distributed shared memory (Section~\ref{sec:bw02-dsmem}) before a single global update, which
+reduces the size of the digit-major table by the cluster size.
+
+The segmented sort is where the NESL back ends earn their keep or fail. Compare the flattened
+\code{\{lsd\_sort(s, 0, w) : s in segs\}} with \code{cub::DeviceSegmentedRadixSort} and with a
+hand-written strategy that sorts segments of up to a warp in registers (with a bitonic network,
+where Chapter~\ref{ch:basic} says networks belong), segments up to a few thousand keys in shared
+memory, and only the rest with global passes. The skewed segments of
+Section~\ref{nesl:sec:segsum} are the case to study. Finally, ask whether the tile model of
+Chapter~\ref{ch:tile} can express any of this: the histogram and the scan of a tile fit it, but the
+scatter is a data-dependent permutation, and Section~\ref{sec:bw05_tile-suits} suggests where the
+boundary lies.
+
+\projectpart{Milestones}
+\begin{enumerate}[leftmargin=*, itemsep=1pt]
+\item CPU references (LSD with 8-bit digits, and \code{std::stable\_sort}) and the NESL split
+  sort on one runtime, all agreeing on pairs.
+\item The one-bit GPU sort; its bytes per key counted and measured; the factor to CUB explained.
+\item $b$-bit digits with local ranking in shared memory, for $b=2,4,6,8$; keys per second against
+  $b$, and the best $b$ for 32-bit and for 64-bit keys.
+\item Fused passes, one upfront histogram and a single-pass scan; within what factor of CUB, and of
+  the bandwidth bound, do you finish?
+\item The MSD sort with a cutoff to block-local sorts, on uniform and adversarial keys.
+\item The segmented sort in three versions (NESL, CUB, hand-written by segment size) on power-law
+  lengths.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Each output must be non-decreasing and a permutation of the input; check the second property with
+the multiset fingerprints of Section~\ref{cudax:sec:cccl:big} (sum, exclusive-or and sum of hashes
+of the keys), which are cheap enough to compute after every pass. Stability is checked with pairs
+whose values are the original indices: among equal keys the values must increase. Since a stable
+sort is unique, every variant (CPU, NESL, CUDA, CUB) must produce the same array bit for bit, pairs
+included, and any difference is a bug. For the floating-point keys, compare with
+\code{std::stable\_sort} under a comparison that orders $-0$ before $+0$, and decide where NaNs
+belong. Finally, check your performance model: the measured time of every variant divided by its
+counted bytes per key must give a bandwidth close to the streaming rate of your GPU; if it does not,
+some traffic has not been counted, and Nsight Compute will tell you where it is.
+
+\projectpart{Extensions}
+\begin{itemize}[leftmargin=*, itemsep=1pt]
+\item Top-$k$ and selection by radix: an MSD pass that keeps only the bucket containing the $k$-th
+  key, the radix version of the selection of Chapter~\ref{ch:nesl-language}.
+\item Sorting strings or variable-length keys by MSD radix, with the buckets as segments.
+\item Use the sort to build the static dictionaries of Section~\ref{sp:cuckoo} (sort, then search)
+  and compare with the hash tables there.
+\item Sort the keys of a sparse matrix assembly (row, column) as 64-bit keys, the preparation step
+  of the finite element project of Section~\ref{sp:fem}.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}[leftmargin=*, itemsep=1pt]
+\item G.~E. Blelloch, \emph{Vector Models for Data-Parallel Computing}, MIT Press, 1990. The
+  scan-vector model, the split operation and the split radix sort.
+\item M.~Zagha and G.~E. Blelloch, \emph{Radix sort for vector multiprocessors}, Supercomputing
+  '91, 1991. Radix sorting with per-processor counting tables, the ancestor of the digit-major
+  scan.
+\item N.~Satish, M.~Harris and M.~Garland, \emph{Designing efficient sorting algorithms for
+  manycore GPUs}, IEEE IPDPS 2009. Local sorting of tiles before the scatter.
+\item D.~Merrill and A.~Grimshaw, \emph{High performance and scalable radix sorting: a case study
+  of implementing dynamic parallelism for GPU computing}, Parallel Processing Letters, 2011.
+\item A.~Adinets and D.~Merrill, \emph{Onesweep: a faster least significant digit radix sort for
+  GPUs}, arXiv:2206.01784, 2022. The single-pass design behind CUB's current sort.
+\item D.~E. Knuth, \emph{The Art of Computer Programming, Volume 3: Sorting and Searching}, 2nd
+  ed., Addison-Wesley, 1998, Section~5.2.5. Sorting by distribution, and the choice of radix.
+\end{itemize}

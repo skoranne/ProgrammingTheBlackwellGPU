@@ -1,0 +1,355 @@
+% Appendix F, special project 11: finite differences, 3D Poisson and heat with geometric multigrid.
+\section{Finite Differences: 3D Poisson and Heat Equations with Geometric Multigrid}\label{sp:fdm}
+
+The finite-difference method is the oldest and the simplest way to turn a partial differential
+equation into arithmetic: lay a grid over the domain, replace each derivative by a difference
+quotient of the grid values, and solve the resulting algebraic system. On a GPU it is also the
+method which maps most directly onto the hardware, since a stencil on a structured grid is a
+regular, coalesced and (alas) memory-bound loop. The difficulty lies elsewhere. For the
+three-dimensional Poisson equation the matrix of the discrete system has a condition number
+which grows like $h^{-2}$, so that a simple iteration such as Jacobi needs $O(h^{-2})$ sweeps,
+conjugate gradients $O(h^{-1})$, and only multigrid solves the system in a number of sweeps
+independent of $h$, that is, in $O(N)$ work for $N$ unknowns. For the heat equation the same
+eigenvalues limit the explicit time step to $O(h^2)$, and the cure is an implicit method whose
+every step is again a Poisson-like solve. In this project we build both solvers on a GPU around
+one geometric multigrid V-cycle, and we pay as much attention to the numerical analysis (order
+of accuracy, stability, boundary conditions, verification) as to the speed. The model problem
+is the one of Section~\ref{cudax:sec:sparse:model}, so that the CUDA-X solvers measured there
+are ready-made competitors.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A second-order finite-difference solver for $-\nabla^2 u = f$ and for
+  $u_t = \kappa \nabla^2 u + f$ on the unit cube, with Dirichlet and Neumann boundaries, using a
+  geometric multigrid V-cycle (and full multigrid) on the GPU; verified convergence orders, and
+  a comparison of time to solution with the library solvers of Chapter~\ref{ch:cudax}.
+\item[Builds on.] Chapters~\ref{ch:devmem} and~\ref{ch:memory} (coalescing, the memory system),
+  Sections~\ref{cudax:sec:sparse:model} to~\ref{cudax:sec:sparse:poisson} (the same model problem
+  with cuSPARSE, cuDSS and AmgX), Chapter~\ref{ch:pot3d} (a production 7-point solver),
+  Sections~\ref{sec:bw02-cluster} and~\ref{sec:bw02-dsmem} (clusters and distributed shared
+  memory), and Chapter~\ref{ch:optimization}.
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] Code for the explicit and implicit heat solvers and the multigrid Poisson
+  solver; a convergence table (error and observed order against $h$ and $\Delta t$); the
+  measured multigrid convergence factor against $h$; a roofline placement of the smoother; time
+  to solution against PCG and AmgX.
+\item[How to check.] Manufactured solutions with observed order $2$ in $h$; the von Neumann
+  stability limit reproduced by experiment; a multigrid convergence factor independent of $h$;
+  agreement with a CPU reference to round-off.
+\item[Effort and hardware.] Four to six weeks; any recent NVIDIA GPU (FP32 throughout is
+  acceptable on GPUs with weak FP64); a CPU version with OpenMP is the reference.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+\paragraph{The discretization.}
+Consider $-\nabla^2 u = f$ on $\Omega = (0,1)^3$ with $u = g$ on $\partial\Omega$. On the grid
+$x_i = ih$, $h = 1/N$, with values $u_{ijk} \approx u(x_i, y_j, z_k)$, the standard 7-point
+approximation of the Laplacian is
+\[
+(\nabla_h^2 u)_{ijk} = \frac{u_{i-1,j,k} + u_{i+1,j,k} + u_{i,j-1,k} + u_{i,j+1,k}
+  + u_{i,j,k-1} + u_{i,j,k+1} - 6\,u_{ijk}}{h^2},
+\]
+shown on the left of Figure~\ref{sp:fdm:fig:stencil}. Taylor expansion of a smooth $u$ gives the
+local truncation error
+\[
+\tau_{ijk} = \nabla_h^2 u - \nabla^2 u = \frac{h^2}{12}\left(u_{xxxx} + u_{yyyy} + u_{zzzz}
+\right) + O(h^4),
+\]
+so the scheme is \emph{consistent} of order two. Consistency alone proves nothing; we also need
+\emph{stability}, here in the form of a bound on $\lVert(-\nabla_h^2)^{-1}\rVert$ independent of
+$h$, which follows from the discrete maximum principle (in the max norm) or from the smallest
+eigenvalue (in the discrete $L^2$ norm). The error $e = u_h - u$ satisfies $-\nabla_h^2 e =
+\tau$, hence $\lVert e\rVert \le \lVert(-\nabla_h^2)^{-1}\rVert\,\lVert\tau\rVert = O(h^2)$:
+consistency plus stability gives convergence, which is the theme of the Lax equivalence theorem
+for time-dependent problems.
+
+The eigenvalues explain everything else in this project. In one dimension the matrix
+$-\nabla_h^2$ with Dirichlet ends has eigenvalues $\lambda_p = (4/h^2)\sin^2(p\pi h/2)$,
+$p = 1, \dots, N-1$, with sine eigenvectors; in three dimensions the eigenvalues are sums of
+three of these. Thus $\lambda_{\min} \approx 3\pi^2$, $\lambda_{\max} \approx 12/h^2$, and the
+condition number is about $4/(\pi^2 h^2)$. A matrix of order $N^3$ with $N = 256$ has a
+condition number near $2.7\times 10^4$, and Jacobi's method reduces the smooth (low $p$) error
+components by a factor of only $1 - O(h^2)$ per sweep.
+
+\paragraph{The heat equation and stability.}
+For $u_t = \kappa\nabla^2 u + f$ the $\theta$-method reads
+\[
+\frac{u^{n+1} - u^n}{\Delta t} = \kappa\nabla_h^2\bigl(\theta u^{n+1} + (1-\theta) u^n\bigr)
++ f^{n+\theta}.
+\]
+With $\theta = 0$ (forward Euler in time, centered in space) each step is one stencil
+application. Von Neumann analysis substitutes a Fourier mode $u^n_{ijk} = G^n e^{\mathrm{i}
+(\xi_1 i + \xi_2 j + \xi_3 k)h}$ and finds the amplification factor
+\[
+G(\xi) = 1 - 4r\sum_{m=1}^{3}\sin^2\!\frac{\xi_m h}{2}, \qquad r = \frac{\kappa\Delta t}{h^2},
+\]
+which lies in $[1 - 12r, 1]$; the scheme is stable if and only if $|G| \le 1$ for all modes, that
+is $r \le 1/6$ (in $d$ dimensions, $r \le 1/(2d)$). This diffusion number plays the part which
+the Courant number plays for hyperbolic equations (the CFL condition of
+Section~\ref{sp:fvm}), but it is far more restrictive: $\Delta t \le h^2/(6\kappa)$, so halving
+$h$ multiplies the number of unknowns by eight and the number of steps by four. With
+$\theta = 1$ (backward Euler) $G = 1/(1 + 4r\sum\sin^2)$, which lies in $(0,1]$ for every
+$\Delta t$; the scheme is unconditionally stable, first order in time, and damps the stiff
+high-frequency modes strongly (it is L-stable). With $\theta = 1/2$ (Crank--Nicolson) it is
+second order in time and unconditionally stable, but $G \to -1$ for the highest modes when $r$ is
+large, so that rough initial data produce slowly decaying oscillations; a few backward Euler
+steps at the start are the usual remedy. Every implicit step solves
+\[
+\bigl(I - \theta\kappa\Delta t\,\nabla_h^2\bigr)\,u^{n+1} = \text{(known right-hand side)},
+\]
+a shifted Poisson problem whose condition number is about $1 + 12\theta r$, smaller than that of
+the Poisson matrix, and for which the same multigrid cycle works even better.
+
+\paragraph{Boundary conditions.}
+Dirichlet values are known, so they move to the right-hand side (or live in a layer of boundary
+points which the stencil reads but never writes). A Neumann condition $\partial u/\partial n = g$
+on the face $x = 0$ is imposed to second order by a ghost point: the centered difference
+$(u_{1,j,k} - u_{-1,j,k})/(2h) = -g_{jk}$ (the outward normal points in $-x$) gives
+$u_{-1,j,k} = u_{1,j,k} + 2hg_{jk}$, and the boundary value $u_{0,j,k}$ becomes an unknown. A
+one-sided first-order difference instead would quietly reduce the global order to one, which is
+exactly the kind of error that a convergence study catches and a picture of the solution does
+not. If all boundaries are Neumann, the Poisson problem is singular: a solution exists only if
+$\int_\Omega f + \oint_{\partial\Omega} g = 0$ (integrate $-\nabla^2 u = f$ and use the
+divergence theorem), it is unique only up to a constant, and the solver must project the
+constant out of the right-hand side and the iterate (fix the mean to zero).
+
+\paragraph{Multigrid.}
+Weighted Jacobi with $\omega = 6/7$ reduces every error component whose frequency is high
+on the grid (at least one $\xi_m h \ge \pi/2$) by a factor of at least $5/7$ per sweep, whatever
+$h$ is, while it hardly touches the smooth components. Red-black Gauss--Seidel, which updates the
+points with $i+j+k$ even and then those with $i+j+k$ odd, smooths better still and each half
+sweep is perfectly parallel. A smooth error, however, can be represented on a grid of spacing
+$2h$, where it is less smooth and where the problem has an eighth of the unknowns. The two-grid
+correction is
+\[
+u \leftarrow S^{\nu_1}u,\quad r = f + \nabla_h^2 u,\quad
+A_{2h}e_{2h} = R\,r,\quad u \leftarrow u + P e_{2h},\quad u \leftarrow S^{\nu_2}u,
+\]
+with $S$ the smoother, $R$ the restriction and $P$ the prolongation; applying the same idea to
+the coarse equation recursively gives the V-cycle of Figure~\ref{sp:fdm:fig:stencil}. On the
+vertex-centered grids of this project ($N = 2^\ell$) the usual choices are trilinear
+interpolation for $P$ and full weighting $R = \tfrac18 P^{T}$, which averages the $27$ fine
+points around a coarse point with weights $8, 4, 2, 1$ (over $64$) for the center, the faces,
+the edges and the corners. The coarse operator $A_{2h}$ may be the 7-point stencil rediscretized
+on the coarse grid (simple, and what I recommend first) or the Galerkin product $RA_hP$ (a
+27-point stencil, better suited to variable coefficients). Since each coarser grid has one eighth
+of the points, a V-cycle costs about $8/7$ of the work on the finest grid, and its convergence
+factor is bounded independently of $h$; full multigrid (FMG), which starts on the coarsest grid
+and interpolates each solution up as the first guess on the next finer grid, reaches the level
+of the discretization error in $O(N^3)$ work in total. It is pointless to iterate beyond that
+level: an algebraic error of $10^{-12}$ on a grid whose discretization error is $10^{-5}$ buys
+nothing.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm, z={(0.45cm,0.32cm)},
+  pt/.style={circle, draw=black!70, fill=devc, inner sep=1.6pt},
+  ctr/.style={circle, draw=black, fill=accent, inner sep=2pt}]
+  % grid lines through the center, in three directions
+  \draw[black!35] (-1.3,0,0) -- (1.3,0,0);
+  \draw[black!35] (0,-1.3,0) -- (0,1.3,0);
+  \draw[black!35] (0,0,-1.6) -- (0,0,1.6);
+  \draw[black!20, dashed] (-1,-1,0) rectangle (1,1,0);
+  \node[ctr, label={[font=\scriptsize, inner sep=1pt]above right:$-6$}] at (0,0,0) {};
+  \foreach \p/\l/\w in {{(1,0,0)}/{i{+}1}/below, {(-1,0,0)}/{i{-}1}/below,
+                        {(0,1,0)}/{j{+}1}/left, {(0,-1,0)}/{j{-}1}/left,
+                        {(0,0,1.4)}/{k{+}1}/right, {(0,0,-1.4)}/{k{-}1}/right}
+    \node[pt, label={[font=\scriptsize, text=black!75]\w:$\l$}] at \p {};
+  \node[font=\scriptsize, align=center] at (0,-2.0,0)
+    {weights $1/h^2$ on the six\\ neighbors, $-6/h^2$ at the center};
+  % V-cycle on the right
+  \begin{scope}[xshift=4.0cm, yshift=1.3cm]
+    \foreach \l/\y in {0/0, 1/-0.8, 2/-1.6, 3/-2.4}
+      \draw[black!25] (-0.3,\y) -- (4.9,\y);
+    \node[font=\scriptsize, anchor=east] at (-0.35,0) {$h$};
+    \node[font=\scriptsize, anchor=east] at (-0.35,-0.8) {$2h$};
+    \node[font=\scriptsize, anchor=east] at (-0.35,-1.6) {$4h$};
+    \node[font=\scriptsize, anchor=east] at (-0.35,-2.4) {$8h$};
+    \coordinate (a0) at (0,0);   \coordinate (a1) at (0.75,-0.8);
+    \coordinate (a2) at (1.5,-1.6); \coordinate (a3) at (2.3,-2.4);
+    \coordinate (b2) at (3.1,-1.6); \coordinate (b1) at (3.85,-0.8);
+    \coordinate (b0) at (4.6,0);
+    \draw[flow] (a0) -- (a1); \draw[flow] (a1) -- (a2); \draw[flow] (a2) -- (a3);
+    \draw[flow] (a3) -- (b2); \draw[flow] (b2) -- (b1); \draw[flow] (b1) -- (b0);
+    \foreach \c in {a0,a1,a2,b2,b1,b0} \node[pt] at (\c) {};
+    \node[rectangle, draw=black, fill=memc, inner sep=2.5pt] at (a3) {};
+    \node[font=\scriptsize, text=black!75] at (0.6,0.35) {smooth $\nu_1$};
+    \node[font=\scriptsize, text=black!75] at (4.0,0.35) {smooth $\nu_2$};
+    \node[font=\scriptsize, text=black!75, anchor=east] at (1.05,-1.25) {restrict $R$};
+    \node[font=\scriptsize, text=black!75, anchor=west] at (3.55,-1.25) {prolong $P$};
+    \node[font=\scriptsize, text=black!75] at (2.3,-2.85) {coarsest: solve};
+  \end{scope}
+\end{tikzpicture}
+\caption{Left: the 7-point stencil of the discrete Laplacian at grid point $(i,j,k)$ in three
+dimensions. Right: one multigrid V-cycle over four levels; circles are smoothing steps, the
+square is the (nearly exact) solve on the coarsest grid, downward arrows restrict the residual
+and upward arrows interpolate and add the correction.}
+\label{sp:fdm:fig:stencil}
+\end{figure}
+
+\projectpart{The Problem}
+
+Solve, on the unit cube with $N = 64, 128, 256$ and (memory permitting) $512$:
+\begin{enumerate}[itemsep=1pt, label=(\alph*)]
+\item the Poisson problem $-\nabla^2 u = f$ with Dirichlet data, and with Neumann data on two
+  opposite faces, for a manufactured solution, by V-cycles and by FMG, to the level of the
+  discretization error;
+\item the heat equation to a final time $T$ by forward Euler (at $r$ just below and just above
+  $1/6$), backward Euler and Crank--Nicolson, the implicit steps warm-started from $u^n$ and
+  solved by one or two V-cycles each.
+\end{enumerate}
+For $N = 512$ one FP64 array occupies 1\,GiB, and the solver needs the solution, the right-hand
+side and the residual on the finest grid plus about one seventh more for the coarse grids;
+choose FP32 for the largest case if your GPU has less memory, and use it as an occasion to
+measure what precision the discretization error actually needs. Report for each case the error
+in the max norm and in the discrete $L^2$ norm, the observed order, the multigrid convergence
+factor, the time per V-cycle and the time to solution.
+
+\projectpart{Formulation as nested data parallelism}
+
+A single structured grid is flat data parallelism and needs no flattening, but the multigrid
+\emph{hierarchy} is a nested sequence: a sequence of levels, each a sequence of points, of
+lengths $(N-1)^3, (N/2-1)^3, \dots$. Stored as one segmented vector, the operations which touch
+every level (initialization, norms of the residual on every level for a diagnostic, the
+smoothing of independent problems on many small grids) become single segmented operations, and
+the coarse levels, which are individually far too small to occupy a GPU, can be batched across
+many independent problems (many right-hand sides, or the subdomains of a domain decomposition).
+Red-black ordering is a \code{pack} by the parity of $i+j+k$. In NESL notation one smoothing
+half-sweep over all points of one color is just
+\begin{lstlisting}[style=nesl]
+function rb_half(u, f, h2, color) =
+  { if parity(p) == color
+      then (f[p]*h2 + sum({u[q] : q in nbrs(p)})) / 6.0
+      else u[p]
+    : p in [0:#u] }
+\end{lstlisting}
+and the interesting question, which you may answer with the back ends of
+Chapter~\ref{ch:nesl-backends}, is how close the compiled code comes to the hand-written kernel
+when \code{nbrs} is expressed as index arithmetic rather than as a gather.
+
+\projectpart{Getting Started}
+
+Write the 1D and 2D multigrid solvers of Briggs, Henson and McCormick first, on the CPU, in a
+few dozen lines of Julia each; most bugs in multigrid (a wrong scaling of the restriction, a
+coarse grid with the wrong $h$, a sign error in the residual) are easier to find in one
+dimension, where you can plot the error after each step. Then go to 3D on the CPU, then to the
+GPU. Store each level as an $(N+1)^3$ array including the boundary layer, with $i$ the fastest
+index, so that a warp reads consecutive $i$ and boundary points need no special case in the
+stencil. The GPU code needs five kernels: the smoother, the residual, the restriction, the
+interpolate-and-correct, and a norm (a CUB reduction, Section~\ref{cudax:sec:cccl}). A first
+smoother follows.
+\begin{lstlisting}[style=cuda]
+// One red-black Gauss-Seidel half sweep, -lap(u) = f, Dirichlet layer at 0 and n.
+__global__ void rb_gs(double* u, const double* f, int n, double h2, int color) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x + 1;
+  int j = blockIdx.y * blockDim.y + threadIdx.y + 1;
+  int k = blockIdx.z + 1;
+  if (i >= n || j >= n || k >= n) return;
+  if (((i + j + k) & 1) != color) return;        // global parity, not per block
+  const size_t sx = 1, sy = n + 1, sz = (size_t)(n + 1) * (n + 1);
+  size_t p = i * sx + j * sy + k * sz;
+  u[p] = (h2 * f[p] + u[p - sx] + u[p + sx] + u[p - sy] + u[p + sy]
+                    + u[p - sz] + u[p + sz]) / 6.0;
+}
+\end{lstlisting}
+The early return for the wrong color wastes half the threads; a better layout stores the two
+colors in separate arrays, or lets each thread update two points of the same color. Expect these
+pitfalls. The coarse levels hold too little work for the GPU: below about $16^3$ points the
+launch overhead dominates, so stop the hierarchy at $8^3$ or $4^3$ and solve there with many
+sweeps in a single block (or capture the whole V-cycle in a CUDA graph,
+Section~\ref{sec:bw07-s5}). The error equation on a coarse grid has \emph{homogeneous}
+boundary conditions even when the original problem does not. With Neumann faces the ghost
+values have to be refreshed before every smoothing and residual evaluation, on every level. And
+measure convergence by the residual reduction per cycle, not by the change in $u$, which can be
+small while the error is large.
+
+\projectpart{Mapping to Blackwell}
+
+The smoother and the residual read about three words and write one per point for about ten
+flops, an arithmetic intensity of roughly $0.3$ flop per byte in FP64 even with perfect reuse
+of the neighbors in cache, so the roofline of Chapter~\ref{ch:optimization} places them firmly
+under the bandwidth roof, and the goal is to approach the bandwidth of a copy. The classical
+technique is 2.5D blocking (Micikevicius): a thread block owns an $(x,y)$ tile in shared memory
+with a one-point halo and marches in $z$, keeping the $z-1$, $z$ and $z+1$ values of its column
+in registers. On Blackwell the tile and halo can be fetched by TMA (Chapter~\ref{ch:bwdata}),
+whose out-of-bounds fill provides the zero halo of a homogeneous Dirichlet boundary for free;
+thread-block clusters can exchange halos through distributed shared memory
+(Section~\ref{sec:bw02-dsmem}) instead of through L2. Beyond single kernels, the large gain is
+\emph{fusion}: two smoothing half sweeps, the residual and the restriction can be computed in
+one pass over a tile (temporal blocking), which removes most of the traffic of a V-cycle on the
+fine grid. Multigrid in FP32 used as a preconditioner for FP64 conjugate gradients, or inside
+FP64 iterative refinement, halves the traffic at no loss of final accuracy, and is the
+structured-grid analogue of the mixed-precision ideas of Chapter~\ref{ch:bwtensor}. Compare
+your solver with PCG and AmgX as set up in Section~\ref{cudax:sec:sparse:poisson}, and with the
+Jacobi-preconditioned CG of POT3D in Chapter~\ref{ch:pot3d}; a portable version in Fortran
+\code{do concurrent} or C++ \code{std::for\_each} (Chapter~\ref{ch:iso}) is a good contrast to the
+hand-tuned kernel.
+
+\projectpart{Milestones}
+
+\begin{enumerate}[itemsep=1pt]
+\item CPU 1D and 2D multigrid with a convergence factor independent of $h$; a 3D CPU version
+  with OpenMP as the reference.
+\item The explicit heat solver on the GPU: a naive kernel, then shared-memory tiling; the
+  stability limit $r = 1/6$ reproduced by experiment.
+\item The GPU V-cycle with red-black smoothing, Dirichlet then Neumann boundaries, and FMG;
+  convergence factor and order of accuracy as in Checking Your Work.
+\item Implicit heat steps (backward Euler and Crank--Nicolson) with warm-started V-cycles;
+  measure the cost per unit of simulated time against the explicit solver at equal accuracy.
+\item Optimization: 2.5D blocking, kernel fusion along the V-cycle, CUDA graphs for the coarse
+  levels, FP32 smoothing; a roofline plot and a comparison with PCG and AmgX.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+The method of manufactured solutions (MMS) is the standard tool of code verification, and it is
+simple: choose a smooth function $u^\ast$, compute $f = -\nabla^2 u^\ast$ analytically (or with
+a computer algebra system, such as Symbolics.jl), set $g = u^\ast$ on the boundary, solve, and
+compare with $u^\ast$. A good $u^\ast$ exercises every term and every boundary, so avoid
+functions which vanish identically on the boundary or which the scheme reproduces exactly
+(polynomials of degree three or less are reproduced exactly by the 7-point stencil). For example
+$u^\ast = e^{xy}\sin(\pi z) + x^2$ gives $f = -(x^2 + y^2 - \pi^2)e^{xy}\sin(\pi z) - 2$. With
+errors $E_h$ and $E_{h/2}$ on two successive grids, the observed order is
+$p = \log_2(E_h/E_{h/2})$, which must approach $2$ in both norms; an order of one points to a
+first-order boundary treatment, and an order which degrades on fine grids to an algebraic error
+not driven below the discretization error. For the heat equation use the exact solution
+$u = e^{-14\pi^2\kappa t}\sin(\pi x)\sin(2\pi y)\sin(3\pi z)$, or a manufactured one with a
+time-dependent forcing, and measure the temporal order by refining $\Delta t$ with $h$ fixed and
+small: one for backward Euler, two for Crank--Nicolson. For the solver itself, the measured
+factor $\rho = (\lVert r_k\rVert/\lVert r_0\rVert)^{1/k}$ of the V-cycle should be about the
+same for $N = 64$ and $N = 512$ (for red-black smoothing with $\nu_1 = \nu_2 = 2$ expect roughly
+an order of magnitude per cycle), and FMG with one V-cycle per level should give an error within
+a small factor of the discretization error. Finally, run the explicit scheme at $r = 0.17$: the
+instability appears as a growing checkerboard pattern, the highest mode, exactly as the
+amplification factor predicts.
+
+\projectpart{Extensions}
+
+\begin{itemize}[itemsep=1pt]
+\item Variable coefficients $-\nabla\cdot(a\nabla u) = f$ with a coefficient which jumps by
+  several orders of magnitude: observe how geometric multigrid degrades, and try Galerkin
+  coarse operators or the algebraic multigrid of Section~\ref{sp:krylov}.
+\item Anisotropic grid spacing ($h_z \ll h_x$): point smoothers fail; implement line smoothing
+  (a batch of tridiagonal solves, which the suggested project of Chapter~\ref{ch:foundations}
+  builds) or semicoarsening.
+\item The fourth-order compact 19-point (Mehrstellen) scheme, and Richardson extrapolation, with
+  the convergence study repeated.
+\item Several GPUs by domain decomposition, with halos exchanged by NCCL or NVSHMEM
+  (Section~\ref{cudax:sec:nccl}).
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}[itemsep=1pt]
+\item W.~L.~Briggs, V.~E.~Henson and S.~F.~McCormick, \emph{A Multigrid Tutorial}, 2nd ed.,
+  SIAM, 2000.
+\item U.~Trottenberg, C.~W.~Oosterlee and A.~Sch\"uller, \emph{Multigrid}, Academic Press, 2001.
+\item R.~J.~LeVeque, \emph{Finite Difference Methods for Ordinary and Partial Differential
+  Equations: Steady-State and Time-Dependent Problems}, SIAM, 2007.
+\item P.~J.~Roache, ``Code verification by the method of manufactured solutions'',
+  \emph{Journal of Fluids Engineering} \textbf{124} (2002), 4--10.
+\item P.~Micikevicius, ``3D finite difference computation on GPUs using CUDA'', \emph{Proc.\
+  2nd Workshop on General Purpose Processing on Graphics Processing Units (GPGPU-2)}, ACM, 2009.
+\end{itemize}

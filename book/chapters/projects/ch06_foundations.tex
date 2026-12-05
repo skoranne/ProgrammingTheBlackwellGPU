@@ -1,0 +1,275 @@
+\suggestedproject{Linear Recurrences as Scans}\label{proj:ch06_foundations}
+
+In this chapter we placed the prefix sum in the class NC, next to addition and
+sorting, and we drew a reduction as a tree of depth $\log_2 n$
+(Fig.~\ref{ch06:fig:tree}). In this project we apply that fact to a family of
+loops which, at first sight, look as sequential as a loop can be, namely the
+\emph{linear recurrences}, in which every new value depends on the one before it.
+A first-order recursive (IIR) filter, a Fibonacci-like sequence and the forward
+sweep of a tridiagonal solver all belong to this family. The key observation,
+due to Kogge and Stone, is that the step of a linear recurrence is an affine map,
+that the composition of affine maps is associative, and that an associative
+operator is all that a scan needs. Thus a loop with a carried dependence becomes
+a scan of depth $O(\log n)$, at the price of some extra arithmetic; the
+tridiagonal system, which needs a second idea (cyclic reduction), becomes a
+sequence of $O(\log n)$ data-parallel steps.
+
+I chose this project for the foundations chapter because it is the clearest
+illustration of the trade which the class NC describes: we give up the minimum
+amount of work in exchange for a small depth, and we must then find out, by
+measurement, whether the machine rewards the trade.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] Turn three sequential recurrences (a first-order IIR filter, a
+  second-order integer recurrence, and a tridiagonal solve) into scans or
+  reductions of logarithmic depth, run them on the GPU, and measure when the
+  parallel formulation beats a sequential loop and how its rounding behaves.
+\item[Builds on.] Chapter~\ref{ch:foundations}: Amdahl's law
+  (Eq.~\ref{ch06:eq:amdahl}), the class NC and Fig.~\ref{ch06:fig:tree}, data
+  layout (Fig.~\ref{ch06:fig:layout}) and the strategies for identifying
+  parallelism; the CUB scan of Section~\ref{cudax:sec:cccl:big}.
+\item[Axes.] \exAlgo{} \exProg{} \exArch{}
+\item[Deliverables.] A CPU reference and a GPU code for each recurrence, a
+  \code{RESULT} line with a check value per run in the style of the suite, and
+  a short report with tables of time against $n$, the speed-up over one and over
+  all CPU threads, and the error against a higher-precision reference.
+\item[How to check.] Sequential loops in double (or exact integer) arithmetic;
+  closed forms (the impulse response of the filter, fast matrix powering for the
+  integer recurrence, a tridiagonal system built from a known solution).
+\item[Effort and hardware.] Two to three weeks; any recent NVIDIA GPU, with an
+  OpenMP version on the host as the CPU fallback.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Consider the first-order recurrence
+\begin{equation}
+  x_i = a_i\,x_{i-1} + b_i, \qquad i = 1,\dots,n, \qquad x_0 \text{ given}.
+  \label{proj:ch06_foundations:eq:rec}
+\end{equation}
+Step $i$ is the affine map $f_i(x) = a_i x + b_i$, which we represent by the pair
+$(a_i, b_i)$. Applying $f_i$ after $f_j$ gives
+\begin{equation}
+  (a_i, b_i) \circ (a_j, b_j) = (a_i a_j,\; a_i b_j + b_i),
+  \label{proj:ch06_foundations:eq:op}
+\end{equation}
+which is again a pair, and since the composition of functions is associative, so
+is $\circ$. Note that it is \emph{not} commutative, and a scan must therefore
+respect the order of its operands. The inclusive scan of
+$(a_1,b_1),\dots,(a_n,b_n)$ under $\circ$, with the later element on the left,
+yields the prefix maps $F_i = f_i\circ\cdots\circ f_1 = (A_i, B_i)$, and then
+$x_i = A_i x_0 + B_i$ is an independent computation for every index. The
+first-order low-pass filter $y_i = \alpha y_{i-1} + (1-\alpha) u_i$ is the case
+$a_i = \alpha$, $b_i = (1-\alpha)u_i$.
+
+The same reasoning applies to a recurrence of order $k$, once we write its state
+as a vector of $k$ consecutive values; the step is then a $k\times k$ matrix (plus
+a vector, if the recurrence is inhomogeneous), and the operator is the matrix
+product. For the Fibonacci-like recurrence $F_{i+1} = p F_i + q F_{i-1}$ the step
+is
+\begin{equation}
+  \begin{pmatrix} F_{i+1} \\ F_i \end{pmatrix}
+  = \begin{pmatrix} p & q \\ 1 & 0 \end{pmatrix}
+    \begin{pmatrix} F_i \\ F_{i-1} \end{pmatrix},
+\end{equation}
+and a scan of $2\times2$ matrices yields every term. In order to keep the
+arithmetic exact (the last of the strategies listed in this chapter) we compute
+modulo a prime $P < 2^{31}$, so that every product fits into 64 bits.
+
+The tridiagonal system $a_i x_{i-1} + b_i x_i + c_i x_{i+1} = d_i$, with
+$a_1 = c_n = 0$, is solved on a CPU by the Thomas algorithm, whose forward sweep
+is a \emph{nonlinear} recurrence. \emph{Cyclic reduction}, introduced by Hockney,
+takes a different path. Each even equation $i$ is combined with its neighbors
+$i-s$ and $i+s$ (with $s=1$ at first) so as to eliminate $x_{i-s}$ and
+$x_{i+s}$. With $k_1 = a_i/b_{i-s}$ and $k_2 = c_i/b_{i+s}$ the new coefficients
+are
+\begin{equation}
+\begin{aligned}
+  a_i' &= -a_{i-s}\,k_1, \qquad c_i' = -c_{i+s}\,k_2,\\
+  b_i' &= b_i - c_{i-s}\,k_1 - a_{i+s}\,k_2, \qquad
+  d_i' = d_i - d_{i-s}\,k_1 - d_{i+s}\,k_2,
+\end{aligned}
+\label{proj:ch06_foundations:eq:cr}
+\end{equation}
+which is again a tridiagonal system, in half the unknowns, coupling equations at
+distance $2s$. After $\log_2 n$ levels a single equation remains; it is solved,
+and the eliminated unknowns are recovered level by level from
+$x_i = (d_i - a_i x_{i-s} - c_i x_{i+s})/b_i$
+(Fig.~\ref{proj:ch06_foundations:fig:cr}). Every level is a data-parallel step
+over the equations of that level, the total work is $O(n)$, and the depth is
+about $2\log_2 n$. Parallel cyclic reduction (PCR) applies
+Eq.~\ref{proj:ch06_foundations:eq:cr} to \emph{every} equation at every level;
+it needs no back-substitution, its depth is $\log_2 n$, and its work is
+$O(n\log n)$. For diagonally dominant matrices cyclic reduction, like the Thomas
+algorithm, needs no pivoting.
+
+\projectpart{The Problem}
+
+Implement and measure the following, for $n = 2^{10}$ to $2^{26}$ (or as far as
+the memory of your GPU allows).
+\begin{enumerate}[label=(\roman*), itemsep=1pt]
+\item A first-order IIR filter, in single and in double precision, of a random
+  signal $u_i\in[-1,1]$ generated by \code{mix64}, with $\alpha = 0.9$ and
+  $\alpha = 0.9999$, both as one long signal and as a batch of $m$ signals of
+  length $n/m$.
+\item The recurrence $F_{i+1} = pF_i + qF_{i-1} \bmod P$ for all $i\le n$, with
+  the check value $\sum_i F_i \bmod P$.
+\item Batches of tridiagonal systems, $m$ systems of size $n/m$ for $m = 1$ up to
+  $m = n/64$, with $b_i = 4$ and $a_i = c_i = -1$ perturbed randomly so that the
+  matrix stays strictly diagonally dominant, and right-hand sides built from a
+  known solution.
+\end{enumerate}
+For each, report the time per element, the GPU speed-up over one CPU thread and
+over all of them, and the maximum relative error against the reference.
+
+\projectpart{Getting Started}
+
+Begin with the CPU references; they are three loops of a few lines each, and
+every later result is compared with them. For the GPU versions of (i) and (ii)
+the quickest route is a library scan with a user-defined operator, such as
+\code{thrust::inclusive\_scan} or \code{cub::DeviceScan::\allowbreak
+InclusiveScan}, applied to an array of pairs:
+
+\begin{lstlisting}[style=cuda]
+struct Aff { double a, b; };              // the map x -> a*x + b
+struct Compose {                          // apply l first, then r
+  HD Aff operator()(const Aff &l, const Aff &r) const {
+    return Aff{ r.a * l.a, r.a * l.b + r.b };
+  }
+};
+// d_f[i] = {a_i, b_i}; after the scan d_f[i] = {A_i, B_i}
+thrust::inclusive_scan(thrust::device, d_f, d_f + n, d_f, Compose());
+// then, one thread per i:  x[i] = d_f[i].a * x0 + d_f[i].b
+\end{lstlisting}
+
+\noindent Note the order of the operands. The library combines an earlier
+partial result \code{l} with a later one \code{r}, and
+Eq.~\ref{proj:ch06_foundations:eq:op} must be applied with \code{r} on the
+outside. A wrong order goes unnoticed when all $a_i$ are equal, and for this
+reason you should test with random $a_i$ from the start. When this works, write
+your own scan (each block scans a tile in shared memory with warp shuffles, the
+tile totals are scanned, and the totals are applied back to the tiles) and
+compare it with the library.
+
+For (iii), write one kernel per reduction level and one per substitution level,
+in the manner of the bitonic sort of Chapter~\ref{ch:basic}, with the host
+looping over the levels. Keep the four coefficient arrays as separate arrays
+(SoA, Fig.~\ref{ch06:fig:layout}), and note that the stride $s$ doubles at every
+level, so that the accesses of the deeper levels are scattered. Small systems
+($n/m \le 1024$) fit into shared memory entirely, and one block can then solve
+one system, with \code{\_\_syncthreads()} between the levels.
+
+Expect three pitfalls. First, a scan of pairs moves twice the data of the
+original loop and does about twice its arithmetic, so a memory-bound scan will
+not beat a sequential loop by the full factor of the thread count. Second, the
+coefficients $A_i = \prod_{j\le i} a_j$ of a long IIR scan underflow to zero for
+$|\alpha|<1$; this is harmless, since the filter forgets its initial value, but
+it shows up as denormal operands in a profile. Third, cyclic reduction as
+written needs $2^k$ (or $2^k-1$) equations; pad the system with identity rows
+($b_i=1$, $a_i=c_i=d_i=0$) instead of writing special cases.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=0.9cm, y=0.9cm, font=\scriptsize]
+  \foreach \i in {1,...,8} {
+    \node[mem, minimum width=6mm, minimum height=5mm, inner sep=1pt] (l0\i) at (\i,3) {$\i$};
+  }
+  \foreach \i in {2,4,6,8} {
+    \node[dev, minimum width=6mm, minimum height=5mm, inner sep=1pt] (l1\i) at (\i,1.8) {$\i$};
+  }
+  \foreach \i in {4,8} {
+    \node[dev, minimum width=6mm, minimum height=5mm, inner sep=1pt] (l2\i) at (\i,0.6) {$\i$};
+  }
+  \node[dev, minimum width=6mm, minimum height=5mm, inner sep=1pt, fill=gpu!55] (l38) at (8,-0.6) {$8$};
+  \foreach \i/\l/\r in {2/1/3,4/3/5,6/5/7} {
+    \draw[flow] (l0\l) -- (l1\i); \draw[flow] (l0\i) -- (l1\i); \draw[flow] (l0\r) -- (l1\i);
+  }
+  \draw[flow] (l07) -- (l18); \draw[flow] (l08) -- (l18);
+  \draw[flow] (l12) -- (l24); \draw[flow] (l14) -- (l24); \draw[flow] (l16) -- (l24);
+  \draw[flow] (l16) -- (l28); \draw[flow] (l18) -- (l28);
+  \draw[flow] (l24) -- (l38); \draw[flow] (l28) -- (l38);
+  \node[note, anchor=east] at (0.4,3) {level 0, $s=1$};
+  \node[note, anchor=east] at (0.4,1.8) {level 1, $s=2$};
+  \node[note, anchor=east] at (0.4,0.6) {level 2, $s=4$};
+  \node[note, anchor=east] at (0.4,-0.6) {solve one equation};
+  \draw[accent, thick, -{Stealth[length=2mm]}] (9.0,-0.6) -- (9.0,3)
+    node[midway, right, note, text=accent, align=left] {back-\\substitution:\\ $x_i$ from\\ $x_{i\pm s}$};
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}] (1,-1.1) -- (8,-1.1)
+    node[midway, below=5pt, note] {$\log_2 n$ reduction levels, each one data-parallel step over the surviving equations};
+\end{tikzpicture}
+\caption{Cyclic reduction of a tridiagonal system of eight equations. At every
+level each surviving (even) equation absorbs its two neighbors at distance $s$
+(Eq.~\ref{proj:ch06_foundations:eq:cr}), which halves the system; the eliminated
+unknowns are then recovered in reverse order. Parallel cyclic reduction instead
+keeps all $n$ equations at every level.}
+\label{proj:ch06_foundations:fig:cr}
+\end{figure}
+
+\projectpart{Milestones}
+
+\begin{enumerate}[itemsep=1pt]
+\item CPU references for (i)--(iii), with check values: the sum of the outputs,
+  and for (iii) the maximum error against the known solution. Add an OpenMP
+  version of each batched case, with one system or signal per iteration.
+\item The library scan for (i) and (ii) on the GPU, agreeing with the references
+  (exactly, for (ii)).
+\item Your own three-phase scan; compare it with the library at $n = 2^{26}$ and
+  report the effective bandwidth (bytes of pairs read and written per second).
+\item Cyclic reduction and PCR for the batched tridiagonal systems, first with one
+  level per launch, then with one block per system in shared memory for the
+  small systems.
+\item A table, for each problem, of the size $n$ (or batch count $m$) above which
+  the GPU wins, with an explanation of the points below it in the spirit of
+  Amdahl's law: how much of the time is launch overhead, and how much is the
+  extra work of the parallel form.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+The IIR filter driven by the impulse $u_1 = 1$, $u_i = 0$ otherwise, with
+$y_0 = 0$, has the response $y_i = (1-\alpha)\alpha^{i-1}$, which tests the scan
+without any rounding in the input. For the integer recurrence, any single term
+can be checked on the host by raising the step matrix to a power by repeated
+squaring; and for $p=q=1$ the sequence modulo a prime $P \ne 5$ is periodic,
+with a period dividing $P-1$ when $P\equiv\pm1 \pmod 5$ and dividing $2(P+1)$
+when $P\equiv\pm2 \pmod 5$, which your output must exhibit. The error of the
+floating-point scan grows with $\log_2 n$ and with the closeness of $\alpha$ to
+1; plot it against $n$ for both values of $\alpha$, and compare it with the error
+of the sequential loop in single precision against the double-precision
+reference (it is not obvious in advance which of the two is the more accurate).
+For the tridiagonal solver, the residual $\lVert d - T x\rVert_\infty$ and the
+error against the known solution should both be within a small multiple of the
+machine epsilon (times the condition number, for the error).
+
+\projectpart{Extensions}
+
+\begin{itemize}[itemsep=1pt]
+\item Express the Thomas forward sweep $c'_i = c_i/(b_i - a_i c'_{i-1})$ as a
+  scan of $2\times2$ matrices (a continued fraction), normalize the products to
+  prevent overflow, and compare its accuracy with that of cyclic reduction.
+\item A second-order IIR section (a biquad) is a recurrence of order two;
+  implement a cascade of biquads with $3\times3$ affine steps and compare it with
+  an FFT-based FIR approximation of the same response.
+\item Use the scan in segmented form, so that one launch filters many signals of
+  different lengths; this leads to the segmented primitives of
+  Chapter~\ref{ch:nesl} and to the radix sort of Section~\ref{sp:radix}.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}[itemsep=1pt]
+\item P.~M. Kogge and H.~S. Stone, \emph{A parallel algorithm for the efficient
+  solution of a general class of recurrence equations}, IEEE Transactions on
+  Computers C-22(8), 1973. The recursive-doubling formulation of
+  Eq.~\ref{proj:ch06_foundations:eq:op}.
+\item G.~E. Blelloch, \emph{Prefix Sums and Their Applications}, Technical Report
+  CMU-CS-90-190, Carnegie Mellon University, 1990. Scans with user-defined
+  operators, including the solution of linear recurrences.
+\item R.~W. Hockney, \emph{A fast direct solution of Poisson's equation using
+  Fourier analysis}, Journal of the ACM 12(1), 1965. The origin of cyclic
+  reduction.
+\item Y.~Zhang, J.~Cohen and J.~D. Owens, \emph{Fast tridiagonal solvers on the
+  GPU}, Proceedings of PPoPP, 2010. Cyclic reduction, PCR and hybrids measured on
+  GPUs.
+\end{itemize}

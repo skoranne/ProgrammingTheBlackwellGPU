@@ -1,0 +1,288 @@
+\suggestedproject{A Multigrid-Preconditioned PFSS Solver}\label{proj:ch20b_pot3d}
+
+In this chapter we ran POT3D as its authors wrote it, with conjugate
+gradients preconditioned by the inverse diagonal, and we observed that the
+medium grid needs 2002 iterations where the small one needs 832. That growth
+is no accident of the problem. The number of iterations of point-Jacobi CG
+grows in proportion to the number of grid points along one direction, so
+every refinement of the mesh costs twice: more points per iteration, and more
+iterations. Multigrid removes the second factor. In this project we write our
+own potential-field source-surface (PFSS) solver for the spherical shell,
+with a finite-volume discretization which we derive ourselves, and we
+precondition CG with a geometric multigrid V-cycle; the goal is an iteration
+count which stays nearly constant as the grid is refined, and a total time
+which beats the point-Jacobi solver of the chapter on the larger grids.
+
+The spherical shell makes this harder than the multigrid of a textbook cube,
+and that is what makes it instructive. Near the poles the cells become long
+and thin in longitude, the discrete operator becomes strongly anisotropic,
+and the pointwise smoothers on which simple multigrid relies stop working
+there. We shall meet this difficulty head on, with line relaxation along
+longitude, which brings in the tridiagonal solves of
+Section~\ref{proj:ch06_foundations}.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] Solve Laplace's equation in a spherical shell, with a given
+  radial field on the inner sphere and $\phi=0$ on the source surface, by CG
+  preconditioned with a geometric multigrid V-cycle, on the GPU.
+\item[Builds on.] The formulation of POT3D in this chapter, the iteration
+  counts and times of Table~\ref{tab:pot3d-gb10}, and the blocked dot
+  products of the section on correctness; AmgX
+  (Section~\ref{cudax:sec:sparse:amgx}).
+\item[Axes.] \exAlgo{} \exProg{} \exArch{}
+\item[Deliverables.] A CPU reference and a GPU solver (CUDA C++ or CUDA.jl),
+  a table of iterations and time for point-Jacobi CG and MG-CG on three or
+  four grids, a convergence plot of the error against the analytic solution,
+  and a short report.
+\item[How to check.] An analytic PFSS solution for any spherical harmonic,
+  second-order convergence of the error, identical iteration counts on CPU
+  and GPU, and the symmetry of the preconditioner.
+\item[Effort and hardware.] Three to four weeks; any recent NVIDIA GPU, and
+  the CPU version is complete on its own for grids up to about $10^6$
+  points.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+\paragraph{The PFSS model.} As in the chapter, $\mathbf B=\nabla\phi$ and
+$\nabla^2\phi=0$ in the shell $r_0\le r\le r_1$, where $r_0$ is the solar
+surface and $r_1$ the \emph{source surface}, commonly taken at $2.5$ solar
+radii. At $r_0$ the radial field is prescribed,
+$\partial\phi/\partial r=B_r(\theta,\varphi)$, a Neumann condition; at $r_1$
+the field is required to be purely radial, so that $\phi$ is constant there,
+and we set $\phi(r_1)=0$, a Dirichlet condition. In spherical coordinates
+\[
+  \nabla^2\phi = \frac{1}{r^2}\frac{\partial}{\partial r}
+     \Bigl(r^2\frac{\partial\phi}{\partial r}\Bigr)
+   + \frac{1}{r^2\sin\theta}\frac{\partial}{\partial\theta}
+     \Bigl(\sin\theta\frac{\partial\phi}{\partial\theta}\Bigr)
+   + \frac{1}{r^2\sin^2\theta}\frac{\partial^2\phi}{\partial\varphi^2} .
+\]
+
+\paragraph{An analytic solution.} For a boundary field which is a single
+spherical harmonic, $B_r(r_0,\theta,\varphi)=Y_\ell^m(\theta,\varphi)$, the
+solution is $\phi=\bigl(a\,r^\ell+b\,r^{-(\ell+1)}\bigr)Y_\ell^m$. The
+condition at $r_1$ gives $b=-a\,r_1^{2\ell+1}$, and the condition at $r_0$
+gives
+\begin{equation}
+  a = \Bigl(\ell\,r_0^{\ell-1} + (\ell+1)\,r_1^{2\ell+1}\,r_0^{-(\ell+2)}\Bigr)^{-1} .
+  \label{proj:ch20b_pot3d:eq:exact}
+\end{equation}
+For $\ell=1$ this is a dipole, $\phi=a\,(r-r_1^3/r^2)\cos\gamma$ with
+$a=1/(1+2r_1^3/r_0^3)$, where $\gamma$ is the angle from the dipole axis; a
+tilted axis gives the validation case of the chapter.
+
+\paragraph{Finite volumes.} We use a cell-centered grid with $n_r\times
+n_\theta\times n_\varphi$ cells, uniform in $r$, $\theta\in[0,\pi]$ and
+$\varphi\in[0,2\pi)$. Integrating $\nabla^2\phi$ over a cell turns it into
+the sum of the fluxes through its six faces, each the area of the face times
+the difference quotient across it. With $\Delta(\cdot)$ denoting the
+difference between the two ends of a cell, the areas are
+\[
+  A_r = r^2\,\Delta(-\cos\theta)\,\Delta\varphi,\qquad
+  A_\theta = \sin\theta\,\Delta\!\bigl(\tfrac{r^2}{2}\bigr)\,\Delta\varphi,\qquad
+  A_\varphi = \Delta\!\bigl(\tfrac{r^2}{2}\bigr)\,\Delta\theta ,
+\]
+evaluated on the face, and the distances across the faces are $\Delta r$,
+$r\,\Delta\theta$ and $r\sin\theta\,\Delta\varphi$. Since the flux from cell
+$c$ into cell $c'$ uses the same coefficient as the flux from $c'$ into $c$,
+the matrix is symmetric, and with the Dirichlet condition at $r_1$ its
+negative is positive definite, so CG applies. Note what happens at the poles:
+the faces at $\theta=0$ and $\theta=\pi$ have $\sin\theta=0$, hence zero
+area, and the regularity condition of the chapter is built into the
+discretization without any special code.
+
+\paragraph{The anisotropy.} Compare the coupling of a cell to its neighbors
+in latitude and in longitude. The ratio of the two coefficients is about
+$\bigl(\Delta\theta/(\sin\theta\,\Delta\varphi)\bigr)^2$, which is of order
+one at the equator, but in the first row of cells, where
+$\sin\theta\approx\Delta\theta/2$, it is about $(2/\Delta\varphi)^2$; for
+$n_\varphi=256$ this exceeds $6000$. A point smoother such as damped Jacobi
+or Gauss--Seidel reduces error components which oscillate in the strongly
+coupled direction only very slowly, and so a plain V-cycle loses its
+efficiency near the poles. The classical remedy is \emph{line relaxation}:
+solve exactly for all the unknowns of a ring of constant $(r,\theta)$ at
+once, which is a periodic tridiagonal system of $n_\varphi$ unknowns.
+
+\paragraph{Multigrid as a preconditioner.} A V-cycle smooths the error on
+the fine grid, restricts the residual to a grid with half as many cells in
+each direction, solves the coarse problem (recursively, by another V-cycle),
+interpolates the correction back and smooths again. For use inside CG the
+preconditioner must be symmetric and positive definite. This holds if the
+restriction is a scaled transpose of the prolongation, and the
+post-smoother is the adjoint of the pre-smoother: damped Jacobi with the same
+weight on both sides, or red--black Gauss--Seidel in the order red, black
+before the coarse-grid correction and black, red after it.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[scale=1.25]
+  % meridional quarter slice: theta from 0 (top, along the axis) to 90 deg
+  \fill[devc] (90:1) arc (90:0:1) -- (0:2.5) arc (0:90:2.5) -- cycle;
+  \foreach \t in {0,11.25,...,90} \draw[black!45] (90-\t:1) -- (90-\t:2.5);
+  \foreach \r in {1,1.375,...,2.5} \draw[black!45] (90:\r) arc (90:0:\r);
+  \fill[memc] (90:1) arc (90:78.75:1) -- (78.75:2.5) arc (78.75:90:2.5) -- cycle;
+  \draw[black!45] (90:1) -- (90:2.5);
+  \draw[accent, very thick] (0,1) -- (0,2.5);
+  \draw[black!70, thick] (90:1) arc (90:0:1);
+  \draw[black!70, thick] (90:2.5) arc (90:0:2.5);
+  \draw[flow, black!50] (0,0) -- (0,2.9) node[note, anchor=south] {axis ($\theta=0$)};
+  \node[note, text=accent, anchor=east] at (-0.05,1.85) {pole face:\\area 0};
+  \node[note, anchor=north] at (1.75,-0.05) {equator};
+  \node[note, anchor=north] at (1,-0.05) {$r_0$};
+  \node[note, anchor=north] at (2.5,-0.05) {$r_1$};
+  \node[note, anchor=west] at (1.25,2.55) {thin wedges:\\strong coupling\\in $\varphi$};
+  \node[note, anchor=west] at (0.0,0.2) {$\partial_r\phi=B_r$};
+  \node[note] at (2.65,1.1) {$\phi=0$};
+\end{tikzpicture}\hfill
+\begin{tikzpicture}[x=0.75cm, y=0.85cm,
+  lv/.style={circle, draw=black!70, fill=devc, inner sep=1.8pt},
+  cs/.style={circle, draw=black!70, fill=series1, inner sep=2.2pt}]
+  \foreach \l/\h in {0/h,1/2h,2/4h,3/8h} \node[note, anchor=east] at (-0.4,-\l) {$\h$};
+  \node[lv] (a0) at (0,0) {};  \node[lv] (a1) at (1,-1) {};
+  \node[lv] (a2) at (2,-2) {}; \node[cs] (c)  at (3,-3) {};
+  \node[lv] (b2) at (4,-2) {}; \node[lv] (b1) at (5,-1) {};
+  \node[lv] (b0) at (6,0) {};
+  \draw[flow] (a0) -- (a1); \draw[flow] (a1) -- (a2); \draw[flow] (a2) -- (c);
+  \draw[flow] (c) -- (b2); \draw[flow] (b2) -- (b1); \draw[flow] (b1) -- (b0);
+  \node[note] at (1.85,-0.55) {smooth,\\restrict};
+  \node[note] at (4.15,-0.55) {prolong,\\smooth};
+  \node[note, anchor=north] at (3,-3.15) {coarse solve};
+  \node[note] at (3,0.6) {one V-cycle = one application of $M^{-1}$ in PCG};
+\end{tikzpicture}
+\caption{Left: a meridional slice through a quarter of the cell-centered
+shell grid (eight cells in $\theta$, four in $r$). The cells next to the axis
+(shaded) are thin wedges, whose faces at the pole have zero area; their
+coupling in longitude, out of the page, is thousands of times stronger than
+in latitude, which is why the smoother needs line relaxation there. Right:
+one V-cycle over four levels, used as the preconditioner of CG.}
+\label{proj:ch20b_pot3d:fig:grid}
+\end{figure}
+
+\projectpart{The Problem}
+
+Take $r_0=1$, $r_1=2.5$, and grids of $32\times64\times128$,
+$64\times128\times256$ and $128\times256\times512$ cells in
+$(r,\theta,\varphi)$; the first two have the same numbers of unknowns as the
+small and medium problems of the chapter (262{,}144 and 2{,}097{,}152). Use
+the tilted dipole, and a sum of a few harmonics up to $\ell=8$, as boundary
+data, with the analytic solution \eqref{proj:ch20b_pot3d:eq:exact} as the
+reference. Stop CG when the relative residual falls below $10^{-9}$, and
+report the iterations, the time, the time per iteration and the error
+against the analytic solution, for point-Jacobi CG and for MG-CG, on the CPU
+and the GPU.
+
+\projectpart{Getting Started}
+
+Store $\phi$ and every work vector as a dense array with $\varphi$ fastest,
+so that the longitude lines are contiguous and periodic. Precompute the seven
+coefficients per cell (or, better, the few one-dimensional arrays from which
+they are products: functions of $r$, of $\theta$, and of both), since the
+chapter measured POT3D as memory bound, and every byte we do not load is
+time saved. Write the operator, the smoother and the transfer operators as
+separate kernels first, all with one thread per cell, and fuse later.
+
+\begin{lstlisting}[style=julia]
+# One V-cycle as a preconditioner: z = M^{-1} r on level l (sketch).
+function vcycle!(z, r, lev, l)
+    L = lev[l]
+    if l == length(lev)                     # coarsest grid: a few thousand cells
+        coarse_solve!(z, r, L)              # e.g. 50 Jacobi-CG steps, or dense
+        return z
+    end
+    fill!(z, 0)
+    smooth!(z, r, L, :forward)              # red-black, or phi-line in polar rows
+    res = L.tmp;  residual!(res, r, z, L)   # res = r - A z
+    rc  = lev[l+1].rhs;  restrict!(rc, res, L)    # sum of the 8 children
+    zc  = lev[l+1].sol;  vcycle!(zc, rc, lev, l+1)
+    prolong_add!(z, zc, L)                  # piecewise constant (P = R^T, scaled)
+    smooth!(z, r, L, :backward)             # adjoint order keeps M symmetric
+    return z
+end
+\end{lstlisting}
+
+The coarse operators are most easily obtained by rediscretizing on the
+coarse grid, which is legitimate because our geometry coarsens exactly (two
+cells in each direction merge into one cell of the same shell).
+Piecewise-constant prolongation, with the sum of the eight children as
+restriction, is the simplest pair which keeps $R$ the transpose of $P$, but
+for a second-order equation it is too crude: the orders of the two
+transfers should add up to more than two, and with this pair they add up to
+exactly two. Expect the V-cycle to converge more slowly than it should, and
+move to trilinear prolongation, with its transpose as restriction, once the
+rest of the solver works. Note that
+the first row of cells next to each pole stays a row of wedges on every
+level, and so the anisotropy does not go away by coarsening. For the line
+smoother, one thread per ring with the Thomas algorithm and a
+Sherman--Morrison correction for the periodic coupling is the simplest
+start; with $n_\varphi=512$ and a few hundred rings per level the device is
+poorly occupied, and cyclic reduction across the threads of a block is the
+better choice. Apply line relaxation only in the few rows nearest the poles,
+where it is needed, and a point smoother elsewhere.
+
+Expect the convergence to stall if the preconditioner is not quite
+symmetric; a quick test is to check $\langle M^{-1}u,v\rangle=\langle
+u,M^{-1}v\rangle$ for random $u$ and $v$ before you trust any iteration
+count.
+
+\projectpart{Milestones}
+\begin{enumerate}
+\item The finite-volume operator on the CPU, with point-Jacobi CG; the error
+  against \eqref{proj:ch20b_pot3d:eq:exact} must fall at second order, and
+  the iteration counts must grow roughly in proportion to $n_\theta$.
+\item Multigrid as a stand-alone solver with a point smoother: measure the
+  convergence factor per V-cycle, and observe its deterioration as
+  $n_\varphi$ grows.
+\item Line relaxation in $\varphi$ near the poles; MG-CG with an iteration
+  count which stays nearly constant over the three grids.
+\item The GPU version, with every level on the device. Coarse levels are too
+  small to fill it; measure how much of the V-cycle goes to the coarsest
+  three levels, and try solving them on the CPU, or in one kernel with a
+  single block.
+\item Fusion (smoother with residual, restriction with residual) and the
+  blocked dot products of the chapter, so that CPU and GPU runs give the same
+  bits; compare with point-Jacobi CG and with AmgX on the same matrix.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+The analytic solution is the main check, and the error must fall by about
+four with every halving of the cell size; if it falls by two, a boundary
+condition is first-order (most often the half-cell distance at $r_1$, or the
+flux at $r_0$). Point-Jacobi CG and MG-CG must reach the same solution to the
+tolerance of the stopping criterion. A constant boundary field
+$B_r=\text{const}$ gives a purely radial solution, $\phi=c\,(1/r_1-1/r)$
+with $c=r_0^2 B_r$, which must come out independent of $\theta$ and
+$\varphi$ to rounding error; any dependence on longitude near the poles
+points to a mistake in the wedge cells. Finally, use the chapter's own
+standard: identical iteration counts on CPU and GPU, and identical bits once
+the reductions have a fixed shape.
+
+\projectpart{Extensions}
+\begin{itemize}
+\item \emph{Real data.} Drive the solver with a synoptic magnetogram (the
+  POT3D distribution includes the input format), and compare with POT3D's own
+  solution on the same grid.
+\item \emph{Non-uniform grids.} Production grids are refined toward the
+  solar surface and in active regions; the finite-volume form handles this
+  unchanged, but the coarsening must follow the refinement.
+\item \emph{Other domains, other solvers.} Section~\ref{sp:fdm} treats
+  geometric multigrid on Cartesian grids in depth, and Section~\ref{sp:krylov}
+  compares Krylov methods and preconditioners more broadly; either is a
+  natural continuation.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}
+\item W.~L. Briggs, V.~E. Henson and S.~F. McCormick, \emph{A Multigrid
+  Tutorial}, 2nd ed., SIAM, 2000.
+\item U.~Trottenberg, C.~W. Oosterlee and A.~Sch\"uller, \emph{Multigrid},
+  Academic Press, 2001 (anisotropic problems and line relaxation).
+\item Y.~Saad, \emph{Iterative Methods for Sparse Linear Systems}, 2nd ed.,
+  SIAM, 2003.
+\item K.~H. Schatten, J.~M. Wilcox and N.~F. Ness, ``A model of
+  interplanetary and coronal magnetic fields'', \emph{Solar Physics} 6,
+  1969, 442--455.
+\end{itemize}

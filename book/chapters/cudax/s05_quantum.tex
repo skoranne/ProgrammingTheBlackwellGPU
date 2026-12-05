@@ -136,7 +136,7 @@ with one exception. A CNOT reads and writes only the half of the vector whose
 control bit is set, so its time is half that of a Hadamard (the 415--448~GB/s
 of the table count the full vector, while the bytes actually moved are
 208--224~GB/s); but with the target on qubit~0 the two amplitudes of a pair are
-neighbours in memory and the control is the next bit, and this access pattern
+neighbors in memory and the control is the next bit, and this access pattern
 costs it dearly: 80--84~GB/s of useful traffic. At 20 qubits the 8~MiB vector
 stays in the 24~MB L2 cache and the apparent bandwidth rises to 658--733~GB/s.
 
@@ -225,7 +225,7 @@ does, round by round with the targets interleaved.
   label=cudax:lst:build]{../src/cudax/quantum/sv_cudaq_scaling.py}
 
 Our test circuit has 10 layers; every layer applies $R_y R_z$ to each qubit and
-a CNOT to every other neighbouring pair, alternating between even and odd
+a CNOT to every other neighboring pair, alternating between even and odd
 pairs, so an $n$-qubit instance has $20n$ rotations and about $5n$ CNOTs (595
 gates at 24 qubits), and after 10 layers the state is thoroughly entangled. We
 time \code{observe} of $Z_0$, that is, the whole simulation plus one expectation

@@ -1,0 +1,239 @@
+% Suggested project for Chapter 5 (Data transfer between host and device).
+\suggestedproject{Out-of-Core Filtering of a Long Recording}\label{proj:ch05_transfer}
+
+In this project we filter a signal which is too large to fit in the memory we
+allow the GPU to use, and we do it at a speed set by the transfers rather than
+by the arithmetic. This is the situation for which the first edition taught
+double buffering of DMA transfers on the SPE, and Chapter~\ref{ch:transfer}
+showed its GPU counterparts: pinned buffers, asynchronous copies on streams,
+and managed memory. The chapter measured each of them on the triad, a kernel
+so light that the transfers decided everything. A finite impulse response
+(FIR) filter applied with the fast Fourier transform is a better test, since
+its arithmetic per sample can be varied over a wide range by changing the
+length of the filter, and so we can move a real program from the regime in
+which the copies dominate to the one in which the kernel does, and watch
+where overlap helps.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A streaming FIR filter, by direct convolution and by
+  overlap-save with cuFFT, for a recording several times larger than a fixed
+  device-memory budget, with transfers overlapped with computation, and a
+  comparison with managed and mapped memory.
+\item[Builds on.] Chapter~\ref{ch:transfer}: the kinds of memory of
+  Figure~\ref{fig:transfer-kinds}, the copy rates of Table~\ref{tab:gpumisc},
+  the composed times of Table~\ref{tab:transfer-total}, and the section on
+  pinned, asynchronous and managed memory; the cuFFT paragraph of
+  Chapter~\ref{ch:libraries}.
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] The program; a timeline (from Nsight Systems where
+  available) showing the overlap; a table of samples per second against filter
+  length, chunk size and number of buffers, for each kind of memory; a model of
+  the pipeline compared with the measurements.
+\item[How to check.] Impulse and tone responses against the designed filter;
+  a direct double-precision convolution on the CPU over windows which include
+  the chunk boundaries; independence of the result from the chunk size.
+\item[Effort and hardware.] Three weeks; any recent NVIDIA GPU (a discrete
+  card makes the budget real, an integrated one makes the comparison with
+  zero-copy interesting); a CPU version with FFTW or a direct loop is the
+  fallback.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+An FIR filter with $M$ taps $h_0,\ldots,h_{M-1}$ produces from the input
+$x_n$ the output
+\[
+  y_n = \sum_{k=0}^{M-1} h_k\,x_{n-k},
+\]
+at a cost of $2M$ floating-point operations per output sample by direct
+evaluation. For long filters it is cheaper to convolve with the FFT. In the
+\emph{overlap-save} method we choose a transform length $N$ and a block length
+$L=N-M+1$; each block of $N$ consecutive input samples, overlapping the
+previous block by $M-1$ samples, is transformed, multiplied by the transform
+$H$ of the zero-padded filter, and transformed back, and of the $N$ results the
+first $M-1$ are corrupted by the circular wrap-around and are discarded, while
+the remaining $L$ are exactly the linear convolution
+(Figure~\ref{proj:ch05_transfer:fig:pipeline}, top). The cost per output
+sample then grows only as $\log N$, and the crossover with the direct method
+lies at a filter length which depends on the machine and which you will
+measure.
+
+For the filter itself a windowed sinc is sufficient: for a low-pass filter with
+cutoff $f_c$ in cycles per sample,
+$h_k = w_k\cdot2f_c\,\mathrm{sinc}\bigl(2f_c(k-\tfrac{M-1}{2})\bigr)$ with a
+Hamming window $w_k$, where $\mathrm{sinc}(t)=\sin(\pi t)/(\pi t)$. Its
+frequency response $H(e^{j\omega})=\sum_k h_k e^{-j\omega k}$ can be evaluated
+directly in double precision and is the reference for the tone tests below.
+
+The streaming part follows Chapter~\ref{ch:transfer}. The recording is cut
+into chunks of $C$ blocks; for each chunk the program uploads $CL+M-1$
+samples, runs the filter, and downloads $CL$ samples. With $B$ staging buffers
+in pinned host memory and $B$ on the device, and one stream per buffer,
+chunk $k+1$ can be uploaded while chunk $k$ is filtered and chunk $k-1$ is
+downloaded (Figure~\ref{proj:ch05_transfer:fig:pipeline}, bottom). If the
+upload, kernel and download of a chunk take $t_{\text{in}}$, $t_k$ and
+$t_{\text{out}}$, a pipeline with enough buffers approaches
+$\max(t_{\text{in}},t_k,t_{\text{out}})$ per chunk when the device has two
+copy engines, and $\max(t_{\text{in}}+t_{\text{out}},t_k)$ when it has one,
+as the device query of the \GB{} reports. Whether the two directions in fact
+share the engine on your device is one of the things this project measures.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+  % overlap-save blocks
+  \node[note, anchor=west] at (0,9mm) {input $x$};
+  \draw[black!60] (0,5mm) -- (100mm,5mm);
+  \foreach \b/\c in {0/series1, 1/series3, 2/series4} {
+    \pgfmathsetmacro{\xa}{\b*30}
+    \draw[fill=\c!25, draw=\c] (\xa mm,{-\b*5mm}) rectangle ++(40mm,-4mm);
+    \fill[\c!60] (\xa mm,{-\b*5mm}) rectangle ++(10mm,-4mm);
+    \node[font=\tiny] at ({(\xa+25)*1mm},{-\b*5mm-2mm}) {block \b: $N$ samples};
+  }
+  \node[note, anchor=west, text width=32mm] at (101mm,-6mm) {dark part: $M-1$
+  samples shared with the previous block, discarded after the inverse FFT;
+  light part: $L$ valid outputs};
+  % timeline
+  \begin{scope}[yshift=-24mm]
+    \node[note, anchor=east] at (-1mm,-2.5mm) {copy engine};
+    \node[note, anchor=east] at (-1mm,-9.5mm) {compute};
+    \node[note, anchor=east] at (-1mm,-16.5mm) {host};
+    \foreach \k/\c in {0/series1, 1/series3, 2/series4, 3/series2} {
+      \pgfmathsetmacro{\t}{\k*24}
+      \draw[fill=\c!35, draw=\c] (\t mm,0) rectangle ++(10mm,-5mm) node[pos=.5, font=\tiny] {in \k};
+      \draw[fill=\c!70, draw=\c] ({(\t+10)*1mm},-7mm) rectangle ++(24mm,-5mm) node[pos=.5, font=\tiny] {FFT, $\times H$, iFFT \k};
+      \draw[fill=\c!15, draw=\c] ({(\t+34)*1mm},0) rectangle ++(8mm,-5mm) node[pos=.5, font=\tiny] {out \k};
+      \draw[fill=hostc, draw=black!40] ({(\t-8)*1mm},-14mm) rectangle ++(8mm,-5mm) node[pos=.5, font=\tiny] {fill \k};
+    }
+    \draw[flow] (-8mm,-22mm) -- (120mm,-22mm) node[note, anchor=north east] {time};
+  \end{scope}
+\end{tikzpicture}
+\caption{Top: overlap-save, in which consecutive blocks of $N$ input samples
+overlap by $M-1$. Bottom: the pipeline with one stream per buffer; with a
+single copy engine the uploads and downloads of different chunks take turns,
+while the filter of one chunk overlaps the copies of its
+neighbors.}\label{proj:ch05_transfer:fig:pipeline}
+\end{figure}
+
+\projectpart{The Problem}
+
+Filter a recording of $S$ single-precision samples, with $S$ at least four
+times the device budget $D_{\max}$ that the program is given (for instance
+$S=2^{32}$, 16~GiB, against a budget of 1~GiB, which is the memory of the
+Quadro~K600 of this book), with a low-pass FIR filter of $M$ taps for $M$ from
+16 to $2^{14}$. The recording need not exist as a file. Generate it chunk by
+chunk on the host from \code{mix64}, as a sum of a few tones, a slow chirp and
+noise, so that any chunk can be regenerated for checking; a second version
+should read it from disk, which adds a fourth stage to the pipeline. Report
+output samples per second, the fraction of the time during which the copy
+engine and the compute units are busy, and the peak device memory in use,
+which must stay below $D_{\max}$.
+
+\projectpart{Getting Started}
+
+Write the direct FIR first, as a kernel with one thread per output sample and
+the taps in constant or shared memory, and run it on one chunk at a time with
+synchronous \code{cudaMemcpy}; this is the baseline of
+Table~\ref{tab:transfer-total}, now with a kernel whose cost you control. Then
+add the pipeline. The core of the loop is sketched below; each slot $b$ owns
+its pinned host buffers, its device buffers, its stream, and its cuFFT plans
+(bound to the stream with \code{cufftSetStream}), so that no two chunks in
+flight share anything.
+
+\begin{lstlisting}[style=cuda]
+for (size_t k = 0; k < nchunk + NBUF; k++) {
+  int b = k % NBUF;
+  CK(cudaStreamSynchronize(st[b]));       // slot b is free again
+  if (k >= NBUF) consume(hout[b], k - NBUF);   // write or check old output
+  if (k >= nchunk) continue;              // draining the pipeline
+  produce(hin[b], k);                     // M-1 old samples + C*L new ones
+  CK(cudaMemcpyAsync(din[b], hin[b], in_bytes,
+                     cudaMemcpyHostToDevice, st[b]));
+  split<<<g1, 256, 0, st[b]>>>(din[b], dseg[b], C, N, L);  // overlapping blocks
+  cufftExecR2C(fwd[b], dseg[b], dspec[b]);
+  mul_h<<<g2, 256, 0, st[b]>>>(dspec[b], dH, C, N / 2 + 1, 1.0f / N);
+  cufftExecC2R(inv[b], dspec[b], dseg[b]);
+  keep<<<g1, 256, 0, st[b]>>>(dseg[b], dout[b], C, N, M - 1);  // drop M-1
+  CK(cudaMemcpyAsync(hout[b], dout[b], out_bytes,
+                     cudaMemcpyDeviceToHost, st[b]));
+}
+\end{lstlisting}
+
+Several details deserve care. cuFFT does not normalize its inverse transform,
+hence the factor $1/N$ folded into the multiplication by $H$. The spectrum
+\code{dH} is computed once, from the taps padded with zeros to length $N$.
+The plans allocate work areas of their own, which count against the budget;
+query them with \code{cufftGetSize}, or allocate them yourself with
+\code{cufftSetAutoAllocation} and \code{cufftSetWorkArea}. The host buffers
+must be pinned (\code{cudaHostAlloc}), or the asynchronous copies will not
+overlap with anything. On the \GB{} pinning made no difference to the rate of
+a synchronous copy, but it still decides whether a copy can run
+asynchronously. Choose $C$ from the budget: $B$ slots of input, segments,
+spectrum and output, plus the work areas, must fit in $D_{\max}$.
+
+Finally, on an integrated device the cheapest copy is the one not made. Try
+a version which allocates the staging buffers with \code{cudaHostAllocMapped}
+and lets the kernels read and write host memory directly, and a version with
+\code{cudaMallocManaged} and \code{cudaMemPrefetchAsync} for each chunk; the
+chapter found mapped memory close to device memory for the triad on the \GB,
+and you should find out whether this still holds when the FFT reads its data
+several times.
+
+\projectpart{Milestones}
+\begin{enumerate}
+\item A CPU reference: direct convolution in double precision on any window
+  of the recording, and a CPU overlap-save with FFTW (or a direct loop if FFTW
+  is not available) for the whole recording.
+\item The direct FIR kernel with synchronous copies, chunk by chunk; measure
+  $t_{\text{in}}$, $t_k$ and $t_{\text{out}}$ separately for several $M$.
+\item The pipeline with $B=1,2,3,4$ pinned slots and streams, for the direct
+  kernel; compare the time with your model and record a timeline.
+\item The overlap-save filter with batched cuFFT plans; find the filter length
+  at which it overtakes the direct kernel, and the $N$ (for a given $M$) which
+  maximizes the throughput.
+\item The mapped and managed versions, and, on a discrete card, a managed
+  allocation of the whole recording that exceeds the device memory, with and
+  without prefetching.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+An impulse at sample $n_0$ must produce the taps $h_k$ at samples $n_0+k$,
+also when $n_0$ falls just before or just after a chunk boundary; this one
+test catches most errors in the overlap bookkeeping. A tone of frequency
+$\omega$ in the passband must come out with the amplitude and phase predicted
+by $H(e^{j\omega})$, and one in the stopband must be attenuated as the design
+says. For the recording itself, compare windows of the output with the
+double-precision direct convolution; the relative error should be at the level
+of single-precision rounding, growing slowly with $\log N$ for the FFT
+version. Finally, run the whole recording with two different chunk sizes. The
+outputs must agree to within rounding error, and bit for bit if every block is
+transformed by an identical plan; any larger difference near the boundaries
+means that samples are lost or duplicated between chunks.
+
+\projectpart{Extensions}
+\begin{itemize}
+\item Filter many channels at once (a microphone array, or the subbands of a
+  polyphase filter bank) with a single batched plan, and see how the balance
+  between copies and arithmetic changes.
+\item Replace the low-pass filter by the matched filter of a radar pulse, which
+  is the range compression of Chapter~\ref{ch:sar}; Section~\ref{sp:sar}
+  takes it to large-scene imaging.
+\item Use the same overlap-and-discard bookkeeping for the very long
+  convolutions of million-digit multiplication in Section~\ref{sp:bignum}.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}
+\item A.~V. Oppenheim and R.~W. Schafer, \emph{Discrete-Time Signal
+  Processing}, 3rd ed., Prentice Hall, 2010 (block convolution and FIR
+  design by windowing).
+\item T.~G. Stockham Jr., ``High-speed convolution and correlation'',
+  \emph{AFIPS Spring Joint Computer Conference}, Vol.~28, 229--233, 1966.
+\item M.~Frigo and S.~G. Johnson, ``The design and implementation of
+  FFTW3'', \emph{Proceedings of the IEEE} 93(2), 216--231, 2005.
+\item NVIDIA, \emph{CUDA C++ Programming Guide}, the sections on
+  asynchronous concurrent execution and streams, and the \emph{cuFFT Library
+  User's Guide}.
+\end{itemize}

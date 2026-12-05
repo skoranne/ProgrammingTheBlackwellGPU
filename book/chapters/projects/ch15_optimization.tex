@@ -1,0 +1,230 @@
+% Suggested project for ch15_optimization.
+\suggestedproject{Roofline-Driven Optimization of an Image Filter}\label{proj:ch15_optimization}
+
+In this project we apply the method of this chapter (measure, name the bound,
+change one thing, verify) to two image filters which sit at opposite ends of
+the roofline. The Gaussian blur is the most common filter in image processing,
+and since it is separable it does very little arithmetic per byte; a good
+implementation is a lesson in memory traffic, in tiling and in the reuse of
+the halo around a tile. The bilateral filter, which smooths an image while
+preserving its edges, weights each neighbor by its distance in intensity as
+well as in space. It is not separable, it evaluates an exponential for every
+pair of pixels, and it does so much arithmetic per byte that memory is no
+longer the issue. Thus the same image, the same tiles and the same student
+meet two different bounds, and the purpose of the project is to predict each
+bound before measuring, and to document every step of the optimization as one
+turn of the loop in Figure~\ref{ch15:fig:loop}.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A Gaussian filter and a bilateral filter for single-precision
+  grey images of $3840\times2160$ to $8192\times8192$ pixels, each optimized
+  step by step, with every step placed on a roofline of your own device.
+\item[Builds on.] Figure~\ref{ch15:fig:loop} and Table~\ref{ch15:tab:ref},
+  the roofline of Section~\ref{sec:bw06-roofline}, the shared-memory tiles of
+  Figure~\ref{ch13:fig:tiles}, the image primitives of
+  Section~\ref{cudax:sec:npp}, and Nsight Compute
+  (Section~\ref{sec:prof-ncu}).
+\item[Axes.] \exArch{} \exProg{}
+\item[Deliverables.] The kernels of every step, a CPU reference, a log of the
+  optimization (for each step the time, the rate, the bound named and the
+  check), and a roofline plot with all versions on it.
+\item[How to check.] Analytic properties of the filters (a constant image, an
+  impulse, the limit of a large range parameter), a double-precision CPU
+  reference, and agreement between the versions.
+\item[Effort and hardware.] Two weeks; any recent NVIDIA GPU. The CPU reference
+  with OpenMP gives the comparison with the host cores.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+A Gaussian filter of standard deviation $\sigma$ replaces each pixel by a
+weighted mean of its neighbors with weights $g(k)\propto e^{-k^2/2\sigma^2}$,
+truncated to $|k|\le r=\lceil3\sigma\rceil$ and normalized to sum to one. Since
+$e^{-(k^2+l^2)/2\sigma^2}=e^{-k^2/2\sigma^2}e^{-l^2/2\sigma^2}$, the
+two-dimensional filter is a filter along the rows followed by one along the
+columns, which costs $2(2r+1)$ multiply-adds per pixel instead of $(2r+1)^2$.
+The bilateral filter of Tomasi and Manduchi computes
+\begin{equation}
+  J_p=\frac{\sum_{q} w_{pq}I_q}{\sum_q w_{pq}},\qquad
+  w_{pq}=\exp\Bigl(-\frac{\|p-q\|^2}{2\sigma_s^2}-\frac{(I_p-I_q)^2}{2\sigma_r^2}\Bigr),
+  \label{proj:ch15:eq:bilateral}
+\end{equation}
+over the $(2r+1)^2$ pixels $q$ of a window around $p$. The second term of the
+exponent makes the weight depend on the image itself, so that the filter is
+neither separable nor a convolution.
+
+The roofline model bounds the rate of a kernel by
+$\min(P,\,I\cdot B)$, where $P$ is the peak arithmetic rate, $B$ the memory
+bandwidth and $I$ the arithmetic intensity in FLOP per byte of memory traffic.
+Count, for single-precision pixels and an ideal kernel which reads and writes
+each image once per pass (a multiply-add counted as two FLOP):
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item two separate passes: $4(2r+1)$ FLOP and 16 bytes per pixel, so
+  $I=(2r+1)/4$, which is 3.25 for $\sigma=2$, $r=6$;
+\item both passes fused through shared memory: the same FLOP and 8 bytes, so
+  $I=(2r+1)/2=6.5$;
+\item the direct two-dimensional filter: $2(2r+1)^2$ FLOP and 8 bytes, so
+  $I=(2r+1)^2/4\approx42$;
+\item the bilateral filter: roughly seven FLOP and one exponential per tap,
+  hence $I\approx7(2r+1)^2/8\approx150$ for $r=6$, with the exponentials
+  executed by the special function units, which have a fraction of the FP32
+  throughput.
+\end{itemize}
+Figure~\ref{proj:ch15_optimization:fig:roof} places these four estimates on the
+roofline of the \GB{} drawn from the book's own figures: the triad bandwidth of
+Table~\ref{ch15:tab:ref} and the FP32 peak of the device query quoted in
+Section~\ref{sec:bw06-roofline}. Note what the figure says and what it does not
+say. The direct filter has a higher intensity and a higher attainable
+FLOP rate than the fused separable one, but it does more than six times the
+work; both move eight bytes per pixel, and both are below the ridge, so the
+roofline predicts the same time per pixel for both. Whether the direct filter
+really achieves that depends on a ceiling which the figure does not show, the
+bandwidth of shared memory, from which it makes $(2r+1)^2$ loads per pixel. The
+project should find out.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[xmode=log, ymode=log, width=0.82\textwidth, height=6.2cm,
+  xmin=1, xmax=1000, ymin=0.15, ymax=80,
+  xlabel={arithmetic intensity $I$ (FLOP/byte)},
+  ylabel={attainable rate (TFLOP/s)},
+  label style={font=\footnotesize}, tick label style={font=\footnotesize},
+  grid=major, grid style={gray!20}]
+  \addplot[very thick, series1, domain=1:124.3, samples=2] {0.239*x};
+  \addplot[very thick, series1, domain=124.3:1000, samples=2] {29.7};
+  \node[font=\scriptsize, rotate=33, anchor=south] at (axis cs:6,1.6) {$B=239$\,GB/s (triad)};
+  \node[font=\scriptsize, anchor=south east] at (axis cs:950,29.7) {$P=29.7$\,TFLOP/s (FP32)};
+  \addplot[only marks, mark=*, mark size=2.2pt, accent] coordinates
+    {(3.25,0.777) (6.5,1.55) (42.25,10.1) (148,29.7)};
+  \node[font=\scriptsize, anchor=north west] at (axis cs:3.25,0.74) {two passes};
+  \node[font=\scriptsize, anchor=north west] at (axis cs:6.5,1.45) {fused};
+  \node[font=\scriptsize, anchor=north west] at (axis cs:42.25,9.5) {direct 2D};
+  \node[font=\scriptsize, anchor=north] at (axis cs:148,26) {bilateral};
+  \draw[dashed, black!40] (axis cs:124.3,0.15) -- (axis cs:124.3,29.7);
+  \node[font=\scriptsize, text=black!60, anchor=south west, rotate=90] at (axis cs:118,0.2) {ridge};
+\end{axis}
+\end{tikzpicture}
+\caption{Predicted bounds (not measurements) for the filter variants with
+$r=6$ on the roofline of the \GB{}, drawn from the triad bandwidth and the FP32
+peak quoted in the book. The student's own plot replaces the roofs by figures
+measured on his or her device and adds a point for every measured version.}
+\label{proj:ch15_optimization:fig:roof}
+\end{figure}
+
+\projectpart{The Problem}
+
+Input: a single-precision grey image (load a photograph, or generate one with
+gradients, discs and noise as the CUDA-X image benchmark did), the parameters
+$\sigma$ for the Gaussian and $\sigma_s,\sigma_r$ for the bilateral filter, and
+the rule clamp-to-edge for pixels outside the image. Output: the filtered
+image. Measure at $3840\times2160$ (33\,MB per image, more than the L2 cache of
+the \GB{}) and at $8192\times8192$, for $r$ from 2 to 12, and report pixels per
+second together with the effective bandwidth or FLOP rate of each version.
+
+\projectpart{Getting Started}
+
+Before writing a kernel, compute the two roofs for your own device: the
+bandwidth from a triad (Chapter~\ref{ch:memory}) and the FP32 peak from the
+device query or a multiply-add microbenchmark. Then write the CPU reference in
+double precision, and the simplest GPU versions: the direct filter with one
+thread per pixel, and two separate passes through global memory. For the
+second version the row pass is the more interesting one, and a block which
+stages one row segment and its halo in shared memory looks as follows.
+
+\begin{lstlisting}[style=cuda]
+#define R 6                                  // radius: 2R+1 taps
+__constant__ float wgt[2 * R + 1];           // normalized Gaussian weights
+template <int TX, int TY>                     // launched with blockDim = (TX, TY)
+__global__ void gauss_rows(const float *in, float *out, int W, int H) {
+  __shared__ float s[TY][TX + 2 * R];
+  int x0 = blockIdx.x * TX, ty = threadIdx.y;
+  int yy = blockIdx.y * TY + ty, y = min(yy, H - 1);   // clamp, but keep every thread
+  for (int k = threadIdx.x; k < TX + 2 * R; k += TX) {  // the segment and its halo
+    int x = min(max(x0 + k - R, 0), W - 1);
+    s[ty][k] = in[(size_t)y * W + x];
+  }
+  __syncthreads();
+  int x = x0 + threadIdx.x;
+  if (x < W && yy < H) {
+    float acc = 0.0f;
+#pragma unroll
+    for (int k = 0; k <= 2 * R; k++) acc += wgt[k] * s[ty][threadIdx.x + k];
+    out[(size_t)y * W + x] = acc;
+  }
+}
+\end{lstlisting}
+
+Note that no thread returns before \code{\_\_syncthreads()}; threads beyond the
+image still help to load the tile, and only the final store is guarded. The
+column pass is the same with the tile and halo along $y$, which leaves the
+loads coalesced since the threads of a warp still run along $x$. A tile of
+$T\times T$ outputs needs $(T+2r)^2$ inputs, which for $T=32$ and $r=6$ is
+almost twice as many; most of the extra reads hit in the L2 cache, but they
+cost load bandwidth, and they are the reason for wide tiles and for reading
+four pixels per thread with \code{float4}. For the bilateral filter, precompute
+the spatial weights, fold both Gaussians of (\ref{proj:ch15:eq:bilateral}) into
+one exponential per tap, and compare \code{expf} with the faster and less
+accurate \code{\_\_expf}.
+
+\projectpart{Milestones}
+
+\begin{enumerate}\setlength{\itemsep}{1pt}
+\item The roofs of your device, the CPU reference, and the naive direct and
+  two-pass GPU filters, each placed on the roofline.
+\item Shared-memory tiles for both passes, with a sweep over the tile shape;
+  compare the gain with the chapter's observation that shared memory was worth
+  much less on the \GB{} than on older devices.
+\item The fused separable filter (row pass into shared memory, column pass from
+  it), vectorized loads, and a comparison with \code{nppiFilterGauss} at the
+  sizes of Table~\ref{cudax:tab:img}.
+\item The bilateral filter: naive, then with precomputed spatial weights, one
+  exponential per tap and \code{\_\_expf}; use Nsight Compute to see whether the
+  FP32 pipeline or the special function units are the busier.
+\item The optimization log and the final roofline, with an explanation for every
+  version which lies far below its predicted bound.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+A constant image must be returned unchanged (to rounding, since the weights sum
+to one only to rounding), by both filters and with the clamped boundary. A
+single bright pixel on a dark background must come back as the outer product of
+the one-dimensional weights, and the separable and direct filters must agree to
+about $10^{-6}$ relative. As $\sigma_r\to\infty$ the bilateral filter becomes a
+Gaussian filter with $\sigma_s$, which gives a test against the first filter;
+for small $\sigma_r$ a step edge must survive with its height almost unchanged,
+while the Gaussian smears it. Compare every version with the double-precision
+reference and report the maximum error, separately for \code{expf} and
+\code{\_\_expf}. Library results (NPP works on 8-bit pixels and chooses its own
+kernel for a given size) are a check on speed rather than on the last digit.
+
+\projectpart{Extensions}
+
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item A recursive (IIR) Gaussian, whose cost does not depend on $\sigma$; this
+  is a scan along each row (Chapter~\ref{ch:foundations}).
+\item The bilateral grid, which approximates the bilateral filter by a
+  three-dimensional Gaussian blur on a coarse grid in space and intensity.
+\item Thread-block clusters and TMA for the halo (Chapter~\ref{ch:bwdata}), and
+  the same roofline analysis for the three-dimensional stencils of
+  Section~\ref{sp:fdm}.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item S.~Williams, A.~Waterman and D.~Patterson, \emph{Roofline: an insightful
+  visual performance model for multicore architectures}, Communications of the
+  ACM 52(4), 2009.
+\item C.~Tomasi and R.~Manduchi, \emph{Bilateral filtering for gray and color
+  images}, IEEE International Conference on Computer Vision (ICCV), 1998.
+\item V.~Podlozhnyuk, \emph{Image Convolution with CUDA}, NVIDIA white paper
+  accompanying the \code{convolutionSeparable} sample, 2007. Row and column
+  passes with shared-memory tiles.
+\item J.~Chen, S.~Paris and F.~Durand, \emph{Real-time edge-aware image
+  processing with the bilateral grid}, ACM Transactions on Graphics 26(3)
+  (SIGGRAPH), 2007.
+\end{itemize}

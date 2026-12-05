@@ -1,0 +1,245 @@
+\suggestedproject{Transient Heat Conduction with Three Solvers}\label{proj:ch09b_cudax}
+
+In the sparse section of this chapter we solved one Poisson problem from scratch
+with three very different solvers, cuSPARSE-based conjugate gradients, the direct
+Cholesky factorization of cuDSS, and AmgX's multigrid-preconditioned CG, and we
+found that on the $128^3$ grid the multigrid solver won and the direct solver
+ran out of memory (Table~\ref{cudax:tab:poisson}). A real simulation, however,
+rarely solves one system. It solves a sequence of systems with the same matrix,
+or with a matrix that changes only now and then, and the ranking of the solvers
+then depends on how their cost is divided between a \emph{setup} paid once and a
+\emph{solve} paid every time. In this project we study that question on the
+simplest time-dependent problem which needs a linear solver at every step, the
+heat equation integrated by the backward Euler method. A direct solver factors
+once and then only substitutes; AmgX builds its hierarchy once and then
+iterates; and CG has no setup at all, but it can start every solve from the
+previous time step, which is an excellent initial guess. Which of the three is
+fastest depends on the grid, the time step and the number of steps, and the
+purpose of the project is to find out where the boundaries lie, and why.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] Integrate the 3D heat equation by backward Euler on grids of $32^3$
+  to $128^3$ points, solving each step with cuSPARSE CG, cuDSS and AmgX, and map
+  the regions of (grid, time step, number of steps) in which each solver is the
+  fastest.
+\item[Builds on.] Chapter~\ref{ch:cudax}: the model problem
+  (Section~\ref{cudax:sec:sparse:model}), the CG of Listing~\ref{cudax:lst:cg},
+  cuDSS and its phases (Section~\ref{cudax:sec:sparse:cudss}), AmgX
+  (Section~\ref{cudax:sec:sparse:amgx}) and the comparison of
+  Section~\ref{cudax:sec:sparse:poisson}.
+\item[Axes.] \exAlgo{} \exProg{} \exArch{}
+\item[Deliverables.] One program with the three solvers behind a common
+  interface, a table of setup time, time per step and iterations per step for
+  every case, a plot of total time against the number of steps, and a short report
+  that explains the crossovers with a cost model.
+\item[How to check.] A discrete eigenfunction whose decay per step is known in
+  closed form; agreement of the three solvers with each other; the continuous
+  decay rate as the grid and the time step are refined.
+\item[Effort and hardware.] Two to three weeks; any recent NVIDIA GPU with
+  cuSPARSE and cuDSS (AmgX is built from source, as the chapter describes), and
+  the CPU solvers of the chapter (CHOLMOD, PyAMG, a CPU CG) as the fallback.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Consider heat conduction in the unit cube with diffusivity $\kappa$,
+\begin{equation}
+  \frac{\partial u}{\partial t} = \kappa\nabla^2 u + f, \qquad u = 0
+  \text{ on the boundary}, \qquad u(\mathbf x, 0) = u_0(\mathbf x).
+\end{equation}
+On the grid of the chapter's model problem, with $g$ interior points per direction
+and spacing $h = 1/(g+1)$, the Laplacian becomes $-A/h^2$, where $A$ is the
+matrix of Section~\ref{cudax:sec:sparse:model} (6 on the diagonal, $-1$ for each
+neighbor). The backward Euler method evaluates the right-hand side at the new
+time,
+\begin{equation}
+  \bigl(I + rA\bigr)\,u^{n+1} = u^n + \Delta t\, f^{n+1},
+  \qquad r = \frac{\kappa\,\Delta t}{h^2},
+  \label{proj:ch09b_cudax:eq:be}
+\end{equation}
+so that every step solves a linear system with the matrix $M = I + rA$. The
+method is unconditionally stable, whereas the explicit (forward) Euler method is
+stable only for $r\le\frac16$ in three dimensions; it is first-order accurate in
+time, and it damps the high frequencies strongly, which suits diffusion.
+
+The matrix $M$ is symmetric positive definite and has the sparsity of $A$. The
+eigenvalues of $A$ lie between $\mu_{\min} = 12\sin^2\!\bigl(\pi h/2\bigr)\approx
+3\pi^2h^2$ and $12$, so that
+\begin{equation}
+  \operatorname{cond}(M) = \frac{1 + r\mu_{\max}}{1 + r\mu_{\min}} < 1 + 12r .
+\end{equation}
+This bound is what makes the problem interesting. For a small time step ($r$ of
+order 1) the system is very well conditioned, and CG converges in a handful of
+iterations from the previous solution; for a large one ($r\gg1$) $M$ approaches
+a multiple of $A$, and we are back to the Poisson problem of the chapter, in which
+plain CG needs hundreds of iterations and multigrid needs a few dozen. The direct
+solver does not care about $r$ at all; its cost is the factorization (paid once,
+as long as $\Delta t$ is fixed) plus two triangular solves per step.
+
+The function $\phi(\mathbf x) = \sin\pi x\,\sin\pi y\,\sin\pi z$, sampled on the
+grid, is an eigenvector of $A$ with the eigenvalue $\mu_{\min}$ given above. With
+$f = 0$ and $u^0 = \phi$, Eq.~\ref{proj:ch09b_cudax:eq:be} therefore gives
+\emph{exactly}
+\begin{equation}
+  u^n = \bigl(1 + r\mu_{\min}\bigr)^{-n}\phi,
+  \label{proj:ch09b_cudax:eq:exact}
+\end{equation}
+while the continuous solution is $e^{-3\pi^2\kappa t}\phi$; the first is a test of
+the solvers to rounding, and the second a test of the discretization.
+
+\projectpart{The Problem}
+
+For $g = 32, 48, 64, 96, 128$ and $\kappa = 1$, take up to 1000 steps with time
+steps chosen so that $r = 1, 10, 100, 1000$, with a constant heat source $f = 1$
+and the initial value $\phi + \varepsilon\,\eta$, where $\eta$ is grid noise from
+\code{mix64} (the noise decays within a few steps and keeps the solvers honest,
+and the source keeps the solution from decaying to zero, since it approaches the
+steady solution of a Poisson problem). Solve each step to a
+relative residual of $10^{-8}$ with (a) CG on cuSPARSE and cuBLAS, starting from
+$u^n$; (b) cuDSS, with analysis and factorization once and a solve per step;
+(c) AmgX PCG with classical AMG, with setup once and a solve per step starting
+from $u^n$. Record for each case the setup time, the time per step, the iterations
+per step and the total time. Then repeat with a time step that changes every 20
+steps, which forces cuDSS to refactor and AmgX to set up again.
+
+\projectpart{Getting Started}
+
+Start from the programs of \code{src/cudax/sparse/}, whose \code{poisson.h}
+builds $A$ in CSR form. The matrix $M$ has the same structure; change the values
+in place (diagonal $1+6r$, off-diagonals $-r$) rather than building a second
+matrix. Hide the three solvers behind one small interface, with a \code{setup}
+that receives $M$ and a \code{solve} that receives $b$ and an initial guess, so
+that the time loop is the same for all of them:
+
+\begin{lstlisting}[style=cuda]
+// cuDSS inside the time loop: analysis and factorization once, then solve only
+cudssExecute(h, CUDSS_PHASE_ANALYSIS,      cf, d, mM, mX, mB);   // ordering
+cudssExecute(h, CUDSS_PHASE_FACTORIZATION, cf, d, mM, mX, mB);   // Cholesky
+for (int n = 0; n < nsteps; n++) {
+  rhs_kernel<<<grid, bs>>>(db, du, df, dt, N);    // b = u^n + dt f^{n+1}
+  cudssExecute(h, CUDSS_PHASE_SOLVE, cf, d, mM, mX, mB);         // x = M^-1 b
+  cudaMemcpyAsync(du, dx, N * 8, cudaMemcpyDeviceToDevice);  // u = x
+  if (dt_changed(n)) {                   // new values in mM, same pattern
+    update_values<<<grid, bs>>>(dv, rnew, N);
+    cudssExecute(h, CUDSS_PHASE_REFACTORIZATION, cf, d, mM, mX, mB);
+  }
+}
+\end{lstlisting}
+
+\noindent The matrix wrappers of cuDSS hold device pointers, and for this reason we
+copy the solution into the state array rather than swap the two; a swap would
+have to be followed by \code{cudssMatrixSetValues} on the wrapper, which saves one
+pass over memory per step. AmgX takes
+the vector passed to \code{AMGX\_solver\_solve} as its initial guess, so upload
+$u^n$ into it before each solve (or keep the vectors on the device and copy with
+\code{AMGX\_vector\_upload} from device pointers, as the chapter does for the
+matrix), and use \code{AMGX\_solver\_resetup} when the values of $M$ change.
+For CG, the change from the chapter's listing is only the initial guess and the
+initial residual $r_0 = b - Mu^n$.
+
+Expect the per-step cost of CG to be very small for small $r$, which makes the
+fixed costs around it (launches, the synchronizations of the dot products, the
+host-side convergence test) a large part of the total; this is the Amdahl
+situation of Chapter~\ref{ch:foundations}, and an \code{nsys} timeline will show
+it at once. Expect also that cuDSS will not fit in memory for the largest grids,
+just as in Table~\ref{cudax:tab:poisson}, and record this as a result rather than
+a failure.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.62\textwidth, height=5.6cm, xlabel={number of time steps $n$},
+  ylabel={total time}, xmin=0, xmax=130, ymin=0, ymax=110, ticks=none,
+  label style={font=\footnotesize}, legend style={font=\scriptsize, cells={anchor=west}},
+  legend pos=north west, domain=0:130, samples=2]
+\addplot[thick, series3] {45 + 0.12*x}; \addlegendentry{direct: large setup, cheap solve}
+\addplot[thick, series4] {12 + 0.45*x}; \addlegendentry{AMG: setup, few iterations}
+\addplot[thick, series1] {0 + 0.85*x};  \addlegendentry{CG: no setup, more iterations}
+\draw[dashed, black!50] (axis cs:30,0) -- (axis cs:30,26);
+\draw[dashed, black!50] (axis cs:100,0) -- (axis cs:100,57);
+\node[note, anchor=south] at (axis cs:30,3) {CG $\to$ AMG};
+\node[note, anchor=south] at (axis cs:100,3) {AMG $\to$ direct};
+\end{axis}
+\end{tikzpicture}\hspace{4mm}%
+\begin{tikzpicture}[x=0.55cm, y=0.55cm]
+  \foreach \i in {0,...,6} \foreach \j in {0,...,6} {
+    \pgfmathsetmacro{\bd}{(\i==0 || \i==6 || \j==0 || \j==6) ? 1 : 0}
+    \ifdim\bd pt>0.5pt
+      \fill[black!35] (\i,\j) circle (2.2pt);
+    \else
+      \fill[series1] (\i,\j) circle (2.2pt);
+    \fi
+  }
+  \draw[accent, very thick] (2,3) -- (4,3) (3,2) -- (3,4);
+  \foreach \p in {(2,3),(4,3),(3,2),(3,4)} \fill[accent] \p circle (2.8pt);
+  \fill[accent] (3,3) circle (3.4pt);
+  \node[note, anchor=north] at (3,-0.4) {$1+4r$ center, $-r$ neighbors (2D)};
+  \node[note, anchor=south] at (3,6.4) {$u=0$ on the boundary};
+\end{tikzpicture}
+\caption{Left: the cost model which the project sets out to measure (a schematic,
+not data). Each solver costs a setup plus a time per step, and the solver with the
+lowest line depends on the number of steps, while the slopes depend on $r$ and the
+grid. Right: the stencil of $M = I + rA$, drawn in 2D for clarity (in 3D the
+center is $1+6r$ with six neighbors); gray points carry the boundary value.}
+\label{proj:ch09b_cudax:fig:model}
+\end{figure}
+
+\projectpart{Milestones}
+
+\begin{enumerate}[itemsep=1pt]
+\item The time loop with CG, the exact test of
+  Eq.~\ref{proj:ch09b_cudax:eq:exact}, and the iterations per step against $r$.
+\item cuDSS in the loop, with the analysis and factorization timed separately from
+  the solves, and its memory use from \code{cudssDataGet}.
+\item AmgX in the loop, with setup, resetup and warm-started solves.
+\item The full table for all grids and values of $r$, and the plot of total time
+  against $n$ for each grid, with the crossover points marked.
+\item A cost model $T(n) = S + n\,s(r, g)$ fitted to the measurements, used to
+  predict the crossovers for a grid you did not measure, and checked against a
+  run on that grid.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+With $f=0$ and the pure eigenfunction as initial value, every solver must
+reproduce Eq.~\ref{proj:ch09b_cudax:eq:exact} to the solver tolerance at every
+step (for large $r$ the amplitude falls quickly, so stop the test once it drops
+below, say, $10^{-100}$); a ratio
+$\lVert u^{n+1}\rVert/\lVert u^n\rVert$ which is wrong but constant means a wrong $r$,
+and one which fluctuates means an inaccurate solve. With the noise added, the
+three solvers must agree with each other at every step to about the tolerance
+times the condition number. Halving $\Delta t$ and $h$ together, the error against
+$e^{-3\pi^2\kappa t}$ must fall like $O(\Delta t + h^2)$, so that the time error
+dominates until $\Delta t$ is much smaller than $h^2$. Finally, the iteration
+counts of CG must grow roughly like $\sqrt{1+12r}$, and those of AMG-preconditioned
+CG must stay nearly constant; if they do not, look at the stopping criterion first.
+
+\projectpart{Extensions}
+
+\begin{itemize}[itemsep=1pt]
+\item Replace backward Euler by Crank--Nicolson (second order, but less damping of
+  the high frequencies) or by the second-order backward difference formula, and
+  repeat the comparison at equal accuracy instead of equal $r$.
+\item Make $\kappa$ vary in space by several orders of magnitude (a composite
+  material); the conditioning, and the ranking of the solvers, change
+  considerably.
+\item Solve many right-hand sides at once with cuDSS (several independent heat
+  sources), or move to unstructured meshes with the finite elements of
+  Section~\ref{sp:fem}; the preconditioners of Section~\ref{sp:krylov} go further.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}[itemsep=1pt]
+\item Y.~Saad, \emph{Iterative Methods for Sparse Linear Systems}, 2nd ed., SIAM,
+  2003. CG, preconditioning and the role of the condition number.
+\item W.~L. Briggs, V.~E. Henson and S.~F. McCormick, \emph{A Multigrid Tutorial},
+  2nd ed., SIAM, 2000. Why multigrid's cost per unknown does not grow with the
+  grid.
+\item T.~A. Davis, \emph{Direct Methods for Sparse Linear Systems}, SIAM, 2006.
+  Orderings, fill-in, and the split into analysis, factorization and solve.
+\item R.~J. LeVeque, \emph{Finite Difference Methods for Ordinary and Partial
+  Differential Equations}, SIAM, 2007. Stability and accuracy of backward Euler and
+  Crank--Nicolson for the heat equation.
+\end{itemize}

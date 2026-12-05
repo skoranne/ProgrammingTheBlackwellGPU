@@ -1,0 +1,325 @@
+\section{A Segmented Wheel Sieve to $10^{10}$}\label{sp:sieve}
+
+The sieve of Eratosthenes is the oldest algorithm in this appendix and, in its plain form, one of
+the shortest programs one can write: we cross off the multiples of every prime up to $\sqrt{n}$,
+and whatever survives is prime. It is also, as we shall see, an excellent test of everything the
+book has said about irregular parallelism. The work per sieving prime $p$ is proportional to
+$1/p$, so the inner loops form a ragged nest in which the first few primes do most of the work
+and the last few thousand do almost none; the flags do not fit in any on-chip memory once $n$ is
+large, so the sieve has to be cut into segments; and the writes are scattered with strides which
+have nothing to do with the warp width. Knuth discusses sieving, together with the other methods
+of finding and factoring primes, in Volume~2 of \emph{The Art of Computer Programming},
+Section~4.5.4, and the NESL distribution contains a two-line sieve which we examined in
+Chapter~\ref{ch:nesl-language} (Section~\ref{nesl:sec:neslfeatures}). In this project we take
+both to their natural conclusion, a segmented, wheel-factorized sieve on the GPU which counts the
+primes below $10^{10}$ and checks the count against the known value.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] Count (and optionally enumerate) the primes below $N=10^{10}$ with a segmented sieve
+  of Eratosthenes on the GPU, using a wheel to skip the multiples of the smallest primes, and
+  understand where the time goes as $N$ grows.
+\item[Builds on.] Chapter~\ref{ch:basic} (number-theoretic kernels), the execution model of
+  Chapter~\ref{ch:exec} (Sections~\ref{sec:px01-div} and \ref{sec:px01-occ}), the segmented
+  primitives of Chapters~\ref{ch:nesl} and \ref{ch:nesl-runtimes}, the NESL sieve of
+  Section~\ref{nesl:sec:neslfeatures}, and CUB (Section~\ref{cudax:sec:cccl}).
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] A CPU reference sieve; a GPU segmented sieve with at least two work
+  distributions (thread per prime and flattened strikes); a table of $\pi(10^k)$ for
+  $k=6,\dots,10$; a report with measured times, strikes per second and an analysis of the
+  shared-memory traffic.
+\item[How to check.] The published values of $\pi(x)$ (for instance $\pi(10^{10})=455\,052\,511$),
+  an independent CPU sieve, a primality test on random survivors, and twin-prime counts, which
+  cross window boundaries.
+\item[Effort and hardware.] Three to four weeks; any recent NVIDIA GPU with a few gigabytes of
+  memory. Everything up to $10^9$ also runs comfortably on a multicore CPU.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Consider the integers $2,\dots,N-1$. A composite $c$ has a prime factor $p\le\sqrt{c}$, so it
+suffices to cross off, for every prime $p\le\sqrt{N}$, the multiples $p^2, p^2+p, p^2+2p,\dots$;
+the multiples below $p^2$ have a smaller prime factor and are crossed off by that factor. The
+number of strikes is
+\[
+  W(N) \;=\; \sum_{p\le\sqrt N} \Bigl(\Bigl\lfloor \frac{N-1-p^2}{p} \Bigr\rfloor + 1\Bigr)
+  \;\approx\; N \sum_{p\le \sqrt N}\frac1p \;\approx\; N\bigl(\ln\ln\sqrt N + M\bigr),
+\]
+where $M\approx0.2615$ is the Meissel--Mertens constant (Mertens' second theorem). For
+$N=10^{10}$ the factor $\ln\ln 10^5 + M$ is about $2.7$, so the plain sieve performs some
+$2.7\times10^{10}$ strikes over $10^{10}$ flags. The arithmetic is trivial, and the program is a
+memory-access problem from the first line.
+
+Two classical refinements reduce both the work and the storage. The first is the \emph{wheel}.
+If we store only the numbers coprime to $w=2\cdot3\cdot5=30$, then of every 30 consecutive
+integers only the eight with residues $1,7,11,13,17,19,23,29$ remain, and they fit in one byte;
+$10^{10}$ integers need $10^{10}/30\approx3.3\times10^8$ bytes, against $6.25\times10^8$ bytes
+for a bitmap of the odd numbers and $10^{10}$ bytes for one byte per integer. A larger wheel,
+$w=210$, keeps $\varphi(210)=48$ residues out of 210, a further saving of about 14\% at the cost
+of a more awkward index computation. The strikes for a prime $p$ then follow the residues: in
+the mod-30 wheel, $p\cdot k$ is stored only if $k$ is itself coprime to 30, so the cofactor $k$
+advances through its eight residues with the cyclic gaps $6,4,2,4,2,4,6,2$.
+
+The second refinement is \emph{segmentation} (Bays and Hudson). Instead of one array of length
+$N$ we sieve a window $[L, L+S)$ at a time, with $S$ chosen so that the flags of a window fit in
+fast memory; only the primes up to $\sqrt N$ (there are 9592 of them below $10^5$) have to be kept
+for the whole run. The price is that every window must find, for every sieving prime, the first
+multiple at or above $L$, which is one division per prime per window, or a running offset carried
+from one window to the next.
+
+On the GPU the two refinements meet a third concern, the \emph{shape of the nested loop}. For a
+window of $S$ integers, prime $p$ makes about $S/p$ strikes. Thus, with $S=2^{20}$, the prime 7
+strikes about $1.5\times10^5$ times (fewer with the wheel), whereas a prime near $10^5$ strikes
+about ten times. A thread per prime leaves almost every lane idle while the first few lanes
+finish; a thread per strike requires the ragged list of strikes to be laid out flat. That is
+exactly the problem which nested data parallelism was invented to solve.
+
+\projectpart{The Problem}
+
+Write a program which, given $N\le10^{10}$ (and, as an extension, $N\le10^{12}$), returns
+$\pi(N)$, the number of primes below $N$, and optionally the number of twin-prime pairs and a
+histogram of the gaps between consecutive primes. It must run on the GPU with a memory footprint
+independent of $N$ apart from the table of sieving primes, so that the full flag array never
+exists at once. Report $\pi(10^k)$ for $k=6,\dots,10$, the time per window, the number of strikes
+per second, and the fraction of the time spent in the first-offset computation, the striking and
+the counting. The result must be exact; a sieve has no rounding error and no tolerance.
+
+\projectpart{Formulation as Nested Data Parallelism}
+
+The NESL sieve of Section~\ref{nesl:sec:neslfeatures} has one level of nesting: for every small
+prime a sequence of multiples, flattened and written into a flag vector. The segmented sieve has
+three levels, windows, primes and strikes, and Figure~\ref{sp:sieve:fig:ragged} shows how the
+inner two flatten. In NESL-style pseudocode:
+\begin{lstlisting}[style=nesl]
+function first(lo, p) = max(p * p, p * ((lo + p - 1) / p));
+
+function strikes(lo, hi, ps) =
+  flatten({[first(lo, p) : hi : p] : p in ps});     % ragged: one run per prime
+
+function window_count(lo, hi, ps) =
+  let flags = dist(t, hi - lo) <- {(i - lo, f) : i in strikes(lo, hi, ps)};
+  in count(flags);                                   % survivors in [lo, hi)
+
+function prime_count(n, s, ps) =
+  sum({window_count(lo, min(lo + s, n), ps) : lo in [2 : n : s]});
+\end{lstlisting}
+Here \code{ps} holds the primes up to $\sqrt n$, computed by a small recursive call of the same
+sieve, and \code{[a : b : c]} is the arithmetic progression from $a$ up to (but not including)
+$b$ with step $c$. The flattening transformation turns the inner comprehension into four vector
+operations: a vector of run lengths $c_p = \lceil (hi-\mathrm{first}(lo,p))/p\rceil$ (zero when
+$p^2 \ge hi$), an exclusive scan of the $c_p$ which gives the start of each run in the flat
+strike vector, a segmented \emph{distribute} of $p$ and $\mathrm{first}(lo,p)$ over their runs,
+and an elementwise \code{first + p * rank}, where \emph{rank} is the position inside the run. The
+outer comprehension over windows adds one more segment level, with the descriptor built from the
+per-window totals of the $c_p$. The scatter \code{<-} writes \code{f} (false) and has no
+conflicts that matter, since all the writers to a flag write the same value. (The first window
+needs the usual care: it contains 0, 1 and the sieving primes themselves.)
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=4.4mm, y=5mm, font=\scriptsize]
+  % number line of one window
+  \draw[thick] (0,0) -- (24,0);
+  \foreach \i in {0,...,24} \draw (\i,0.15) -- (\i,-0.15);
+  \node[anchor=east] at (-0.2,0) {window $[L,L+S)$};
+  % ragged runs per prime
+  \foreach \p/\y/\c in {3/1/series1,5/2/series2,7/3/series3,11/4/series4,13/5/accent} {
+    \node[anchor=east] at (-0.2,\y) {$p=\p$};
+    \foreach \k in {0,\p,...,23} \fill[\c] (\k+0.5,\y) circle (2.2pt);
+  }
+  % run lengths
+  \node[anchor=west] at (24.3,1) {$c_3=8$};
+  \node[anchor=west] at (24.3,2) {$c_5=5$};
+  \node[anchor=west] at (24.3,3) {$c_7=4$};
+  \node[anchor=west] at (24.3,4) {$c_{11}=3$};
+  \node[anchor=west] at (24.3,5) {$c_{13}=2$};
+  % flattened strike vector
+  \begin{scope}[yshift=-24mm]
+    \foreach \i/\c in {0/series1,1/series1,2/series1,3/series1,4/series1,5/series1,6/series1,7/series1,
+                       8/series2,9/series2,10/series2,11/series2,12/series2,
+                       13/series3,14/series3,15/series3,16/series3,
+                       17/series4,18/series4,19/series4,
+                       20/accent,21/accent}
+      \draw[fill=\c!35] (\i,0) rectangle +(1,1);
+    \node[anchor=east] at (-0.2,0.5) {flat strikes};
+    \foreach \x/\v in {0/0,8/8,13/13,17/17,20/20}
+      \node[below] at (\x+0.5,0) {\v};
+    \node[anchor=west, align=left] at (22.3,0.5) {offsets: exclusive\\scan of the $c_p$};
+    \draw[decorate, decoration={brace, amplitude=4pt, mirror}] (0,-0.9) -- (22,-0.9)
+      node[midway, below=5pt] {one thread (or lane) per strike; segment descriptor $(8,5,4,3,2)$};
+  \end{scope}
+  \draw[flow] (12,-0.8) -- (12,-2.6);
+\end{tikzpicture}
+\caption{One window of the segmented sieve as a nested sequence. Each sieving prime owns a run of
+strikes whose length $c_p$ falls as $1/p$ (top). Flattening lays the runs end to end; the
+exclusive scan of the run lengths gives each run's offset, and every strike becomes one element of
+a flat vector of uniform cost (bottom). Positions are schematic; in the real sieve the first
+strike of each run is $\max(p^2, \lceil L/p\rceil p)$, and the wheel removes most of the dots.}
+\label{sp:sieve:fig:ragged}
+\end{figure}
+
+Thus the NESL formulation gives perfect load balance across strikes, at the cost of materializing
+a strike vector per window (with the wheel and pre-sieving, about as long as the window has
+flags; compute the ratio $\sum 1/p$ over the primes you actually strike) and of a scan and a
+distribute per window. It is a useful exercise to compare this with the three hand-written
+distributions which a CUDA programmer would try first: a thread per prime (bad balance, no extra
+memory); a warp per prime with the lanes interleaved over the strikes (balance within a prime,
+but poor for the large primes, which have fewer strikes than lanes); and a hybrid which flattens
+only the small primes and gives each large prime a single thread. The flattened version is your
+specification, and the hybrid is what it ought to be compiled into.
+
+\projectpart{Getting Started}
+
+Begin on the CPU with a plain odd-only sieve to $10^8$ and a segmented version of it, and check
+$\pi(10^8)=5\,761\,455$ before you touch the GPU. Then fix the data layout. I recommend the
+mod-30 wheel from the start, since its byte-per-30 layout (Figure~\ref{sp:sieve:fig:wheel})
+makes the counting step a population count and the window a whole number of 32-bit words.
+\begin{itemize}[leftmargin=1.4em,itemsep=1pt]
+  \item \emph{Window size.} A window of 32\,KB of flags covers $32768\cdot30 = 983\,040$
+    integers and fits in the 48\,KB of shared memory which a block gets by default on the \GB{}
+    (Chapter~\ref{ch:gpu}); $10^{10}$ then needs about $10\,200$ windows, plenty to fill any GPU.
+  \item \emph{The first strike.} For prime $p$ and window start $L$ the first stored multiple is
+    $p\cdot k$, with $k$ the smallest integer $\ge\max(p, \lceil L/p\rceil)$ coprime to 30. The
+    division is a 64-bit one and is slow on any GPU; either compute it once per (window, prime)
+    with \code{\_\_umul64hi} and a precomputed reciprocal, or let a block process a run of
+    consecutive windows and carry the next offset of every prime in shared memory.
+  \item \emph{Bits and atomics.} With one bit per number, two threads which clear different bits
+    of the same word must use \code{atomicAnd} on shared memory, or one of the updates is lost.
+    Measure this against a variant which first clears whole words with precomputed masks for the
+    smallest unsieved primes.
+  \item \emph{Pre-sieving.} The primes $7,11,13,17$ are the most expensive to strike. Their
+    pattern in the mod-30 layout repeats every $7\cdot11\cdot13\cdot17=17\,017$ bytes, so a
+    window can be initialized by copying from a precomputed pattern instead of striking them.
+  \item \emph{Counting.} After the strikes, \code{\_\_popc} over the window's words and a block
+    reduction give the window's count; one \code{atomicAdd} on a 64-bit counter, or a CUB
+    reduction over the per-window counts, gives $\pi(N)$.
+\end{itemize}
+The kernel skeleton of the thread-per-prime version is short:
+\begin{lstlisting}[style=cuda]
+__global__ void sieve_windows(const uint32_t* ps, int np, uint64_t L0,
+                              unsigned long long* count)
+{
+  __shared__ uint32_t w[8192];                 // 32 KB: 983040 integers
+  uint64_t L = L0 + (uint64_t)blockIdx.x * 983040ull;
+  init_from_presieve(w, L);                    // copies the 7-11-13-17 pattern
+  __syncthreads();
+  for (int j = threadIdx.x + FIRST_UNPRESIEVED; j < np; j += blockDim.x) {
+    uint32_t p = ps[j];
+    for (wheel_iter it = first_strike(p, L); it.pos < 262144u; ++it)
+      atomicAnd(&w[it.pos >> 5], ~(1u << (it.pos & 31)));  // it.pos: bit index
+  }
+  __syncthreads();
+  uint32_t c = 0;
+  for (int i = threadIdx.x; i < 8192; i += blockDim.x) c += __popc(w[i]);
+  c = block_sum(c);
+  if (threadIdx.x == 0) atomicAdd(count, (unsigned long long)c);
+}
+\end{lstlisting}
+The helpers \code{wheel\_iter}, \code{first\_strike}, \code{init\_from\_presieve} and
+\code{block\_sum} are yours to write; the first is the heart of the program, a small state machine
+which steps $k$ through its eight residues and maps $p\cdot k$ to a bit position. Expect three
+pitfalls: the first window (which must not cross off a prime $p$ at $p$ itself, and must not count
+1); the last window (which is partial); and integer overflow in $p\cdot k$ once $N$ passes
+$2^{32}$, if you were careless with 32-bit types.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=6.6mm, y=6mm, font=\scriptsize]
+  \foreach \r [count=\i from 0] in {1,7,11,13,17,19,23,29} {
+    \draw[fill=devc] (\i,0) rectangle +(1,1);
+    \node at (\i+0.5,0.5) {\r};
+    \node[above] at (\i+0.5,1) {bit \i};
+  }
+  \node[anchor=east] at (-0.2,0.5) {byte $j$};
+  \node[anchor=west, align=left] at (8.3,0.5) {bit $i$ stands for\\the number $30j+r_i$};
+  \begin{scope}[yshift=-16mm]
+    \foreach \j in {0,...,11} {
+      \draw[fill=memc] (\j,0) rectangle +(1,1);
+      \node at (\j+0.5,0.5) {\j};
+    }
+    \node[anchor=east] at (-0.2,0.5) {window};
+    \draw[decorate, decoration={brace, amplitude=4pt, mirror}] (0,-0.1) -- (4,-0.1)
+      node[midway, below=5pt] {one 32-bit word = 120 integers};
+    \node[anchor=west, align=left] at (12.2,0.5) {$\dots$ 32768 bytes\\$=983\,040$ integers};
+  \end{scope}
+\end{tikzpicture}
+\caption{The mod-30 wheel layout. Each byte stands for 30 consecutive integers and holds one bit for
+each of the eight residues coprime to 30; a window of 32\,KB of shared memory covers
+$983\,040$ integers, and counting the survivors is a population count over its words.}
+\label{sp:sieve:fig:wheel}
+\end{figure}
+
+\projectpart{Mapping to Blackwell}
+
+The sieve uses almost none of the special hardware of Part~IV, and it is instructive to see why.
+It has no matrix products, so the tensor cores of Chapter~\ref{ch:bwtensor} are idle. Its global
+traffic is tiny (the table of 9592 primes and one counter), so TMA (Chapter~\ref{ch:bwdata}) has
+nothing to move; the window is born and dies in shared memory. The resources which matter are the
+shared-memory bandwidth and its bank conflicts (Section~\ref{sec:bw02-swizzle}), the throughput of
+shared-memory atomics, the integer pipeline, and the occupancy, which the 32\,KB window and the
+offsets table limit (Section~\ref{sec:px01-occ}). Two Blackwell features are worth an experiment.
+A \emph{thread-block cluster} (Section~\ref{sec:bw02-cluster}) lets the blocks of a cluster pool
+their shared memory as distributed shared memory, so a cluster of four blocks can sieve a window
+four times as large, which reduces the number of first-offset computations for the medium primes;
+measure whether the remote atomics of DSMEM (Section~\ref{sec:bw02-dsmem}) cost more than the
+offsets they save. The \emph{flattened} distribution, on the other hand, maps naturally onto the
+segmented primitives of the NESL runtimes (Section~\ref{nesl:sec:deepdive-warp}) or onto CUB's
+scan and \code{DeviceSegmentedReduce} (Section~\ref{cudax:sec:cccl:seg}); write it once through a
+vector runtime and once by hand, and compare. Finally, the Grace cores of the \GB{} are a serious
+competitor for this problem, since their caches hold a window comfortably, and a multithreaded
+CPU sieve belongs in the report.
+
+\projectpart{Milestones}
+\begin{enumerate}[leftmargin=1.6em,itemsep=1pt]
+  \item A CPU odd-only sieve and a segmented CPU sieve; $\pi(10^k)$ for $k\le9$ matches the table.
+  \item The mod-30 wheel on the CPU, with the gap-pattern iterator and pre-sieving; verify it
+    against milestone~1 for every window, not just for the total.
+  \item A GPU thread-per-prime kernel with one window per block; measure strikes per second and
+    the fraction of idle lanes (the warp-state statistics of Nsight Compute).
+  \item The flattened distribution: per-window run lengths, scan, distribute, strike. Compare it
+    against a hybrid (flatten the primes below a threshold, a thread per prime above it), and
+    choose the threshold from measurements.
+  \item Run to $10^{10}$; report $\pi(10^{10})$, the twin-prime count, the total time, the time
+    per window, and the split between the first-offset, strike and count phases.
+  \item Optional: clusters and DSMEM windows; a multi-GPU or CPU+GPU split of the window range.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+The values $\pi(10^6)=78\,498$, $\pi(10^7)=664\,579$, $\pi(10^8)=5\,761\,455$,
+$\pi(10^9)=50\,847\,534$ and $\pi(10^{10})=455\,052\,511$ are classical, and your program must
+reproduce them exactly. The count of twin-prime pairs below $10^{10}$, $27\,412\,679$, is a good
+test of the window boundaries, since a pair can straddle two windows. Compare a random sample of
+a few thousand survivors with a deterministic Miller--Rabin test (the twelve prime bases from 2 to
+37 suffice for all 64-bit integers) and a random sample of crossed-off numbers with trial
+division. Because the sieve is exact, any difference between two runs with different window sizes
+or block counts is a bug, usually in the first-strike computation or in a lost atomic update; a
+per-window count compared against the CPU reference finds it quickly.
+
+\projectpart{Extensions}
+\begin{itemize}[leftmargin=1.4em,itemsep=1pt]
+  \item Go to $10^{12}$. Then $\sqrt N = 10^6$ exceeds the window span, and most sieving primes
+    hit a window at most once; the right structure is a \emph{bucket sieve}, in which each large
+    prime is filed in the bucket of the window it will hit next. Buckets are ragged lists, and
+    building them in parallel is another flattening exercise.
+  \item Compute $\pi(x)$ without sieving all the way to $x$, with the combinatorial method of
+    Meissel and Lehmer as improved by Lagarias, Miller and Odlyzko, using your sieve for the parts
+    which need one.
+  \item Record the maximal prime gaps below $10^{10}$ and compare them with the published tables.
+  \item Use the sieve as the first stage of a factoring or primality-testing pipeline, which is
+    the context in which TAOCP Volume~2, Section~4.5.4 places it; the multiprecision arithmetic
+    of Section~\ref{sp:bignum} supplies the other half.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}[leftmargin=1.4em,itemsep=1pt]
+  \item D.~E. Knuth, \emph{The Art of Computer Programming, Volume~2: Seminumerical Algorithms},
+    3rd ed., Addison-Wesley, 1997, Section~4.5.4.
+  \item C.~Bays and R.~H. Hudson, The segmented sieve of Eratosthenes and primes in arithmetic
+    progressions to $10^{12}$, \emph{BIT} 17 (1977), 121--127.
+  \item R.~Crandall and C.~Pomerance, \emph{Prime Numbers: A Computational Perspective}, 2nd ed.,
+    Springer, 2005 (Chapter~3, on sieving and the computation of $\pi(x)$).
+  \item J.~C. Lagarias, V.~S. Miller and A.~M. Odlyzko, Computing $\pi(x)$: the Meissel--Lehmer
+    method, \emph{Mathematics of Computation} 44 (1985), 537--560.
+\end{itemize}

@@ -1,0 +1,243 @@
+% Suggested project for Chapter 3 (The GPU: streaming multiprocessors).
+\suggestedproject{Cellular Automata: Life and Gray--Scott}\label{proj:ch03_gpu}
+
+In this project we use two cellular automata to explore the parts of the
+streaming multiprocessor which Chapter~\ref{ch:gpu} described: the shape of a
+block, the shared memory of a block, the registers and the occupancy which
+they allow, divergence, and the cost of a launch. Conway's Game of Life is a
+grid of bits updated by a rule which needs only the eight neighbors of a cell,
+and the reaction-diffusion system of Gray and Scott is a grid of two
+concentrations updated by a five-point stencil; both are updated in lock-step
+for thousands of generations. Both are also small enough to write in an
+afternoon and rich enough to occupy a few weeks, since every design decision
+of a GPU stencil code shows up in them, and the results are pictures which
+tell us immediately when something is wrong.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] Fast GPU implementations of Life (one byte per cell, then 64
+  cells per word) and of the Gray--Scott model, with a study of block shape,
+  shared-memory tiling, occupancy and launch overhead.
+\item[Builds on.] Chapter~\ref{ch:gpu}: the hierarchy of
+  Figure~\ref{fig:gpu-hierarchy}, the limits of Figure~\ref{fig:gpu-sm},
+  shared memory, registers and occupancy, divergence
+  (Table~\ref{tab:gpu-diverge}), and the launch costs of
+  Table~\ref{tab:gpu-launch}.
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] The kernels and a CPU reference; tables of cell updates
+  per second against block shape and grid size; an occupancy table; images of
+  a few Gray--Scott patterns; a short report.
+\item[How to check.] Known Life patterns with known periods and populations;
+  bit-exact agreement of all Life versions; exact symmetry and agreement with a
+  CPU reference for Gray--Scott.
+\item[Effort and hardware.] Two to three weeks; any recent NVIDIA GPU, with
+  the OpenMP build of the same source as a CPU fallback.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+In Life every cell of a two-dimensional grid is alive or dead. A dead cell with
+exactly three live neighbors among its eight becomes alive; a live cell with
+two or three live neighbors stays alive; every other cell is dead in the next
+generation. Despite the simplicity of the rule, the automaton supports
+oscillators, gliders which travel across the grid, and patterns of very long
+transient life. We use a torus (the grid wraps around at its edges), so that
+no cell is special.
+
+The Gray--Scott model describes two chemical species with concentrations
+$u$ and $v$, a reaction $U+2V\to3V$, a feed of $U$ at rate $F$ and a removal of
+$V$ at rate $F+k$:
+\[
+  \frac{\partial u}{\partial t} = D_u\nabla^2u - uv^2 + F(1-u),\qquad
+  \frac{\partial v}{\partial t} = D_v\nabla^2v + uv^2 - (F+k)\,v .
+\]
+Pearson showed in 1993 that, as $F$ and $k$ vary, the model produces a whole
+zoo of patterns: spots, stripes, labyrinths, and spots which grow and divide.
+His setting is a periodic square of side $2.5$ on a $256\times256$ grid, with
+$D_u=2\times10^{-5}$ and $D_v=10^{-5}$, forward Euler in time with
+$\Delta t=1$, and the five-point Laplacian
+$\nabla^2u_{ij}\approx(u_{i-1,j}+u_{i+1,j}+u_{i,j-1}+u_{i,j+1}-4u_{ij})/h^2$.
+The explicit scheme is stable for the diffusion part only if
+$D_u\,\Delta t/h^2\le1/4$; with $h=2.5/256$ this holds for Pearson's step with
+a modest margin, and you should check it before changing any parameter.
+The initial state is $u=1$, $v=0$, except for a square of $20\times20$ points
+in the middle set to $u=1/2$, $v=1/4$, with about 1\% of random noise added.
+
+\projectpart{The Problem}
+
+For Life, write a kernel which advances an $L\times L$ torus by one
+generation, for $L$ from 256 to 16384, first with one byte per cell, then with
+64 cells packed into a \code{uint64\_t}; report cell updates per second, and
+time $10^4$ generations. For Gray--Scott, write a kernel which advances both
+fields one step on an $L\times L$ grid ($L=256$ to $4096$) in single
+precision, and produce images of the patterns for at least four points
+$(F,k)$ of Pearson's map; a point near $F=0.0367$, $k=0.0649$, for example,
+lies in the region where spots grow and divide. In both cases the deliverable
+includes the best block shape for each $L$ and an explanation of why it is
+best.
+
+\projectpart{Getting Started}
+
+Begin with the byte version of Life and a two-dimensional grid of
+$16\times16$ blocks, one thread per cell, which reads its nine cells from
+device memory. Use two buffers and swap the pointers after every generation;
+an update in place is wrong, since a cell would then see some neighbors from
+the new generation. Write the rule without branches, for example
+\code{next = (n == 3) | (alive \& (n == 2))}, as the select idiom of the
+chapter suggests.
+
+The second version stages a tile in shared memory. A block of
+$b_x\times b_y$ threads loads a tile of $(b_x+2)\times(b_y+2)$ cells, the
+interior plus a halo of one cell on each side
+(Figure~\ref{proj:ch03_gpu:fig:tile}, left), waits at \code{\_\_syncthreads()},
+and then computes from shared memory. Each cell is then read from device
+memory about once instead of nine times; however, on the \GB{} the 24~MiB L2
+cache already absorbs much of the reuse, as it did for the tiled matrix
+product, so measure rather than assume that the tile helps.
+
+The third version packs 64 cells into a word and lets one thread update all
+of them with bitwise operations. The eight neighbor words are shifted copies
+of the words in the row above, the row itself and the row below, and the
+neighbor count is accumulated in three bit planes by a chain of half adders
+(Figure~\ref{proj:ch03_gpu:fig:tile}, right). A count of eight wraps to zero,
+which is harmless, since only the counts two and three matter.
+
+\begin{lstlisting}[style=cuda]
+// bit k of word w in row r is the cell in column 64*w + k
+__global__ void life64(const uint64_t *in, uint64_t *out, int W, int H) {
+  int w = blockIdx.x * blockDim.x + threadIdx.x;
+  int r = blockIdx.y * blockDim.y + threadIdx.y;
+  if (w >= W || r >= H) return;
+  int wl = (w + W - 1) % W, wr = (w + 1) % W;
+  uint64_t nb[8]; int k = 0;
+  for (int dr = -1; dr <= 1; dr++) {
+    const uint64_t *row = in + (size_t)((r + dr + H) % H) * W;
+    uint64_t c = row[w], L = row[wl], R = row[wr];
+    nb[k++] = (c << 1) | (L >> 63);          // west neighbors
+    nb[k++] = (c >> 1) | (R << 63);          // east neighbors
+    if (dr != 0) nb[k++] = c;                // north or south
+  }
+  uint64_t s0 = 0, s1 = 0, s2 = 0;           // count mod 8, bit-sliced
+  for (int i = 0; i < 8; i++) {
+    uint64_t c0 = s0 & nb[i]; s0 ^= nb[i];
+    uint64_t c1 = s1 & c0;    s1 ^= c0;   s2 ^= c1;
+  }
+  uint64_t self = in[(size_t)r * W + w];
+  out[(size_t)r * W + w] = ~s2 & s1 & (s0 | self);   // 3, or 2 and alive
+}
+\end{lstlisting}
+
+Since the loops have constant bounds the compiler unrolls them, and
+\code{nb} stays in registers; check this with \code{-Xptxas -v}, which also
+prints the register count that you need for the occupancy calculation.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+  % left: shared-memory tile with halo
+  \fill[memc] (0,0) rectangle (40mm,-40mm);
+  \fill[devc] (4mm,-4mm) rectangle (36mm,-36mm);
+  \draw[black!50, step=4mm] (0,-40mm) grid (40mm,0);
+  \draw[accent, thick] (4mm,-4mm) rectangle (36mm,-36mm);
+  \draw[fill=gpu!70] (20mm,-20mm) rectangle ++(4mm,-4mm);
+  \draw[series1, thick] (16mm,-16mm) rectangle (28mm,-28mm);
+  \node[note, anchor=north, text width=46mm] at (20mm,-41mm) {$(b_x+2)\times(b_y+2)$
+  cells in shared memory; one interior cell per thread, the halo is loaded as
+  well};
+  % right: bit-packed words
+  \begin{scope}[xshift=68mm]
+    \foreach \r/\lab in {0/{row $r-1$}, 1/{row $r$}, 2/{row $r+1$}} {
+      \node[box, fill=hostc, minimum width=17mm, minimum height=7mm] at (8.5mm,{-\r*10mm-5mm}) {\scriptsize word $w-1$};
+      \node[box, fill=devc, minimum width=17mm, minimum height=7mm] at (27.5mm,{-\r*10mm-5mm}) {\scriptsize word $w$};
+      \node[box, fill=hostc, minimum width=17mm, minimum height=7mm] at (46.5mm,{-\r*10mm-5mm}) {\scriptsize word $w+1$};
+      \node[note, anchor=east] at (-1mm,{-\r*10mm-5mm}) {\lab};
+    }
+    \draw[accent, thick] (17mm,-0.5mm) rectangle (38mm,-29.5mm);
+    \node[note, anchor=north, text width=56mm] at (27.5mm,-32mm) {eight neighbor
+    words: $c$ of rows $r\pm1$, and $c\ll1$, $c\gg1$ of all three rows, each
+    with one bit borrowed from word $w\mp1$};
+    \node[box, fill=gpu!45, minimum width=50mm] at (27.5mm,-50mm) {\scriptsize half adders into $s_0,s_1,s_2$: about 40 operations for 64 cells};
+  \end{scope}
+\end{tikzpicture}
+\caption{Two layouts for a cellular automaton. Left: a block stages its cells
+and a one-cell halo in shared memory; the highlighted $3\times3$ window is
+what one thread reads. Right: with 64 cells per word one thread reads nine
+words, forms the eight neighbor words by shifts, and counts neighbors in
+three bit planes.}\label{proj:ch03_gpu:fig:tile}
+\end{figure}
+
+For Gray--Scott keep $u$ and $v$ in two separate arrays (a structure of
+arrays) and swap buffers after each step. At $L=256$ one step reads and writes
+about 1~MB, which at the bandwidth of Chapter~\ref{ch:memory} takes a few
+microseconds, that is, about as long as the launch itself
+(Table~\ref{tab:gpu-launch}). Thus at Pearson's size the kernel is bound by
+launches rather than by memory or arithmetic, and the remedy is to do several
+steps per launch, to launch from a CUDA graph, or simply to simulate a larger
+domain; measure all three.
+
+\projectpart{Milestones}
+\begin{enumerate}
+\item Write a single-source CPU reference for Life (bytes, OpenMP over rows)
+  and check it on the patterns listed below.
+\item Write the byte kernel and measure cell updates per second for block
+  shapes $16\times16$, $32\times8$, $64\times4$, $128\times2$ and
+  $256\times1$ at $L=1024$, 4096 and 16384; explain the best shape in terms
+  of coalescing and of the number of halo cells per block.
+\item Add the shared-memory tile, and for each block shape record the
+  registers per thread, the shared memory per block and the theoretical
+  occupancy from \code{cudaOccupancyMaxActiveBlocksPerMultiprocessor}; relate
+  them to the rates.
+\item Write the 64-cell kernel; confirm bit-exact agreement with the byte
+  version after $10^4$ generations of a random soup, and compare the rates.
+\item Write the Gray--Scott kernel in single precision, reproduce a few of
+  Pearson's patterns at $L=256$, and then measure the time per step as a
+  function of $L$ with one step per launch, several steps per launch, and a
+  CUDA graph.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Life has many patterns whose behavior is known exactly. A blinker (three
+cells in a row) has period two; a glider moves one cell diagonally every four
+generations, so that on an $L\times L$ torus it returns to its starting place
+after $4L$ generations; and the R-pentomino, started in the middle of a large
+torus (say $2048\times2048$), settles at generation 1103 with a population of
+116 cells, six of them gliders which then keep moving away. Every version must
+reproduce these, and all versions must agree bit for bit on random soups, so
+that a hash of the grid after many generations is a sufficient check value.
+
+For Gray--Scott, the uniform state $u=1$, $v=0$ must stay exactly uniform,
+and an initial condition which is symmetric under the reflections and
+rotations of the square (no noise) must stay symmetric. If you write the
+Laplacian as $(u_W+u_E)+(u_N+u_S)$, the symmetry is exact even in floating
+point, since addition is commutative although it is not associative, and any
+asymmetry then points to an indexing error at the edges. Compare finally with
+a double-precision CPU version over the first few hundred steps, before the
+pattern formation amplifies rounding differences.
+
+\projectpart{Extensions}
+\begin{itemize}
+\item Temporal blocking: let a block advance its tile by $s$ generations
+  using a halo of width $s$, and find the $s$ which minimizes the time per
+  generation.
+\item Sweep Pearson's $(F,k)$ map with one small simulation per block, so
+  that a single launch computes hundreds of parameter points, and compare the
+  occupancy with that of one large simulation.
+\item Bit-sliced logic of the same kind is the heart of the sorting-network
+  verifier of Section~\ref{sp:sortnet}, and the explicit stencil leads to the
+  heat equation and multigrid of Section~\ref{sp:fdm}.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}
+\item M.~Gardner, ``Mathematical Games: The fantastic combinations of John
+  Conway's new solitaire game `life''', \emph{Scientific American} 223(4),
+  120--123, 1970.
+\item E.~R. Berlekamp, J.~H. Conway and R.~K. Guy, \emph{Winning Ways for
+  Your Mathematical Plays}, Vol.~2, Academic Press, 1982.
+\item J.~E. Pearson, ``Complex patterns in a simple system'',
+  \emph{Science} 261(5118), 189--192, 1993.
+\item A.~M. Turing, ``The chemical basis of morphogenesis'',
+  \emph{Philosophical Transactions of the Royal Society of London B} 237,
+  37--72, 1952.
+\end{itemize}

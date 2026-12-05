@@ -1,0 +1,259 @@
+\section{SpMV on Power-Law Graphs: From the NESL One-Liner to Merge Path}\label{sp:spmv}
+
+The product of a sparse matrix with a dense vector is the kernel of iterative solvers, of
+PageRank and of most graph analytics expressed in linear algebra, and it is also the shortest
+interesting program in nested data parallelism:
+\[
+  \texttt{\{sum(\{v * x[i] : (i,v) in row\}) : row in A\}}.
+\]
+We met it twice in Part~V: as the example which answers ``why NESL, when Julia already has
+comprehensions?'' (Section~\ref{nesl:sec:why-nesl}), and as the three-line program whose
+segmented sum took more than 30 seconds on the \GB{} for a matrix with one enormous row, until the
+runtime learned to split heavy segments (Section~\ref{nesl:sec:segsum}). The cuSPARSE measurements
+of Chapter~\ref{ch:cudax} (Table~\ref{cudax:tab:spmv}) showed the same enemy from the library side.
+In this project we take the problem seriously for the matrices on which it is hardest, the
+adjacency matrices of power-law graphs, where most rows have a handful of entries and a few rows
+have millions, and we compare the NESL formulation with the classical hand-written kernels:
+CSR-scalar, CSR-vector, the merge-based method of Merrill and Garland, and cuSPARSE.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] Implement and measure SpMV, $y=Ax$, on power-law matrices with five methods (the NESL
+  formulation, CSR-scalar, CSR-vector, merge-based CSR and cuSPARSE), explain the differences with a
+  bandwidth model and imbalance statistics, and use the best one in a PageRank solver.
+\item[Builds on.] Sections~\ref{nesl:sec:sparse}, \ref{nesl:sec:segsum} and
+  \ref{nesl:sec:why-nesl}; the warp-per-segment reductions of
+  Section~\ref{nesl:sec:deepdive-warp}; CUB's segmented reduction on skewed segments
+  (Section~\ref{cudax:sec:cccl:seg}); cuSPARSE (Section~\ref{cudax:sec:sparse:cusparse}); graph
+  representations (Chapter~\ref{ch:graphs}); the memory system (Chapter~\ref{ch:memory}).
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] The kernels; a generator for R-MAT matrices; a table of time, effective
+  bandwidth and GFLOP/s for synthetic and real graphs; a plot of time against the skew of the
+  degree distribution; a PageRank solver with its convergence history.
+\item[How to check.] A serial CPU SpMV in the same summation order (bit-for-bit), a higher-precision
+  reference for the other orders, and PageRank's invariants (nonnegative, sums to one).
+\item[Effort and hardware.] Three weeks; any recent NVIDIA GPU with enough memory for the
+  matrices (scale them down if needed); a multicore CPU for the reference and the comparison.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+In the compressed sparse row (CSR) format a matrix with $n$ rows and $\mathit{nnz}$ nonzeros is
+three arrays: \code{rowptr} of length $n+1$, and \code{col} and \code{val} of length
+$\mathit{nnz}$; row $i$ occupies positions $\mathtt{rowptr}[i]$ to $\mathtt{rowptr}[i+1]-1$.
+A NESL nested sequence \emph{is} CSR, a flat vector together with a segment descriptor, which is
+why the one-liner above flattens into a gather, a multiply and a segmented sum without any change
+of representation.
+
+SpMV performs two floating-point operations per nonzero and reads, per nonzero, a value (8 bytes
+in double precision), a column index (4 bytes) and one entry of $x$ (8 bytes, unless it is in
+cache), plus the row pointers and $y$. Its arithmetic intensity is therefore at most about
+$2/12$ flop per byte even with perfect reuse of $x$, far left of the ridge point of any GPU, so
+the roofline (Chapter~\ref{ch:memory}) says the time is the bytes moved divided by the bandwidth.
+The question is what keeps a kernel from moving bytes at that rate, and for power-law matrices
+there are two answers.
+
+The first is \emph{load imbalance}. In a graph whose degree distribution follows a power law,
+$P(d)\propto d^{-\alpha}$ with $\alpha$ typically between 2 and 3, the longest rows are many
+orders of magnitude longer than the median. CSR-scalar (one thread per row) then lets one thread
+work through a row of a million entries while its warp and, at the end, the whole GPU wait.
+CSR-vector (one warp per row, the lanes striding through the row) balances long rows within a
+warp but wastes 31 of 32 lanes on a row of one entry. Adaptive schemes bin the rows by length and
+choose per bin, and the merge-based method removes the problem altogether by dividing the
+\emph{combined} work, rows plus nonzeros, evenly among threads.
+
+The second is the \emph{gather} from $x$. The column indices of a power-law graph are close to
+random, so most loads of $x$ touch a different cache line. The hub vertices, whose entries of $x$
+are read by very many rows, stay in cache; the rest do not. Reordering the vertices (by degree,
+or by a locality-improving permutation) changes the hit rate and often matters as much as the
+choice of kernel.
+
+\emph{Merge path.} Consider the two sorted lists $\mathcal{A}=(\mathtt{rowptr}[1],\dots,
+\mathtt{rowptr}[n])$, the row ends, and $\mathcal{B}=(0,1,\dots,\mathit{nnz}-1)$, the indices of
+the nonzeros. Merging them yields a path through an $n\times\mathit{nnz}$ grid
+(Figure~\ref{sp:spmv:fig:merge}) on which a step to the right consumes a nonzero (multiply and
+accumulate) and a step down finishes a row (write $y_i$). The path has $n+\mathit{nnz}$ steps. To
+give $P$ threads equal work, cut it at the diagonals $i+j = k(n+\mathit{nnz})/P$; the point where
+the path crosses a diagonal is found independently by each thread with a binary search along that
+diagonal, comparing $\mathtt{rowptr}[i+1]$ with $j$. Each thread then walks its piece of the path,
+and the rows which are split between threads are completed by a small fix-up pass that adds the
+partial sums carried out of each piece. The balance is perfect by construction, whatever the
+distribution of row lengths.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=7mm, y=-6.5mm, font=\scriptsize]
+  % grid
+  \draw[black!15] (0,0) grid (13,6);
+  \draw[black!60] (0,0) rectangle (13,6);
+  \foreach \j in {0,...,12} \node at (\j+0.5,-0.45) {\j};
+  \node[anchor=south] at (6.5,-0.9) {nonzero index $j$ (list $\mathcal{B}$)};
+  \foreach \i/\r in {0/1,1/7,2/7,3/9,4/10,5/13} \node[anchor=east] at (-0.1,\i+0.5) {row \i: end \r};
+  % diagonals
+  \foreach \d in {5,10,15} \draw[series2, dashed] (\d,0) -- (\d-6,6);
+  \node[series2, anchor=west] at (13.2,2.5) {cuts $i+j=5,10,15$};
+  % merge path
+  \draw[very thick, accent] (0,0) -- (1,0) -- (1,1) -- (7,1) -- (7,2) -- (7,3) -- (9,3) -- (9,4)
+     -- (10,4) -- (10,5) -- (13,5) -- (13,6);
+  \foreach \p in {(4,1),(7,3),(10,5)} \fill[series2] \p circle (2.5pt);
+  \node[anchor=west, align=left] at (13.2,4.6) {right: consume a nonzero\\down: finish a row};
+  \node at (2.6,0.5) {T0}; \node at (7.6,1.6) {T1}; \node at (8.6,3.5) {T2}; \node at (11.6,4.6) {T3};
+\end{tikzpicture}
+\caption{The merge path of a CSR matrix with row lengths $1,6,0,2,1,3$ ($\mathtt{rowptr}=
+0,1,7,7,9,10,13$). The path has $6+13=19$ steps; cutting it at the diagonals $i+j=5,10,15$ gives
+four threads almost equal pieces (5, 5, 5 and 4 steps), although one row has six nonzeros and
+another none. Thread T0 ends inside row~1, so its partial sum for that row is carried out and
+added in the fix-up pass.}
+\label{sp:spmv:fig:merge}
+\end{figure}
+
+\projectpart{The Problem}
+
+Compute $y=Ax$ in double precision (and, as a variant, single precision) for:
+synthetic R-MAT matrices of scale 20 to 24 (that is, $2^{20}$ to $2^{24}$ rows) with an average
+of 16 nonzeros per row and the Graph500 parameters $(a,b,c,d)=(0.57,0.19,0.19,0.05)$, plus a
+family with varying skew; the three matrices of Section~\ref{nesl:sec:why-nesl} (uniform,
+power-law and skewed), which let you compare with the book's numbers; and two or three real graphs
+from the SuiteSparse collection (the SNAP group has web and social networks of the right kind).
+For every matrix and method report the time per product (best of several, after a warm-up), the
+effective bandwidth (bytes of $A$, of the gathered $x$ and of $y$, divided by the time), the
+GFLOP/s, and, for the methods with a static assignment, the ratio of the longest to the average
+per-warp work. Finally, run PageRank, $r \leftarrow (1-\beta)/n + \beta\, A^{T}D^{-1}r$ with
+damping $\beta=0.85$ and dangling vertices handled explicitly, to a residual of $10^{-10}$ in the
+1-norm, with the fastest kernel.
+
+\projectpart{Formulation as Nested Data Parallelism}
+
+The NESL program is the specification:
+\begin{lstlisting}[style=nesl]
+function spmv(A, x) = {sum({v * x[i] : (i, v) in row}) : row in A};
+
+% after flattening (A is CSR: vals, cols, and the segment descriptor lens)
+function spmv_flat(vals, cols, lens, x) =
+  let prods = {v * xc : v in vals; xc in x -> cols};   % one gather, one multiply
+  in  segmented_sum(prods, lens);                      % one segmented reduction
+\end{lstlisting}
+Everything interesting is hidden in \code{segmented\_sum}. A thread per segment is
+CSR-scalar; a warp per segment is CSR-vector; a segmented \emph{scan} over all the products,
+followed by a pick of each segment's last element, is perfectly balanced but makes several passes
+over the data; and the merge-based method is a segmented reduction which is balanced \emph{and}
+single-pass, because the work of each thread is a fixed number of path steps and only the
+segments cut by the partition need a second look. In that sense the merge-based kernel is what a
+compiler for the one-liner should emit, and Section~\ref{nesl:sec:segsum} shows the NESL runtime
+arriving at a related answer (index-set splitting of heavy segments) from a profile. Your report
+should place each kernel in this table of strategies, and should also measure the NESL program
+itself through one of the vector runtimes of Chapter~\ref{ch:nesl-runtimes} or the
+\code{@nesl} macro of Section~\ref{nesl:sec:neslmacro}.
+
+\projectpart{Getting Started}
+
+Write the R-MAT generator first (on the CPU, in parallel if you like): each edge chooses one of
+the four quadrants of the adjacency matrix with probabilities $a,b,c,d$, recursively, for
+\emph{scale} levels; remove duplicates and self-loops, then sort into CSR. Print the degree
+distribution on log-log axes and check that it is heavy-tailed; record the longest row. Then
+write the kernels in order of difficulty.
+\begin{itemize}[leftmargin=1.4em,itemsep=1pt]
+  \item CSR-scalar and CSR-vector are a dozen lines each; in CSR-vector, finish the row's sum with
+    \code{\_\_shfl\_down\_sync}, and try sub-warp groups of 4, 8 and 16 lanes for short rows.
+  \item For the merge-based kernel, start with one thread per path piece and the diagonal binary
+    search below, then give each thread several items held in registers, and finally add the
+    fix-up of the carried-out partial sums (a small segmented reduction over the per-thread
+    carries).
+  \item Call cuSPARSE's generic \code{cusparseSpMV} with each of its CSR algorithms, and note from
+    the documentation which ones promise run-to-run reproducible results.
+\end{itemize}
+The diagonal search is the only subtle code:
+\begin{lstlisting}[style=cuda]
+// Find (i, j) with i + j = diag on the merge path of row ends and nonzero indices.
+__device__ int2 merge_path_search(int diag, const int* row_end, int n, int nnz)
+{
+  int lo = max(diag - nnz, 0);          // smallest admissible i
+  int hi = min(diag, n);                // largest admissible i
+  while (lo < hi) {
+    int i = (lo + hi) >> 1;
+    if (row_end[i] <= diag - i - 1)     // row i ends before nonzero diag-i-1:
+      lo = i + 1;                       //   the path is below this point
+    else
+      hi = i;
+  }
+  return make_int2(lo, diag - lo);      // rows finished, nonzeros consumed
+}
+\end{lstlisting}
+Here \code{row\_end} is \code{rowptr + 1}. Test it exhaustively on small random matrices against
+a serial merge: for every diagonal, the returned point must be the one which the serial merge
+passes. The pitfalls you should expect are empty rows (the path goes straight down), a matrix
+whose last rows are empty, and pieces which start or end exactly at a row boundary.
+
+\projectpart{Mapping to Blackwell}
+
+SpMV is the purest bandwidth problem in this appendix, and the \GB{}'s unified memory
+(Chapter~\ref{ch:memory}) is a convenience here: the graph can be generated on the Grace cores and
+read by the GPU without a copy, and the CPU, with its own bandwidth to the same memory, is a fair
+competitor which you should measure. Beyond choosing the kernel, three Blackwell-era tools can
+help. The large L2 can be told to keep $x$ resident with an access-policy window
+(\code{cudaAccessPolicyWindow}, the persisting-L2 mechanism introduced with Ampere), which helps
+exactly the random gathers; measure the hit rate with Nsight Compute before and after. Reordering
+the vertices by descending degree puts the hot entries of $x$ together, which multiplies the
+effect. For the parts of a matrix which do have structure, the blocked formats of
+Section~\ref{nesl:sec:sparse} (BlockGroupCOO) turn the products into small dense blocks that the
+tensor cores can consume, whereas for the random, power-law part they only add padding; a hybrid
+which splits the matrix into a dense-block part and a scattered remainder is a worthwhile
+experiment. TMA (Chapter~\ref{ch:bwdata}) is designed for dense tiles and gives little for the
+gathers, although it can stream \code{val} and \code{col} through a multistage pipeline
+(Section~\ref{sec:bw02-pipeline}); whether that beats ordinary coalesced loads is for you to
+measure. And the CUB segmented reduction of Section~\ref{cudax:sec:cccl:seg}, applied to the
+products, is a strong baseline that costs one extra pass.
+
+\projectpart{Milestones}
+\begin{enumerate}[leftmargin=1.6em,itemsep=1pt]
+  \item The R-MAT generator, the CSR builder and a serial CPU SpMV; degree statistics of every
+    test matrix.
+  \item CSR-scalar and CSR-vector on the GPU; the bandwidth model; the first table.
+  \item The merge-based kernel with exhaustive tests of the path search; the fix-up pass.
+  \item cuSPARSE and the NESL program (through a vector runtime or \code{@nesl}); the full table
+    and the plot of time against skew.
+  \item Locality: degree reordering and an L2 access-policy window; their effect on each kernel.
+  \item PageRank with the fastest kernel, its convergence history, and a comparison of the result
+    computed with two different kernels.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+SpMV has a simple exact reference if you fix the order of summation: a serial CPU loop which adds
+each row from left to right must agree bit for bit with any GPU kernel that does the same
+(CSR-scalar, and the strict mode of the NESL runtime of Section~\ref{nesl:sec:deepdive-warp}). For
+the kernels which reorder the additions, compare with a reference computed in higher precision
+(\code{long double}, compensated summation, or Julia's \code{BigFloat} for a sample of rows) and
+report the largest relative error per row; it should be of the order of the row length times the
+unit roundoff for the worst rows. Two independent consistency checks cost nothing: $\mathbf{1}^T(Ax)
+= (\mathbf{1}^TA)x$, with the column sums computed separately, and the PageRank vector must be
+nonnegative and sum to one to within rounding at every iteration. Finally, check the merge-based
+kernel on adversarial matrices: all rows empty but one, a single dense row, and alternating empty
+and long rows.
+
+\projectpart{Extensions}
+\begin{itemize}[leftmargin=1.4em,itemsep=1pt]
+  \item SpMM: multiply by a block of $k$ vectors at once, which reuses $A$ $k$ times and moves the
+    problem towards the tensor cores; find the $k$ at which it stops being bandwidth bound.
+  \item Replace PageRank's power iteration by a Krylov solver for the same linear system, and
+    connect with the implicit solvers of Section~\ref{sp:krylov}.
+  \item Implement the CSR-adaptive method (binning of rows by length) and compare it with merge
+    path on the same matrices.
+  \item Partition a graph too large for one GPU across two devices or across the CPU and the GPU,
+    and measure the communication of the boundary entries of $x$.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}[leftmargin=1.4em,itemsep=1pt]
+  \item N.~Bell and M.~Garland, Implementing sparse matrix-vector multiplication on
+    throughput-oriented processors, \emph{Proceedings of SC09}, 2009.
+  \item D.~Merrill and M.~Garland, Merge-based parallel sparse matrix-vector multiplication,
+    \emph{Proceedings of SC16}, 2016.
+  \item J.~L. Greathouse and M.~Daga, Efficient sparse matrix-vector multiplication on GPUs using
+    the CSR storage format, \emph{Proceedings of SC14}, 2014.
+  \item D.~Chakrabarti, Y.~Zhan and C.~Faloutsos, R-MAT: a recursive model for graph mining,
+    \emph{Proceedings of the SIAM International Conference on Data Mining}, 2004.
+  \item T.~A. Davis and Y.~Hu, The University of Florida sparse matrix collection, \emph{ACM
+    Transactions on Mathematical Software} 38(1), 2011.
+\end{itemize}

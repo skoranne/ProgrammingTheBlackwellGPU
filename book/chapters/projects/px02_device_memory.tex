@@ -1,0 +1,263 @@
+\suggestedproject{The Explicit Heat Equation in Two Dimensions}\label{proj:px02_device_memory}
+
+In this project we solve the heat equation on a square plate with the
+simplest of all finite-difference schemes, forward differences in time and
+central differences in space. The arithmetic of one update is four additions
+and two multiplications, whereas every update reads five values and writes
+one; thus the scheme is limited by memory, and every lesson of this chapter
+applies to it. Whether a warp reads its neighbors in coalesced rows or in
+scattered columns, whether the values a block needs are read once from DRAM
+and then shared or are read five times, and how a block obtains the ring of
+values just outside its own tile (the \emph{halo}), decide the speed of the
+program, while the numerical scheme itself stays the same. There is also a
+constraint which no amount of tuning removes: the explicit scheme is stable
+only for time steps below a limit proportional to the square of the grid
+spacing, and we shall see that this limit is what makes the fast kernel
+worth having.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] An explicit solver for $u_t = \alpha(u_{xx}+u_{yy})$ on grids up to
+  $8192 \times 8192$, in a naive global-memory version, a shared-memory tiled
+  version with halos, and a version which relies on the caches, with their
+  throughput measured in grid-point updates per second and in bytes per second.
+\item[Builds on.] The sections on global access patterns and on local, shared
+  and global scratch in this chapter, Table~\ref{tab:px02-min}, and the
+  discussion of managed memory in Section~\ref{sec:px02-managed}.
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] Code, a convergence table against the exact solution, a
+  table of updates per second for each kernel and tile shape, and a short report
+  that compares the best kernel with the bandwidth bound.
+\item[How to check.] An exact solution of the continuous problem, an exact
+  solution of the \emph{discrete} problem, and a CPU version.
+\item[Effort and hardware.] Two weeks; any recent NVIDIA GPU (in FP32; FP64 on
+  any GPU, if more slowly). The CPU version runs anywhere.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Consider the unit square with the temperature held at zero on its boundary.
+The temperature $u(x,y,t)$ obeys
+\[
+  \frac{\partial u}{\partial t} = \alpha\left(\frac{\partial^2 u}{\partial x^2}
+  + \frac{\partial^2 u}{\partial y^2}\right),
+\]
+and for the initial value $u(x,y,0) = \sin \pi x \, \sin \pi y$ the solution is
+$u = e^{-2\pi^2 \alpha t} \sin \pi x \sin \pi y$. We place $n \times n$ interior
+points with spacing $h = 1/(n+1)$, write $u^k_{i,j}$ for the value at
+$(ih, jh)$ after $k$ steps of length $\Delta t$, and replace the derivatives by
+differences:
+\[
+  u^{k+1}_{i,j} = u^k_{i,j} + r\left(u^k_{i+1,j} + u^k_{i-1,j} + u^k_{i,j+1}
+  + u^k_{i,j-1} - 4u^k_{i,j}\right), \qquad r = \frac{\alpha\,\Delta t}{h^2}.
+\]
+The local error is $O(\Delta t) + O(h^2)$. To find the stability limit we insert
+a Fourier mode $u^k_{i,j} = g^k e^{\mathrm{i}(i\theta + j\phi)}$ and obtain the
+amplification factor
+\[
+  g(\theta,\phi) = 1 - 4r\left(\sin^2\tfrac{\theta}{2} + \sin^2\tfrac{\phi}{2}\right).
+\]
+The scheme is stable when $|g| \le 1$ for every mode; the worst mode,
+$\theta = \phi = \pi$, gives $g = 1 - 8r$, and therefore we need
+$r \le 1/4$, that is, $\Delta t \le h^2/(4\alpha)$. (This is often called the
+CFL condition by analogy with hyperbolic problems; for the heat equation it is
+a von Neumann stability condition.) Figure~\ref{proj:px02_device_memory:fig:gain}
+shows $g$ along the diagonal $\theta = \phi$. Note the price of this limit:
+halving $h$ quarters $\Delta t$, so that a grid twice as fine needs four times
+as many steps over four times as many points, sixteen times the work, to reach
+the same time. A kernel which updates points faster is
+therefore worth more here than in most problems.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.62\textwidth, height=5.2cm, xmin=0, xmax=pi, ymin=-1.6, ymax=1.1,
+  xlabel={$\theta = \phi$}, ylabel={$g(\theta,\theta)$},
+  xtick={0,0.785398,1.570796,2.356194,3.141593},
+  xticklabels={$0$,$\pi/4$,$\pi/2$,$3\pi/4$,$\pi$},
+  legend pos=south west, legend style={font=\footnotesize}, tick label style={font=\footnotesize}]
+  \addplot[domain=0:pi, samples=60, thick, series1] {1-8*0.20*sin(deg(x/2))^2};
+  \addplot[domain=0:pi, samples=60, thick, dashed] {1-8*0.25*sin(deg(x/2))^2};
+  \addplot[domain=0:pi, samples=60, thick, red!70!black, dotted] {1-8*0.30*sin(deg(x/2))^2};
+  \addplot[black!40, forget plot] coordinates {(0,-1) (3.1416,-1)};
+  \legend{$r=0.20$, $r=0.25$, $r=0.30$}
+\end{axis}
+\end{tikzpicture}
+\caption{The amplification factor of the explicit scheme along the diagonal of
+the frequency plane, $g = 1 - 8r\sin^2(\theta/2)$. For $r \le 1/4$ every mode
+satisfies $|g| \le 1$; for $r = 0.30$ the high-frequency modes fall below the
+line $g=-1$ and grow with alternating sign from step to step.}
+\label{proj:px02_device_memory:fig:gain}
+\end{figure}
+
+\projectpart{The Problem}
+
+Solve the problem above for $n = 1024, 2048, 4096$ and $8192$, with
+$\alpha = 1$, $r = 0.2$, and enough steps to reach $t = 0.01$, in FP32 and in
+FP64. Report for each grid the maximum error against the exact solution, the
+number of steps, the wall time, and the throughput in grid-point updates per
+second. A run is acceptable when the error decreases by a factor of about four
+each time $h$ is halved. Store the grid row by row with the boundary values
+included, as an array of $(n+2) \times (n+2)$ values, and keep two such arrays,
+one for step $k$ and one for step $k+1$, exchanging the pointers after each
+step.
+
+\projectpart{Getting Started}
+
+The naive kernel assigns one thread to one interior point and reads its five
+values from global memory. Choose the block shape so that \code{threadIdx.x}
+runs along a row; a warp then reads 32 consecutive values for the center and
+for the east and west neighbors, and two further rows for north and south, all
+coalesced. Consider now the traffic: if every value were fetched from DRAM five
+times, a step would move $24n^2$ bytes in FP32, whereas the minimum is $8n^2$
+(one read and one write per point). Neighboring threads read the same values,
+so the caches may already recover much of the difference; the purpose of the
+tiled kernel is to make that reuse explicit.
+
+In the tiled kernel a block of $B_x \times B_y$ threads first loads a tile of
+$(B_x+2) \times (B_y+2)$ values into shared memory, its own points together
+with the halo shown in Figure~\ref{proj:px02_device_memory:fig:tile}, waits at
+a barrier, and then computes from shared memory:
+
+\begin{lstlisting}[style=cuda]
+template <int BX, int BY>
+__global__ void heat_tiled(const float *u, float *v, int n, float r)
+{
+  __shared__ float s[BY + 2][BX + 2];
+  int P = n + 2;                                 // row length with boundary
+  int i = blockIdx.x * BX + threadIdx.x + 1;     // column, 1..n
+  int j = blockIdx.y * BY + threadIdx.y + 1;     // row, 1..n
+  int tx = threadIdx.x + 1, ty = threadIdx.y + 1;
+  bool in = (i <= n && j <= n);
+  if (in) {
+    s[ty][tx] = u[j * P + i];
+    if (threadIdx.x == 0)                 s[ty][0]      = u[j * P + i - 1];
+    if (threadIdx.x == BX - 1 || i == n)  s[ty][tx + 1] = u[j * P + i + 1];
+    if (threadIdx.y == 0)                 s[0][tx]      = u[(j - 1) * P + i];
+    if (threadIdx.y == BY - 1 || j == n)  s[ty + 1][tx] = u[(j + 1) * P + i];
+  }
+  __syncthreads();                       // all threads, outside the test
+  if (in)
+    v[j * P + i] = s[ty][tx] + r * (s[ty][tx - 1] + s[ty][tx + 1]
+                 + s[ty - 1][tx] + s[ty + 1][tx] - 4.0f * s[ty][tx]);
+}
+\end{lstlisting}
+
+\noindent Three details deserve attention. The barrier must be reached by every
+thread of the block, including those outside the grid at the right and bottom
+edges (Section~\ref{sec:px01-sync}). The halo loads are made by the threads on
+the edges of the block, which makes those warps diverge briefly; an alternative
+is to let all threads cooperate in a strided loop over the
+$(B_x+2)(B_y+2)$ entries, which is longer but uniform. And the halo of a block
+of $32 \times 8$ threads is 80 values for 256 points, an overhead of about
+31\,\%, which shrinks as the block grows; measure which shape wins.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[scale=0.42, font=\footnotesize]
+  \fill[orange!35] (1,0) rectangle (9,1);
+  \fill[orange!35] (1,7) rectangle (9,8);
+  \fill[orange!35] (0,1) rectangle (1,7);
+  \fill[orange!35] (9,1) rectangle (10,7);
+  \fill[gpu!30] (1,1) rectangle (9,7);
+  \draw[black!35] (0,0) grid (10,8);
+  \draw[thick] (1,1) rectangle (9,7);
+  \fill[black!15] (0,0) rectangle (1,1); \fill[black!15] (9,0) rectangle (10,1);
+  \fill[black!15] (0,7) rectangle (1,8); \fill[black!15] (9,7) rectangle (10,8);
+  \draw[black!35] (0,0) grid (10,8);
+  % stencil
+  \fill[series1] (5.5,3.5) circle (0.22);
+  \foreach \d in {(1,0),(-1,0),(0,1),(0,-1)}
+    \draw[series1, thick, -{Stealth[length=1.6mm]}] (5.5,3.5) -- ++\d;
+  \fill[series1] (8.5,6.5) circle (0.22);
+  \draw[series1, thick, -{Stealth[length=1.6mm]}] (8.5,6.5) -- ++(1,0);
+  \draw[series1, thick, -{Stealth[length=1.6mm]}] (8.5,6.5) -- ++(0,1);
+  \draw[decorate, decoration={brace, amplitude=4pt}] (1,8.2) -- (9,8.2)
+    node[midway, above=3pt] {$B_x$ threads};
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}] (10.2,1) -- (10.2,7)
+    node[midway, right=4pt] {$B_y$ threads};
+  \foreach \y/\c/\t in {6.4/gpu!30/points of the block, 5.0/orange!35/{halo, loaded by edge threads}, 3.6/black!15/{corners, not needed}} {
+    \fill[\c] (15.6,\y) rectangle ++(0.6,0.6); \draw[black!35] (15.6,\y) rectangle ++(0.6,0.6);
+    \node[right] at (16.3,\y+0.3) {\t};}
+  \fill[series1] (15.9,2.5) circle (0.22);
+  \draw[series1, thick, -{Stealth[length=1.6mm]}] (15.9,2.5) -- ++(0.8,0);
+  \node[right] at (16.8,2.5) {five-point stencil};
+  \draw[->, thick] (0,-0.9) -- (3,-0.9) node[right] {\code{threadIdx.x}: along a row, coalesced};
+\end{tikzpicture}
+\caption{The shared-memory tile of one block for the five-point stencil. The
+block updates the $B_x \times B_y$ inner points; it loads the ring of halo
+values around them as well, so that the stencil of a point on the edge of the
+block (upper right) finds all its neighbors in shared memory. The four corner
+values are not used by the five-point stencil.}
+\label{proj:px02_device_memory:fig:tile}
+\end{figure}
+
+\projectpart{Milestones}
+\begin{enumerate}\setlength{\itemsep}{1pt}
+\item A CPU version in FP64, and the convergence table against the exact
+  solution for $n$ up to 1024.
+\item The naive GPU kernel with a row-major block shape, checked against the
+  CPU; then the same kernel with a column-major block shape (\code{threadIdx.x}
+  along a column), to see the cost of uncoalesced access on your device.
+\item The tiled kernel for at least four block shapes, such as $32 \times 4$,
+  $32 \times 8$, $32 \times 16$ and $64 \times 4$.
+\item A kernel in which each thread computes several points of a column and
+  keeps the north and south values in registers as it moves down, so that only
+  one new row is loaded per point.
+\item A table of updates per second for all kernels, at FP32 and FP64, and a
+  comparison with the bound of one read and one write per point.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Besides the continuous solution, the scheme has an exact discrete solution
+which lets you check the program to rounding error, independently of the
+truncation error. Since $\sin(\pi i h)\sin(\pi j h)$ is an eigenvector of the
+difference operator, the discrete solution is
+$u^k_{i,j} = g_1^k \sin(\pi i h)\sin(\pi j h)$ with
+$g_1 = 1 - 8r\sin^2(\pi h/2)$; after $k$ steps your FP64 result must agree with it
+to within an accumulated rounding error of a small multiple of $k$ units in the
+last place, and in practice much better. Second, run a
+case with $r = 0.26$: within a few hundred steps the solution must blow up with
+a checkerboard pattern, which shows that your $r$ is the $r$ of the analysis.
+Third, for $r \le 1/4$ the new value is a weighted mean of old values with
+nonnegative weights, so that for this nonnegative initial value the solution
+stays nonnegative and the total heat $\sum u$ decreases monotonically.
+
+For performance, express the time per step as bytes per second with the
+minimum traffic of $8n^2$ bytes per step (FP32), and compare it with the rate
+of a plain copy on your GPU. On the \GB{} the stride-1 copy of this chapter ran
+at about 239\,GB/s, which would correspond to about 30 billion FP32 updates
+per second if nothing but compulsory traffic were moved.
+
+\projectpart{Extensions}
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item Temporal blocking: let a block perform two or more steps on a tile with
+  a correspondingly wider halo before writing back, and find the depth at which
+  the redundant work of the halo cancels the saving in traffic.
+\item Replace the explicit step by an implicit one (Crank--Nicolson or ADI),
+  which has no stability limit; the work moves to tridiagonal or sparse solves,
+  as in the suggested project of Chapter~\ref{ch:foundations}.
+\item Allocate the grids with managed memory and repeat the measurement of
+  Section~\ref{sec:px02-managed} for this application, with and without a
+  prefetch before the first step.
+\item Three dimensions with a seven-point stencil, which is the starting point
+  of the multigrid project in Section~\ref{sp:fdm}.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item R.~J.~LeVeque, \emph{Finite Difference Methods for Ordinary and Partial
+  Differential Equations}, SIAM, 2007. Chapter 9 treats the heat equation, the
+  explicit scheme and its stability.
+\item J.~C.~Strikwerda, \emph{Finite Difference Schemes and Partial
+  Differential Equations}, 2nd ed., SIAM, 2004. Von Neumann analysis in detail,
+  in one and several dimensions.
+\item P.~Micikevicius, \emph{3D Finite Difference Computation on GPUs using
+  CUDA}, Proc.\ 2nd Workshop on General Purpose Processing on Graphics
+  Processing Units (GPGPU-2), ACM, 2009. The register-streaming kernel of
+  milestone 4, in three dimensions.
+\item K.~Datta, M.~Murphy, V.~Volkov, S.~Williams, J.~Carter, L.~Oliker,
+  D.~Patterson, J.~Shalf and K.~Yelick, \emph{Stencil Computation Optimization
+  and Auto-tuning on State-of-the-art Multicore Architectures}, Proc.\ SC08,
+  2008. Tiling, temporal blocking and their limits, measured on CPUs and a GPU.
+\end{itemize}

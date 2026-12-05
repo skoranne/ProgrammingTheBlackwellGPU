@@ -1,0 +1,289 @@
+\suggestedproject{Radio Coverage over Terrain}\label{proj:ch16_line_of_sight}
+
+In this chapter we asked a yes-or-no question of every target cell: can the
+observer see it? A radio planner asks a quantitative version of the same
+question. A transmitter on a mast illuminates the terrain, and for every cell
+we want the power which a receiver standing there would see. That power
+depends on the distance, on the frequency and, above all, on how badly the
+terrain obstructs the path; a path which just grazes a ridge loses about
+three quarters of its power to diffraction, and a path which clears the ridge
+by a few meters may still lose some, because a radio wave needs more room
+than a ray of light. In this project we replace the one-bit visibility test
+of \eqref{ch16:eq:test} by a floating-point estimate of the path loss, built
+from the Fresnel zone and the knife-edge diffraction model, and we compute
+coverage maps for many transmitters at once.
+
+The project belongs after this chapter because its skeleton is the kernel we
+have just measured, namely one thread per receiver cell walking a ray to the
+transmitter. Its character, however, is different in two respects. The walk
+can no longer stop at the first blocking sample, since we need the
+\emph{worst} obstruction along the whole path, and so the early exit, which
+Section~\ref{ch16:sec:work} found to be the most effective optimization of
+the program, is lost. Moreover, the arithmetic is now in floating point, and
+the bit-for-bit agreement between machines which the chapter enjoyed has to
+be replaced by a tolerance.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] Compute, for $K$ transmitters on an $n\times n$ elevation model,
+  the path loss from each transmitter to every cell (free space plus
+  knife-edge diffraction, with Earth curvature), and from it a best-server map
+  and the covered fraction of the area.
+\item[Builds on.] Equations \eqref{ch16:eq:line} and \eqref{ch16:eq:test},
+  Figures~\ref{ch16:fig:profile} and \ref{ch16:fig:mapping}, and
+  Section~\ref{ch16:sec:work}; the execution model of
+  Chapter~\ref{ch:gpu}.
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] A CPU reference and a GPU code sharing one ray function;
+  coverage maps as images; a table of rays per second and steps per second
+  for one and for many transmitters; a short report comparing the cost with
+  that of the visibility kernel of the chapter.
+\item[How to check.] Flat terrain (pure free-space loss), a single synthetic
+  ridge with an analytic answer, and the chapter's own viewshed count, which
+  the sign of the diffraction parameter must reproduce exactly.
+\item[Effort and hardware.] Two to three weeks; any recent NVIDIA GPU, and the
+  CPU version (OpenMP) is a complete fallback.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Consider a transmitter and a receiver a horizontal distance $D$ apart, at a
+wavelength $\lambda=c/f$. In free space the received power falls with the
+square of the distance, and the \emph{free-space path loss} in decibels is
+\begin{equation}
+  L_{\mathrm{fs}} = 20\log_{10}\frac{4\pi d}{\lambda}
+  = 32.45 + 20\log_{10} d_{\mathrm{km}} + 20\log_{10} f_{\mathrm{MHz}}
+  \ \text{dB},
+  \label{proj:ch16_line_of_sight:eq:fspl}
+\end{equation}
+where $d$ is the length of the direct path (for the small elevation angles of
+terrain paths, $d\approx D$).
+
+A radio path, however, is not a line. The energy which reaches the receiver
+travels, in effect, through a family of ellipsoids which have the two
+antennas as foci, the \emph{Fresnel zones}. At a point which lies $d_1$ from
+the transmitter and $d_2$ from the receiver, the radius of the $k$-th zone is
+\begin{equation}
+  r_k = \sqrt{\frac{k\,\lambda\, d_1 d_2}{d_1+d_2}} .
+  \label{proj:ch16_line_of_sight:eq:fresnel}
+\end{equation}
+At 900\,MHz ($\lambda\approx0.333$\,m) the first zone at the middle of a
+10\,km path has a radius of about 29\,m, which is larger than the cell of any
+elevation model in common use; a planner therefore treats a path as clear
+only when some 60\,\% of the first zone is free of terrain.
+
+When an obstacle enters the zone, we model it as a thin screen, a
+\emph{knife edge}. Let $h$ be the height of the edge above the straight line
+which joins the antennas (negative when the edge lies below it, as in
+Figure~\ref{proj:ch16_line_of_sight:fig:geom}). The Fresnel--Kirchhoff
+diffraction parameter is
+\begin{equation}
+  \nu = h\,\sqrt{\frac{2\,(d_1+d_2)}{\lambda\, d_1 d_2}} ,
+  \label{proj:ch16_line_of_sight:eq:nu}
+\end{equation}
+and ITU-R Recommendation P.526 gives a close approximation to the resulting
+loss,
+\begin{equation}
+  J(\nu) = 6.9 + 20\log_{10}\!\Bigl(\sqrt{(\nu-0.1)^2+1}+\nu-0.1\Bigr)
+  \ \text{dB}\qquad (\nu > -0.78),
+  \label{proj:ch16_line_of_sight:eq:knife}
+\end{equation}
+with $J=0$ for $\nu\le-0.78$. Note that $J(0)\approx6$\,dB; an edge which
+just touches the line of sight costs a factor of four in power, and the loss
+rises steeply as the edge climbs into the path
+(Figure~\ref{proj:ch16_line_of_sight:fig:geom}, right). Note, moreover, that
+$\nu$ has the sign of $h$, so that $\nu>0$ at some sample is precisely the
+blocking test \eqref{ch16:eq:test} of the chapter.
+
+Two refinements make the model usable. First, the Earth is not flat; over a
+path of tens of kilometers its curvature raises the terrain under the middle
+of the path by $d_1 d_2/(2kR_e)$, where $R_e\approx6371$\,km and the factor
+$k=4/3$ accounts for the average bending of rays in the atmosphere. Second,
+real profiles contain several edges. The simplest model keeps only the edge
+with the largest $\nu$. The method of Deygout takes that main edge, applies
+the same rule recursively to the two sub-paths on either side of it, and
+adds the losses.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=0.6cm,y=0.6cm]
+  % terrain
+  \fill[memc] (0,0) -- (0,1.0) -- (1.5,1.3) -- (3,1.1) -- (4.2,2.6) -- (5.2,1.6)
+     -- (7,1.2) -- (8.5,1.5) -- (10,1.1) -- (10,0) -- cycle;
+  \draw[black!70, thick] (0,1.0) -- (1.5,1.3) -- (3,1.1) -- (4.2,2.6) -- (5.2,1.6)
+     -- (7,1.2) -- (8.5,1.5) -- (10,1.1);
+  % masts
+  \draw[very thick, series1] (0,1.0) -- (0,3.6);
+  \fill[series1] (0,3.6) circle (2pt);
+  \node[note, anchor=south] at (0,3.7) {Tx};
+  \draw[very thick, series1] (10,1.1) -- (10,2.0);
+  \fill[series1] (10,2.0) circle (2pt);
+  \node[note, anchor=south] at (10,2.1) {Rx};
+  % line of sight and first Fresnel zone
+  \draw[gpudark, thick] (0,3.6) -- (10,2.0);
+  \draw[gpudark, dashed, rotate around={-9.09:(5,2.8)}]
+     (5,2.8) ellipse [x radius=5.064, y radius=0.75];
+  \node[note, text=gpudark, anchor=south] at (6.9,3.5) {first Fresnel zone};
+  % knife edge and h
+  \draw[accent, thick] (4.2,0) -- (4.2,2.6);
+  \draw[accent, densely dotted] (4.2,2.6) -- (4.2,2.93);
+  \node[note, text=accent, anchor=west] at (4.3,2.45) {$h<0$};
+  % distances
+  \draw[bus, black!60] (0,-0.45) -- (4.2,-0.45);
+  \node[note] at (2.1,-0.85) {$d_1$};
+  \draw[bus, black!60] (4.2,-0.45) -- (10,-0.45);
+  \node[note] at (7.1,-0.85) {$d_2$};
+\end{tikzpicture}\hfill
+\begin{tikzpicture}
+\begin{axis}[width=0.44\textwidth, height=4.6cm, xmin=-2, xmax=3, ymin=0, ymax=25,
+  xlabel={$\nu$}, ylabel={$J(\nu)$ [dB]}, label style={font=\footnotesize},
+  tick label style={font=\footnotesize}, xtick={-2,-1,0,1,2,3},
+  ytick={0,6,12,18,24}, grid=major, grid style={black!10}]
+\addplot[series1, thick, domain=-0.78:3, samples=120]
+  {6.9 + 20*log10(sqrt((x-0.1)^2+1) + x - 0.1)};
+\addplot[series1, thick, domain=-2:-0.78] {0};
+\addplot[only marks, mark=*, mark size=1.5pt, accent] coordinates {(0,6.03)};
+\end{axis}
+\end{tikzpicture}
+\caption{Left: a terrain profile between a transmitter and a receiver, with
+the line of sight and the first Fresnel zone (vertical scale exaggerated).
+The ridge does not cut the line of sight ($h<0$), but it intrudes into the
+zone, and so it still costs some power. Right: the knife-edge loss
+\eqref{proj:ch16_line_of_sight:eq:knife} against the diffraction parameter;
+the marked point is grazing incidence, about 6\,dB.}
+\label{proj:ch16_line_of_sight:fig:geom}
+\end{figure}
+
+\projectpart{The Problem}
+
+The input is the $2048\times2048$ terrain of the chapter (or any real model;
+SRTM data at one arc-second has cells of about 30\,m), with a cell size of
+30\,m, and a set of $K$ transmitters, each with a position, a mast height and
+an effective radiated power $P_t$ in dBm. Receivers stand 1.5\,m above the
+ground in every cell. For each transmitter $j$ and each cell $c$ compute
+\[
+  P_{jc} = P_t^{(j)} - L_{\mathrm{fs}}(d_{jc}) - L_{\mathrm{diff}}(j,c)
+  \ \text{dBm},
+\]
+where $L_{\mathrm{diff}}$ is first the single-edge loss $J(\nu_{\max})$, and
+later the three-edge Deygout loss. The outputs are the best-server map
+$\arg\max_j P_{jc}$ together with its power, the fraction of cells whose best
+power exceeds a threshold (say $-95$\,dBm), and, as a second figure of merit,
+the fraction whose best power exceeds the second best by a margin (a crude
+stand-in for interference). Use $K$ from 1 to 256 and two frequencies,
+900\,MHz and 2.4\,GHz. The losses should agree with a double-precision CPU
+reference to within 0.1\,dB.
+
+\projectpart{Getting Started}
+
+Start from \code{los\_ray} of the chapter, and keep its Bresenham walk as it
+is; the cells sampled along the ray are the same, and only what we do with
+each sample changes. At step $s$ of $S$ the distances are $d_1=Ds/S$ and
+$d_2=D-d_1$, the sight-line height is \eqref{ch16:eq:line} with the receiver
+antenna in place of $h_t$, and we track the largest $\nu$ seen so far. The
+sketch below shows the GPU version for one transmitter; the Bresenham
+bookkeeping is hidden in \code{sample}, since it is that of the chapter.
+
+\begin{lstlisting}[style=cuda]
+// One thread per receiver cell (x, y); one launch per transmitter j.
+float hr = dem[y*n + x] + RX_H;               // receiver antenna height
+float D  = CELL * hypotf(x - tx.x, y - tx.y);  // horizontal distance
+int   S  = max(abs(x - tx.x), abs(y - tx.y));
+float numax = -INFINITY;
+for (int s = 1; s < S; s++) {                  // no early exit any more
+  float Hs = sample(dem, n, tx, x, y, s);      // Bresenham step s
+  float d1 = D * s / S, d2 = D - d1;
+  float bulge = d1 * d2 / (2.f * K_RE);        // Earth curvature, k = 4/3
+  float los = tx.h + (hr - tx.h) * s / S;      // sight-line height
+  float nu  = (Hs + bulge - los) * sqrtf(2.f * D / (LAMBDA * d1 * d2));
+  numax = fmaxf(numax, nu);
+}
+float p = tx.eirp_dbm - fspl_db(D, hr - tx.h) - knife_db(numax);
+int   c = y*n + x;                             // this thread owns cell c
+if (p > best[c]) { second[c] = best[c]; best[c] = p; server[c] = j; }
+else if (p > second[c]) second[c] = p;
+\end{lstlisting}
+
+Since every thread owns its cell, and the launches for different transmitters
+run one after another, the best-server update needs no atomic operation at
+all; this is the per-cell counterpart of the per-block counters of the
+chapter. The factor \code{sqrtf(2.f*D/LAMBDA)} and the ratio $s/S$ can be
+hoisted or updated incrementally, and the reciprocal square root of
+$d_1d_2$ is a single \code{rsqrtf}.
+
+Expect three pitfalls. The cell of the transmitter itself has $S=0$, and it
+must be handled separately. Single precision is adequate for $\nu$, whose
+interesting range is from $-1$ to $3$, but the distances should be formed
+from integer cell offsets, and not from absolute coordinates in meters, to
+avoid cancellation. Finally, once the early exit is gone, the length of every
+ray is the full $\max(|\Delta x|,|\Delta y|)$; you should estimate, before
+you measure anything, by how much the work exceeds that of the chapter's
+four-observer run.
+
+\projectpart{Milestones}
+\begin{enumerate}
+\item A double-precision CPU reference for one transmitter, with the
+  single-edge model; images of $P_{jc}$ on flat terrain and on the chapter's
+  terrain.
+\item The GPU kernel, one launch per transmitter, checked against the
+  reference; steps per second compared with those of the visibility kernel.
+\item Many transmitters: best-server, coverage and margin maps, and a study
+  of the time against $K$. Try putting all the transmitters in one launch (a
+  loop over $j$ inside the thread) and compare.
+\item The Deygout method with up to three edges. The main edge comes from the
+  first walk; the two sub-paths need walks of their own, so the cost roughly
+  doubles. Find out how often the extra edges change the loss by more than
+  1\,dB.
+\item Optimization: the ordering of threads (the chapter's $16\times16$ tiles
+  against tiles elongated along the ray direction), terrain stored as 16-bit
+  integers against \code{float}, and the effect of the L2 cache once the
+  model grows to $8192\times8192$ cells.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+On flat terrain without curvature every $\nu$ is far below $-0.78$, so the
+loss must equal \eqref{proj:ch16_line_of_sight:eq:fspl} exactly. A single
+straight ridge of known height across the middle of the model gives an
+analytic $\nu$ for every cell, and therefore an analytic map. The strongest
+check, however, is the chapter itself. With the receiver height set to zero,
+the Earth's curvature switched off and the chapter's four observers on their
+30-unit masts, the set of cells with $\nu_{\max}\le0$ must be the viewshed,
+with the same 371{,}765 visible cells. Because rounding can change the sign
+of $\nu$ when an edge lies exactly on the line, compute the sign with the
+integer test \eqref{ch16:eq:test}, and use the floating-point $\nu$ only for
+its magnitude; the count should then agree to the cell.
+
+\projectpart{Extensions}
+\begin{itemize}
+\item \emph{Radial sweeps.} Instead of one ray per cell, walk a ray from the
+  transmitter to every boundary cell and evaluate all the cells along it in
+  one pass, as many planning tools do. The dominant edge for a nearer
+  receiver is not in general the same as for a farther one, so this is an
+  approximation; measure both its speed and its error against the exact
+  per-cell walk.
+\item \emph{Site selection.} Choose $m$ transmitter sites out of a few
+  thousand candidates so as to maximize the covered area. A greedy algorithm
+  needs the coverage of every candidate, which is the many-transmitter
+  computation above, followed by a reduction per candidate.
+\item \emph{A radio visibility index.} The chapter estimated the full
+  visibility index at about 6200 seconds on the \GB; with the coverage kernel
+  the same loop yields, for every cell, the number of cells it serves above
+  the threshold. Pursue the cost reductions listed in the chapter's last
+  section.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}
+\item T.~S. Rappaport, \emph{Wireless Communications: Principles and
+  Practice}, 2nd ed., Prentice Hall, 2002 (free-space loss, Fresnel zones and
+  knife-edge diffraction).
+\item ITU-R Recommendation P.526, \emph{Propagation by Diffraction},
+  International Telecommunication Union (the approximation
+  \eqref{proj:ch16_line_of_sight:eq:knife}, and methods for paths with
+  several obstacles).
+\item J.~Deygout, ``Multiple knife-edge diffraction of microwaves'',
+  \emph{IEEE Transactions on Antennas and Propagation} 14(4), 1966,
+  480--489.
+\end{itemize}

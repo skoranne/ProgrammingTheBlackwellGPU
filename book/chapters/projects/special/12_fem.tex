@@ -1,0 +1,347 @@
+% Appendix F, special project 12: finite elements, unstructured Poisson and linear elasticity.
+\section{Finite Elements: Unstructured Poisson and Linear Elasticity}\label{sp:fem}
+
+Finite differences need a structured grid; the finite-element method needs only a mesh, and it
+is this freedom (curved boundaries, local refinement, several materials, any geometry a mesh
+generator can fill) together with a clean theory of convergence that made it the method of
+structural mechanics and, later, of much of computational science. On a GPU the finite-element
+method raises three problems which a stencil code never meets. The matrix has to be
+\emph{assembled} from small element matrices which overlap at shared nodes, so that thousands of
+threads want to add into the same entries; the matrix is sparse with an irregular pattern, so
+the solver is a sparse, memory-bound computation with indirect addressing; and the
+discretization error and the conditioning both depend on the quality of the mesh, which the
+programmer does not fully control. In this project we write a finite-element solver for the
+Poisson equation and for linear elasticity on unstructured triangle and tetrahedral meshes,
+compare four ways of assembling the global matrix (sort and reduce, atomics, coloring and the
+matrix-free operator), and solve the systems with preconditioned conjugate gradients. The
+suggested project of Chapter~\ref{ch:math} is a two-dimensional start on the same road; this
+one goes to three dimensions, to vector problems, and to the question of which assembly
+strategy wins.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A $P_1$ (and optionally $P_2$) Lagrange finite-element solver for $-\nabla^2 u = f$
+  and for linear elasticity on unstructured 2D and 3D simplicial meshes, with GPU assembly by
+  four strategies and a PCG solver; verified convergence rates and a measured comparison of the
+  strategies.
+\item[Builds on.] Chapter~\ref{ch:math}, Chapter~\ref{ch:geometry} (meshes), the sparse solvers
+  of Sections~\ref{cudax:sec:sparse:cusparse}, \ref{cudax:sec:sparse:cudss}
+  and~\ref{cudax:sec:sparse:amgx}, the segmented reduction of Section~\ref{cudax:sec:cccl:seg},
+  batched small products (Section~\ref{cudax:sec:dense:dx}), atomics
+  (Section~\ref{sec:px01-sync}), and the nested data parallelism of Chapter~\ref{ch:nesl}.
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] Code for mesh input, assembly (four ways), boundary conditions, PCG and the
+  matrix-free operator; a table of errors and observed rates; assembly time per element and
+  solve time per iteration for each strategy; iteration counts against $h$ for Jacobi and AMG
+  preconditioning.
+\item[How to check.] The patch test; manufactured solutions with the theoretical rates in the
+  $H^1$ and $L^2$ norms; the energy identity of Galerkin orthogonality; agreement of the four
+  assembly strategies; a cantilever beam against beam theory.
+\item[Effort and hardware.] Five to seven weeks; any recent NVIDIA GPU with FP64 atomics
+  (compute capability 6.0 or later); a CPU reference in Julia or C++.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+\paragraph{The weak form and Galerkin's method.}
+Consider $-\nabla^2 u = f$ in a polygonal or polyhedral domain $\Omega$, with $u = g_D$ on
+$\Gamma_D$ and $\partial u/\partial n = g_N$ on $\Gamma_N$. Multiplying by a test function $v$
+which vanishes on $\Gamma_D$ and integrating by parts gives the weak form: find $u$ with
+$u = g_D$ on $\Gamma_D$ such that
+\[
+a(u,v) = \int_\Omega \nabla u\cdot\nabla v\,dx \;=\; \int_\Omega f v\,dx +
+\int_{\Gamma_N} g_N v\,ds = \ell(v)
+\]
+for all such $v$ in $H^1(\Omega)$. Note that the Neumann condition has become part of the
+right-hand side (it is a \emph{natural} condition), while the Dirichlet condition must be imposed
+on the space (an \emph{essential} condition). Galerkin's method replaces $H^1$ by the space
+$V_h$ of continuous functions which are polynomials of degree $k$ on each simplex of a mesh
+$\mathcal T_h$; with the nodal basis $\varphi_1, \dots, \varphi_n$ of $V_h$ and $u_h = \sum_j U_j
+\varphi_j$ the weak form becomes the linear system $KU = F$, with $K_{ij} = a(\varphi_j,
+\varphi_i)$ and $F_i = \ell(\varphi_i)$. The matrix $K$ is symmetric, positive definite once the
+Dirichlet values are eliminated, and sparse: row $i$ has a nonzero for every node which shares
+an element with node $i$, about $7$ on average for $P_1$ triangles and about $15$ for $P_1$
+tetrahedra on a good mesh.
+
+\paragraph{Element matrices.}
+The integrals are computed element by element. For $P_1$ on a simplex $T$ with vertices
+$x_0, \dots, x_d$ the basis functions are the barycentric coordinates $\lambda_a$, which are
+affine, so their gradients are constant on $T$ and
+\[
+K^{T}_{ab} = |T|\;\nabla\lambda_a\cdot\nabla\lambda_b, \qquad a, b = 0, \dots, d .
+\]
+The gradients are the rows of $J^{-T}$ (with $J$ the Jacobian of the affine map from the
+reference simplex) completed by $\nabla\lambda_0 = -\sum_{a\ge1}\nabla\lambda_a$; in two
+dimensions, $\nabla\lambda_a$ is the edge opposite vertex $a$ rotated by ninety degrees and
+divided by $2|T|$. The global matrix is the sum $K = \sum_T P_T^{T} K^{T} P_T$, where $P_T$
+picks the $d+1$ global unknowns of $T$ out of the global vector, as
+Figure~\ref{sp:fem:fig:mesh} shows. The load vector needs quadrature: for $P_1$ a rule exact for
+quadratics on each element keeps the full order; the one-point (centroid) rule is cheaper and
+still sufficient for the $O(h^2)$ $L^2$ rate when $f$ is smooth, but it is a good exercise to
+see what an inadequate rule does to the rates for $P_2$.
+
+\paragraph{Convergence and conditioning.}
+Galerkin orthogonality, $a(u - u_h, v_h) = 0$ for all $v_h \in V_h$, gives Céa's lemma: $u_h$
+is the best approximation of $u$ in the energy norm $\lVert v\rVert_a = a(v,v)^{1/2}$. With
+the interpolation estimates for polynomials of degree $k$ on a shape-regular mesh this yields
+\[
+\lVert u - u_h\rVert_{H^1} \le C h^{k}\,|u|_{H^{k+1}}, \qquad
+\lVert u - u_h\rVert_{L^2} \le C h^{k+1}\,|u|_{H^{k+1}},
+\]
+the second by the duality argument of Aubin and Nitsche (which needs a convex domain or enough
+regularity of the dual problem). Two remarks matter for the experiments. The rates assume a
+smooth solution: on an L-shaped domain the solution behaves like $r^{2/3}$ near the re-entrant
+corner, it is not in $H^2$, and on uniformly refined meshes the $H^1$ rate drops to about
+$2/3$ whatever $k$ is; only graded or adaptive meshes recover the full rate. And the constants
+depend on the shape of the elements: a sliver tetrahedron (four nearly coplanar vertices) has an
+enormous gradient of some $\lambda_a$, which spoils both the error and the conditioning. On a
+quasi-uniform mesh the condition number of $K$ grows like $h^{-2}$, so unpreconditioned (or
+Jacobi-preconditioned) CG needs $O(h^{-1})$ iterations, while algebraic multigrid keeps the count
+nearly constant.
+
+\paragraph{Linear elasticity.}
+The displacement $\mathbf u$ of a linearly elastic body satisfies $-\nabla\cdot\sigma(\mathbf u)
+= \mathbf f$ with the strain $\varepsilon(\mathbf u) = \tfrac12(\nabla\mathbf u +
+\nabla\mathbf u^{T})$ and Hooke's law $\sigma = \lambda\,\mathrm{tr}(\varepsilon)\,I +
+2\mu\,\varepsilon$, where the Lam\'e constants follow from Young's modulus $E$ and Poisson's ratio
+$\nu$ as $\lambda = E\nu/((1+\nu)(1-2\nu))$ and $\mu = E/(2(1+\nu))$. The weak form is $a(\mathbf
+u, \mathbf v) = \int_\Omega \sigma(\mathbf u):\varepsilon(\mathbf v)\,dx = \int_\Omega \mathbf
+f\cdot\mathbf v\,dx + \int_{\Gamma_N}\mathbf t\cdot\mathbf v\,ds$, with $\mathbf t$ the applied
+traction. With vector $P_1$ elements there are $d$ unknowns per node, and the element matrix of a
+tetrahedron is the $12\times12$ matrix $|T|\,B^{T}DB$, with $B$ the $6\times12$ strain--displacement
+matrix (in Voigt notation) and $D$ the $6\times6$ elasticity matrix. Korn's inequality makes $a$
+coercive once $\mathbf u$ is fixed on a part of the boundary of positive measure; without any
+Dirichlet condition the kernel of $K$ consists of the rigid-body modes (three in 2D, six in 3D),
+which an algebraic multigrid preconditioner should be given as its near-null space. Two
+properties of $P_1$ elements will surprise you in the experiments. They are too stiff in bending
+on coarse meshes (shear locking), and as $\nu \to 1/2$ ($\lambda \to \infty$, a nearly
+incompressible material) they lock altogether, giving displacements far too small; $P_2$
+elements or a mixed formulation cure this.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  nd/.style={circle, fill=black!70, inner sep=1.1pt},
+  lab/.style={font=\scriptsize, text=black!75}]
+  % node coordinates (a perturbed 4 x 3 grid)
+  \coordinate (n0) at (0,0);      \coordinate (n1) at (1.3,0.1);
+  \coordinate (n2) at (2.5,-0.05); \coordinate (n3) at (3.8,0.05);
+  \coordinate (n4) at (0.1,1.2);  \coordinate (n5) at (1.15,1.35);
+  \coordinate (n6) at (2.6,1.05); \coordinate (n7) at (3.75,1.25);
+  \coordinate (n8) at (-0.05,2.4); \coordinate (n9) at (1.4,2.35);
+  \coordinate (n10) at (2.45,2.5); \coordinate (n11) at (3.85,2.4);
+  % the highlighted element (5, 6, 10)
+  \fill[accent!25] (n5) -- (n6) -- (n10) -- cycle;
+  % triangles
+  \foreach \a/\b/\c in {0/1/5, 0/5/4, 1/2/5, 2/6/5, 2/3/7, 2/7/6,
+                        4/5/9, 4/9/8, 5/6/10, 5/10/9, 6/7/10, 7/11/10}
+    \draw[black!70] (n\a) -- (n\b) -- (n\c) -- cycle;
+  \foreach \k in {0,...,11} \node[nd] at (n\k) {};
+  \foreach \k/\pos in {0/below left, 1/below, 2/below, 3/below right, 4/left, 5/above left,
+                       6/below right, 7/right, 8/above left, 9/above, 10/above, 11/above right}
+    \node[lab, \pos] at (n\k) {$\k$};
+  \node[font=\scriptsize, text=accent] at (2.05,1.62) {$T$};
+  \node[font=\tiny, text=accent] at (1.42,1.37) {$a{=}0$};
+  \node[font=\tiny, text=accent] at (2.38,1.18) {$1$};
+  \node[font=\tiny, text=accent] at (2.38,2.28) {$2$};
+  % element matrix and its destination
+  \matrix (ke) [matrix of math nodes, nodes={font=\scriptsize, minimum width=7mm,
+     minimum height=5mm, draw=black!40, fill=memc}, column sep=-\pgflinewidth,
+     row sep=-\pgflinewidth, left delimiter={[}, right delimiter={]}]
+     at (6.6,1.25)
+  { k_{00} & k_{01} & k_{02} \\ k_{10} & k_{11} & k_{12} \\ k_{20} & k_{21} & k_{22} \\ };
+  \node[font=\scriptsize, above=1pt of ke] {$K^{T}$, local $a,b = 0,1,2$};
+  \node[font=\scriptsize, align=left, anchor=west] (dst) at (8.25,1.25)
+    {adds into $K_{IJ}$ for\\ $I, J \in \{5, 6, 10\}$:\\ rows $5,6,10$ of the\\ global CSR matrix};
+  \draw[flow] (2.85,1.75) to[bend left=15] (ke-1-1.north west);
+  \draw[flow] (ke-2-3.east) -- (dst.west);
+\end{tikzpicture}
+\caption{A small unstructured triangle mesh with global node numbers. Element $T$ has the local
+vertices $a = 0, 1, 2$ which map to the global nodes $5, 6, 10$; its $3\times3$ element matrix is
+added into the nine entries of rows and columns $5, 6, 10$ of the global matrix. Node $5$ belongs
+to seven elements, all of which add into $K_{5,5}$; this is the write conflict that every assembly
+strategy has to resolve.}
+\label{sp:fem:fig:mesh}
+\end{figure}
+
+\projectpart{The Problem}
+
+Implement, for $P_1$ elements on triangles and tetrahedra (and optionally $P_2$):
+\begin{enumerate}[itemsep=1pt, label=(\alph*)]
+\item the Poisson problem with mixed Dirichlet and Neumann boundaries on the unit square, an
+  L-shaped domain and the unit cube, for a sequence of uniformly refined meshes up to a few
+  million unknowns;
+\item linear elasticity in 3D on a cantilever (a long box clamped at one end and loaded at the
+  other) and on a more interesting part from a mesh generator, for $\nu = 0.3$ and $\nu = 0.499$;
+\item four assembly strategies (sort and reduce by key, atomics into a precomputed CSR pattern,
+  element coloring, and the matrix-free operator), producing the same matrix or operator;
+\item PCG with Jacobi preconditioning (your own, on cuSPARSE SpMV) and with algebraic multigrid
+  (AmgX), stopping at a relative residual of $10^{-8}$ or, better, at a tolerance tied to the
+  discretization error.
+\end{enumerate}
+Report the errors and observed rates, the assembly time per element for each strategy, the time
+per CG iteration with the assembled matrix and with the matrix-free operator, and the iteration
+counts against $h$.
+
+\projectpart{Formulation as nested data parallelism}
+
+Assembly is a nested computation: a sequence of elements, each contributing a small dense matrix
+whose entries must be summed by their global position. Flattened, it becomes a sort and a
+segmented sum, the same structure as the sparse matrix--vector product in
+Section~\ref{nesl:sec:sparse}.
+\begin{lstlisting}[style=nesl]
+function assemble(elems, coords) =
+  let ke   = {local_stiffness(e, coords) : e in elems};   % one small matrix each
+      trip = flatten({ flatten({ {(e[a], e[b], k[a][b]) : b in [0:#e]}
+                                 : a in [0:#e] })
+                       : e in elems; k in ke });           % (row, col, value)
+      srt  = sort_by_key(trip);                            % by (row, col)
+      (keys, vals) = reduce_by_key(srt)                    % segmented sum
+  in csr_from_sorted(keys, vals)                           % rows by a scan
+\end{lstlisting}
+The pattern of the matrix depends only on the mesh, so the sort can be done once (the
+\emph{symbolic} phase) and its permutation stored; every later assembly (a new material, a new
+time step, a Newton iteration of a nonlinear problem) is then a gather and a segmented sum. The
+memory cost of the triples is considerable: $9$ per triangle, $16$ per tetrahedron and $144$ per
+tetrahedron for elasticity, which on a mesh of several million tetrahedra is far more than the
+final matrix.
+
+\projectpart{Getting Started}
+
+Take meshes from the Delaunay mesher of the suggested project of Chapter~\ref{ch:geometry}, or
+from Gmsh, which writes simple text files and can refine uniformly; store coordinates as
+separate arrays (or \code{double2}/\code{double3}), elements as $d+1$ 32-bit node indices each,
+and boundary faces with a tag saying which condition applies. Renumber the nodes once, by
+reverse Cuthill--McKee or along a space-filling curve, so that elements which are near in space
+are near in memory; on an unstructured mesh this is the difference between gathers which hit in
+L2 and gathers which do not, and you should measure it.
+
+The atomic strategy is the easiest to write. A symbolic phase builds the CSR pattern from the
+mesh (with the sort of the previous part) and, for every element and every local pair $(a,b)$,
+the position of the global entry in the CSR value array; the numerical phase is then one thread
+per element.
+\begin{lstlisting}[style=cuda]
+// P1 Poisson on triangles: one thread per element, atomics into a fixed CSR pattern.
+// pos[9*e + 3*a + b] is the index in val[] of the entry (tri[e][a], tri[e][b]).
+__global__ void assemble_p1(const double2* xy, const int3* tri, const int* pos,
+                            double* val, int ne) {
+  int e = blockIdx.x * blockDim.x + threadIdx.x;
+  if (e >= ne) return;
+  int3 t = tri[e];
+  double2 p0 = xy[t.x], p1 = xy[t.y], p2 = xy[t.z];
+  double twoA = (p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y);
+  // grad(lambda_a) * twoA = opposite edge rotated by 90 degrees (counterclockwise T)
+  double gx[3] = {p1.y - p2.y, p2.y - p0.y, p0.y - p1.y};
+  double gy[3] = {p2.x - p1.x, p0.x - p2.x, p1.x - p0.x};
+  for (int a = 0; a < 3; ++a)
+    for (int b = 0; b < 3; ++b)
+      atomicAdd(&val[pos[9 * e + 3 * a + b]],
+                (gx[a] * gx[b] + gy[a] * gy[b]) / (2.0 * twoA));
+}
+\end{lstlisting}
+The kernel assumes counterclockwise elements ($\mathit{twoA} > 0$); check the orientation when
+you read the mesh, since a clockwise element gives a negative area and a wrong sign. Use the
+symmetry of $K^{T}$ to halve the work once the kernel is correct. For coloring, compute a greedy
+coloring of the elements in which two elements sharing a node get different colors (on the CPU
+at first; a parallel Jones--Plassmann or Luby coloring is a nice sub-project), then launch one
+kernel per color with plain stores, which is deterministic. The matrix-free operator computes
+$y = Kx$ inside every CG iteration as $\sum_T P_T^{T}(K^{T}(P_T x))$ without storing $K$: it
+either recomputes $K^{T}$ from the coordinates or stores only the few distinct numbers per
+element (for $P_1$ the $d(d+1)/2$ entries of the symmetric geometric factor), and it scatters
+with atomics or by color, or gathers by node through a node-to-element list.
+
+Dirichlet conditions deserve care. The method which keeps $K$ symmetric (and so keeps CG
+applicable) moves the known values to the right-hand side, $F \leftarrow F - K_{:,D}\,g_D$, and
+then replaces the rows and columns of the Dirichlet unknowns by those of the identity, with $g_D$
+in the right-hand side; zeroing only the rows, which many codes do, makes the matrix
+nonsymmetric.
+
+\projectpart{Mapping to Blackwell}
+
+The element kernels are small dense computations, one per element: $3\times3$ for $P_1$
+triangles, $12\times12$ for $P_1$ elasticity on tetrahedra and much larger for higher order.
+For the larger ones a thread per element runs out of registers, and the right tool is a team of
+threads per element or a batch of small products in cuBLAS or cuBLASDx
+(Section~\ref{cudax:sec:dense:dx}, which mentions element matrices as a motivating case). The
+sort and reduce-by-key strategy is CUB (Section~\ref{cudax:sec:cccl}); the atomic strategy
+relies on FP64 atomics in L2, whose throughput under contention you should measure with a
+microbenchmark before trusting it; the solver uses the cuSPARSE generic SpMV
+(Section~\ref{cudax:sec:sparse:cusparse}), AmgX (Section~\ref{cudax:sec:sparse:amgx}) and, for
+a comparison on the smaller meshes, the direct solver cuDSS
+(Section~\ref{cudax:sec:sparse:cudss}). The matrix-free operator trades memory traffic for
+arithmetic, which is the right trade on a GPU whose flops are cheap: for $P_1$ the assembled
+matrix costs about $12$ bytes per nonzero (an 8-byte value and a 4-byte column index) on every
+iteration, while the matrix-free product reads only the coordinates or geometric factors, the
+connectivity and the vectors. For high-order elements on hexahedra the matrix-free operator
+becomes a sequence of small tensor contractions (sum factorization), which is the subject of the
+suggested project of Chapter~\ref{ch:cute} and can use tensor cores.
+
+\projectpart{Milestones}
+
+\begin{enumerate}[itemsep=1pt]
+\item A CPU reference: 2D $P_1$ Poisson with assembly by triples, Dirichlet elimination and CG;
+  the patch test and the rates on the unit square.
+\item The GPU version in 2D and 3D with the atomic strategy and Jacobi PCG on cuSPARSE;
+  identical results to the CPU to round-off.
+\item The other three strategies; a table of assembly time per element, memory use and
+  determinism for each, on meshes from $10^4$ to $10^7$ elements.
+\item Linear elasticity in 3D: element matrices, the cantilever, locking at $\nu = 0.499$, and
+  AMG with the rigid-body modes against Jacobi.
+\item The matrix-free CG, compared per iteration and per solve with the assembled version; the
+  effect of node renumbering on both.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Begin with the \emph{patch test}: for $u = 1 + 2x - 3y$ (and its 3D analogue) with Dirichlet data
+taken from $u$ and $f = 0$, the $P_1$ solution must equal $u$ at every node to round-off, on any
+mesh, however distorted. It catches most errors in the element matrices and the boundary
+treatment at once. Then use manufactured solutions as in Section~\ref{sp:fdm}, computing the
+$L^2$ and $H^1$ errors by quadrature over each element (with a rule of higher order than the
+elements; nodal errors alone can show misleading superconvergence on structured meshes), and
+check the rates $h^{k}$ and $h^{k+1}$, and the reduced rate on the L-shaped domain. For a
+homogeneous Dirichlet problem Galerkin orthogonality gives the exact identity
+$\lVert u - u_h\rVert_a^2 = \lVert u\rVert_a^2 - \lVert u_h\rVert_a^2$, so $U^{T}KU$ must
+increase monotonically towards $\lVert u\rVert_a^2$ under refinement. The four assembly
+strategies must agree: the deterministic ones bitwise, the atomic one to a relative difference
+of a few units of round-off in each entry. The stiffness matrix of the pure Neumann Poisson
+problem must annihilate the constant vector, and the elasticity matrix before boundary conditions
+must annihilate every rigid-body mode (to round-off times $\lVert K\rVert$). For the cantilever
+of length $L$, second moment of area $I$ and end load $P$, Euler--Bernoulli theory gives the tip
+deflection $PL^3/(3EI)$ for a slender beam; your $P_1$ result should approach it from below as
+the mesh is refined (much faster with $P_2$), which is shear locking made visible.
+
+\projectpart{Extensions}
+
+\begin{itemize}[itemsep=1pt]
+\item Adaptive refinement on the L-shaped domain driven by a residual error estimator, with the
+  refinement of marked elements done in parallel; this is the unstructured relative of the
+  suggested project of Chapter~\ref{ch:nesl-results}.
+\item Nearly incompressible elasticity with a mixed (Taylor--Hood) formulation; the system
+  becomes an indefinite saddle-point problem, which needs MINRES or GMRES and a block
+  preconditioner (Section~\ref{sp:krylov}).
+\item Elastodynamics with the Newmark scheme, explicit (lumped mass) and implicit, and the
+  stability limit of the explicit scheme in terms of the smallest element.
+\item Higher order: $P_2$ and $P_3$ on tetrahedra, and the crossover at which the matrix-free
+  operator overtakes the assembled matrix.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}[itemsep=1pt]
+\item S.~C.~Brenner and L.~R.~Scott, \emph{The Mathematical Theory of Finite Element Methods},
+  3rd ed., Springer, 2008.
+\item T.~J.~R.~Hughes, \emph{The Finite Element Method: Linear Static and Dynamic Finite Element
+  Analysis}, Dover, 2000.
+\item H.~C.~Elman, D.~J.~Silvester and A.~J.~Wathen, \emph{Finite Elements and Fast Iterative
+  Solvers}, 2nd ed., Oxford University Press, 2014.
+\item C.~Cecka, A.~J.~Lew and E.~Darve, ``Assembly of finite element methods on graphics
+  processors'', \emph{International Journal for Numerical Methods in Engineering} \textbf{85}
+  (2011), 640--669.
+\item M.~Kronbichler and K.~Kormann, ``A generic interface for parallel cell-based finite
+  element operator application'', \emph{Computers \& Fluids} \textbf{63} (2012), 135--147.
+\item C.~Geuzaine and J.-F.~Remacle, ``Gmsh: a 3-D finite element mesh generator with built-in
+  pre- and post-processing facilities'', \emph{International Journal for Numerical Methods in
+  Engineering} \textbf{79} (2009), 1309--1331.
+\end{itemize}

@@ -1,0 +1,219 @@
+% Suggested project for px11_interop.
+\suggestedproject{A Mixed-Language Heat-Transfer Pipeline}\label{proj:px11_interop}
+
+Real scientific codes are seldom written in one language. A newer driver,
+written in a productive language, builds the problem and steers the run; an
+older and trusted Fortran routine computes the physics; and a vendor library,
+reached through C or C++, does the linear algebra. In this chapter we showed,
+one pair of languages at a time, that such programs can share one context, one
+copy of the data and one stream. In this project we put the pieces together into
+a working application: a transient heat-conduction solver whose driver and mesh
+are in Julia, whose matrix assembly is a Fortran kernel, and whose implicit solve
+is a conjugate-gradient iteration in C++ on top of cuSPARSE and cuBLAS. Every
+array lives in device memory from the first step to the last, and none is copied
+from one language to another.
+
+The physics is deliberately simple, so that all of the difficulty lies where the
+chapter put it: in the names and arguments at the boundaries, in the index base
+and the storage order, in who allocates and who frees, and in the order of
+kernels issued by three different runtimes.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A 2D transient heat-conduction code with variable conductivity and
+  backward Euler time stepping, in which Julia drives, Fortran assembles the
+  sparse matrix in CSR form, and C++ solves with cuSPARSE-based conjugate
+  gradients, all on shared device buffers and one stream.
+\item[Builds on.] Sections~\ref{sec:px11-managed}, \ref{sec:px11-abi},
+  \ref{sec:px11-julia}, \ref{sec:px11-coexist} and the rules of
+  Section~\ref{sec:px11-recommend}; Table~\ref{tab:px11-matrix} for the pairs
+  of languages not yet tried.
+\item[Axes.] \exProg{} \exArch{} \exAlgo{}
+\item[Deliverables.] The three sources, a build script with every failed build
+  line recorded, a run log which prints the context and the pointer type on each
+  side of each boundary, temperature plots, and a timeline (Nsight Systems) which
+  shows the kernels of the three languages on one stream with no copies between them.
+\item[How to check.] The exact steady state of a layered plate; conservation of
+  heat; the same solver written entirely in Julia as a reference; the
+  transfer reports of the runtimes.
+\item[Effort and hardware.] Three weeks; the NVIDIA HPC SDK, \code{CUDA.jl} and
+  any recent NVIDIA GPU. There is no meaningful CPU fallback for the
+  interoperation itself, but the all-Julia reference runs on a CPU.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+With density times heat capacity set to one, the temperature $T(x, y, t)$ on a
+rectangular plate obeys
+\[
+  \frac{\partial T}{\partial t} = \nabla\cdot\bigl(k(x,y)\,\nabla T\bigr) + q(x, y),
+\]
+with fixed temperatures on some edges and insulated (zero-flux) edges elsewhere.
+On a uniform grid of $n_x \times n_y$ cells of size $\Delta x$, a finite-volume
+discretization balances the fluxes through the four faces of each cell; the flux
+through the face between cells $P$ and $E$ is $k_{e}(T_E - T_P)/\Delta x^2$ per
+unit area, where the face conductivity is the \emph{harmonic} mean
+$k_e = 2k_P k_E/(k_P + k_E)$, the choice which makes the flux exact across a
+material interface. Collecting the faces gives $dT/dt = -AT + b$ with a
+symmetric positive definite matrix $A$ (five nonzeros per row, fewer at the
+boundary). Backward Euler,
+\[
+  \Bigl(\frac{1}{\Delta t} I + A\Bigr) T^{n+1} = \frac{1}{\Delta t} T^n + b,
+\]
+is unconditionally stable, and each step is an SPD solve, for which conjugate
+gradients with a Jacobi (diagonal) preconditioner is the natural first choice;
+the matrix is assembled once and only the right-hand side changes from step to
+step. A convenient test is a plate made of vertical layers of different
+conductivity, with $T = T_0$ on the left edge, $T = T_1$ on the right edge and
+insulated top and bottom. Its steady state depends only on $x$, is linear within
+each layer, and carries the heat flux
+\[
+  \Phi = \frac{T_0 - T_1}{\sum_\ell L_\ell / k_\ell}
+\]
+through every layer, a result the finite-volume scheme with harmonic means
+reproduces to rounding when the interfaces lie on cell faces.
+
+\projectpart{The Problem}
+
+Build the plate and a material map in Julia (for instance a steel plate,
+$k = 1$, with copper inserts, $k = 8$, and a heat source in one corner), on grids
+from $256^2$ to $4096^2$ cells; assemble $A$ in CSR form in Fortran; then run
+$100$ to $1000$ backward Euler steps, each a preconditioned CG solve to a relative
+residual of $10^{-10}$ in C++. Report the time per step and its split between
+the three languages, the CG iterations per step, and the temperature field at
+chosen times.
+
+\projectpart{Getting Started}
+
+Draw the boundaries as the chapter recommends: each language exports one host
+function which takes device addresses, extents and a stream, and launches its own
+work (Figure~\ref{proj:px11_interop:fig:pipeline}). Julia allocates every buffer
+and therefore frees every buffer; Fortran and C++ only borrow them. The Julia side
+of the time loop might read as follows.
+
+\begin{lstlisting}[style=julia]
+using CUDA
+const lib = joinpath(@__DIR__, "libheat.so")   # Fortran + C++ objects
+n      = nx * ny
+kappa  = CuArray(conductivity(nx, ny))         # material map built in Julia
+rowptr = CUDA.zeros(Cint, n + 1);  colind = CUDA.zeros(Cint, 5n)
+vals   = CUDA.zeros(Cdouble, 5n);  T = CUDA.fill(T0, n);  rhs = similar(T)
+src    = CuArray(source(nx, ny))
+str    = Ptr{Cvoid}(CUDA.stream().handle)
+nnz = @ccall lib.assemble_heat(nx::Cint, ny::Cint, dx::Cdouble, dt::Cdouble,
+        kappa::CuPtr{Cdouble}, rowptr::CuPtr{Cint}, colind::CuPtr{Cint},
+        vals::CuPtr{Cdouble}, str::Ptr{Cvoid})::Cint        # Fortran, bind(C)
+for step in 1:nsteps
+    rhs .= T ./ dt .+ src                                    # Julia kernel
+    its = @ccall lib.cg_solve(n::Cint, nnz::Cint, rowptr::CuPtr{Cint},
+            colind::CuPtr{Cint}, vals::CuPtr{Cdouble}, rhs::CuPtr{Cdouble},
+            T::CuPtr{Cdouble}, 1e-10::Cdouble, str::Ptr{Cvoid})::Cint  # C++
+    its < 0 && error("cg_solve failed at step $step")
+end
+\end{lstlisting}
+
+\noindent On the Fortran side, \code{assemble\_heat} is a \code{bind(C)} function
+with \code{value} arguments for the scalars. It can be written in CUDA Fortran,
+with the arrays as \code{device} dummies and a kernel launched on the given
+stream, or with \code{do concurrent}; in the second case, check with
+\code{NVCOMPILER\_ACC\_NOTIFY=3} that the runtime launches without an upload,
+which (as experiment (b) showed) depends on the memory model and on how the
+buffer was allocated. A CSR matrix built by Fortran is easily written 1-based;
+either tell cuSPARSE so with \code{CUSPARSE\_INDEX\_BASE\_ONE} or emit 0-based
+indices, but decide in one place and say so in the interface, just as the chapter
+asked for the storage order of dense matrices (Figure~\ref{fig:px11-rowcol}).
+Count the nonzeros in a first pass (or allocate five per row and fill the unused
+ones with explicit zeros), and return \code{nnz} to Julia. On the C++ side,
+\code{cg\_solve} creates the cuSPARSE descriptors with \code{cusparseCreateCsr}
+and \code{cusparseCreateDnVec}, sets the stream with \code{cusparseSetStream} and
+\code{cublasSetStream}, and runs the CG loop with \code{cusparseSpMV} and the
+cuBLAS dot, axpy and scal routines; create the handles and the SpMV workspace
+once, not on every call.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize]
+  \node[host, text width=34mm] (jl) at (0, 0) {\textbf{Julia} driver\\mesh, material map,\\
+    time loop, right-hand side};
+  \node[mem, text width=30mm, align=left] (buf) at (5.1, 0)
+    {\textbf{device buffers},\\owned by Julia:\\ \code{kappa}, \code{src}\\
+     \code{rowptr}, \code{colind}, \code{vals}\\ \code{T}, \code{rhs}};
+  \node[host, text width=30mm] (f) at (10.2, 2.3) {\textbf{Fortran}
+    \code{assemble\_heat}\\(\code{bind(C)}, CUDA Fortran\\or \code{do concurrent})};
+  \node[host, text width=30mm] (c) at (10.2, -2.3) {\textbf{C++} \code{cg\_solve}\\
+    cuSPARSE SpMV, cuBLAS,\\Jacobi-preconditioned CG};
+  \draw[flow] (jl.north) |- node[pos=0.75, above, note] {\code{@ccall}, once} (f.west);
+  \draw[flow] (jl.south) |- node[pos=0.75, below, note] {\code{@ccall}, every step} (c.west);
+  \draw[bus, series1] (jl) -- node[above, note] {\code{CuArray}} (buf);
+  \draw[bus, series1] (buf.east) -- node[pos=0.55, above left, note] {CSR} (f.south west);
+  \draw[bus, series1] (buf.east) -- node[pos=0.55, below left, note] {\code{T}} (c.north west);
+  \node[fit=(jl)(f)(c)(buf), inner sep=10pt, dashed, draw=gpudark, rounded corners=2pt] (ctx) {};
+  \node[anchor=south east, note, text=gpudark] at (ctx.north east) {one context, one stream};
+\end{tikzpicture}
+\caption{The pipeline. Julia owns every device buffer and passes device addresses
+(\code{CuPtr}) with the extents and its stream to the Fortran assembly, once, and
+to the C++ solver, at every time step; Fortran writes the CSR arrays and C++
+writes \code{T}. No array is copied between languages; the
+kernels of all three are ordered by the one stream.}
+\label{proj:px11_interop:fig:pipeline}
+\end{figure}
+
+\projectpart{Milestones}
+
+\begin{enumerate}
+\item An all-Julia reference (assembly with a kernel or on the host, a
+  \code{CUSPARSE.\allowbreak CuSparseMatrixCSR} and a hand-written CG), checked against the
+  layered-plate steady state. Everything later is compared with it.
+\item The C++ \code{cg\_solve} as a shared library called from Julia on the
+  Julia-built matrix; print the context and pointer type on both sides, as
+  \code{px11\_ccall.jl} did, and confirm that the iterates agree with the reference.
+\item The Fortran \code{assemble\_heat}, called from Julia (a pair the chapter
+  did not try); compare its CSR arrays with Julia's element by element.
+\item The full pipeline on one stream; then remove the stream arguments, run many
+  times, and see whether ordering errors appear, as Section~\ref{sec:px11-coexist}
+  predicts they may.
+\item The Nsight Systems timeline of one step; account for every gap between
+  kernels, and for the launch overhead of the three runtimes.
+\item Ownership in the other direction: let C++ allocate the CG workspace and keep
+  it across calls, and free it from a finalizer registered in Julia.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+For the layered plate, the computed steady state must be linear in each layer and
+carry the flux $\Phi$ through every column of faces to near rounding error;
+compute $\Phi$ face by face in Julia after the run. With a source and insulated
+edges everywhere, the total heat $\sum_i T_i \Delta x^2$ must grow by exactly
+$\Delta t \sum_i q_i \Delta x^2$ per step, up to the CG tolerance. The pipeline
+must agree with the all-Julia reference to within the CG tolerance at every
+step. Finally, the transfer reports (\code{NVCOMPILER\_ACC\_NOTIFY} for the
+Fortran side, the memory rows of the Nsight Systems trace for all three) must show
+no copies inside the time loop.
+
+\projectpart{Extensions}
+
+\begin{itemize}
+\item Replace Jacobi by an incomplete Cholesky preconditioner from cuSPARSE, or by
+  AmgX, and measure the change in iterations and in time per step.
+\item Make the mesh unstructured (triangles from Julia, P1 elements assembled in
+  Fortran), which leads to Section~\ref{sp:fem}; the solvers are those of
+  Section~\ref{sp:krylov}.
+\item Run the Fortran assembly in OpenACC with \code{acc\_map\_data}, and compare
+  the three memory models for the same pipeline.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}
+\item S.~V.~Patankar, \emph{Numerical Heat Transfer and Fluid Flow}, Hemisphere,
+  1980. The finite-volume method for conduction, including the harmonic mean at
+  interfaces.
+\item Y.~Saad, \emph{Iterative Methods for Sparse Linear Systems}, 2nd ed., SIAM,
+  2003. The CSR format and preconditioned conjugate gradients.
+\item M.~Metcalf, J.~Reid and M.~Cohen, \emph{Modern Fortran Explained:
+  Incorporating Fortran 2018}, Oxford University Press, 2018. Interoperability
+  with C.
+\item NVIDIA, \emph{cuSPARSE Library}, CUDA Toolkit documentation. The generic
+  API (\code{cusparseCreateCsr}, \code{cusparseSpMV}) used by the solver.
+\end{itemize}

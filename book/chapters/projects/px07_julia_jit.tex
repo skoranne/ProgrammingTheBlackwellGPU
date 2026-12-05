@@ -1,0 +1,274 @@
+% Suggested project for px07_julia_jit.
+\suggestedproject{Ensembles of ODE Trajectories in Julia}\label{proj:px07_julia_jit}
+
+In this chapter we followed one small function from the source text to the
+machine code, and we saw that \code{CUDA.jl} compiles a kernel once for every
+combination of argument types with which it is launched. Consider what this
+means for a program which integrates ordinary differential equations. The
+integrator is a few dozen lines of arithmetic, the right-hand side $f(t, y)$ is
+another function supplied by the user, and the precision is a type parameter;
+a just-in-time compiler can fuse all three into one kernel for every pair
+(right-hand side, element type) which the program actually uses, without the
+programmer writing a single template. In this project we exploit exactly that.
+We integrate large \emph{ensembles} of trajectories, thousands to millions of
+independent initial conditions or parameter values, one trajectory per GPU
+thread, first with the classical fourth-order Runge--Kutta method and then with
+an adaptive embedded pair, and we write every piece generically over
+\code{Float32} and \code{Float64}.
+
+The project belongs after this chapter because nearly every difficulty you
+will meet is one which the chapter explained: a stray \code{Float64} literal in
+a \code{Float32} kernel, a closure which captures a value that is not
+\code{isbits}, an allocation which GPUCompiler.jl refuses, and the cost of the
+first call of every new method instance.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A Julia package which integrates an ensemble of ODE initial value
+  problems on the GPU, one trajectory per thread, with fixed-step RK4 and adaptive
+  Dormand--Prince 5(4), generic over the right-hand side and over
+  \code{Float32}/\code{Float64}, applied to the Lorenz system and to the planar
+  three-body problem.
+\item[Builds on.] Sections~\ref{sec:px07-typed}, \ref{sec:px07-cuda},
+  \ref{sec:px07-gpucompiler}, \ref{sec:px07-cache} and \ref{sec:px07-tools}.
+\item[Axes.] \exProg{} \exAlgo{} \exArch{}
+\item[Deliverables.] The code; a report with convergence plots (error against
+  step size), throughput in trajectory-steps per second for both precisions,
+  the cost of the first call of each kernel instance, and a study of warp
+  divergence in the adaptive integrator.
+\item[How to check.] Order of convergence measured against a reference
+  solution; conservation of energy and angular momentum for the three-body
+  problem; the periodic figure-eight orbit; a CPU version of the same functions,
+  and the CPU solvers of DifferentialEquations.jl.
+\item[Effort and hardware.] Two to three weeks; any recent NVIDIA GPU with
+  \code{CUDA.jl}. Every milestone except the timings runs on a CPU, since the
+  same functions can be mapped over a \code{Vector}.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+We want to solve $y'(t) = f(t, y; p)$, $y(t_0) = y_0$, for a state
+$y \in \mathbb{R}^d$ with small $d$ (three for Lorenz, twelve for the planar
+three-body problem if we keep all positions and velocities) and for $M$
+different pairs $(y_0, p)$. The classical Runge--Kutta method advances a step of
+length $h$ by
+\begin{align*}
+  k_1 &= f(t, y), & k_2 &= f(t + \tfrac{h}{2}, y + \tfrac{h}{2} k_1), \\
+  k_3 &= f(t + \tfrac{h}{2}, y + \tfrac{h}{2} k_2), & k_4 &= f(t + h, y + h k_3),
+\end{align*}
+\[
+  y_{n+1} = y_n + \tfrac{h}{6}\,(k_1 + 2k_2 + 2k_3 + k_4),
+\]
+with a local error of $O(h^5)$ and a global error of $O(h^4)$. An
+\emph{embedded} pair such as Dormand--Prince 5(4) computes two solutions, of
+orders five and four, from the same seven stages (six new ones per accepted
+step, since the last stage is reused as the first stage of the next step), and
+uses their difference $e$ as an estimate of the local error. With tolerances
+$a$ (absolute) and $r$ (relative) we form
+\[
+  \mathrm{err} = \Bigl(\frac{1}{d}\sum_{i=1}^{d}
+     \Bigl(\frac{e_i}{a + r\max(|y_i|, |y_i^{\mathrm{new}}|)}\Bigr)^2\Bigr)^{1/2},
+\]
+accept the step when $\mathrm{err} \le 1$, and in either case choose the next
+step as $h \leftarrow h \min\bigl(f_{\max}, \max(f_{\min}, 0.9\,\mathrm{err}^{-1/5})\bigr)$,
+with, say, $f_{\min} = 0.2$ and $f_{\max} = 5$. The coefficients of the pair
+are tabulated in the paper of Dormand and Prince and in Hairer, N{\o}rsett and
+Wanner; copy them once into a \code{const} tuple and check them (the weights
+of each solution must sum to one, and $\sum_j a_{ij} = c_i$ for every stage).
+
+The two test systems are classical. The \emph{Lorenz system}
+\[
+  \dot x = \sigma (y - x), \qquad \dot y = x(\rho - z) - y, \qquad
+  \dot z = x y - \beta z,
+\]
+with $\sigma = 10$, $\beta = 8/3$ and $\rho = 28$, is chaotic; two trajectories
+which start a distance $\delta_0$ apart separate roughly as $\delta_0
+e^{\lambda t}$, where the largest Lyapunov exponent $\lambda$ is about $0.9$.
+Thus a \code{Float32} and a \code{Float64} trajectory from the same initial
+point must part company after a time of order $\lambda^{-1}\ln(L/\varepsilon)$,
+where $\varepsilon$ is the rounding error and $L$ the size of the attractor; this
+is an estimate which you should test, not a number to expect to the digit. The
+\emph{three-body problem}, $\ddot{\mathbf{r}}_i = \sum_{j \ne i} G m_j
+(\mathbf{r}_j - \mathbf{r}_i)/|\mathbf{r}_j - \mathbf{r}_i|^3$, has close
+encounters in which the right-hand side varies over many orders of magnitude,
+which is precisely where an adaptive step pays. Its total energy and angular
+momentum are conserved by the exact flow (though not exactly by Runge--Kutta
+methods), and this gives us a check which needs no reference solution.
+
+\projectpart{The Problem}
+
+Given $M$ initial states and parameter vectors in device arrays, an interval
+$[t_0, t_1]$, and either a step $h$ (RK4) or tolerances $(a, r)$ (Dormand--Prince),
+compute the $M$ final states, and optionally a fixed number of samples along
+each trajectory, with one GPU thread per trajectory. Sizes: $M$ from $10^3$ to
+$10^7$, $d \le 12$, and up to $10^5$ steps per trajectory. Accuracy: RK4 must
+show fourth-order convergence in both precisions until rounding error dominates,
+and the adaptive integrator must meet its tolerance against a reference computed
+with a much tighter tolerance in \code{Float64}. The ensembles to compute are a
+sweep of $\rho \in [0, 300]$ for Lorenz (record, for instance, the maximum of $z$
+after a transient, which gives a picture of the route to chaos), and a cloud of
+perturbed initial conditions around the figure-eight orbit of the three-body
+problem, which shows how fast neighboring orbits leave it.
+
+\projectpart{Getting Started}
+
+Represent a state as an \code{SVector\{d,T\}} from StaticArrays.jl. It is an
+\code{isbits} value, so a \code{CuArray} of them is a flat array of $dM$
+numbers, every arithmetic operation on it is unrolled by the compiler, and
+nothing is allocated inside the kernel (Section~\ref{sec:px07-gpucompiler}).
+Pass the right-hand side to the kernel as an argument; every Julia function has
+its own type, and so \code{@cuda} compiles one instance per right-hand side and
+per element type, which is the cache of Section~\ref{sec:px07-cache} working for
+us. A first kernel looks like this:
+
+\begin{lstlisting}[style=julia]
+using CUDA, StaticArrays
+lorenz(u::SVector{3,T}, p) where {T} = SVector{3,T}(
+    p[1]*(u[2] - u[1]), u[1]*(p[2] - u[3]) - u[2], u[1]*u[2] - p[3]*u[3])
+
+@inline function rk4_step(f, u, p, h)
+    k1 = f(u, p);              k2 = f(u + (h/2)*k1, p)
+    k3 = f(u + (h/2)*k2, p);   k4 = f(u + h*k3, p)
+    return u + (h/6)*(k1 + 2k2 + 2k3 + k4)
+end
+
+function ensemble_rk4!(uout, u0, ps, f, h, nsteps)
+    i = (blockIdx().x - 1) * blockDim().x + threadIdx().x
+    i > length(u0) && return nothing
+    u = u0[i]; p = ps[i]
+    for _ in 1:nsteps
+        u = rk4_step(f, u, p, h)
+    end
+    @inbounds uout[i] = u
+    return nothing
+end
+# @cuda threads=256 blocks=cld(M,256) ensemble_rk4!(uout, u0, ps, lorenz, 0.01f0, 1000)
+\end{lstlisting}
+
+\noindent Note that the constants are written as integers (\code{2k2},
+\code{h/6}); the integer is converted to the element type, whereas a literal
+\code{0.5} would promote a \code{Float32} computation to \code{Float64}. Check
+for this with \code{@device\_code\_ptx} (Section~\ref{sec:px07-tools}): a
+\code{Float32} kernel must contain no \code{.f64} instruction. Write the
+Dormand--Prince coefficients as \code{T(...)} conversions for the same reason.
+
+The adaptive integrator introduces the real GPU question of this project. Each
+thread runs its own loop of accepted and rejected steps, and threads of one warp
+need different numbers of steps, so the warp keeps running until its slowest
+lane has finished (Figure~\ref{proj:px07_julia_jit:fig:lanes}). Measure this
+before you try to cure it: count the steps of every trajectory, and compute for
+each warp the ratio of the useful lane-steps to $32$ times the maximum. Two cures
+are worth trying. One sorts the trajectories by an estimate of their cost (from
+a short pilot run) so that similar ones share a warp; the other runs a fixed
+number of steps per launch and compacts the unfinished trajectories between
+launches, which costs a scan per launch but keeps the warps full.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1.15cm, y=0.62cm, font=\scriptsize]
+  \foreach \lane/\steps/\col in {0/{0.0,0.6,1.1,1.5,2.2,2.6}/gpu,
+                                 1/{0.0,0.9,1.9,2.4,3.0,3.5,4.0,4.6,5.1,5.9,6.5,7.2}/series3,
+                                 2/{0.0,1.3,2.5,3.9}/gpu,
+                                 3/{0.0,0.7,1.6,2.3,3.1,3.6}/gpu} {
+    \node[anchor=east] at (-0.15, -\lane) {lane \lane};
+    \foreach \s in \steps {
+      \draw[fill=\col!40, draw=black!60] (\s, -\lane-0.32) rectangle ++(0.12, 0.64);
+    }
+  }
+  \fill[pattern=north east lines, pattern color=black!30]
+     (2.75, 0.32) rectangle (7.45, -0.32);
+  \fill[pattern=north east lines, pattern color=black!30]
+     (4.05, -1.68) rectangle (7.45, -2.32);
+  \fill[pattern=north east lines, pattern color=black!30]
+     (3.75, -2.68) rectangle (7.45, -3.32);
+  \draw[flow] (0, -3.9) -- (7.7, -3.9) node[right] {time};
+  \draw[accent, thick, dashed] (7.45, 0.6) -- (7.45, -3.7);
+  \node[accent, anchor=south] at (7.45, 0.6) {warp finishes};
+  \node[note, anchor=west] at (0, -4.6)
+    {each bar: one attempted step (accepted or rejected); hatched: idle lanes};
+\end{tikzpicture}
+\caption{Four lanes of one warp running an adaptive integrator on four
+different trajectories (schematic). Each lane takes its own sequence of steps,
+and the warp retires only when the slowest lane (red) has finished, so the
+hatched part of the other lanes is wasted. The fraction of useful lane-steps is
+the quantity to measure before sorting or compacting the ensemble.}
+\label{proj:px07_julia_jit:fig:lanes}
+\end{figure}
+
+For the three-body problem, use the planar figure-eight orbit of Chenciner and
+Montgomery as a starting point, with $G = m_i = 1$:
+$\mathbf{r}_1 = -\mathbf{r}_2 = (0.97000436, -0.24308753)$, $\mathbf{r}_3 = 0$,
+$\mathbf{v}_3 = (-0.93240737, -0.86473146)$ and $\mathbf{v}_1 = \mathbf{v}_2 =
+-\mathbf{v}_3/2$; its period is about $6.3259$. The orbit is stable, and so a
+correct integrator must bring the bodies back close to their initial positions
+after each period.
+
+\projectpart{Milestones}
+
+\begin{enumerate}
+\item A CPU reference: the same \code{rk4\_step} and right-hand sides, mapped
+  over a \code{Vector} of \code{SVector}s, with the convergence plot for Lorenz on
+  $[0, 1]$ in both precisions.
+\item The RK4 kernel above; agreement with the CPU version to rounding error, and
+  the throughput in trajectory-steps per second for \code{Float32} and
+  \code{Float64} as $M$ grows from $10^3$ to $10^7$. Explain where the curve
+  flattens.
+\item The cost of compilation: time the first and the second call for every
+  combination of right-hand side and element type, and relate the numbers to
+  Table~\ref{tab:px07-breakdown}. Check with \code{@device\_code\_typed} that no
+  call is dynamic.
+\item Dormand--Prince 5(4) with step-size control, validated against a tight
+  \code{Float64} reference; then the divergence study of
+  Figure~\ref{proj:px07_julia_jit:fig:lanes}, and one of the two cures.
+\item The two ensembles: the $\rho$ sweep for Lorenz, and the perturbed
+  figure-eight cloud, with the energy error of every trajectory.
+\item Output along the trajectories: write samples at fixed times by dense
+  output or by stepping exactly to each sample time, and measure what it costs in
+  memory traffic.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Fourth-order convergence is the first and best test; halving $h$ must divide the
+RK4 error by about 16, and if it divides it by 4 or by 2 one stage is wrong. For
+the adaptive method, the error at $t_1$ should fall roughly in proportion to the
+tolerance. For the three-body problem, plot the relative energy error
+$|E(t) - E(0)|/|E(0)|$ for each trajectory; it should be small and should shrink
+as the tolerance shrinks. Compare a few trajectories with \code{Tsit5()} or
+\code{DP5()} of OrdinaryDiffEq.jl on the CPU at tight tolerance. For Lorenz,
+remember that agreement beyond the predictability time is not to be expected,
+and compare statistics (the extremes of $z$, the time spent in each lobe)
+instead of states.
+
+\projectpart{Extensions}
+
+\begin{itemize}
+\item Write the integrator as a \code{KernelAbstractions.jl} kernel, so that the
+  same code runs on CPU threads and on the GPU, and compare the two.
+\item Add an implicit method (for example a Rosenbrock method) for stiff ensembles
+  such as chemical kinetics, solving the small linear systems per thread.
+\item Compute the largest Lyapunov exponent of every member of the $\rho$ sweep by
+  integrating the variational equation together with the trajectory.
+\item The partial-wave scattering problem of Section~\ref{sp:nucscatter} integrates
+  one radial equation per energy and angular momentum, an ensemble of exactly this
+  kind.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}
+\item E.~Hairer, S.~P.~N{\o}rsett and G.~Wanner, \emph{Solving Ordinary
+  Differential Equations I: Nonstiff Problems}, 2nd ed., Springer, 1993. Runge--Kutta
+  methods, embedded pairs and step-size control.
+\item J.~R.~Dormand and P.~J.~Prince, ``A Family of Embedded Runge--Kutta
+  Formulae'', \emph{Journal of Computational and Applied Mathematics} 6(1), 1980.
+\item E.~N.~Lorenz, ``Deterministic Nonperiodic Flow'', \emph{Journal of the
+  Atmospheric Sciences} 20(2), 1963.
+\item A.~Chenciner and R.~Montgomery, ``A Remarkable Periodic Solution of the
+  Three-Body Problem in the Case of Equal Masses'', \emph{Annals of Mathematics}
+  152(3), 2000.
+\item C.~Rackauckas and Q.~Nie, ``DifferentialEquations.jl -- A Performant and
+  Feature-Rich Ecosystem for Solving Differential Equations in Julia'',
+  \emph{Journal of Open Research Software} 5(1), 2017.
+\end{itemize}

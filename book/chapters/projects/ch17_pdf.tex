@@ -1,0 +1,268 @@
+\suggestedproject{Total Scattering of Nanoparticles}\label{proj:ch17_pdf}
+
+In this chapter we treated the pair distribution function as given, a
+histogram of distances which an experiment hands us after a Fourier
+transform. In this project we go one step closer to the experiment. A
+diffractometer measures intensity as a function of the scattering vector, and
+for a nanoparticle of a few thousand atoms that intensity can be computed
+exactly from the atomic coordinates by a formula which Debye published in
+1915. The Debye scattering equation is a double sum over all pairs of atoms,
+and so it has the same $N(N-1)/2$ structure as the histogram kernel of the
+chapter, with a sine in place of the increment. We shall compute it on the
+GPU directly and through the chapter's histogram, compare the two, and then
+use the faster one inside a reverse Monte Carlo (RMC) fit, which refines an
+approximate model of a particle until its scattering matches the data.
+
+The difference from Project~R\thechapter.1 of the exercises is the starting
+point and the data. There the search starts from random coordinates and
+matches the histogram alone; here it starts from a physically reasonable
+model, a cut from a crystal, and matches the reduced PDF $G(r)$ and the
+intensity $I(Q)$ at the same time, which is how such fits are done in
+practice.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] Compute $I(Q)$ and $G(r)$ of nanoparticles of $10^3$ to $10^5$
+  atoms on the GPU, exactly and through a distance histogram; then refine a
+  perturbed model against simulated data by reverse Monte Carlo with
+  incremental updates.
+\item[Builds on.] Equation~\eqref{ch17:eq:energy} and
+  Figures~\ref{ch17:fig:concept} and \ref{ch17:fig:hist} (the pair kernel and
+  the block-private histogram); the annealing framework of
+  Chapter~\ref{ch:floorplan}; the random numbers of
+  Section~\ref{cudax:sec:curand}.
+\item[Axes.] \exProg{} \exAlgo{} \exArch{}
+\item[Deliverables.] A direct Debye kernel and a histogram-based one, with a
+  table of time and accuracy against $N$, the number of $Q$ points and the
+  bin width; an RMC program with plots of the fit and of the $\chi^2$
+  history; a short report.
+\item[How to check.] A two-atom ``particle'' and a perfect crystal cut (whose
+  pair distances you can list), double-precision CPU sums, and the identity
+  between the sine transform of $I(Q)$ and the histogram.
+\item[Effort and hardware.] Three weeks; any recent NVIDIA GPU, with a CPU
+  version of every kernel for small $N$.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Consider a particle of $N$ identical atoms at positions $x_1,\dots,x_N$, and
+let $r_{ij}=\lVert x_i-x_j\rVert$. For radiation of wavelength $\lambda$
+scattered through an angle $2\theta$, the magnitude of the scattering vector
+is $Q=4\pi\sin\theta/\lambda$. If the particle takes every orientation with
+equal probability, as in a powder or a suspension, the scattered intensity is
+given by the \emph{Debye scattering equation}
+\begin{equation}
+  I(Q) = \sum_{i=1}^{N}\sum_{j=1}^{N} f_i(Q)\,f_j(Q)\,
+         \frac{\sin(Q r_{ij})}{Q r_{ij}}
+       = f(Q)^2\Bigl[\,N + 2\sum_{i<j}\frac{\sin(Q r_{ij})}{Q r_{ij}}\Bigr],
+  \label{proj:ch17_pdf:eq:dse}
+\end{equation}
+where $f$ is the scattering factor of an atom, and the second form holds for
+a single species (the $i=j$ terms contribute $N$, since
+$\sin x/x\to1$). For neutrons $f$ is a constant, the scattering length $b$;
+for X-rays it falls with $Q$, and it is usually tabulated as a sum of
+Gaussians. We use neutrons, and set $b=1$.
+
+The structure function $S(Q)=I(Q)/(Nf^2)$ leads to the reduced pair
+distribution function by a sine transform,
+\begin{equation}
+  G(r) = \frac{2}{\pi}\int_0^{\infty} Q\,\bigl[S(Q)-1\bigr]\sin(Qr)\,dQ .
+  \label{proj:ch17_pdf:eq:gr}
+\end{equation}
+If we substitute \eqref{proj:ch17_pdf:eq:dse} and use
+$\frac{2}{\pi}\int_0^\infty \sin(Qa)\sin(Qr)\,dQ=\delta(r-a)$ for $a,r>0$, we
+find that for an isolated particle
+\begin{equation}
+  G(r) = \frac{2}{N}\sum_{i<j}\frac{\delta(r-r_{ij})}{r_{ij}} ,
+  \label{proj:ch17_pdf:eq:grhist}
+\end{equation}
+a sum of spikes at the pair distances, which is the histogram $h_b$ of the
+chapter, divided by $r$ and scaled. Two remarks keep us honest. In a real
+measurement $Q$ ends at some $Q_{\max}$, and the truncated integral convolves
+each spike with a function of width about $\pi/Q_{\max}$, with ripples on
+either side; we shall reproduce this, and not fight it. Moreover, an
+experiment does not see the forward (small-angle) scattering, which adds a
+smooth baseline to the measured $G(r)$ of a nanoparticle; since we fit
+simulated data, we may leave the baseline out.
+
+The histogram gives a second way of computing \eqref{proj:ch17_pdf:eq:dse}.
+If $h_b$ pairs lie in bin $b$ with center $r_b$, then
+\begin{equation}
+  I(Q) \approx f(Q)^2\Bigl[\,N + 2\sum_{b} h_b\,
+           \frac{\sin(Q r_b)}{Q r_b}\Bigr] ,
+  \label{proj:ch17_pdf:eq:dsehist}
+\end{equation}
+which costs one pass over the pairs, independent of the number $n_Q$ of
+$Q$ points, followed by a product of an $n_Q\times n_b$ matrix with the
+histogram. The price is accuracy, since every distance is moved to the
+center of its bin and the phase of its term is wrong by up to
+$Q\,\Delta r/2$.
+
+\emph{Reverse Monte Carlo} refines a model $x$ against data. It computes
+\[
+  \chi^2(x) = \sum_k \frac{\bigl(G_x(r_k)-G_{\mathrm{data}}(r_k)\bigr)^2}{\sigma_G^2}
+            + \sum_q \frac{\bigl(I_x(Q_q)-I_{\mathrm{data}}(Q_q)\bigr)^2}{\sigma_I^2},
+\]
+moves one random atom by a small random vector, rejects the move if two
+atoms come closer than a minimum distance, and otherwise accepts it with
+probability $\min\bigl(1,\exp(-\Delta\chi^2/2)\bigr)$. Since only the $N-1$
+distances of the moved atom change, the change of the histogram $\Delta h$
+has at most $2(N-1)$ non-zero entries, and $\Delta I(Q)$ follows from
+\eqref{proj:ch17_pdf:eq:dsehist} with $\Delta h$ in place of $h$.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}
+  \node[mem] (x) at (0,0) {coordinates $x_i$\\($N$ atoms)};
+  \node[dev] (dse) at (3.9,1.3) {direct Debye kernel\\$O(n_Q N^2)$};
+  \node[dev] (h) at (3.9,0) {pair histogram $h_b$\\(chapter kernel)};
+  \node[dev] (gemv) at (7.6,0) {$I = N + 2\,M h$\\$M_{qb}=\mathrm{sinc}(Q_q r_b)$};
+  \node[mem] (iq) at (10.4,0) {$I(Q)$};
+  \node[mem] (g) at (7.6,-1.4) {$G(r_b) \propto h_b / r_b$};
+  \node[host, text width=5.2cm] (rmc) at (1.95,-2.6)
+     {RMC move of atom $k$: the $N-1$ old and new distances give a sparse $\Delta h$};
+  \draw[flow] (x.east) -- ++(0.45,0) |- (dse.west);
+  \draw[flow] (x.east) -- (h.west);
+  \draw[flow] (h) -- (gemv);
+  \draw[flow] (5.75,0) |- (g.west);
+  \draw[flow] (gemv) -- (iq);
+  \draw[flow] (dse.east) -| (iq.north);
+  \draw[flow, series3] (rmc.north -| x.south) -- node[note, left] {accept\\or reject} (x.south);
+  \draw[flow, series3] (rmc.north -| h.south) -- node[note, right] {$\Delta h$} (h.south);
+\end{tikzpicture}
+\caption{Data flow of the project. The intensity can be computed directly
+from the coordinates (top), or through the distance histogram of the chapter
+followed by a dense matrix--vector product (middle); the RMC loop (bottom)
+updates the histogram from the $N-1$ distances of the atom which moved, and
+$I(Q)$ and $G(r)$ change by the same products applied to $\Delta h$.}
+\label{proj:ch17_pdf:fig:flow}
+\end{figure}
+
+\projectpart{The Problem}
+
+The test particles are spherical cuts of a face-centered cubic lattice with
+the lattice constant of gold, $a=4.078$\,\AA{} (nearest-neighbor distance
+$a/\sqrt2\approx2.884$\,\AA{}). A sphere of radius 2\,nm holds about 2000
+atoms, and one of radius 5\,nm about 31{,}000. Compute $I(Q)$ on a uniform
+grid of $n_Q=2000$ points up to $Q_{\max}=25$\,\AA$^{-1}$ and $G(r)$ up to
+the particle diameter. The direct kernel should agree with a
+double-precision CPU sum to a relative $10^{-5}$; for the histogram route,
+find the bin width at which the error of $I(Q)$ at $Q_{\max}$ falls below
+$10^{-3}$ relative to the maximum of $I$.
+
+For the fit, generate ``data'' from a 2\,nm particle in which every atom has
+been displaced by a random vector (thermal disorder) and the outer shell has
+been contracted by a few percent; start the RMC from the perfect cut, and
+find out whether the fit recovers the contraction of the surface.
+
+\projectpart{Getting Started}
+
+The direct kernel is closest in structure to an all-pairs N-body code: give
+each thread one $Q$ point, stream the atoms through shared memory in tiles,
+and let every thread accumulate its own sum. No atomic operation is needed,
+since each thread owns its output, which is the opposite of the chapter's
+histogram, where every thread scattered into shared bins.
+
+\begin{lstlisting}[style=cuda]
+// I(Q) for one Q per thread; atoms in tiles of TILE through shared memory.
+__global__ void debye(const float3 *x, int N, const float *Q, int nQ,
+                      double *I) {
+  __shared__ float3 t[TILE];
+  int q = blockIdx.x * blockDim.x + threadIdx.x;
+  float Qq = q < nQ ? Q[q] : 0.f;
+  double acc = 0.0;                              // per-thread total
+  for (int i = 0; i < N; i++) {                  // atom i against tiles j > i
+    float3 xi = x[i];
+    for (int j0 = 0; j0 < N; j0 += TILE) {
+      __syncthreads();
+      if (j0 + threadIdx.x < N) t[threadIdx.x] = x[j0 + threadIdx.x];
+      __syncthreads();
+      float part = 0.f;                          // short float partial sum
+      for (int k = 0; k < TILE && j0 + k < N; k++)
+        if (j0 + k > i) { float r = dist(xi, t[k]);
+                          part += __sinf(Qq * r) / (Qq * r); }
+      acc += part;
+    }
+  }
+  if (q < nQ) I[q] = N + 2.0 * acc;              // b = 1
+}
+\end{lstlisting}
+
+This sketch is deliberately naive: it reloads every tile once per atom $i$,
+so that its memory traffic is $N^2$ coordinates per block. Restructure it so
+that each block loads a tile of atoms $i$ and a tile of atoms $j$ and forms
+all their pairs, as in the shared-memory GEMM of Chapter~\ref{ch:libraries},
+before you measure anything. Note the two precisions: the partial sum over a
+tile is a \code{float}, and the running total a \code{double}, because the
+total is a sum of $N^2/2$ terms which largely cancel. Compare
+\code{\_\_sinf} with \code{sinf}; at $Qr\approx25\cdot40=1000$ radians the
+fast intrinsic loses several digits, and you must decide whether that
+matters.
+
+For the histogram route, take the chapter's kernel as it stands, but with
+bins of 0.005\,\AA{} or smaller instead of 1024 bins over the box diagonal.
+For a 5\,nm particle this is 2000 bins per nanometer of diameter, or 20{,}000
+bins, which no longer fits the 48\,KB of shared memory per block; you will
+have to split the bins into ranges, or the pairs into distance shells, and
+this choice is the core of the performance study. The product with the
+$n_Q\times n_b$ matrix $M$ is a GEMV with cuBLAS (and a GEMM, if you
+evaluate many candidate structures at once).
+
+\projectpart{Milestones}
+\begin{enumerate}
+\item A CPU reference of \eqref{proj:ch17_pdf:eq:dse} in double precision,
+  checked on two atoms and on a 13-atom cuboctahedron.
+\item The direct GPU kernel, tiled over pairs, with a table of time against
+  $N$ and $n_Q$.
+\item The histogram route: kernel, GEMV and $G(r)$, with the error against
+  the direct kernel as a function of the bin width, and the crossover in $N$
+  beyond which it is faster.
+\item The RMC loop with incremental histogram updates on the GPU (one block
+  computes the $N-1$ old and new distances and the sparse $\Delta h$); a full
+  recomputation after every batch of accepted moves as a guard against drift.
+\item The fit of the perturbed particle, with plots of the data, the fit and
+  the residual in both $I(Q)$ and $G(r)$.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+For two atoms at distance $d$, \eqref{proj:ch17_pdf:eq:dse} is
+$2+2\sin(Qd)/(Qd)$, and the 13-atom cuboctahedron has its distances in a few
+shells which you can count by hand (12 at $a/\sqrt2$ from the center atom,
+and so on). As $Q\to0$ every term tends to one, so $I(0)=N^2$; this is a
+good check of the indexing of the pair loop. Finally, a numerical sine
+transform of your $I(Q)$ by \eqref{proj:ch17_pdf:eq:gr} up to $Q_{\max}$
+must reproduce the histogram of \eqref{proj:ch17_pdf:eq:grhist} broadened by
+the termination ripples, with peaks at the shell distances of the lattice.
+During the RMC, the incremental histogram must equal the full one exactly at
+every check, because both are integer counts.
+
+\projectpart{Extensions}
+\begin{itemize}
+\item \emph{Two species.} A core--shell particle (gold core, silver shell)
+  needs three partial histograms, one per pair of species, with different
+  scattering lengths; the incremental update must route each pair to the
+  right one.
+\item \emph{Parallel tempering.} Run many RMC chains at different
+  ``temperatures'' (scalings of $\sigma$) and exchange them, as in
+  Chapter~\ref{ch:floorplan}; batched over chains, the histogram-to-$I(Q)$
+  step becomes a GEMM which can use the tensor cores.
+\item \emph{Large particles.} For $10^6$ atoms the pair count reaches
+  $5\times10^{11}$, and the scattered access to a histogram of tens of
+  thousands of bins dominates the time. Sort the atoms into cells, as cell
+  lists do in molecular dynamics, so that each pair of cells covers a narrow
+  range of distances, and measure.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}
+\item P.~Debye, ``Zerstreuung von R\"ontgenstrahlen'', \emph{Annalen der
+  Physik} 46, 1915, 809--823.
+\item R.~L. McGreevy and L.~Pusztai, ``Reverse Monte Carlo simulation: a new
+  technique for the determination of disordered structures'',
+  \emph{Molecular Simulation} 1(6), 1988, 359--367.
+\item T.~Egami and S.~J.~L. Billinge, \emph{Underneath the Bragg Peaks:
+  Structural Analysis of Complex Materials}, Pergamon, 2003 (second edition,
+  Elsevier, 2012).
+\end{itemize}

@@ -1,0 +1,423 @@
+% Appendix F special project 17: Monte Carlo neutron transport.
+\section{Nuclear Scattering II: Monte Carlo Neutron Transport}\label{sp:neutron}
+
+In Section~\ref{sp:nucscatter} we computed how a single neutron scatters from a single nucleus.
+In this project we let a very large number of neutrons loose in a piece of matter, a reactor
+lattice or a shield, and follow each of them from collision to collision until it is absorbed or
+escapes. This is the Monte Carlo method of neutron transport, one of the oldest uses of computers
+(the method was invented for this very problem), and from the point of view of a GPU programmer
+one of the most instructive. Each history is a loop of random, unpredictable length, with a
+different branch at every collision and a lookup into large tables of cross sections at every
+step; thus it violates nearly every rule for fast GPU code which we stated in Part~II. The two
+classical answers to this, the \emph{history-based} and the \emph{event-based} algorithm, were
+already debated on the vector supercomputers of the 1980s, and the GPU has reopened the debate. I
+find it a beautiful example of how one physical computation can be reorganized, by the flattening
+of Part~V, into a sequence of regular data-parallel steps.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A GPU Monte Carlo code which computes the multiplication factor $k$ and the flux of a
+  two- or three-dimensional lattice of fuel pins, with surface tracking and delta tracking, in a
+  history-based and an event-based version, with honest error bars and a measured comparison of
+  the variants in particles per second and in figure of merit.
+\item[Builds on.] Sections~\ref{cudax:sec:curand} (counter-based generators),
+  \ref{sec:px01-div} (divergence), \ref{sec:px01-sync} (atomics), \ref{cudax:sec:cccl} (sort,
+  partition and scan), Chapter~\ref{ch:nesl} (flattening) and Section~\ref{sp:nucscatter}.
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] The code (CPU reference and GPU versions), a short report with the
+  eigenvalue and its standard error for each benchmark, plots of the source entropy against
+  the generation, and a table of particles per second and figures of merit for each algorithm.
+\item[How to check.] Analytic infinite-medium and uncollided-transmission results, the analytic
+  criticality benchmarks of Sood, Forster and Parsons, a particle balance, and agreement of all
+  algorithms within their statistical errors.
+\item[Effort and hardware.] Four to six weeks; any recent NVIDIA GPU, with a multithreaded CPU
+  version as the reference and fallback.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+\emph{Cross sections.} A neutron of energy $E$ moving through a material sees each nucleus as a
+target of effective area $\sigma_x(E)$, the \emph{microscopic cross section} of reaction $x$
+(measured in barns, $10^{-24}\,\mathrm{cm}^2$). With $N_j$ nuclei of species $j$ per unit volume,
+the \emph{macroscopic cross section}
+\begin{equation}
+  \Sigma_x(E) = \sum_j N_j\,\sigma_{x,j}(E)
+  \label{sp:neutron:eq:macro}
+\end{equation}
+is the probability of reaction $x$ per unit path length. The reactions we need are scattering
+($s$), radiative capture ($c$) and fission ($f$), with absorption $\Sigma_a=\Sigma_c+\Sigma_f$ and
+the total $\Sigma_t=\Sigma_s+\Sigma_a$; a fission releases on average $\nu(E)$ new neutrons. At low
+energy absorption cross sections typically vary as $1/v$, and at intermediate energies they show
+sharp \emph{resonances}, each of which is approximately of the single-level Breit--Wigner form
+$\sigma(E)\approx\sigma_0\,(\Gamma/2)^2/\bigl((E-E_0)^2+(\Gamma/2)^2\bigr)$; the elastic part of
+the scattering is what the optical model of Section~\ref{sp:nucscatter} computes. In a
+\emph{multigroup} code the energy axis is cut into $G$ groups and every cross section is a
+constant within a group, with a scattering matrix $\Sigma_{s,g\to g'}$ between groups; in a
+\emph{continuous-energy} code the cross sections are tables of $10^4$ to $10^5$ energy points per
+nuclide, between which one interpolates.
+
+\emph{The transport equation.} The angular flux $\psi(\mathbf r,\boldsymbol\Omega,E)$ of a
+multiplying system without an external source satisfies the $k$-eigenvalue problem
+\begin{equation}
+  \boldsymbol\Omega\cdot\nabla\psi + \Sigma_t\,\psi
+  = \int\!\!\int \Sigma_s(E'\!\to\!E,\boldsymbol\Omega'\!\to\!\boldsymbol\Omega)\,
+    \psi(\mathbf r,\boldsymbol\Omega',E')\,d\boldsymbol\Omega'\,dE'
+  + \frac{\chi(E)}{4\pi k}\int \nu\Sigma_f(E')\,\phi(\mathbf r,E')\,dE' ,
+  \label{sp:neutron:eq:transport}
+\end{equation}
+where $\phi=\int\psi\,d\boldsymbol\Omega$ is the scalar flux and $\chi$ the fission spectrum. The
+largest eigenvalue $k$ is the \emph{multiplication factor}, the ratio of the numbers of neutrons in
+successive generations; a reactor is critical at $k=1$. A Monte Carlo code does not discretize
+\eqref{sp:neutron:eq:transport} at all. It simulates the random walk whose expected behavior the
+equation describes.
+
+\emph{Free flight.} In a homogeneous medium the distance to the next collision is exponentially
+distributed, with density $p(s)=\Sigma_t e^{-\Sigma_t s}$, and inversion of its distribution
+function gives the sampling rule
+\begin{equation}
+  s = -\ln\xi/\Sigma_t ,\qquad \xi\sim U(0,1].
+  \label{sp:neutron:eq:flight}
+\end{equation}
+In a heterogeneous geometry made of cells of constant material, the classical \emph{surface
+tracking} samples $s$ with the $\Sigma_t$ of the current cell and computes the distance $d$ to the
+nearest boundary along the flight direction. If $s<d$ the neutron collides; otherwise it moves to
+the boundary, enters the next cell and samples a new $s$, which is legitimate because the
+exponential distribution has no memory. Every crossing thus costs a ray--surface intersection and
+a new random number, and in a lattice of thin fuel pins there are many crossings per collision.
+
+\emph{Delta tracking.} Woodcock's method removes the boundaries from the flight altogether. Let
+$\Sigma_{\mathrm{maj}}(E)\ge\Sigma_t(\mathbf r,E)$ for all $\mathbf r$ be a \emph{majorant}. We
+sample flights with $\Sigma_{\mathrm{maj}}$ as if the whole system were made of one material, and
+at each tentative collision point we accept a \emph{real} collision with probability
+$\Sigma_t(\mathbf r)/\Sigma_{\mathrm{maj}}$; otherwise the collision is \emph{virtual}, and the
+neutron continues in the same direction with the same energy. The method is exact, since we have
+merely added a fictitious ``delta'' reaction with cross section $\Sigma_{\mathrm{maj}}-\Sigma_t$
+which leaves the neutron unchanged, so that the total cross section is the same everywhere. Delta
+tracking needs only \emph{point location} (in which cell is $\mathbf r$?), never a distance to a
+surface, and every step of every neutron is the same short computation, which is attractive for a
+GPU. Its price is the virtual collisions: the expected number of tentative collisions per real one
+is the ratio of $\Sigma_{\mathrm{maj}}$ to the local $\Sigma_t$, which becomes large when a small,
+strongly absorbing region (a control rod, a burnable poison) sets the majorant for the whole
+system. Moreover, the track-length estimator of the flux is not available, and one must use
+collision estimators. Figure~\ref{sp:neutron:fig:tracking} contrasts the two methods.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[scale=0.92]
+  \foreach \ox/\ttl in {0/surface tracking, 6.2/delta tracking} {
+    \begin{scope}[xshift=\ox cm]
+      \foreach \i in {0,1,2} \foreach \j in {0,1,2} {
+        \draw[black!50] (1.6*\i,1.6*\j) rectangle ++(1.6,1.6);
+        \fill[memc, draw=black!60] (1.6*\i+0.8,1.6*\j+0.8) circle (0.45);
+      }
+      \node[note, font=\footnotesize] at (2.4,5.15) {\ttl};
+    \end{scope}
+  }
+  % surface tracking: two flights, stopping at every boundary
+  \draw[series1, thick] (0.2,0.5) -- (3.2,2.75) -- (4.3,4.15);
+  \foreach \p in {(0.381,0.636),(1.075,1.156),(1.6,1.55),(1.667,1.6),(2.198,1.998),
+                  (2.842,2.482),(3.554,3.2),(3.849,3.576)}
+    \fill[series1] \p ++(-0.06,-0.06) rectangle ++(0.12,0.12);
+  \foreach \p in {(3.2,2.75),(4.3,4.15)} \fill[accent] \p circle (0.09);
+  % delta tracking: tentative collisions, real and virtual
+  \begin{scope}[xshift=6.2cm]
+    \draw[series1, thick] (0.2,0.5) -- (3.2,2.75) -- (4.3,4.15);
+    \foreach \p in {(0.9,1.025),(1.9,1.775),(2.6,2.3),(3.75,3.45)}
+      \draw[accent, fill=white, thick] \p circle (0.09);
+    \foreach \p in {(3.2,2.75),(4.3,4.15)} \fill[accent] \p circle (0.09);
+  \end{scope}
+  % legend
+  \begin{scope}[yshift=-0.55cm]
+    \fill[series1] (0.3,0) ++(-0.06,-0.06) rectangle ++(0.12,0.12);
+    \node[note, anchor=west] at (0.45,0) {boundary crossing (new flight)};
+    \fill[accent] (5.2,0) circle (0.09);
+    \node[note, anchor=west] at (5.35,0) {real collision};
+    \draw[accent, fill=white, thick] (7.9,0) circle (0.09);
+    \node[note, anchor=west] at (8.05,0) {virtual collision};
+  \end{scope}
+\end{tikzpicture}
+\caption{The same neutron path in a $3\times3$ lattice of fuel pins (shaded) in water, with a
+scattering collision in the water and an absorption in a pin. Left: surface tracking stops at
+every cell and pin boundary, computes a ray--surface distance and samples a new flight. Right:
+delta tracking samples flights with the majorant cross section and decides at each tentative
+collision, by a point location and one random number, whether it is real or virtual.}
+\label{sp:neutron:fig:tracking}
+\end{figure}
+
+\emph{Collisions.} At a real collision the reaction is chosen with probability
+$\Sigma_x/\Sigma_t$. For elastic scattering from a nucleus of mass ratio $A$ which is isotropic in
+the center-of-mass frame, with cosine $\mu_c$ uniform on $[-1,1]$, the outgoing energy and the
+cosine of the scattering angle in the laboratory are
+\begin{equation}
+  \frac{E'}{E} = \frac{A^2+2A\mu_c+1}{(A+1)^2},\qquad
+  \mu_{\mathrm{lab}} = \frac{1+A\mu_c}{\sqrt{A^2+2A\mu_c+1}} ,
+  \label{sp:neutron:eq:kinematics}
+\end{equation}
+so that a single collision can lower the energy at most to the fraction
+$\alpha=\bigl((A-1)/(A+1)\bigr)^2$; for hydrogen $\alpha=0$, which is why water is such a good
+moderator. In a multigroup code the outgoing group is sampled from the row
+$\Sigma_{s,g\to g'}/\Sigma_{s,g}$ of the scattering matrix.
+
+\emph{Power iteration.} The eigenvalue problem is solved by simulating generations (also called
+cycles or batches). Generation $n$ starts from a \emph{fission bank} of source sites; every
+neutron is followed to its end, and at every real collision it deposits in the next bank, on
+average, $w\,\nu\Sigma_f/(\Sigma_t\,k_{n-1})$ new sites, where $w$ is its weight and $k_{n-1}$ the
+previous estimate (an integer number is sampled with that mean). The division by $k_{n-1}$ keeps
+the population stable. The collision estimator of the eigenvalue of generation $n$ is
+\begin{equation}
+  k_n = \frac{1}{W_n}\sum_{\text{real collisions}} w\,\frac{\nu\Sigma_f}{\Sigma_t},
+  \label{sp:neutron:eq:keff}
+\end{equation}
+with $W_n$ the total starting weight; with surface tracking the track-length estimator
+$\frac{1}{W_n}\sum w\,\nu\Sigma_f\,\ell$ over all flight segments of length $\ell$ is also
+available, and the two must agree. The bank converges to the fundamental mode at a rate set by the
+\emph{dominance ratio} $k_1/k_0$ of the two largest eigenvalues; for a large, loosely coupled core
+it is close to one and convergence is slow. One therefore discards a number of \emph{inactive}
+generations, monitoring the Shannon entropy $H=-\sum_b p_b\log_2 p_b$ of the fractions $p_b$ of
+fission sites in the cells $b$ of a coarse mesh, and accumulates results only over the
+\emph{active} ones.
+
+\emph{Tallies and variance.} A tally estimates an integral such as the flux in a cell; the
+collision estimator scores $w/\Sigma_t$ at every real collision in the cell (or
+$w/\Sigma_{\mathrm{maj}}$ at every tentative one), and the track-length estimator scores $w\,\ell$.
+With $B$ active generations giving estimates $x_1,\dots,x_B$, the result is their mean $\bar x$
+with the standard error $\sigma_{\bar x}=\bigl(\sum_b(x_b-\bar x)^2/(B(B-1))\bigr)^{1/2}$, and the
+relative error $R=\sigma_{\bar x}/\bar x$ falls as $N^{-1/2}$ with the number $N$ of histories.
+The measure of efficiency of a Monte Carlo code is therefore the \emph{figure of merit}
+$\mathrm{FOM}=1/(R^2T)$, with $T$ the run time, which does not depend on $N$. It is the number to
+compare between algorithms, since a fast algorithm with a noisier estimator may be no gain at all.
+Note that the generations are correlated through the fission bank, so that $\sigma_{\bar x}$
+computed as above underestimates the true error of local tallies; the remedy is to repeat the run
+with independent seeds and compare.
+
+\projectpart{The Problem}
+
+Write a Monte Carlo code which solves the $k$-eigenvalue problem for the following systems, in
+increasing order of difficulty.
+\begin{enumerate}[itemsep=1pt]
+\item A one-group homogeneous infinite medium and a bare slab, where the answers are known
+  analytically or from the benchmark set of Sood, Forster and Parsons.
+\item A two-dimensional $17\times17$ lattice of cylindrical fuel pins in water, first with
+  reflective boundaries (an infinite lattice) and then with vacuum boundaries, in a multigroup
+  approximation with a few to a few dozen groups. The seven-group data of the well-known C5G7
+  benchmark are a good choice, or you may generate your own.
+\item The same lattice with continuous-energy cross sections. If you have no evaluated nuclear
+  data at hand, synthesize them: three or four nuclides, each with a $1/v$ absorption, a constant
+  potential scattering and a few hundred Breit--Wigner resonances on a logarithmic energy grid of
+  $10^4$ to $10^5$ points (possibly with the elastic cross sections of
+  Section~\ref{sp:nucscatter}). The cost of looking them up is then realistic, even if the
+  physics is not.
+\end{enumerate}
+The input is the geometry, the materials, the number of particles per generation (from $10^5$
+to $10^8$), the numbers of inactive and active generations (say 50 and 200) and a seed. The
+output is $k$ with its standard error, the entropy of every generation, the flux in each group
+(or energy bin) on a mesh, the fission rate of every pin with its error, and the measured rate in
+particles per second. Aim for a statistical error in $k$ of about $10^{-4}$.
+
+\projectpart{Formulation as nested data parallelism}
+
+A generation is a nested computation: a sequence of particles, each of which is a sequence of
+flights of unknown length, and each real collision of which produces a ragged sequence of zero,
+one, two or three fission sites. The history-based algorithm keeps the outer level parallel and
+runs the inner loop sequentially in a thread; its threads then diverge at every branch, and a warp
+lives as long as its longest history (Section~\ref{sec:px01-div}). The event-based algorithm
+flattens the inner loop instead. It advances \emph{all} live particles by one event, partitions
+them by the kind of that event, runs one tight kernel per kind, packs out the dead particles and
+repeats while any are left. In NESL style:
+
+\begin{lstlisting}[style=nesl]
+function generation(bank, k) =
+  if #bank == 0 then []
+  else
+    let moved = {fly(p) : p in bank};               % one flight each %
+        real  = {p : p in moved | real_collision(p)};
+        sites = {fission_sites(p, k) : p in real};  % ragged: 0..3 each %
+        alive = {scatter(p) : p in real | not absorbed(p)}
+             ++ {p : p in moved | not real_collision(p) and inside(p)};
+    in flatten(sites) ++ generation(alive, k);
+\end{lstlisting}
+
+Every apply-to-each is a kernel over a flat array, every filter is a \emph{pack} (a scan of
+flags followed by a scatter), and \code{flatten(sites)} is a scan of the per-particle counts which
+gives each particle its offset in the new bank. The recursion is a loop whose frontier shrinks;
+Figure~\ref{sp:neutron:fig:event} shows it as a pipeline of kernels. The shrinking frontier is
+the weak point of the event-based scheme, since the last iterations have too few particles to fill
+the GPU. One either stops at a threshold and finishes the stragglers in a history-based kernel, or
+refills the bank with new source particles as the old ones die (which is easy with a fixed source
+and requires care with the fission bank).
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[node distance=5mm and 5mm, every node/.style={font=\footnotesize}]
+  \node[mem] (bank) {particle bank\\(SoA, live)};
+  \node[dev, right=of bank] (xs) {cross-section\\lookup};
+  \node[dev, right=of xs] (fly) {sample flight,\\locate, tally};
+  \node[dev, right=of fly] (part) {partition\\by event};
+  \node[dev, below=11mm of part] (col) {real\\collision};
+  \node[dev, left=of col] (cnt) {count fission\\sites};
+  \node[dev, left=of cnt] (scan) {scan counts,\\write sites};
+  \node[mem, left=of scan] (fb) {fission bank\\(next generation)};
+  \node[dev, below=6mm of col] (pack) {pack: drop absorbed\\and leaked};
+  \coordinate (L) at ([xshift=-5mm]fb.west);
+  \draw[flow] (bank) -- (xs);
+  \draw[flow] (xs) -- (fly);
+  \draw[flow] (fly) -- (part);
+  \draw[flow] (part) -- node[note, right] {real} (col);
+  \draw[flow] (col) -- (cnt);
+  \draw[flow] (cnt) -- (scan);
+  \draw[flow] (scan) -- (fb);
+  \draw[flow] (col) -- (pack);
+  \draw[flow] (pack.west) -| node[note, pos=0.3, below] {while any particle is live}
+    (L |- bank.west) -- (bank.west);
+  \draw[flow] (part.north) -- ++(0,0.45) -| node[note, pos=0.25, above]
+    {virtual collision or crossing} (bank.north);
+\end{tikzpicture}
+\caption{One iteration of the event-based algorithm. Each box is a kernel over a flat array of
+particles; the partition and the scans are library calls (CUB), and the loop runs until the bank
+is empty. The fission bank becomes the source of the next generation.}
+\label{sp:neutron:fig:event}
+\end{figure}
+
+\projectpart{Getting Started}
+
+Keep the particles in a structure of arrays (position $x,y,z$, direction $u,v,w$, group or energy,
+weight, cell, identifier, alive flag); the event-based code reads only the fields one kernel
+needs, and the history-based code loses little by it. Give every particle its own random stream
+from a counter-based generator such as Philox (Section~\ref{cudax:sec:curand}), keyed by the
+particle's identifier and the generation number and advanced by a per-particle counter. A history
+then draws the same numbers whichever thread or event loop runs it, which makes the history- and
+event-based codes comparable particle by particle, and makes a bug reproducible. For the same
+reason, sort each new fission bank by the identifier of the parent and the order of the sites
+before you use it: the scan of Figure~\ref{sp:neutron:fig:event} produces a deterministic order,
+whereas atomic appends do not.
+
+A first history-based kernel, multigroup and with delta tracking, is short:
+
+\begin{lstlisting}[style=cuda]
+__global__ void history(Bank b, const XS* xs, Tally t, float kprev, int n)
+{
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  Particle p = b.load(i);                 // position, direction, group, weight
+  Philox rng(p.id, b.generation);         // stream keyed by particle, not thread
+  while (true) {
+    float smaj = xs->sigma_maj[p.g];
+    p.r += (-logf(rng.uniform()) / smaj) * p.u;   // tentative flight
+    int m = material_at(p.r);                     // point location only
+    if (m < 0) { atomicAdd(&t.leak, p.w); break; }        // left the system
+    float st = xs->sigma_t[m][p.g];
+    if (rng.uniform() * smaj >= st) continue;             // virtual collision
+    atomicAdd(&t.flux[cell_of(p.r)][p.g], p.w / st);      // collision estimator
+    float nf = xs->nu_sigma_f[m][p.g] / st;
+    atomicAdd(&t.k_col, p.w * nf);                        // numerator of k_n
+    bank_fission(b, p, p.w * nf / kprev, rng);            // integer sampling
+    if (rng.uniform() * st < xs->sigma_a[m][p.g]) break;  // absorbed
+    p.g = sample_group(xs, m, p.g, rng);
+    p.u = isotropic(rng);
+  }
+}
+\end{lstlisting}
+
+The scattering here is isotropic in the laboratory, a common simplification of multigroup data
+(use transport-corrected cross sections if your data provide them); the continuous-energy code uses
+\eqref{sp:neutron:eq:kinematics} instead. Write the surface-tracking version next to it, with
+ray--cylinder and ray--plane distances, and keep both. Several pitfalls are well known. A particle
+which stops exactly on a surface can be located in the wrong cell, or bounce forever between two
+cells; move it a small distance past the surface, and test for it. A particle which is in no cell
+at all is \emph{lost}, and must be counted rather than ignored. Single precision is enough for
+positions inside a pin lattice but not for tallies: accumulate in double precision, or privatize
+the tallies per block (Section~\ref{sec:px01-sync}) and reduce them at the end of the generation,
+which also removes most of the atomic contention on popular cells. In the continuous-energy code
+the cross-section lookup is a binary search in an energy grid per nuclide and per collision, with
+random accesses into tables of megabytes; it is the dominant cost, and the classical improvements
+(a \emph{unionized} grid common to all nuclides, or a hash of the logarithm of the energy which
+brackets the search) are worth measuring.
+
+\projectpart{Mapping to Blackwell}
+
+The history-based kernel is a test of divergence and of latency hiding: measure the warp execution
+efficiency in Nsight Compute, and the effect of block size and occupancy
+(Section~\ref{sec:px01-occ}). The event-based code is built from library primitives, the
+partition, the scans and the sort of CUB (Section~\ref{cudax:sec:cccl}), with small kernels in
+between. Its cost is the memory traffic of moving particle records, and its gain is coherent
+control flow and coherent cross-section lookups, especially if you sort the particles by energy or
+material before the lookup. A persistent kernel which pulls particles from a queue, with the
+cluster launch control of Section~\ref{sec:bw02-clc} or a global atomic counter, is the natural
+middle ground, and the refill of a shrinking frontier fits it well. Tensor cores have little to
+offer here, and I would not force them in: the arithmetic is scalar, a logarithm, a square root
+and a few divisions per step, and the interesting limits are divergence and the latency of random
+reads. The NESL formulation can be run as it stands through the back ends of Part~V
+(Section~\ref{nesl:sec:backends}), which makes a fine comparison with your hand-written
+event-based code. Large continuous-energy tables can live in unified memory
+(Chapter~\ref{ch:memory}); measure what that costs when they no longer fit in the L2 cache.
+
+\projectpart{Milestones}
+
+\begin{enumerate}[itemsep=1pt]
+\item A CPU reference in one group: a fixed source in a purely absorbing slab (transmission
+  $e^{-\Sigma_t L}$), then the infinite medium and a bare-slab eigenvalue problem, with surface
+  tracking, delta tracking and batch statistics.
+\item The GPU history-based version of the same, giving the same answers within the error bars,
+  and its particles per second against the CPU with all cores.
+\item The multigroup pin lattice: geometry with cylinders and planes, reflective and vacuum
+  boundaries, the fission bank in deterministic order, the Shannon entropy and pin powers.
+  Compare surface and delta tracking on the GPU in time and in figure of merit.
+\item The event-based version with CUB partition and scans; a study of how the time per iteration
+  falls with the size of the frontier, and of the threshold at which to switch to the
+  history-based kernel.
+\item Continuous energy with (synthetic) resonance data: the cost of the lookup, unionized grid
+  against hashing, and the effect of sorting particles by energy.
+\item A final table: for every system and algorithm, $k\pm\sigma$, particles per second and
+  figure of merit, with the hardware and the run times.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+In one group in an infinite medium, $k_\infty=\nu\Sigma_f/\Sigma_a$ exactly, and with a uniform
+fixed source $S$ the flux is $\phi=S/\Sigma_a$; in two groups the infinite-medium eigenvalue is
+the largest eigenvalue of a $2\times2$ matrix which you can write down. In a slab the uncollided
+transmission is $e^{-\Sigma_t L}$. The report LA-13511 of Sood, Forster and Parsons gives critical
+dimensions of bare slabs, cylinders and spheres for one- and two-group cross sections, with
+eigenvalues to five decimal places, and your code should reproduce $k=1$ there within its error.
+Check the balance of every generation: the starting weight equals the absorbed plus the leaked
+weight (with reflective boundaries, the absorbed alone). The collision and track-length estimators
+of $k$ must agree within their errors, and the history-based, event-based, surface- and
+delta-tracking codes must all agree with one another; with the keyed random streams described
+above, the history- and event-based versions of one tracking method should even agree particle by
+particle, up to rounding. Finally, run ten independent seeds and compare the spread of their $k$
+with the standard error that each run reports.
+
+\projectpart{Extensions}
+
+\begin{itemize}[itemsep=1pt]
+\item Hybrid tracking: delta tracking in most cells and surface tracking in the few where
+  $\Sigma_t\ll\Sigma_{\mathrm{maj}}$, and a measurement of where the break-even lies.
+\item Variance reduction: implicit capture with Russian roulette, and weight windows, judged by
+  the figure of merit rather than by speed.
+\item Cross sections from your own optical-model code of Section~\ref{sp:nucscatter}, at least
+  for the elastic channel of one light nucleus.
+\item Several GPUs, by domain decomposition of a large core or simply by splitting the particles,
+  with the fission bank exchanged between generations.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}[itemsep=1pt]
+\item I.~Lux and L.~Koblinger, \emph{Monte Carlo Particle Transport Methods: Neutron and Photon
+  Calculations}, CRC Press, 1991.
+\item E.~E.~Lewis and W.~F.~Miller, Jr., \emph{Computational Methods of Neutron Transport}, Wiley,
+  1984.
+\item E.~R.~Woodcock, T.~Murphy, P.~J.~Hemmings and T.~C.~Longworth, ``Techniques used in the GEM
+  code for Monte Carlo neutronics calculations in reactors and other systems of complex
+  geometry'', in \emph{Proc.\ Conf.\ Applications of Computing Methods to Reactor Problems},
+  ANL-7050, Argonne National Laboratory, 1965.
+\item F.~B.~Brown and W.~R.~Martin, ``Monte Carlo methods for radiation transport analysis on
+  vector computers'', \emph{Progress in Nuclear Energy} 14(3):269--299, 1984.
+\item S.~P.~Hamilton and T.~M.~Evans, ``Continuous-energy Monte Carlo neutron transport on GPUs in
+  the Shift code'', \emph{Annals of Nuclear Energy} 128:236--247, 2019.
+\item P.~K.~Romano and B.~Forget, ``The OpenMC Monte Carlo particle transport code'',
+  \emph{Annals of Nuclear Energy} 51:274--281, 2013.
+\item A.~Sood, R.~A.~Forster and D.~K.~Parsons, \emph{Analytical Benchmark Test Set for
+  Criticality Code Verification}, Los Alamos report LA-13511, 1999.
+\end{itemize}

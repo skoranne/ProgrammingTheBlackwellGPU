@@ -1,0 +1,234 @@
+\suggestedproject{A Pseudo-Spectral Navier--Stokes Solver with cuFFT}\label{proj:ch09_libraries}
+
+In this chapter we surveyed the libraries of the toolkit and measured one of them,
+cuBLAS, against our own kernels. In this project we build a complete scientific
+program on another, cuFFT: a solver for the two-dimensional incompressible
+Navier--Stokes equations on a periodic square, in the vorticity form and by the
+pseudo-spectral method. It is a program in which almost all of the arithmetic
+happens inside the library, and the few kernels we write ourselves are pointwise
+products in Fourier space and in physical space. This is exactly the situation
+for which the libraries are made, and it shows both what they give us (FFTs at
+close to the speed of memory, with no effort) and what they leave to us (the
+layout of the transformed data, normalization, dealiasing, the time integrator,
+and the order in which a dozen transforms and kernels are queued). The physics,
+moreover, is rich enough to be interesting: shear layers roll up into vortices,
+vortices merge, and the energy and enstrophy obey simple laws which make the
+program easy to check.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A double-precision pseudo-spectral solver for the 2D vorticity
+  equation on $[0,2\pi)^2$ with $N^2$ grid points, $N = 256$ to $4096$, built on
+  cuFFT, with 2/3-rule dealiasing and a fourth-order time integrator, verified
+  against an exact solution and against the conservation laws.
+\item[Builds on.] Chapter~\ref{ch:libraries}: the library stack
+  (Fig.~\ref{ch09:fig:stack}) and the map of Cell libraries to CUDA libraries
+  (Table~\ref{ch09:tab:map}); the cuFFT measurements of
+  Section~\ref{cudax:sec:cufft} (Table~\ref{cudax:tab:fft23d}).
+\item[Axes.] \exProg{} \exAlgo{} \exArch{}
+\item[Deliverables.] The solver, a CPU version on FFTW (or NVPL FFT) from the
+  same source, images of the vorticity, plots of energy and enstrophy against
+  time, and a table of the time per step with its breakdown into FFTs and own
+  kernels.
+\item[How to check.] The Taylor--Green vortex (an exact solution), exact
+  conservation of energy and enstrophy without viscosity, the energy dissipation
+  law with viscosity, and the CPU version.
+\item[Effort and hardware.] Three weeks; any recent NVIDIA GPU (a GPU with little
+  FP64 throughput can run the solver in single precision, with a note on the
+  accuracy); FFTW on the CPU as the fallback.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+In two dimensions the velocity $\mathbf u = (u,v)$ of an incompressible fluid can
+be written through a stream function $\psi$, as $u = \partial_y\psi$ and
+$v = -\partial_x\psi$, and the vorticity $\omega = \partial_x v - \partial_y u$
+then satisfies
+\begin{equation}
+  \frac{\partial\omega}{\partial t} + u\,\frac{\partial\omega}{\partial x}
+   + v\,\frac{\partial\omega}{\partial y} = \nu\nabla^2\omega,
+  \qquad \nabla^2\psi = -\omega,
+  \label{proj:ch09_libraries:eq:vort}
+\end{equation}
+with the kinematic viscosity $\nu$. On the periodic square every field is a
+Fourier series, $\omega(\mathbf x) = \sum_{\mathbf k}\hat\omega_{\mathbf k}\,
+e^{i\mathbf k\cdot\mathbf x}$ with integer wave vectors $\mathbf k = (k_x,k_y)$,
+and derivatives become multiplications:
+\begin{equation}
+  \hat\psi_{\mathbf k} = \frac{\hat\omega_{\mathbf k}}{|\mathbf k|^2}\;
+  (\mathbf k\ne0), \qquad
+  \hat u_{\mathbf k} = i k_y\hat\psi_{\mathbf k}, \quad
+  \hat v_{\mathbf k} = -i k_x\hat\psi_{\mathbf k}, \quad
+  \widehat{(\partial_x\omega)}_{\mathbf k} = i k_x\hat\omega_{\mathbf k}, \quad
+  \widehat{(\partial_y\omega)}_{\mathbf k} = i k_y\hat\omega_{\mathbf k}.
+\end{equation}
+The nonlinear term $\mathbf u\cdot\nabla\omega$ is a convolution in Fourier space,
+which costs $O(N^4)$ if it is computed there; the \emph{pseudo-spectral} method
+computes it instead by transforming $u$, $v$, $\partial_x\omega$ and
+$\partial_y\omega$ to the grid, multiplying pointwise, and transforming the
+product back, at a cost of $O(N^2\log N)$. The products create wavenumbers which
+the grid cannot represent, and these fold back as aliases; the \emph{2/3 rule}
+of Orszag removes them by setting to zero, after each product, every mode with
+$|k_x| > N/3$ or $|k_y| > N/3$.
+
+The viscous term is stiff, but in Fourier space it is diagonal, and it is
+integrated exactly with the integrating factor $e^{\nu|\mathbf k|^2 t}$: with
+$\hat q_{\mathbf k} = e^{\nu|\mathbf k|^2t}\hat\omega_{\mathbf k}$ the equation
+becomes $d\hat q/dt = -e^{\nu|\mathbf k|^2t}\hat N_{\mathbf k}$, where
+$\hat N = \widehat{\mathbf u\cdot\nabla\omega}$, and the classical fourth-order
+Runge--Kutta method is applied to $\hat q$. The time step is then limited only by
+the advective CFL condition, $\Delta t\,\max(|u|+|v|)/\Delta x \lesssim 1$, with
+$\Delta x = 2\pi/N$.
+
+Two integrals are the main diagnostics, the energy and the enstrophy,
+\begin{equation}
+  E = \tfrac12\langle u^2+v^2\rangle
+    = \tfrac12\sum_{\mathbf k}|\mathbf k|^2|\hat\psi_{\mathbf k}|^2, \qquad
+  Z = \tfrac12\langle\omega^2\rangle = \tfrac12\sum_{\mathbf k}|\hat\omega_{\mathbf k}|^2,
+\end{equation}
+where $\langle\cdot\rangle$ is the mean over the square and the coefficients are
+those of the normalized series. Without viscosity, both are conserved exactly by
+the dealiased (Galerkin-truncated) equations; with viscosity,
+$dE/dt = -2\nu Z$.
+
+\projectpart{The Problem}
+
+Implement the solver for $N = 256$, $512$, $1024$, $2048$ and $4096$, in double
+precision, and run three cases: the Taylor--Green vortex
+$\omega = 2\sin x\sin y$, which decays as $e^{-2\nu t}$ without changing shape;
+the double shear layer of Bell, Colella and Glaz (two thin layers of opposite
+sign, perturbed by a small sinusoid in the cross velocity), which rolls up into
+vortices; and decaying turbulence from a random field with energy concentrated
+at $|\mathbf k|\approx 10$. Report the time per step against $N$, the fraction of
+it spent in cuFFT, and the error or drift of every diagnostic.
+
+\projectpart{Getting Started}
+
+Plan the transforms once, at start-up, since we saw in the CUDA-X chapter that
+the creation of an R2C plan can take tens of milliseconds. A real-to-complex
+plan, \code{cufftPlan2d(\&fwd, N, N, CUFFT\_D2Z)}, transforms an $N\times N$
+row-major array into $N\times(N/2+1)$ complex coefficients, keeping only the
+non-negative wavenumbers of the last (fastest) index; the inverse,
+\code{CUFFT\_Z2D}, is unnormalized, so that a round trip multiplies by $N^2$. The
+four inverse transforms of a step can be done as a single batched plan created
+with \code{cufftPlanMany}, which saves launches. The wavenumber of a coefficient
+is computed from its index in the kernels themselves; there is no need to store
+it:
+
+\begin{lstlisting}[style=cuda]
+// spectral array of N x (N/2+1) complex values; row i (slow), column j (fast)
+__global__ void derivs(const cufftDoubleComplex *w, cufftDoubleComplex *uh,
+                       cufftDoubleComplex *vh, cufftDoubleComplex *wx,
+                       cufftDoubleComplex *wy, int N) {
+  int j = blockIdx.x * blockDim.x + threadIdx.x, i = blockIdx.y;
+  if (j > N / 2) return;
+  size_t p = (size_t)i * (N / 2 + 1) + j;
+  double ky = (i < N / 2) ? i : i - N, kx = j;      // signed wavenumbers
+  double k2 = kx * kx + ky * ky, s = 1.0 / ((double)N * N);  // normalization
+  cufftDoubleComplex o = w[p];
+  double pr = k2 > 0 ? o.x / k2 * s : 0, pi = k2 > 0 ? o.y / k2 * s : 0; // psi
+  uh[p] = make_cuDoubleComplex(-ky * pi,  ky * pr);   // i ky psi
+  vh[p] = make_cuDoubleComplex( kx * pi, -kx * pr);   // -i kx psi
+  wx[p] = make_cuDoubleComplex(-kx * o.y * s, kx * o.x * s);
+  wy[p] = make_cuDoubleComplex(-ky * o.y * s, ky * o.x * s);
+}
+\end{lstlisting}
+
+\noindent Here the slow index $i$ carries $k_y$ and the fast index $j$ carries
+$k_x$; which is which is a convention, but it must be the same in every kernel,
+and the Taylor--Green test, which is symmetric in $x$ and $y$, will not detect a
+mix-up (test also with $\omega = 2\sin x\sin 2y$, which is not symmetric).
+Fig.~\ref{proj:ch09_libraries:fig:flow} shows one evaluation of the right-hand
+side. Three pitfalls deserve a warning. First, an out-of-place complex-to-real
+transform in cuFFT may overwrite its input, so never transform the state
+$\hat\omega$ itself; transform copies. Secondly, the Nyquist modes ($k = N/2$)
+have no meaningful sign and must be zero after differentiation, which the 2/3
+rule takes care of. Thirdly, the mean vorticity $\hat\omega_{\mathbf 0}$ must stay
+zero on a periodic domain; if it drifts, a kernel is writing the wrong mode.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\scriptsize, node distance=5mm and 7mm]
+  \node[mem, minimum width=1.6cm] (w) {$\hat\omega$\\[-1pt]state};
+  \node[dev, right=of w, minimum width=2.0cm] (d) {kernel \code{derivs}\\[-1pt]$\hat\psi$, $ik$ products};
+  \node[mem, right=of d, minimum width=2.4cm] (s4) {$\hat u$, $\hat v$, $\widehat{\omega_x}$, $\widehat{\omega_y}$\\[-1pt]$4\times N(N/2{+}1)$};
+  \node[box, fill=gpu!35, below=of s4, minimum width=2.4cm] (inv) {cuFFT Z2D\\[-1pt]batch of 4};
+  \node[mem, left=of inv, minimum width=2.0cm] (p4) {$u$, $v$, $\omega_x$, $\omega_y$\\[-1pt]on the grid};
+  \node[dev, left=of p4, minimum width=1.6cm] (prod) {kernel\\[-1pt]$u\omega_x + v\omega_y$};
+  \node[box, fill=gpu!35, below=of prod, minimum width=1.6cm] (fwd) {cuFFT D2Z};
+  \node[dev, right=of fwd, minimum width=2.0cm] (dl) {kernel: 2/3 rule,\\[-1pt]$\times\,e^{\nu k^2 t}$};
+  \node[mem, right=of dl, minimum width=2.4cm] (rk) {RK4 stage\\[-1pt]combination};
+  \draw[flow] (w) -- (d); \draw[flow] (d) -- (s4); \draw[flow] (s4) -- (inv);
+  \draw[flow] (inv) -- (p4); \draw[flow] (p4) -- (prod); \draw[flow] (prod) -- (fwd);
+  \draw[flow] (fwd) -- (dl); \draw[flow] (dl) -- (rk);
+  \draw[flow, dashed] (rk.east) -- ++(4mm,0) |- ([yshift=4mm]s4.north) -| (w.north)
+     node[pos=0.25, above, note] {next stage (four per step)};
+\end{tikzpicture}
+\caption{One evaluation of the nonlinear term $\hat N = \widehat{\mathbf
+u\cdot\nabla\omega}$ in the pseudo-spectral solver. The darker green boxes are
+library calls, the light green ones our own kernels, and the yellow ones arrays in
+memory. Each RK4 step performs this
+four times, that is, twenty transforms of $N^2$ points and a handful of pointwise kernels.}
+\label{proj:ch09_libraries:fig:flow}
+\end{figure}
+
+\projectpart{Milestones}
+
+\begin{enumerate}[itemsep=1pt]
+\item A CPU version on FFTW (or NVPL FFT, whose interface is FFTW's), with the
+  Taylor--Green test; the error after 1000 steps should be at the level of
+  rounding, since the solution is a single Fourier mode.
+\item The GPU version with cuFFT, kernel by kernel, comparing every intermediate
+  array with the CPU version on the first step.
+\item The diagnostics $E$ and $Z$ computed in Fourier space (a reduction over the
+  half-spectrum, counting the columns $0 < j < N/2$ twice), and the inviscid and
+  viscous conservation tests.
+\item The double shear layer and decaying turbulence; images of $\omega$ at
+  several times; the energy spectrum $E(k)$ by shells of $|\mathbf k|$.
+\item Performance: \code{nsys} timelines, the fraction of time in cuFFT, and the
+  effect of the batched plan, of fusing the small kernels, and of single
+  precision; compare the time per transform with Table~\ref{cudax:tab:fft23d}.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+The Taylor--Green vortex tests the linear part, since its nonlinear term vanishes
+identically ($\omega$ is proportional to $\psi$); the computed amplitude must
+follow $e^{-2\nu t}$ to rounding, and the nonlinear term must be at the level of
+rounding. With $\nu = 0$, the shear layer must conserve $E$ and $Z$ to a relative
+drift that comes from the time integrator alone, and which therefore falls by a
+factor of about 16 when $\Delta t$ is halved. With $\nu > 0$, compare the measured
+$dE/dt$ with $-2\nu Z$. Turn the dealiasing off and watch the inviscid shear layer
+gain enstrophy and eventually blow up; this is the most convincing demonstration
+that the 2/3 rule is doing its job. Finally, the GPU and CPU versions should agree
+to about $10^{-12}$ relative after a few hundred steps of a smooth flow; they
+cannot agree bit for bit, since the two FFT libraries add in different orders.
+
+\projectpart{Extensions}
+
+\begin{itemize}[itemsep=1pt]
+\item Add forcing at a fixed wavenumber and linear drag, run to a statistically
+  steady state, and look for the $k^{-3}$ range of the enstrophy cascade in the
+  spectrum.
+\item Replace the four separate products by a cuFFT callback that forms
+  $u\omega_x + v\omega_y$ as the data are loaded for the forward transform
+  (Section~\ref{cudax:sec:sarfft} shows callbacks at work).
+\item Go to three dimensions with the velocity form and a pressure projection, and
+  to several GPUs with cuFFTMp (Section~\ref{cudax:sec:cufftmp}); the FDTD project
+  of Section~\ref{sp:fdtd} is a different route to large periodic fields.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}[itemsep=1pt]
+\item C.~Canuto, M.~Y. Hussaini, A.~Quarteroni and T.~A. Zang, \emph{Spectral
+  Methods in Fluid Dynamics}, Springer, 1988. The pseudo-spectral method, aliasing
+  and time integration for the Navier--Stokes equations.
+\item J.~P. Boyd, \emph{Chebyshev and Fourier Spectral Methods}, 2nd ed., Dover,
+  2001. A practical companion, including the integrating-factor method.
+\item G.~S. Patterson and S.~A. Orszag, \emph{Spectral calculations of isotropic
+  turbulence: efficient removal of aliasing interactions}, Physics of Fluids 14,
+  1971. Dealiasing in pseudo-spectral codes.
+\item L.~N. Trefethen, \emph{Spectral Methods in MATLAB}, SIAM, 2000. Short
+  programs which make good CPU references.
+\end{itemize}

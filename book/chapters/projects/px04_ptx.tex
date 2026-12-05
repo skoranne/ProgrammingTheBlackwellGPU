@@ -1,0 +1,231 @@
+\suggestedproject{Batched 256-bit Modular Arithmetic in Inline PTX}\label{proj:px04_ptx}
+
+C++ gives us no way to say ``add these two words and remember the carry'', and
+yet every multi-word integer addition needs exactly that. PTX does have a way:
+the instructions \code{add.cc}, \code{addc}, \code{sub.cc}, \code{subc},
+\code{mad.lo.cc} and \code{madc.hi} read and write a carry flag, so that a chain
+of them adds or multiplies numbers of any length, one 32-bit word (a
+\emph{limb}) at a time. In this project we use them, through inline assembly in
+CUDA C++, to build arithmetic on 256-bit integers modulo an odd 256-bit number,
+up to modular exponentiation with Montgomery multiplication, and we run millions
+of independent exponentiations at once, one per thread. Such batches are the
+inner loop of primality testing, of public-key cryptography and of elliptic-curve
+work, and they are an excellent exercise in reading PTX, since the correctness of
+the code depends on details (the carry flag, the high and low halves of a
+product, the predicate of a final subtraction) which the compiler normally hides
+from us.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A library of device functions for 256-bit addition, subtraction,
+  multiplication and Montgomery reduction, written with inline PTX, and a batched
+  modular exponentiation kernel, compared with a portable C++ version and with a
+  CPU big-number library.
+\item[Builds on.] Sections~\ref{sec:px04-triad}, \ref{sec:px04-fp}
+  and~\ref{sec:px04-hand} of this chapter, the integer instructions discussed
+  for \code{merit}, and divergence in Section~\ref{sec:px01-div}.
+\item[Axes.] \exProg{} \exAlgo{} \exArch{}
+\item[Deliverables.] The device library, unit tests, the batched kernel, a table
+  of exponentiations per second for each variant, and annotated PTX and SASS of
+  the Montgomery product.
+\item[How to check.] An arbitrary-precision oracle (Python's \code{pow(a, e, m)}
+  or GMP), algebraic identities, and the density of probable primes.
+\item[Effort and hardware.] Two to three weeks; any recent NVIDIA GPU. The
+  oracle and a C++ reference run on any CPU.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+We represent a 256-bit integer as eight 32-bit limbs,
+$a = \sum_{i=0}^{7} a_i\, 2^{32i}$, least significant first. An addition is a
+chain of eight limb additions, each of which adds the carry of the previous one;
+in PTX the first is \code{add.cc.u32}, which sets the carry flag, the middle six
+are \code{addc.cc.u32}, which use and set it, and an \code{addc.u32} collects the
+final carry. Multiplication of two limbs gives 64 bits, whose halves are
+\code{mul.lo.u32} and \code{mul.hi.u32}; the multiply-add forms
+\code{mad.lo.cc.u32} and \code{madc.hi.cc.u32} fold the product into a running
+sum and propagate carries, so that one row of a schoolbook product is a single
+chain.
+
+Reduction modulo $N$ after every multiplication would need a division, which
+the GPU does not have for multi-word numbers. Montgomery's method avoids it.
+Let $R = 2^{256} > N$, with $N$ odd, and define the Montgomery product
+\[
+  \mathrm{Mont}(a, b) = a\,b\,R^{-1} \bmod N .
+\]
+If we keep every number $x$ in \emph{Montgomery form} $\tilde{x} = xR \bmod N$,
+then $\mathrm{Mont}(\tilde{x}, \tilde{y}) = \widetilde{xy}$, so that products
+stay in the form, conversion in is $\mathrm{Mont}(x, R^2 \bmod N)$, and
+conversion out is $\mathrm{Mont}(\tilde{x}, 1)$. The product is computed word by
+word with the constant $n' = -N^{-1} \bmod 2^{32}$; in the \emph{coarsely
+integrated operand scanning} (CIOS) form of Ko\c{c}, Acar and Kaliski, with
+$s = 8$ limbs and $W = 2^{32}$, each of the eight outer steps does the
+following:
+\begin{enumerate}\setlength{\itemsep}{0pt}
+\item $t \leftarrow t + a \cdot b_i$ \hfill (one multiply-add row, $s$ products)
+\item $m \leftarrow t_0\, n' \bmod W$
+\item $t \leftarrow (t + m N)/W$ \hfill (one row; the low word becomes zero and is dropped)
+\end{enumerate}
+where $t$ has $s+2$ limbs. At the end $t < 2N$, and one conditional subtraction
+of $N$ gives the result. The product thus costs $2s^2 + s = 136$ word
+multiplications, each a low and a high half. A modular exponentiation $a^e \bmod N$
+with a 256-bit exponent then takes 256 squarings and, by the left-to-right
+binary method, one multiplication for each one bit of $e$.
+
+\projectpart{The Problem}
+
+Implement \code{add}, \code{sub}, \code{mul} ($256 \times 256 \to 512$ bits),
+\code{mont\_mul}, conversion into and out of Montgomery form, and
+\code{mod\_exp}, for odd moduli $N < 2^{256}$. Run two batched workloads of
+$2^{20}$ exponentiations. In the first, all threads share one modulus, the prime
+$p = 2^{256} - 2^{32} - 977$ of the elliptic curve secp256k1, and each thread
+raises its own random base to its own random 256-bit exponent. In the second,
+each thread tests its own odd 256-bit candidate $N$ with the Fermat test
+$2^{N-1} \bmod N \overset{?}{=} 1$, so that the modulus, $n'$ and $R^2 \bmod N$
+differ from thread to thread. Report exponentiations per second on the GPU and,
+with GMP's \code{mpz\_powm} or a similar routine, on the CPU.
+
+\projectpart{Getting Started}
+
+Write the portable version first, in plain C++ with \code{uint64\_t}
+intermediates, and test it against the oracle; it is your reference on the CPU
+and on the GPU. Then replace the inner chains by inline PTX. The addition is the
+model for everything else:
+
+\begin{lstlisting}[style=cuda]
+// r = a + b; returns the carry out of the top limb (0 or 1)
+__device__ __forceinline__ uint32_t add256(uint32_t r[8],
+                                           const uint32_t a[8], const uint32_t b[8])
+{
+  uint32_t c;
+  asm("add.cc.u32  %0, %9,  %17;\n\t"
+      "addc.cc.u32 %1, %10, %18;\n\t"
+      "addc.cc.u32 %2, %11, %19;\n\t"
+      "addc.cc.u32 %3, %12, %20;\n\t"
+      "addc.cc.u32 %4, %13, %21;\n\t"
+      "addc.cc.u32 %5, %14, %22;\n\t"
+      "addc.cc.u32 %6, %15, %23;\n\t"
+      "addc.cc.u32 %7, %16, %24;\n\t"
+      "addc.u32    %8, 0, 0;"
+      : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3]),
+        "=r"(r[4]), "=r"(r[5]), "=r"(r[6]), "=r"(r[7]), "=r"(c)
+      : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]),
+        "r"(a[4]), "r"(a[5]), "r"(a[6]), "r"(a[7]),
+        "r"(b[0]), "r"(b[1]), "r"(b[2]), "r"(b[3]),
+        "r"(b[4]), "r"(b[5]), "r"(b[6]), "r"(b[7]));
+  return c;
+}
+\end{lstlisting}
+
+\noindent The whole chain must be one \code{asm} statement. The carry flag is
+not a C++ value, and nothing guarantees that it survives from one \code{asm}
+statement to the next, since the compiler may schedule other instructions
+between them; a chain split over two statements may work in a test and fail in
+a larger kernel. Figure~\ref{proj:px04_ptx:fig:carry} shows the chain and the
+place of the flag. Keep the limbs in registers: index the arrays only with
+constants, in fully unrolled loops, so that the compiler does not place them in
+local memory (Figure~\ref{fig:px04-depot} shows what that looks like in
+PTX). For the multiply-add rows, use
+\code{mad.lo.cc.u32} and \code{madc.hi.cc.u32} on alternating halves, or
+compute each 64-bit product with \code{mul.wide.u32} and add it with two
+carry chains; implement both and compare the SASS.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\footnotesize, >=Stealth, x=1.45cm, y=0.8cm]
+  \foreach \i in {0,...,7} {
+    \pgfmathtruncatemacro{\k}{7-\i}
+    \node[draw, fill=hostc, minimum width=1.2cm, minimum height=5mm] (a\k) at (\i,2) {$a_{\k}$};
+    \node[draw, fill=hostc, minimum width=1.2cm, minimum height=5mm] (b\k) at (\i,1) {$b_{\k}$};
+    \node[draw, fill=gpu!30, minimum width=1.2cm, minimum height=5mm] (r\k) at (\i,-0.6) {$r_{\k}$};
+    \draw[->] (b\k) -- (r\k);
+  }
+  \node[draw, fill=orange!35, minimum width=1.0cm, minimum height=5mm] (c) at (-1.1,-0.6) {$c$};
+  \foreach \k/\j in {0/1,1/2,2/3,3/4,4/5,5/6,6/7}
+    \draw[->, thick, accent] (r\k.south west) ++(0.1,0) .. controls +(-0.1,-0.45) and +(0.1,-0.45) .. ([xshift=-0.1cm]r\j.south east);
+  \draw[->, thick, accent] (r7.south west) ++(0.1,0) .. controls +(-0.1,-0.45) and +(0.2,-0.45) .. (c.south east);
+  \node[accent, font=\scriptsize] at (3.5,-1.55) {carry flag (CC.CF), passed from limb to limb};
+  \node[font=\scriptsize] at (7,0.25) {\code{add.cc}};
+  \node[font=\scriptsize] at (3.5,0.25) {\code{addc.cc}};
+  \node[font=\scriptsize] at (-1.1,0.25) {\code{addc}};
+  \node[left] at (-0.55,2) {$a$}; \node[left] at (-0.55,1) {$b$};
+  \draw[decorate, decoration={brace, amplitude=4pt}] (-0.4,2.45) -- (7.4,2.45)
+    node[midway, above=3pt] {8 limbs of 32 bits, most significant on the left};
+\end{tikzpicture}
+\caption{The carry chain of a 256-bit addition. Limb 0 is added with
+\code{add.cc.u32}, which sets the carry flag; limbs 1 to 7 are added with
+\code{addc.cc.u32}, which adds the flag and sets it again; a final
+\code{addc.u32} turns the last carry into the word $c$. The flag lives in the
+condition code register and exists only within one \code{asm} statement.}
+\label{proj:px04_ptx:fig:carry}
+\end{figure}
+
+Two sources of divergence deserve attention. The final conditional subtraction
+of the Montgomery product depends on the data; if it is written as a branch,
+lanes of one warp take different paths at every product. Compute $t - N$
+unconditionally with a borrow chain and select the result with the borrow,
+which is both uniform and, as a bonus, constant in time. The exponent bits
+differ from lane to lane as well; the left-to-right method then multiplies in
+some lanes and not in others, whereas the Montgomery ladder, which does one
+squaring and one multiplication for every bit, keeps the warp together at the
+cost of more products. Measure both.
+
+\projectpart{Milestones}
+\begin{enumerate}\setlength{\itemsep}{1pt}
+\item A portable C++ library on the CPU, tested against the oracle on random
+  inputs and on edge cases ($0$, $1$, $N-1$, $2^{256}-1$).
+\item The same code compiled for the GPU; the first batched kernel and its
+  throughput.
+\item Inline PTX for \code{add256}, \code{sub256} and the multiply-add rows;
+  \code{mont\_mul} built from them; the PTX read to confirm that each chain is
+  unbroken.
+\item Branch-free final subtraction, and the ladder against the binary method,
+  measured on both workloads.
+\item SASS of \code{mont\_mul} for your GPU, with the register count from
+  \code{ptxas -v}, and an estimate of the instructions per exponentiation
+  compared with the measured rate.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Compare every result of a test batch with the oracle; for random inputs a
+few thousand comparisons catch nearly all carry errors, but add the edge
+cases, since a missing carry often shows only when a limb is all ones. Check
+the identities $\mathrm{Mont}(\tilde{x}, 1) = x$ and
+$\mathrm{Mont}(\mathrm{Mont}(x, R^2), 1) = x$, and, for the prime $p$, Fermat's
+$a^{p-1} \equiv 1$ and Euler's criterion $a^{(p-1)/2} \equiv \pm 1 \pmod p$ for
+every nonzero $a$. The second workload has a statistical check: by the prime
+number theorem the density of primes near $2^{256}$ is about
+$1/\ln 2^{256} \approx 1/177$, so that about one odd candidate in 89 should pass
+the Fermat test. Finally, the batched GPU results must agree bit for bit with
+the CPU library; integer arithmetic has no rounding, and any difference is a
+bug.
+
+\projectpart{Extensions}
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item Use 64-bit limbs (\code{add.cc.u64}, \code{mad.lo.cc.u64}) and compare
+  the SASS and the speed with the 32-bit version on your GPU.
+\item Let several lanes cooperate on one number, each holding a few limbs and
+  passing carries with warp shuffles; this trades registers for communication
+  and is the only practical route to 2048-bit and larger moduli.
+\item Turn the Fermat test into Miller--Rabin with several bases, and search a
+  range for primes, as a prelude to the sieve of Section~\ref{sp:sieve}.
+\item Multiplication of much larger numbers, where carries become a scan, is the
+  subject of Section~\ref{sp:bignum}.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item P.~L.~Montgomery, \emph{Modular Multiplication Without Trial Division},
+  Mathematics of Computation 44(170), 1985. The original two-page paper.
+\item \c{C}.~K.~Ko\c{c}, T.~Acar and B.~S.~Kaliski, Jr., \emph{Analyzing and
+  Comparing Montgomery Multiplication Algorithms}, IEEE Micro 16(3), 1996. The
+  CIOS method and its variants, with operation counts.
+\item A.~J.~Menezes, P.~C.~van~Oorschot and S.~A.~Vanstone, \emph{Handbook of
+  Applied Cryptography}, CRC Press, 1996. Chapter 14 covers multiple-precision
+  arithmetic, Montgomery reduction and exponentiation.
+\item D.~E.~Knuth, \emph{The Art of Computer Programming}, Vol.~2,
+  \emph{Seminumerical Algorithms}, 3rd ed., Addison-Wesley, 1997. Section 4.3.1
+  on the classical multiple-precision algorithms and Section 4.6.3 on the
+  evaluation of powers.
+\end{itemize}

@@ -1,0 +1,353 @@
+% Appendix F, special project 03: sorting networks, bit-sliced zero-one verification and the
+% search for small optimal networks (TAOCP Vol. 3, Sec. 5.3.4 theme).
+\section{Sorting Networks: Verification and the Search for Optimal Networks}\label{sp:sortnet}
+
+The bitonic network of Chapter~\ref{ch:basic} was chosen because it is regular, not because it is
+small; for $n=2^m$ keys it uses $\tfrac{n}{4}\log_2 n\,(\log_2 n+1)$ comparators, and for eight keys
+that is 24, whereas 19 suffice. How many comparators, and how many parallel layers, does it take to
+sort $n$ keys? The question is one of the oldest in the combinatorics of computing, it is treated
+at length in Section~5.3.4 of Knuth's Volume~3, and for small $n$ it is still open: by 2014 the
+minimum number of comparators had been settled only up to $n=10$, and the minimum depth up to
+$n=16$, each new value having taken years and a large computation. In this project we
+build the instruments for such computations on the GPU. The first is a verifier which decides
+whether a network sorts, by the zero-one principle and bit-sliced evaluation of all $2^n$ binary
+inputs; the second is an exhaustive search which reproduces the known optimal sizes and depths for
+small $n$ by generating candidate networks layer by layer and pruning those that are subsumed by
+others.
+
+The suggested project of Chapter~\ref{ch:sass} builds the bit-sliced verifier and reads its machine
+code. Here the verifier is only the first milestone, and it is pushed to as many channels as we can
+afford; the heart of the project is the search, whose working set is irregular, grows and shrinks
+from layer to layer, and is pruned by a test that is expensive and data-dependent.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] (a) A GPU verifier for comparator networks on up to 40 channels or more, with prefix
+  reduction of the test set; (b) a GPU generate-and-prune search which reproduces the optimal sizes
+  for $n\le8$ and the optimal depths for $n\le10$, and attempts $n=9$ for size.
+\item[Builds on.] Chapter~\ref{ch:basic} (the bitonic network), Chapters~\ref{ch:ptx} and
+  \ref{ch:sass} (\code{popc}, \code{LOP3} and register pressure), Section~\ref{sec:px01-div}
+  (divergence), Chapter~\ref{ch:nesl} (flattening of irregular searches), and
+  Section~\ref{cudax:sec:cccl} (sort, unique and segmented primitives).
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] The verifier and the search, each with a CPU reference; a table of the sizes of
+  the search frontier after every layer and after pruning; verification rates in inputs per second;
+  a report of about ten pages.
+\item[How to check.] Known optimal values (table below); known sorting and known non-sorting
+  networks; the CPU and GPU frontiers agree in size at every layer.
+\item[Effort and hardware.] Six to ten weeks; any recent NVIDIA GPU; the search for $n\le7$ runs in
+  minutes on a laptop CPU, which makes a good fallback.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+\paragraph{Networks.} A comparator $[i\!:\!j]$ with $i<j$ takes the values on channels $i$ and
+$j$ and puts the smaller on channel $i$ and the larger on channel $j$. A \emph{network} is a
+sequence of comparators; its \emph{size} is their number, and its \emph{depth} is the number of
+layers when every comparator is placed in the earliest layer allowed by the comparators before it
+(a layer touches each channel at most once). A network \emph{sorts} if it maps every input to a
+non-decreasing output. We write $s(n)$ for the minimum size and $d(n)$ for the minimum depth of a
+sorting network on $n$ channels. The known values for small $n$ are
+\begin{center}\small
+\begin{tabular}{@{}l*{16}{r}@{}}
+\toprule
+$n$    & 1 & 2 & 3 & 4 & 5 & 6 & 7 & 8 & 9 & 10 & 11 & 12 & 13 & 14 & 15 & 16 \\
+\midrule
+$s(n)$ & 0 & 1 & 3 & 5 & 9 & 12 & 16 & 19 & 25 & 29 & & & & & & \\
+$d(n)$ & 0 & 1 & 3 & 3 & 5 & 5 & 6 & 6 & 7 & 7 & 8 & 8 & 9 & 9 & 9 & 9 \\
+\bottomrule
+\end{tabular}
+\end{center}
+The values up to $n=8$ are classical and in Knuth's section; $d(9)$ and $d(10)$ are due to
+Parberry, $s(9)$ and $s(10)$ to Codish, Cruz-Filipe, Frank and Schneider-Kamp, and $d(11)$ to
+$d(16)$ to Bundala and Z\'avodn\'y. The blanks are larger values, for which good networks are known
+but optimality is beyond this project.
+
+\paragraph{The zero-one principle.} \emph{A network sorts every input if and only if it sorts every
+input of zeros and ones.} The proof is short and worth having in hand. A comparator commutes with
+every non-decreasing function $\varphi$, because $\min(\varphi(a),\varphi(b))=\varphi(\min(a,b))$ and
+likewise for the maximum; by induction the whole network commutes with $\varphi$ applied to each
+channel. Suppose the network maps some input $x$ to an output $y$ with $y_p>y_q$ for some $p<q$, and
+let $\varphi(t)=1$ if $t\ge y_p$ and $0$ otherwise. Then the network maps the binary input
+$\varphi(x)$ to $\varphi(y)$, which has a one on channel $p$ and a zero on channel $q$, and is
+therefore not sorted. Thus $2^n$ binary inputs (in fact the $2^n-n-1$ unsorted ones) decide the
+question, instead of the $n!$ permutations.
+
+\paragraph{Bit slicing.} On binary values a comparator is $(a,b)\mapsto(a\wedge b,\,a\vee b)$. Store
+on each channel a 64-bit word whose lane $\ell$ belongs to input number $t=64w+\ell$, with bit $i$ of
+$t$ as the value on channel $i$. Then one \code{AND} and one \code{OR} apply a comparator to 64
+inputs at once. The words of channels $0$ to $5$ are the same for every $w$ (the constants
+\code{0xAAAA...}, \code{0xCCCC...}, up to \code{0xFFFFFFFF00000000}), and the word of channel
+$i\ge6$ is all ones or all zeros according to bit $i-6$ of $w$; thus no input has to be stored, and
+a thread can generate its words from its own index. After the network, the outputs are sorted in
+every lane exactly when $y_i\wedge\neg y_{i+1}=0$ for every adjacent pair of channels, with the
+smallest value on channel 0. Figure~\ref{sp:sortnet:fig:slice} shows the four-channel case.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=1cm, y=1cm]
+  % --- the network: 4 channels, 5 comparators in 3 layers
+  \begin{scope}
+    \foreach \w in {0,...,3} {
+      \draw[black!55] (0,-\w*0.55) -- (3.0,-\w*0.55);
+      \node[note, anchor=east] at (-0.05,-\w*0.55) {$\w$};
+    }
+    \newcommand{\cmpx}[3]{\draw[gpudark, thick] (#1,-#2*0.55) -- (#1,-#3*0.55);
+      \fill[gpudark] (#1,-#2*0.55) circle (1.5pt) (#1,-#3*0.55) circle (1.5pt);}
+    \cmpx{0.5}{0}{1}\cmpx{0.5}{2}{3}
+    \cmpx{1.3}{0}{2}\cmpx{1.6}{1}{3}
+    \cmpx{2.4}{1}{2}
+    \node[note] at (0.5,-2.05) {layer 1};
+    \node[note] at (1.45,-2.05) {layer 2};
+    \node[note] at (2.4,-2.05) {layer 3};
+  \end{scope}
+  % --- input words (lanes t = 0..15, bit i of t on channel i)
+  \begin{scope}[xshift=4.2cm]
+    \node[note, anchor=south west] at (-0.1,0.2) {inputs: lane $t$ holds bit $i$ of $t$};
+    \foreach \i in {0,...,3} {
+      \node[note, anchor=east] at (-0.1,-\i*0.55) {$w_\i$};
+      \foreach \t in {0,...,15} {
+        \pgfmathtruncatemacro\bit{mod(floor(\t/(2^\i)),2)}
+        \ifnum\bit=1 \fill[series1!70] (\t*0.21,-\i*0.55-0.2) rectangle ++(0.19,0.4);
+        \else \draw[black!30] (\t*0.21,-\i*0.55-0.2) rectangle ++(0.19,0.4); \fi
+      }
+    }
+  \end{scope}
+  \begin{scope}[xshift=4.2cm, yshift=-2.9cm]
+    \node[note, anchor=south west] at (-0.1,0.2) {outputs: channel $i$ is 1 iff the input has at least $4-i$ ones};
+    \foreach \i in {0,...,3} {
+      \node[note, anchor=east] at (-0.1,-\i*0.55) {$y_\i$};
+      \foreach \t in {0,...,15} {
+        \pgfmathtruncatemacro\pc{mod(\t,2)+mod(floor(\t/2),2)+mod(floor(\t/4),2)+mod(floor(\t/8),2)}
+        \ifnum\pc>\numexpr3-\i\relax \fill[gpu!70] (\t*0.21,-\i*0.55-0.2) rectangle ++(0.19,0.4);
+        \else \draw[black!30] (\t*0.21,-\i*0.55-0.2) rectangle ++(0.19,0.4); \fi
+      }
+    }
+  \end{scope}
+  \node[note, align=left, anchor=north west, text width=3.1cm] at (-0.3,-2.45)
+    {comparator $[i\!:\!j]$ on words:\\ $w_i \leftarrow w_i \wedge w_j$\\
+     $w_j \leftarrow w_i \vee w_j$\\[2pt] sorted in every lane iff\\
+     $y_i \wedge \neg y_{i+1} = 0$ for all $i$};
+\end{tikzpicture}
+\caption{Bit-sliced verification of the optimal four-channel network (five comparators, depth
+three). Each channel holds one word whose sixteen lanes are the sixteen binary inputs; filled cells
+are ones. Two logic operations per comparator process all lanes, and the output words are nested
+(every one of $y_i$ is also a one of $y_{i+1}$), which is the bitwise statement that every lane is
+sorted. With 64-bit words and $n$ channels, $2^n/64$ such word groups cover all inputs.}
+\label{sp:sortnet:fig:slice}
+\end{figure}
+
+\paragraph{Prefix reduction.} Many networks begin with a maximal matching, say
+$[0\!:\!1],[2\!:\!3],\dots$, and for the depth search Parberry showed that the first layer may be
+taken to be one without loss of generality. The outputs of such a layer are exactly the binary vectors in which every pair is already in order, $00$, $01$ or
+$11$, so that the rest of the network need only be tested on $3^{\lfloor n/2\rfloor}2^{n\bmod2}$
+inputs instead of $2^n$, a saving of $(4/3)^{\lfloor n/2\rfloor}$. More generally, the output set
+of any prefix is the test set of the suffix, and representing that set compactly is the whole art
+of the search.
+
+\paragraph{Generate and prune.} For a network $C$ on $n$ channels let $\mathrm{out}(C)$ be the set
+of binary vectors it can output. The empty network has all $2^n$ vectors; $C$ sorts if and only if
+$\mathrm{out}(C)$ is the $n+1$ sorted vectors. Adding a comparator can only shrink the set, and a
+comparator that leaves it unchanged is redundant. Codish and his coauthors search for $s(n)$ by
+building, size by size, the set $R_k$ of all networks of $k$ comparators, keeping only one
+representative of every class that is equivalent under a permutation of the channels and dropping
+every network that is \emph{subsumed}: $C_1$ subsumes $C_2$ if $\pi(\mathrm{out}(C_1))\subseteq
+\mathrm{out}(C_2)$ for some permutation $\pi$ of the channels. Their key lemma says that if $C_2$
+extends to a sorting network with $m$ more comparators, then so does $C_1$; its proof uses the fact
+that a network with comparators in both directions can be untangled into a standard one of the same
+size, which Knuth's section establishes. Thus subsumed networks can be discarded, and $s(n)$ is the
+first $k$ for which $R_k$ contains a sorting network. The same scheme with whole layers instead of
+single comparators bounds the depth.
+
+\projectpart{The Problem}
+
+\begin{enumerate}[leftmargin=*, itemsep=1pt]
+\item \emph{Verifier.} Read a network in a simple text format (one comparator per line) and decide
+  whether it sorts, for $n$ up to 40 or beyond, reporting a failing input if it does not. Use the
+  bitonic and odd--even merge networks of every size as positive tests (the bitonic network of
+  Chapter~\ref{ch:basic} has comparators in both directions, so either support reversed
+  comparators or untangle it first), and the same networks with
+  one comparator removed as negative tests. Report inputs verified per second against $n$, with and
+  without prefix reduction.
+\item \emph{Size search.} Reproduce $s(n)$ for $n\le8$ by generate and prune, reporting $|R_k|$
+  before and after pruning for every $k$; attempt $n=9$, where the published search was large.
+\item \emph{Depth search.} Reproduce $d(n)$ for $n\le10$ by the same method over layers, using the
+  maximal-matching first layer and its symmetries.
+\end{enumerate}
+
+\projectpart{Formulation as Nested Data Parallelism}
+
+The verifier is flat: one thread per 64-input word, no communication, a final \code{or}-reduction
+of failure flags (or a \code{min}-reduction of the first failing input). The search is nested, and
+it is a frontier algorithm of the kind that Chapter~\ref{ch:nesl} flattens. Represent each network
+by its output set as a bitset of $2^n$ bits (512 bits for $n=9$); a generation step expands every
+set by every comparator, and pruning compares sets within groups of equal signature:
+\begin{lstlisting}[style=nesl]
+function generate(sets, pairs) =
+  let kids = flatten({{apply_cmp(s, p) : p in pairs} : s in sets});
+  in {k in kids | not(redundant(k))};
+
+function prune(kids) =
+  let groups = group_by(kids, {signature(k) : k in kids});      % segments
+      keep   = {{not(any({subsumes(o, k) : o in g | o != k})) : k in g}
+                : g in groups};
+  in flatten({{k in g; f in kf | f} : g in groups; kf in keep});
+
+function search(sets, pairs, k) =
+  if any({is_sorted_set(s) : s in sets}) then k
+  else search(prune(generate(sets, pairs)), pairs, k + 1);
+\end{lstlisting}
+The structure has three levels of nesting, and none of them is regular. The expansion is a cross
+product of the frontier with the $n(n-1)/2$ comparators, after which a pack removes the redundant
+children. The grouping is a sort by signature (a cheap invariant such as the number of vectors of
+each weight in the set, which any $\pi$ preserves), and the groups have very unequal sizes. Inside
+a group, every pair is tested for subsumption, and each test may try up to $n!$ permutations. The
+pseudocode drops \emph{both} members of a pair that subsume each other; a real implementation keeps
+one of them by breaking ties by index, and must also take a canonical representative of each
+permutation class so that the frontier does not fill with relabelings of the same network.
+
+Applying a comparator to a bitset is itself a nice bit-parallel kernel. Index the $2^n$ bits by the
+vectors $v$; the comparator $[i\!:\!j]$ moves every member with $v_i=1,v_j=0$ to $v-2^i+2^j$. With a
+mask $M_{ij}$ of those positions the new set is
+$(S\wedge\neg M_{ij})\vee\mathrm{shift}(S\wedge M_{ij},\,2^j-2^i)$, a masked shift of a long bit
+vector.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[node distance=4mm and 5mm]
+  \node[mem] (R) {frontier $R_k$\\ \scriptsize bitsets of $2^n$ bits};
+  \node[dev, right=of R] (G) {expand by all\\ $n(n{-}1)/2$ comparators};
+  \node[dev, right=of G] (P) {pack: drop\\ redundant children};
+  \node[dev, below=of P] (S) {sort by signature\\ \scriptsize (segments)};
+  \node[dev, left=of S] (T) {subsumption tests\\ within each segment};
+  \node[mem, left=of T] (R2) {frontier $R_{k+1}$};
+  \draw[flow] (R) -- (G); \draw[flow] (G) -- (P); \draw[flow] (P) -- (S);
+  \draw[flow] (S) -- (T); \draw[flow] (T) -- (R2);
+  \draw[flow, dashed] (R2.west) -- ++(-0.35,0) |- (R.west);
+  \node[note, below=1mm of T] {pairs $\times$ permutations: the expensive, irregular step};
+  \node[note, above=1mm of G] {cross product, then pack};
+\end{tikzpicture}
+\caption{One layer of the generate-and-prune search as a sequence of flat data-parallel steps. Only
+the last step has data-dependent cost: the number of pairs per segment and the number of channel
+permutations that survive the cheap filters vary by orders of magnitude.}
+\label{sp:sortnet:fig:search}
+\end{figure}
+
+\projectpart{Getting Started}
+
+Write the verifier first, on the CPU, in the form that the GPU will run: one function that takes a
+word index, builds the $n$ channel words, applies the comparators, and returns the failure mask.
+\begin{lstlisting}[style=cuda]
+template <int N>
+__global__ void verify(const uint8_t *ci, const uint8_t *cj, int ncmp,
+                       uint64_t nwords, unsigned long long *first_bad) {
+  const uint64_t lo[6] = {0xAAAAAAAAAAAAAAAAull, 0xCCCCCCCCCCCCCCCCull,
+    0xF0F0F0F0F0F0F0F0ull, 0xFF00FF00FF00FF00ull,
+    0xFFFF0000FFFF0000ull, 0xFFFFFFFF00000000ull};
+  for (uint64_t w = blockIdx.x * (uint64_t)blockDim.x + threadIdx.x;
+       w < nwords; w += (uint64_t)gridDim.x * blockDim.x) {
+    uint64_t c[N];
+    #pragma unroll
+    for (int i = 0; i < N; ++i)
+      c[i] = (i < 6) ? lo[i] : (((w >> (i - 6)) & 1) ? ~0ull : 0ull);
+    for (int k = 0; k < ncmp; ++k) {      // comparators: a small read-only table
+      uint64_t a = c[ci[k]], b = c[cj[k]];  // dynamic indexing: see below
+      c[ci[k]] = a & b;  c[cj[k]] = a | b;
+    }
+    uint64_t bad = 0;
+    #pragma unroll
+    for (int i = 0; i + 1 < N; ++i) bad |= c[i] & ~c[i + 1];
+    if (bad) atomicMin(first_bad, 64 * w + __ffsll(bad) - 1);
+  }
+}
+\end{lstlisting}
+This sketch has the classic flaw which Chapter~\ref{ch:sass} teaches you to see: indexing the
+register array \code{c} with values read at run time forces it into local memory. The cure is to
+generate the kernel for each network (a template parameter pack, a code generator, or the Julia
+JIT of Chapter~\ref{ch:juliajit}), so that every comparator becomes two logic instructions on fixed
+registers. Measure both versions; the difference is large, and the SASS shows why.
+
+For the search, begin on the CPU with $n\le6$, where everything fits in a 64-bit word per set.
+Implement the redundancy test, a signature, and a subsumption test that tries all permutations;
+then add the filters that make it fast: a permutation $\pi$ can map $C_1$ into $C_2$ only if, for
+each weight $w$, $\mathrm{out}(C_1)$ has no more vectors of weight $w$ than $\mathrm{out}(C_2)$,
+and only if every channel that is constantly zero (or constantly one) among the vectors of weight
+$w$ in $\mathrm{out}(C_2)$ is the image under $\pi$ of a channel with the same property in
+$\mathrm{out}(C_1)$. These conditions prune most permutations
+before any set is permuted. Check the sizes of your frontiers against the CPU at every step before
+you move a line of the search to the GPU.
+
+\projectpart{Mapping to Blackwell}
+
+The verifier is pure integer arithmetic with no memory traffic at all, so its speed is set by the
+issue rate of logic instructions and by register pressure. Count instructions in the SASS
+(Chapter~\ref{ch:sass}): the compiler fuses an \code{AND} and an \code{OR} feeding one another into
+three-input \code{LOP3} operations where it can, and the final check is one \code{LOP3} per pair of
+channels. With 64-bit words a channel costs two 32-bit registers, so $n=40$ needs 80 registers for
+the channels alone; try 32-bit words for large $n$ and compare. For $n=40$ there are $2^{34}$
+words, and a few hundred comparators make this a computation of hours rather than seconds, which is
+where prefix reduction pays (enumerating the $3^{n/2}$ pair patterns needs a base-3 counter per
+thread instead of the bit pattern of $w$).
+
+The search is memory- and divergence-bound. Bitsets for $n\le12$ (512 bytes) fit comfortably in
+shared memory, so a block can hold one segment of the frontier and test its pairs locally; for
+larger segments a thread-block cluster can share the segment through distributed shared memory
+(Section~\ref{sec:bw02-dsmem}). Use CUB's radix sort and \code{DeviceRunLengthEncode}
+(Section~\ref{cudax:sec:cccl}) for the grouping by signature. Assign one warp per pair of networks
+and let its lanes split the permutations, with a ballot to stop early, so that the
+divergence of Section~\ref{sec:px01-div} costs a lane rather than a warp. One more idea is worth
+trying: for a fixed set of candidate permutations, the sizes $|\pi(\mathrm{out}(C_1))\cap
+\mathrm{out}(C_2)|$ for many pairs at once form a product of 0-1 matrices, and a pair passes the
+subset test only if the count equals $|\mathrm{out}(C_1)|$. Such products run in integer precision
+on the tensor cores (Chapter~\ref{ch:bwtensor}) as a filter in front of the exact test.
+
+\projectpart{Milestones}
+\begin{enumerate}[leftmargin=*, itemsep=1pt]
+\item CPU verifier; positive and negative tests on bitonic and odd--even merge networks for
+  $n\le24$; failing inputs reported and checked by hand on small cases.
+\item GPU verifier with per-network generated code; inputs per second against $n$ up to 40; SASS
+  instruction counts per comparator.
+\item Prefix reduction with the maximal-matching first layer; measured speedup against the
+  predicted $(4/3)^{\lfloor n/2\rfloor}$.
+\item CPU generate-and-prune for size, $n\le6$, reproducing $s(n)$ and frontier sizes.
+\item GPU search with segments and warp-level subsumption tests; $s(7)$ and $s(8)$; then the depth
+  search to $d(10)$.
+\item An attempt at $s(9)=25$, or a careful estimate of the resources it would take on your GPU.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+The table of known values is the main check: your searches must find networks of exactly the sizes
+and depths listed, and must report that no smaller ones exist. Every network the search outputs
+must pass the verifier, and every sorting network you find should also be checked against a few
+million random permutations of distinct keys, a test that is independent of the zero-one
+principle. The verifier itself must agree with a direct CPU evaluation of the network on all $2^n$
+inputs for $n\le20$, and the failing input it reports must indeed fail when run through the network
+on the CPU. For the search, the size of the frontier after pruning is a deterministic number once
+the canonical representatives and the tie-breaking rule are fixed; the CPU and GPU versions must
+agree on it at every step, and any difference is a bug in one of them.
+
+\projectpart{Extensions}
+\begin{itemize}[leftmargin=*, itemsep=1pt]
+\item Use your verifier to test networks for \emph{selection} (the $k$ smallest values) and
+  \emph{merging}, for which the zero-one principle also holds, and search for small ones.
+\item Replace the bitonic network inside a thread block of the radix sort of Section~\ref{sp:radix}
+  by an optimal network for 16 or 32 keys per thread, and measure the effect.
+\item Encode the depth question as a satisfiability problem in the manner of Bundala and
+  Z\'avodn\'y, and use the GPU only for the subsumption filter of the first layers.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}[leftmargin=*, itemsep=1pt]
+\item D.~E. Knuth, \emph{The Art of Computer Programming, Volume 3: Sorting and Searching}, 2nd
+  ed., Addison-Wesley, 1998, Section~5.3.4. Networks, the zero-one principle, and the known
+  bounds.
+\item K.~E. Batcher, \emph{Sorting networks and their applications}, AFIPS Spring Joint Computer
+  Conference, 1968.
+\item I.~Parberry, \emph{A computer-assisted optimal depth lower bound for nine-input sorting
+  networks}, Mathematical Systems Theory 24, 1991.
+\item M.~Codish, L.~Cruz-Filipe, M.~Frank and P.~Schneider-Kamp, \emph{Twenty-five comparators is
+  optimal when sorting nine inputs (and twenty-nine for ten)}, IEEE ICTAI 2014. The
+  generate-and-prune search.
+\item D.~Bundala and J.~Z\'avodn\'y, \emph{Optimal sorting networks}, LATA 2014, LNCS 8370.
+  Optimal depths up to sixteen channels by SAT solving.
+\end{itemize}

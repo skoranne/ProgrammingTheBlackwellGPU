@@ -1,0 +1,90 @@
+{
+  "end_to_end": [
+    {
+      "engine": "ollama",
+      "model": "qwen2.5:7b-instruct-fp16",
+      "prefill_tps": 192.1172802104423,
+      "decode_tps": 16.632297582989317
+    },
+    {
+      "engine": "ollama",
+      "model": "qwen2.5:7b-instruct",
+      "prefill_tps": 436.607892527288,
+      "decode_tps": 47.254443025170374
+    },
+    {
+      "engine": "ollama",
+      "model": "qwen3-coder:latest",
+      "prefill_tps": 290.0749732238486,
+      "decode_tps": 86.09753505447688
+    },
+    {
+      "engine": "nesl_vcode_qwen7b_bf16",
+      "baseline_prefill_ms": 345.541954040527,
+      "triton_tc_prefill_ms": 202.270030975342,
+      "prefill_speedup": 1.7083200727973922,
+      "baseline_prefill_tps": 112.86617889365142,
+      "triton_tc_prefill_tps": 192.8115589439661,
+      "decode_tps": 15.888711318702507,
+      "token_match": true
+    },
+    {
+      "engine": "nesl_vcode_qwen3moe_30b",
+      "base_prefill_tps": 122.3123815312269,
+      "new_prefill_tps": 205.88838509493283,
+      "base_decode_tps": 42.95235318683874,
+      "new_decode_tps": 42.17193476530347,
+      "token_match": false
+    }
+  ],
+  "triton_batched": [
+    {
+      "B": 1,
+      "mode": "Decode (B= 1)",
+      "bf16_ms": 69.49477799935266,
+      "bf16_tps": 14.389570393466325,
+      "q4_ms": 50.36247399402782,
+      "q4_tps": 19.856053936480244
+    },
+    {
+      "B": 4,
+      "mode": "Decode (B= 4)",
+      "bf16_ms": 68.67135601351038,
+      "bf16_tps": 58.248449312884425,
+      "q4_ms": 51.51558096986264,
+      "q4_tps": 77.64641152625373
+    },
+    {
+      "B": 8,
+      "mode": "Decode (B= 8)",
+      "bf16_ms": 68.76574200578034,
+      "bf16_tps": 116.33699814258577,
+      "q4_ms": 52.137463993858546,
+      "q4_tps": 153.44052792714174
+    },
+    {
+      "B": 16,
+      "mode": "Decode (B=16)",
+      "bf16_ms": 69.03080199845135,
+      "bf16_tps": 231.78058977728443,
+      "q4_ms": 53.34036401472986,
+      "q4_tps": 299.9604576298284
+    },
+    {
+      "B": 32,
+      "mode": "Decode (B=32)",
+      "bf16_ms": 71.02512300480157,
+      "bf16_tps": 450.5448022643576,
+      "q4_ms": 51.95144301978871,
+      "q4_tps": 615.9597912960945
+    },
+    {
+      "B": 512,
+      "mode": "Prefill (T=512)",
+      "bf16_ms": 381.70704495860264,
+      "bf16_tps": 1341.3428092623442,
+      "q4_ms": 300.78762595076114,
+      "q4_tps": 1702.1976831048703
+    }
+  ]
+}

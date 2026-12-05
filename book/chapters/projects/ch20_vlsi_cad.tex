@@ -1,0 +1,274 @@
+% Suggested project for ch20_vlsi_cad: static timing analysis on a levelized DAG.
+\suggestedproject{Static Timing Analysis over a Levelized Graph}\label{proj:ch20_vlsi_cad}
+
+In this project we build a static timing analyzer (STA) whose two passes run on
+the GPU. Every step of the flow in Figure~\ref{fig:ch20flow}, from synthesis to
+sign-off, asks the same question many thousands of times: is every path from a
+register or an input to a register or an output short enough for the clock?
+Static timing analysis answers it without simulation, by a longest-path
+computation over the directed acyclic graph of the netlist, and it is
+therefore the natural companion of the gate simulator of this chapter. The data
+structure is the same levelized graph as in Figure~\ref{fig:ch20levels}; only
+the operation changes, from AND on words to \emph{max} and \emph{plus} on
+delays. It is interesting to observe that the lessons of
+Table~\ref{tab:ch20gatesim} (the GPU needs width, and small levels are launch
+bound) apply to timing just as they apply to simulation, and a large part of
+this project consists of finding the width.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A forward (arrival-time) and a backward (required-time) pass over
+a levelized timing graph on the GPU, producing the slack of every node, the
+worst and total negative slack, and the critical path, for one corner and for
+many corners or Monte Carlo samples at once.
+\item[Builds on.] Figure~\ref{fig:ch20levels} and the level kernel of this
+chapter, the compressed sparse row graphs of Chapter~\ref{ch:graphs}
+(Figure~\ref{fig:ch11-repr}), and the launch costs of
+Table~\ref{tab:gpu-launch}.
+\item[Axes.] \exArch{} \exProg{} \exAlgo{}
+\item[Deliverables.] A CPU reference and a GPU analyzer, built from one source
+where possible; a generator of synthetic timing graphs; a short report with the
+time per pass against graph size and against the number of scenarios, and the
+crossover at which the GPU wins.
+\item[How to check.] Bitwise agreement of arrival and required times between
+the CPU and GPU builds; brute-force path enumeration on small graphs; the
+identity that the slack along the critical path equals the worst slack.
+\item[Effort and hardware.] Two to three weeks; any recent NVIDIA GPU, with
+the CPU build as a fallback.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+Consider a combinational netlist between launching and capturing registers. We
+form the \emph{timing graph} $G = (V, E)$, whose nodes are the pins of the cells
+and whose edges are the timing arcs: a \emph{cell arc} from each input pin of a
+cell to its output pin, and a \emph{net arc} from the driver of a net to each
+of its sinks. Each arc $(u, v)$ carries a delay $d(u, v)$. The sources of the
+graph are the primary inputs and the register outputs, whose arrival times are
+given (zero, or the clock-to-output delay); the sinks are the primary outputs
+and the register inputs, whose required times are given (the clock period less
+the setup time). The \emph{arrival time} of a node is the latest time at which
+its signal can settle,
+\[
+  \mathrm{AT}(v) = \max_{(u, v) \in E} \bigl(\mathrm{AT}(u) + d(u, v)\bigr),
+\]
+and the \emph{required time} is the latest time at which it may settle without
+making any sink late,
+\[
+  \mathrm{RT}(u) = \min_{(u, v) \in E} \bigl(\mathrm{RT}(v) - d(u, v)\bigr).
+\]
+The \emph{slack} $\mathrm{S}(v) = \mathrm{RT}(v) - \mathrm{AT}(v)$ is negative
+exactly on the nodes which lie on a path that is too slow. The worst negative
+slack (WNS) is the smallest slack, and the total negative slack (TNS) is the
+sum of the negative slacks over the sinks. Both recurrences are dynamic
+programs over a DAG, and they can be evaluated in any order consistent with
+the edges. Thus, if we levelize the graph as in Figure~\ref{fig:ch20levels},
+the forward pass is one launch per level in increasing order and the backward
+pass one launch per level in decreasing order, and within a level every node is
+independent. A small example is worked out in
+Figure~\ref{proj:ch20_vlsi_cad:fig:dag}.
+
+In a real analyzer the delay is not a constant. The Liberty format describes a
+cell arc by tables (the nonlinear delay model, NLDM) which give the delay and
+the output transition time (slew) as functions of the input slew and the output
+load, looked up by bilinear interpolation. A node then carries a pair (arrival
+time, slew), the rising and falling transitions are propagated separately (an
+inverting arc maps a falling input to a rising output), and the slew travels
+with the arrival time, usually as a maximum over the fanins. None of this
+changes the structure of the computation; it makes each node more expensive
+and each record wider.
+
+Variation adds the dimension which the GPU needs. A design is signed off at
+several \emph{corners} (of process, voltage and temperature), and statistical
+analysis replaces each delay by a random variable; in its Monte Carlo form we
+draw $K$ samples of every delay and propagate $K$ arrival times per node. These
+$K$ values are independent lanes in exactly the sense of the 64 stimuli of this
+chapter, and they turn a level of a few hundred nodes into a few hundred
+times~$K$ items of work.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[
+  nd/.style={draw=black!70, circle, fill=hostc, inner sep=1pt, minimum size=6.5mm, font=\scriptsize},
+  lab/.style={font=\scriptsize, fill=white, inner sep=1pt}]
+  \foreach \n/\y in {a/2.4, b/1.2, c/0} \node[nd, fill=memc] (\n) at (0,\y) {$\n$};
+  \node[nd] (g1) at (2.6,2.0) {$g_1$};
+  \node[nd] (g2) at (2.6,0.6) {$g_2$};
+  \node[nd] (g3) at (5.2,2.0) {$g_3$};
+  \node[nd] (g4) at (5.2,0.2) {$g_4$};
+  \draw[flow] (a) -- node[lab, pos=0.5] {2} (g1);
+  \draw[flow] (b) -- node[lab, pos=0.4] {2} (g1);
+  \draw[flow, accent, very thick] (b) -- node[lab, pos=0.4, text=black] {3} (g2);
+  \draw[flow, accent, very thick] (c) -- node[lab, pos=0.5, text=black] {3} (g2);
+  \draw[flow] (g1) -- node[lab] {1} (g3);
+  \draw[flow] (g2) -- node[lab, pos=0.45] {1} (g3);
+  \draw[flow, accent, very thick] (g2) -- node[lab, text=black] {4} (g4);
+  \draw[flow] (c) to[bend right=25] node[lab] {4} (g4);
+  \node[note, left=1mm of a] {0\,/\,5};
+  \node[note, left=1mm of b, text=accent] {0\,/\,1};
+  \node[note, left=1mm of c, text=accent] {0\,/\,1};
+  \node[note, above=1mm of g1] {2\,/\,7};
+  \node[note, above left=0.5mm and 0mm of g2, text=accent] {3\,/\,4};
+  \node[note, above=1mm of g3] {4\,/\,8};
+  \node[note, right=1mm of g4, text=accent] {7\,/\,8};
+  \foreach \x/\l in {0/level 0, 2.6/level 1, 5.2/level 2} \node[note] at (\x,3.1) {\l};
+  \begin{scope}[xshift=7.9cm, yshift=0.2cm]
+    \node[note, anchor=west] at (-0.3,2.75) {fanin CSR of level 2};
+    \foreach \v/\i in {$g_3$/0, $g_4$/1} \node[box, fill=devc, minimum width=7mm] at (0.75*\i+0.4,2.2) {\v};
+    \node[note, anchor=east] at (0,2.2) {nodes};
+    \foreach \v/\i in {0/0, 2/1, 4/2} \node[box, fill=memc, minimum width=7mm] at (0.75*\i+0.4,1.45) {\v};
+    \node[note, anchor=east] at (0,1.45) {ptr};
+    \foreach \v/\i in {$g_1$/0, $g_2$/1, $g_2$/2, $c$/3} \node[box, fill=memc, minimum width=7mm] at (0.75*\i+0.4,0.7) {\v};
+    \node[note, anchor=east] at (0,0.7) {src};
+    \foreach \v/\i in {1/0, 1/1, 4/2, 4/3} \node[box, fill=memc, minimum width=7mm] at (0.75*\i+0.4,-0.05) {\v};
+    \node[note, anchor=east] at (0,-0.05) {delay};
+  \end{scope}
+\end{tikzpicture}
+\caption{A levelized timing graph with arc delays. Each node is annotated with
+its arrival and required time, AT\,/\,RT, for a required time of 8 at the
+outputs $g_3$ and $g_4$. The critical paths $b \to g_2 \to g_4$ and
+$c \to g_2 \to g_4$ (thick) have slack 1. On the right are the fanin arrays
+which the forward kernel reads for level~2.}
+\label{proj:ch20_vlsi_cad:fig:dag}
+\end{figure}
+
+\projectpart{The Problem}
+
+Write a program which reads a timing graph, levelizes it, and computes
+$\mathrm{AT}$, $\mathrm{RT}$ and $\mathrm{S}$ for every node and every one of
+$K$ scenarios, together with the WNS, the TNS and one critical path per
+scenario. The input is either a synthetic graph from your own generator (with
+$n$ from $10^4$ to $10^7$ nodes, fanins of one to four, and a controllable
+depth from 20 to 2{,}000 levels) or a real netlist; the ISCAS-85 circuits,
+with unit or fanout-dependent delays, are a convenient start. The scenarios are
+either a handful of corners, each scaling the delays by its own factors, or
+$K = 64$ to $1{,}024$ Monte Carlo samples, in which each arc delay is its
+nominal value times $(1 + \sigma Z)$, with $Z$ drawn from a counter-based
+generator keyed by the arc and the sample. Times are single-precision floats.
+The program reports the time of the forward and backward passes separately
+from the time of reading and levelizing, which stays on the host.
+
+\projectpart{Getting Started}
+
+Begin on the CPU. Levelize with Kahn's algorithm (repeatedly remove the nodes
+whose fanins have all been removed; the round in which a node is removed is its
+level), then renumber the nodes so that each level is a contiguous range. This
+renumbering is worth doing carefully, since it makes the values of one level a
+contiguous block of memory and tends to put the fanins of a node close to it,
+which is the node-numbering remark of this chapter in another guise. Store the
+fanins in compressed sparse row form for the forward pass, and the fanouts in a
+second CSR array for the backward pass; each arc record carries its delay, or
+$K$ delays.
+
+On the device we use the \emph{pull} form, in which the thread responsible for
+node $v$ reads its fanins and writes only $\mathrm{AT}(v)$. The alternative,
+in which each arc pushes into its sink with an atomic maximum, needs no fanin
+array, but it serializes on nodes of high fanin and, for floats, needs the
+usual trick of reinterpreting nonnegative floats as integers; I suggest that
+you try it only as an experiment. We lay the arrival times out as
+\code{at[node * K + k]}, so that the $K$ scenarios of one node are contiguous
+and the threads of a warp read consecutive addresses:
+
+\begin{lstlisting}[style=cuda]
+// thread (i, k): node i of this level, scenario k; levels are contiguous ranges
+__global__ void fwd_level(float *at, int first, int count, int K,
+                          const int *ptr, const int *src, const float *dly) {
+  long t = (long)blockIdx.x * blockDim.x + threadIdx.x;
+  if (t >= (long)count * K) return;
+  int v = first + (int)(t / K), k = (int)(t % K);
+  float a = -INFINITY;
+  for (int e = ptr[v]; e < ptr[v + 1]; e++)
+    a = fmaxf(a, at[(size_t)src[e] * K + k] + dly[(size_t)e * K + k]);
+  at[(size_t)v * K + k] = a;
+}
+// host: initialize the sources, then for (l = 1; l < L; l++) launch
+// fwd_level<<<(count[l] * K + 255) / 256, 256>>>(at, first[l], count[l], K, ...)
+\end{lstlisting}
+
+The backward kernel is the mirror image, with the fanout array, \code{fminf}
+and a subtraction, launched over the levels in decreasing order. The critical
+path is traced on the host afterwards, starting from the worst sink and
+following at each node a fanin $u$ for which $\mathrm{AT}(u) + d(u,v)$ equals
+$\mathrm{AT}(v)$. Note that a maximum of sums involves no rounding which
+depends on the order of the fanins, so the CPU and GPU arrival times must
+agree bit for bit; if they do not, look first for a compiler which has
+contracted an expression of your delay calculation into an FMA.
+
+Expect three pitfalls. A deep and narrow graph (a ripple-carry adder, say) has
+thousands of levels of a few nodes each, and with $K = 1$ it will be launch
+bound exactly as the small design of Table~\ref{tab:ch20gatesim} was. A few
+nodes of very high fanin (a clock enable, a reset) make one thread of a level
+much slower than the others. Finally, with $K$ samples per arc the delays
+become the largest array in the program, and it may be cheaper to regenerate
+them from the counter-based generator inside the kernel than to read them,
+which is worth measuring.
+
+\projectpart{Milestones}
+
+\begin{enumerate}
+\item A generator, a reader for one real format, Kahn levelization and a CPU
+reference of both passes; the WNS, the TNS and the critical path for the graph
+of Figure~\ref{proj:ch20_vlsi_cad:fig:dag} and for the ISCAS-85 circuits.
+\item The GPU forward and backward passes with $K = 1$, one launch per level;
+the time per pass against $n$ and against the depth, compared with all the
+threads of the host.
+\item $K$ scenarios as lanes, with the delays read from memory and with the
+delays regenerated in the kernel; the time per node and scenario as $K$ grows
+from 1 to 1{,}024.
+\item Fewer launches: capture the sequence of level launches in a CUDA graph,
+or let a single block process a run of consecutive narrow levels with
+\code{\_\_syncthreads()} between them; report the gain for deep graphs.
+\item The NLDM delay model with rise and fall times and slew propagation, the
+tables being shared by all instances of a cell type and kept in shared memory.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+On graphs of up to a few hundred nodes, enumerate every source-to-sink path on
+the CPU and verify that the longest one ending at each sink equals its arrival
+time, and that the path you traced is one of the longest. Check that the slack
+is constant along the traced path and equal to the WNS, and that no node has a
+smaller slack. Require bitwise agreement of all arrival and required times
+between the CPU and GPU builds for the constant-delay model. For the Monte
+Carlo mode, check that the mean and the standard deviation of the arrival time
+at the end of a chain of $m$ identical arcs approach $m d$ and
+$\sqrt{m}\,\sigma d$; this holds exactly for a chain, since there is no
+maximum to skew the distribution. If you have the open-source OpenSTA program
+at hand, compare your NLDM results with it on one ISCAS-85 circuit.
+
+\projectpart{Extensions}
+
+\begin{itemize}
+\item \emph{Incremental timing.} After a gate is resized, only its fanout cone
+(forward) and its fanin cone (backward) change. Propagate the change as a
+frontier over the levels, in the manner of the frontier computations of
+Chapter~\ref{ch:graphs}, and compare its cost with that of a full pass.
+\item \emph{Timing as a max-plus product.} A level update is a sparse
+matrix-vector product in the $(\max, +)$ semiring. Compare your pull kernel
+with the SpMV variants of Section~\ref{sp:spmv} on graphs with a skewed fanout
+distribution.
+\item \emph{Levelization on the device.} For netlists of tens of millions of
+nodes the host levelization dominates. Implement Kahn's algorithm as a
+frontier computation with atomic in-degree counters and a compaction per
+round; the split-and-scan machinery of Section~\ref{sp:radix} supplies the
+compaction.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}
+\item R.~B.~Hitchcock, G.~L.~Smith and D.~D.~Cheng, ``Timing analysis of
+computer hardware'', \emph{IBM Journal of Research and Development}, 26(1),
+1982. The block-oriented longest-path formulation used by analyzers ever since.
+\item S.~Sapatnekar, \emph{Timing}, Kluwer Academic Publishers, 2004. Delay
+models, static and statistical analysis, in one volume.
+\item T.-W.~Huang and M.~D.~F.~Wong, ``OpenTimer: a high-performance timing
+analysis tool'', \emph{Proceedings of the IEEE/ACM International Conference on
+Computer-Aided Design (ICCAD)}, 2015. An open-source analyzer with incremental
+timing, useful as a second reference.
+\item Z.~Guo, T.-W.~Huang and Y.~Lin, ``GPU-accelerated static timing
+analysis'', \emph{Proceedings of the IEEE/ACM International Conference on
+Computer-Aided Design (ICCAD)}, 2020. Levelized propagation with NLDM delays on
+a GPU.
+\end{itemize}

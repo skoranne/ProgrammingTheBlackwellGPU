@@ -1,0 +1,235 @@
+\suggestedproject{A Bit-Sliced Sorting-Network Verifier}\label{proj:px05_sass}
+
+A sorting network is a fixed sequence of compare-exchange operations on $n$
+channels, chosen in advance and independent of the data; it is the kind of
+sorting a GPU likes, since every thread executes the same instructions. To show
+that a given network really sorts, it is enough, by the \emph{zero-one
+principle}, to show that it sorts every one of the $2^n$ sequences of zeros and
+ones. On zeros and ones a comparator becomes a pair of logical operations, the
+minimum an \code{and} and the maximum an \code{or}, so that one 64-bit word can
+carry the same channel of 64 different test inputs, and a whole network is
+applied to 64 inputs by a few dozen bitwise instructions. This technique is
+called \emph{bit slicing}. In this project we build such a verifier, run it for
+networks of up to 32 or more channels, and then read its SASS, where the
+compiler's treatment of chains of logical operations is unusually easy to see;
+the GPU has a single instruction, \code{LOP3}, which computes \emph{any}
+Boolean function of three inputs, and much of the interest lies in how the
+compiler maps our \code{and}s and \code{or}s onto it.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A GPU program which decides whether a comparator network on $n$
+  channels sorts, by testing all $2^n$ zero-one inputs with bit-sliced
+  arithmetic, reports the number of failing inputs and the smallest one, and
+  whose inner loop is understood instruction by instruction in SASS.
+\item[Builds on.] This chapter's workflow for cleaning and counting SASS, the
+  divergence discussion of Section~\ref{sec:px01-div}, and the constant-memory
+  results of Table~\ref{tab:px02-min}.
+\item[Axes.] \exAlgo{} \exArch{} \exProg{}
+\item[Deliverables.] A network generator (Batcher's networks and a few known
+  small ones), the verifier, a table of verification times for $n$ from 16 to
+  32 or beyond, and an annotated SASS listing of the inner loop with its
+  \code{LOP3} count per comparator.
+\item[How to check.] A CPU brute force on integer inputs for small $n$; known
+  sorting and non-sorting networks; the effect of deleting a comparator.
+\item[Effort and hardware.] Two weeks; any recent NVIDIA GPU. A CPU version
+  with the same bit slicing runs anywhere, and the SASS can be read with
+  \code{nvcc} alone.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+A comparator $[i{:}j]$ with $i<j$ replaces $(x_i, x_j)$ by
+$(\min(x_i,x_j), \max(x_i,x_j))$. A network is a list of comparators, and it
+\emph{sorts} if for every input the output satisfies
+$x_0 \le x_1 \le \dots \le x_{n-1}$. The zero-one principle (Knuth, Vol.~3,
+Sec.~5.3.4) states that a network sorts all inputs if and only if it sorts all
+$2^n$ inputs of zeros and ones. The proof is short: if a network maps some input
+$x$ to an unsorted output, then applying a monotone function $f$ to every
+element commutes with every comparator, and the choice
+$f(v) = [v \ge t]$ for a suitable threshold $t$ turns the unsorted output into
+an unsorted zero-one output, produced from the zero-one input $f(x)$.
+
+On bits, $\min$ is $\wedge$ and $\max$ is $\vee$. Let $w_i$ be a word whose bit
+$b$ is channel $i$ of test input number $b$. A comparator is then
+\[
+  w_i' = w_i \wedge w_j, \qquad w_j' = w_i \vee w_j ,
+\]
+and the output is sorted for input $b$ unless some channel $i$ holds a 1 and channel $i+1$ a 0,
+so that
+\[
+  \mathit{bad} = \bigvee_{i=0}^{n-2} \left( w_i \wedge \neg w_{i+1} \right)
+\]
+has bit $b$ set exactly for the failing inputs. Generating the inputs is cheap.
+Number the inputs $v = 64k + b$ and let channel $i$ carry bit $i$ of $v$; for
+$i < 6$ the word is a constant ($\mathtt{0xAAAA\ldots}$,
+$\mathtt{0xCCCC\ldots}$, $\mathtt{0xF0F0\ldots}$, and so on), and for $i \ge 6$
+it is all ones or all zeros according to bit $i-6$ of $k$.
+Figure~\ref{proj:px05_sass:fig:slice} shows a network on four channels and its
+sixteen inputs as four words.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\footnotesize, >=Stealth]
+  % network
+  \foreach \i in {0,...,3} {
+    \draw (0,-\i*0.6) -- (4.2,-\i*0.6);
+    \node[left] at (0,-\i*0.6) {$x_{\i}$};
+  }
+  \foreach \x/\a/\b in {0.8/0/1, 0.8/2/3, 1.8/0/2, 2.4/1/3, 3.3/1/2} {
+    \draw[thick] (\x,-\a*0.6) -- (\x,-\b*0.6);
+    \fill (\x,-\a*0.6) circle (2pt); \fill (\x,-\b*0.6) circle (2pt);
+  }
+  \node[align=center, font=\scriptsize] at (2.1,-2.35) {five comparators;\\min goes up, max goes down};
+  % bit-sliced words
+  \begin{scope}[xshift=5.6cm]
+    \foreach \i in {0,...,3} {
+      \node[left, font=\scriptsize] at (0,-\i*0.6) {$w_{\i}$};
+      \foreach \b in {0,...,15} {
+        \pgfmathtruncatemacro{\bit}{mod(floor(\b/2^\i),2)}
+        \pgfmathtruncatemacro{\shade}{40*\bit}
+        \node[draw=black!40, fill=series1!\shade, minimum size=3.6mm, inner sep=0pt,
+              font=\scriptsize] at (0.25+\b*0.4,-\i*0.6) {\bit};
+      }
+    }
+    \foreach \b in {0,5,10,15}
+      \node[font=\scriptsize] at (0.25+\b*0.4,0.45) {$b{=}\b$};
+    \draw[->] (6.4,-2.35) -- (0.1,-2.35);
+    \node[font=\scriptsize, fill=white] at (3.25,-2.35) {bit $b$ of word $w_i$ is channel $i$ of input $b$};
+  \end{scope}
+\end{tikzpicture}
+\caption{Left: a sorting network on four channels with five comparators,
+drawn in Knuth's notation, with time running from left to right. Right: all
+sixteen zero-one inputs of the network packed into four 16-bit words; column $b$
+is the input whose channel $i$ is bit $i$ of $b$. Applying the network to the
+words, with \code{and} for the upper and \code{or} for the lower output of each
+comparator, tests all sixteen inputs at once.}
+\label{proj:px05_sass:fig:slice}
+\end{figure}
+
+\projectpart{The Problem}
+
+Given a network on $n$ channels as a list of comparators, decide whether it
+sorts; if it does not, report the number of failing zero-one inputs and the
+smallest one. The test networks are Batcher's odd-even merge sort and bitonic
+sort for $n = 16$ and $32$ (they sort, with 63 and 80 comparators for $n=16$,
+and 191 and 240 for $n=32$), Batcher's merge exchange (Knuth's Algorithm M of
+Sec.~5.2.2) for $n$ that are not powers of two, the 60-comparator network on 16
+channels given in Knuth's Sec.~5.3.4, and every network obtained from these by
+deleting one comparator. Time the verification for $n$ from 16 up to the
+largest $n$ you can afford; each additional channel doubles the work.
+
+\projectpart{Getting Started}
+
+The channel words must stay in registers, and that requires every index into the
+array of words to be a compile-time constant. A network read at run time from a
+list in memory cannot satisfy this, because $w[i]$ with a variable $i$ forces the
+array into local memory. Therefore generate the code: a small script turns the
+comparator list into a sequence of \code{CMPX(w, i, j)} macro calls, which is
+compiled into the kernel (at build time, or at run time with NVRTC). A sketch
+is as follows:
+
+\begin{lstlisting}[style=cuda]
+#define CMPX(w, i, j) { uint64_t t = w[i] & w[j]; w[j] |= w[i]; w[i] = t; }
+constexpr int N = NCHANNELS;          // >= 6; NETWORK(w) is generated
+__global__ void verify(uint64_t kmax, unsigned long long *nbad,
+                       unsigned long long *first)
+{
+  const uint64_t M[6] = {0xAAAAAAAAAAAAAAAAull, 0xCCCCCCCCCCCCCCCCull,
+                         0xF0F0F0F0F0F0F0F0ull, 0xFF00FF00FF00FF00ull,
+                         0xFFFF0000FFFF0000ull, 0xFFFFFFFF00000000ull};
+  for (uint64_t k = blockIdx.x * (uint64_t)blockDim.x + threadIdx.x; k < kmax;
+       k += (uint64_t)gridDim.x * blockDim.x) {          // kmax = 2^(N-6)
+    uint64_t w[N];
+#pragma unroll
+    for (int i = 0; i < N; ++i)
+      w[i] = i < 6 ? M[i] : (((k >> (i - 6)) & 1) ? ~0ull : 0ull);
+    NETWORK(w)
+    uint64_t bad = 0;
+#pragma unroll
+    for (int i = 0; i + 1 < N; ++i) bad |= w[i] & ~w[i + 1];
+    if (bad) {                                           // rare for a sorter
+      atomicAdd(nbad, (unsigned long long)__popcll(bad));
+      atomicMin(first, k * 64 + (__ffsll(bad) - 1));
+    }
+  }
+}
+\end{lstlisting}
+
+\noindent Since the GPU's integer units are 32 bits wide, each 64-bit
+\code{and} or \code{or} becomes two instructions; try 32-bit words as well
+(five constant masks, and the rest selected by bits of $k$), and compare.
+Before you time anything, predict the instruction count: the network needs
+$2c$ logical operations per word for $c$ comparators, and the check $n-1$ more.
+Then read the SASS. The term $\mathit{bad} \mathrel{|}= w_i \wedge \neg w_{i+1}$
+is a function of three inputs and should become one \code{LOP3}; with the PTX
+convention for \code{lop3.b32}, in which the three operands are represented by
+the truth tables $\mathtt{0xF0}$, $\mathtt{0xCC}$ and $\mathtt{0xAA}$, its
+immediate is
+$\mathtt{0xF0} \mathrel{|} (\mathtt{0xCC} \mathrel{\&} \mathord{\sim}\mathtt{0xAA}) = \mathtt{0xF4}$,
+although the SASS may list the operands in another order and hence show a
+permuted value. Find out also whether the compiler merges consecutive
+comparators into three-input functions, which would bring the count below
+$2c$.
+
+\projectpart{Milestones}
+\begin{enumerate}\setlength{\itemsep}{1pt}
+\item A network generator and file format; a CPU verifier which tests all
+  $2^n$ zero-one inputs one at a time, for $n \le 20$.
+\item A bit-sliced CPU verifier with 64-bit words, checked against the first.
+\item The GPU kernel with generated code, checked against the CPU on all test
+  networks for $n \le 24$, and timed up to $n = 32$ or more.
+\item The SASS of the inner loop, cleaned with \code{px05\_sass\_clean.py};
+  a count of \code{LOP3} instructions per comparator, compared with $2c + n - 1$
+  per word, and an estimate of the time from the instruction count and the
+  issue rate of your GPU.
+\item A variant which reads the comparator list from constant memory at run
+  time; explain from its SASS and from Table~\ref{tab:px02-min} why it is
+  slower, and by how much.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Batcher's networks and the 60-comparator network must be reported as sorting,
+with zero failing inputs. Deleting a comparator from a network of minimum size
+must always produce a failure (otherwise a smaller network would exist), and
+for Batcher's networks you will find out how many deletions do; for every
+failing case, the reported
+smallest failing input, decoded from $64k + b$, must actually fail when you
+apply the network to it on the CPU, and the number of failing inputs must agree
+with the one-at-a-time CPU verifier for $n \le 20$. For the opposite direction,
+check that a sorting network also sorts a few million random integer inputs; this
+is a necessary condition only, which is the point of the zero-one principle.
+Finally, note that the kernel has almost no memory traffic, so that its time
+should scale exactly as $2^n$ times the number of instructions per word; a
+deviation from that line is something to explain.
+
+\projectpart{Extensions}
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item Prune the inputs: a prefix of the network maps the $2^n$ inputs onto far
+  fewer distinct outputs. Verify by propagating the set of reachable zero-one
+  vectors, as the searches for optimal networks do.
+\item Search for small networks, for example of minimum depth for $n \le 10$,
+  using the verifier as the inner loop of a randomized or exhaustive search;
+  this is the subject of Section~\ref{sp:sortnet}.
+\item Use the same bit slicing to verify other fixed circuits on all inputs,
+  such as adders and multipliers of a few bits, and compare with the
+  bit-parallel logic simulation of Chapter~\ref{ch:power}.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item D.~E.~Knuth, \emph{The Art of Computer Programming}, Vol.~3,
+  \emph{Sorting and Searching}, 2nd ed., Addison-Wesley, 1998. Section 5.3.4
+  on networks for sorting, with the zero-one principle and the known small
+  networks, and Section 5.2.2 for Batcher's merge exchange.
+\item K.~E.~Batcher, \emph{Sorting Networks and Their Applications}, Proc.\
+  AFIPS Spring Joint Computer Conference, vol.~32, 1968. The odd-even merge
+  and bitonic networks.
+\item M.~Codish, L.~Cruz-Filipe, M.~Frank and P.~Schneider-Kamp,
+  \emph{Sorting Nine Inputs Requires Twenty-Five Comparisons}, Journal of
+  Computer and System Sciences 82(3), 2016. How a computer search with pruning
+  settles the minimum size of small networks.
+\item NVIDIA, \emph{Parallel Thread Execution ISA}. The instruction
+  \code{lop3.b32} and the encoding of its lookup table.
+\end{itemize}

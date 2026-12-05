@@ -1,0 +1,249 @@
+\suggestedproject{A Test-Driven GPU Port of Burgers' Equation}\label{proj:ch07_environment}
+
+In this chapter we described the tools; in this project we put them to work on a
+small numerical code, written test first. The code solves the inviscid Burgers
+equation in one dimension, the simplest equation in which smooth data steepen
+into a shock, with two classical finite-difference schemes, a first-order upwind
+(Godunov) scheme and the second-order Lax--Wendroff scheme. The numerical
+content is modest, and deliberately so. The emphasis lies on the discipline which
+the chapter recommends: one source with a CPU and a GPU build
+(Fig.~\ref{ch07:fig:builds}), a check value in every run, a set of regression
+tests which the code must pass after every change, the sanitizers of the toolkit,
+and a continuous-integration job which runs the tests without anyone having to
+remember to. In my experience a numerical code without such tests is wrong in
+some way that nobody has yet noticed, and Burgers' equation, which has exact
+solutions both before and after the shock forms, is an ideal place to learn the
+habit.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A small, fully tested solver for $u_t + (u^2/2)_x = 0$ on a periodic
+  interval, built from one source for the CPU and the GPU, whose tests check
+  conservation, convergence order, the shock speed and CPU--GPU agreement, and
+  which runs under \code{compute-sanitizer} and in CI.
+\item[Builds on.] Chapter~\ref{ch:environment}: the two builds of one source
+  (Fig.~\ref{ch07:fig:builds}), the toolchains of Table~\ref{ch07:tab:tools},
+  the debugging and profiling tools; the floating-point caveats of
+  Chapter~\ref{ch:foundations}.
+\item[Axes.] \exProg{} \exAlgo{}
+\item[Deliverables.] The solver, a test suite (a test driver or a framework such
+  as GoogleTest or Catch2), a \code{Makefile} or CMake target that runs it, a CI
+  configuration, the sanitizer logs, and a short report with a convergence table
+  and plots of the solution before and after the shock.
+\item[How to check.] The exact solution by characteristics before the shock, the
+  Rankine--Hugoniot shock speed and the rarefaction fan after it; discrete
+  conservation; the CPU build as the reference for the GPU build.
+\item[Effort and hardware.] Two weeks; any recent NVIDIA GPU, and the whole project
+  except the GPU tests runs on a CPU alone.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+The inviscid Burgers equation in conservation form is
+\begin{equation}
+  \frac{\partial u}{\partial t} + \frac{\partial f(u)}{\partial x} = 0,
+  \qquad f(u) = \tfrac12 u^2 .
+  \label{proj:ch07_environment:eq:burgers}
+\end{equation}
+Along a characteristic $x = x_0 + u_0(x_0)\,t$ the solution is constant,
+$u = u_0(x_0)$, so that faster parts of the wave overtake slower ones. For the
+initial value $u_0(x) = \sin 2\pi x$ on the periodic interval $[0,1)$ the
+characteristics first cross at the breaking time
+$t_b = -1/\min_x u_0'(x) = 1/(2\pi)$, at $x = 1/2$
+(Fig.~\ref{proj:ch07_environment:fig:char}); before $t_b$ the solution is smooth
+and given implicitly by $u = u_0(x - u\,t)$, while after $t_b$ it contains a
+shock. A discontinuity between the states $u_L$ and $u_R$ moves with the speed
+given by the Rankine--Hugoniot condition,
+\begin{equation}
+  s = \frac{f(u_L)-f(u_R)}{u_L-u_R} = \frac{u_L+u_R}{2},
+\end{equation}
+and it is admissible (an entropy-satisfying shock) only if $u_L > u_R$. If
+$u_L < u_R$, the solution of the Riemann problem is instead a rarefaction fan,
+$u = x/t$ for $u_L t < x < u_R t$.
+
+We discretize on $N$ cells of width $\Delta x = 1/N$ with time step $\Delta t$,
+and write $\lambda = \Delta t/\Delta x$. A conservative scheme updates
+\begin{equation}
+  u_i^{n+1} = u_i^n - \lambda\bigl(F_{i+1/2} - F_{i-1/2}\bigr),
+  \label{proj:ch07_environment:eq:cons}
+\end{equation}
+and the two schemes differ only in the numerical flux. The Godunov flux for a
+convex $f$ with its minimum at $u=0$ is
+$F^{G}_{i+1/2} = \max\bigl(f(\max(u_i,0)),\, f(\min(u_{i+1},0))\bigr)$; it is
+first-order accurate, total-variation diminishing, and it picks the entropy
+solution. The two-step (Richtmyer) Lax--Wendroff scheme computes
+\begin{equation}
+  u_{i+1/2}^{n+1/2} = \tfrac12\bigl(u_i^n + u_{i+1}^n\bigr)
+  - \tfrac{\lambda}{2}\bigl(f(u_{i+1}^n) - f(u_i^n)\bigr), \qquad
+  F^{LW}_{i+1/2} = f\bigl(u_{i+1/2}^{n+1/2}\bigr),
+\end{equation}
+which is second-order accurate on smooth solutions and oscillates near shocks.
+Both schemes are stable under the CFL condition $\lambda\max_i|u_i^n| \le 1$,
+and both conserve $\sum_i u_i$ exactly in exact arithmetic on a periodic grid,
+since the fluxes telescope.
+
+\projectpart{The Problem}
+
+Write a solver with the interface
+\code{step(u, unew, N, lambda, scheme)} and a driver that runs to a given time
+with a fixed CFL number $\nu = \lambda\max|u_0| = 0.8$. Build it as
+\code{burgers\_cpu} and \code{burgers\_gpu} from one source, as the suite does.
+The tests, which you write \emph{before} the corresponding code, must establish
+the following:
+\begin{enumerate}[label=(\alph*), itemsep=1pt]
+\item conservation of $\Delta x\sum_i u_i$ to within a few units of rounding per
+  step, for both schemes and both builds;
+\item the order of convergence in the $L^1$ norm at $t = 0.1 < t_b$ against the
+  characteristic solution, for $N = 128$ to $8192$: close to 1 for Godunov and to 2
+  for Lax--Wendroff;
+\item the shock position at $t = 0.5$ for $u_0 = \sin 2\pi x$, and the shock
+  speed for a Riemann problem with $u_L = 1$, $u_R = 0$ (on a non-periodic interval
+  with constant extrapolation at the ends);
+\item the rarefaction for $u_L = 0$, $u_R = 1$, and the absence of an expansion
+  shock with the Godunov flux;
+\item agreement of the GPU and CPU builds to a stated tolerance, and bit for bit
+  when both are built without contraction (\code{-fmad=false} and
+  \code{-ffp-contract=off}).
+\end{enumerate}
+
+\projectpart{Getting Started}
+
+Set up the repository before writing a line of the solver: a \code{Makefile}
+with the targets \code{cpu}, \code{gpu} and \code{test}, an empty test file whose
+single test fails, and a CI configuration which runs \code{make cpu test}. The
+hosted runners of most CI services have no GPU, so the CI job builds and tests
+the CPU build, and the GPU tests run on a machine of your own (a self-hosted
+runner, or a script you run before each commit). Then write the reference
+solution, since every test depends on it. For $x$ and $t<t_b$, solve
+$\xi + u_0(\xi)\,t = x$ for the foot $\xi$ of the characteristic by Newton's
+method, starting from $\xi = x$; the derivative $1 + u_0'(\xi)\,t$ stays positive
+before the breaking time, and $u(x,t) = u_0(\xi)$. Compare cell averages, not
+point values, or you will lose an order of accuracy in test (b) for no good
+reason (a Gauss rule of three points per cell is enough).
+
+The core of the solver is one function marked \code{HD}, which computes the new
+value of one cell from its neighbors, called from an OpenMP loop on the host and
+from a kernel on the device, in the style of the suite:
+
+\begin{lstlisting}[style=cuda]
+HD static inline double flux_godunov(double ul, double ur) {
+  double a = ul > 0 ? ul : 0, b = ur < 0 ? ur : 0;
+  return fmax(0.5 * a * a, 0.5 * b * b);
+}
+HD static inline double cell_update(const double *u, int i, int N,
+                                    double lam) {
+  int im = (i + N - 1) % N, ip = (i + 1) % N;     // periodic neighbors
+  return u[i] - lam * (flux_godunov(u[i], u[ip]) - flux_godunov(u[im], u[i]));
+}
+\end{lstlisting}
+
+\noindent Keep the time step out of the kernel. The host computes $\max|u|$ (a
+reduction, on the device for the GPU build) and with it $\Delta t$, and the last
+step is shortened so as to land exactly on the requested time; an off-by-one in
+the final step is the most common reason why a convergence test reports an order
+of 0.9 where 1 was expected.
+
+A few pitfalls are worth knowing in advance. The tempting ``upwind'' flux which
+chooses $f(u_i)$ or $f(u_{i+1})$ by the sign of $(u_i+u_{i+1})/2$ (the
+Murman--Roe flux) is conservative but admits a stationary expansion shock for
+$u_L = -1$, $u_R = 1$, and test (d) exists to catch it. Lax--Wendroff produces
+overshoots at the shock which do not shrink with $N$; a test on the maximum norm
+after $t_b$ would therefore fail for a correct code, and only $L^1$ tests make
+sense there. Finally, \code{compute-sanitizer --tool memcheck} finds the
+out-of-range thread of a grid rounded up to whole blocks, and
+\code{--tool initcheck} finds a halo cell which was never written; run both on
+the GPU tests, and add \code{-fsanitize=address,undefined} to a debug CPU build.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[x=9cm, y=16cm]
+  \begin{scope}
+    \clip (0,0) rectangle (1,0.25);
+    \foreach \k in {0,...,40} {
+      \pgfmathsetmacro{\xo}{\k/40}
+      \pgfmathsetmacro{\xe}{\xo + 0.25*sin(360*\xo)}
+      \draw[series1!80, thin] (\xo,0) -- (\xe,0.25);
+    }
+    \draw[accent, very thick] (0.5,0.159) -- (0.5,0.25);
+  \end{scope}
+  \draw[black!70] (0,0) rectangle (1,0.25);
+  \draw[dashed, black!60] (0,0.159) -- (1,0.159);
+  \node[note, anchor=east] at (0,0.159) {$t_b = 1/2\pi$};
+  \node[note, anchor=east] at (0,0) {$t=0$};
+  \node[note, anchor=east] at (0,0.25) {$t=0.25$};
+  \foreach \x in {0,0.25,0.5,0.75,1} \node[note, below] at (\x,0) {$\x$};
+  \node[note, below=3mm] at (0.5,0) {$x$};
+  \node[note, accent, anchor=west, fill=white, inner sep=1pt] at (0.6,0.205) {shock};
+  % initial profile, drawn below the axis
+  \draw[gpudark, thick, domain=0:1, samples=60, yshift=-1.6cm]
+    plot (\x, {0.02*sin(360*\x)});
+  \node[note, anchor=east] at (0,-0.1) {$u_0 = \sin 2\pi x$};
+\end{tikzpicture}
+\caption{Characteristics $x = x_0 + t\sin 2\pi x_0$ of Burgers' equation on the
+periodic interval, for 41 starting points $x_0$. They first cross at $x=1/2$ at
+$t_b = 1/2\pi\approx0.159$; after that a shock sits at $x=1/2$, fed from both
+sides. The initial profile is sketched below the axis.}
+\label{proj:ch07_environment:fig:char}
+\end{figure}
+
+\projectpart{Milestones}
+
+\begin{enumerate}[itemsep=1pt]
+\item The repository skeleton, the CI job, and the reference solution with its own
+  tests (for instance, that Newton converges and that the result satisfies
+  $u = u_0(x-ut)$ to rounding).
+\item The CPU solver with the Godunov flux, passing tests (a), (b), (c) and (d).
+\item Lax--Wendroff, passing (a) and (b) with order two, and a documented failure
+  of the maximum-norm test after the shock which you then remove for a stated
+  reason.
+\item The GPU build: the kernel, the device reduction for $\max|u|$, and test (e);
+  then clean runs of \code{memcheck}, \code{racecheck} and \code{initcheck}.
+\item A regression test which stores the check value of a reference run in the
+  repository and fails when a later change alters it beyond the tolerance, with
+  a deliberately injected bug (an off-by-one in the periodic index, say) to show
+  that it fires.
+\item The report: the convergence table, plots of $u$ at $t = 0.1$ and $t = 0.5$
+  for both schemes, and a profile of the GPU run with \code{nsys}, showing where
+  the time goes for small $N$ (Chapter~\ref{ch:profiling}).
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+The tests are the check, and the point of this project is that they are written
+first. Beyond them, look at the plots. The Godunov solution at $t=0.5$ should show
+a shock spread over two or three cells with no overshoot, and the Lax--Wendroff
+solution a sharper shock with a trailing oscillation. The observed order is
+computed as $\log_2(e_N/e_{2N})$ from successive errors; for Godunov it
+approaches 1 only slowly, and for Lax--Wendroff it approaches 2 provided that the
+final time lies well before $t_b$. After the shock the $L^1$ error of both
+schemes converges at first order at best, which is a property of the problem and
+not of your code. Ask a fellow student to introduce a bug in your solver without
+telling you where, and see whether your tests find it.
+
+\projectpart{Extensions}
+
+\begin{itemize}[itemsep=1pt]
+\item Add a limiter (minmod or van Leer) to obtain a second-order TVD scheme,
+  and test that the total variation $\sum_i|u_{i+1}-u_i|$ never increases.
+\item Add viscosity, $u_t + uu_x = \nu u_{xx}$, and test against the exact
+  solution obtained from the Cole--Hopf transformation.
+\item Run the same test suite against a Julia or Fortran version of the solver
+  (Chapters~\ref{ch:juliajit} and \ref{ch:fortran}); the finite-volume project of
+  Section~\ref{sp:fvm} carries the method to the Euler equations in two
+  dimensions.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}[itemsep=1pt]
+\item R.~J. LeVeque, \emph{Numerical Methods for Conservation Laws}, Lectures in
+  Mathematics ETH Z\"urich, Birkh\"auser, 1992. Burgers' equation, entropy
+  conditions, and the Godunov and Lax--Wendroff schemes.
+\item R.~J. LeVeque, \emph{Finite Volume Methods for Hyperbolic Problems},
+  Cambridge University Press, 2002. The flux form of
+  Eq.~\ref{proj:ch07_environment:eq:cons}, limiters and convergence tests.
+\item P.~D. Lax and B.~Wendroff, \emph{Systems of conservation laws},
+  Communications on Pure and Applied Mathematics 13, 1960. The original scheme.
+\item NVIDIA, \emph{Compute Sanitizer} documentation. The \code{memcheck},
+  \code{racecheck}, \code{initcheck} and \code{synccheck} tools.
+\end{itemize}

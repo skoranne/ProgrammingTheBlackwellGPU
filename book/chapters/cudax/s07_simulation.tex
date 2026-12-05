@@ -35,7 +35,7 @@ statically typed subset of Python: scalars, the vector, matrix and quaternion
 types which simulation code needs (\code{wp.vec3}, \code{wp.mat33},
 \code{wp.quat}, \ldots), arrays of up to four dimensions which live on one
 device, loops, branches and user functions (\code{@wp.func}), atomics, and a
-library of geometric queries (hash grids for neighbour search, BVHs, meshes,
+library of geometric queries (hash grids for neighbor search, BVHs, meshes,
 volumes). The main API objects are few: \code{wp.array} (a typed buffer on a
 \emph{device}, either \code{"cuda:0"} or \code{"cpu"}), \code{wp.launch}
 with a launch dimension (one thread per index, as in \code{wp.tid()}),
@@ -152,7 +152,7 @@ Table~\ref{cudax:tab:warppdf}).}
 \item All GPU variants give identical histograms, as the last column of
   \code{warp\_pdf.log} records. The CPU histograms contain exactly the same
   number of pairs but are not bit-identical: at 8192 atoms, 88 of the
-  33{,}550{,}336 pairs fall into a neighbouring bin on the CPU, and against a
+  33{,}550{,}336 pairs fall into a neighboring bin on the CPU, and against a
   float64 computation 149 pairs move for the GPU and 131 for the CPU
   (\code{pdf\_diff.log}). Warp's CPU code and numpy differ from the GPU and
   from float64 by exactly the same counts, so the difference lies in how the GPU compiler rounds the distance
@@ -355,7 +355,7 @@ combines the features of $j$ with the spherical harmonics $Y_\ell$ of the
 vector $\mathbf{r}_{ij}$ in a \emph{tensor product}, a sum of products
 weighted by Clebsch--Gordan coefficients over all the allowed paths
 $(\ell_1,\ell_2)\to\ell_3$, with one learned weight per path and channel.
-The tensor product is evaluated once per edge of the neighbour graph, and in
+The tensor product is evaluated once per edge of the neighbor graph, and in
 these models it dominates both the inference and the training time.
 
 cuEquivariance~0.14 describes such an operation as a \emph{segmented
@@ -559,7 +559,7 @@ to be started by a launcher (\code{nvshmrun}, \code{mpirun} with PMI, or the
 unique-ID bootstrap), so a single-process run without one is the least
 tested path. On a multi-GPU node the program would be started as, for
 example, \code{mpirun -np 4 ./app} with one PE per GPU, each kernel would
-address its neighbours' copies of a symmetric array by PE number, and
+address its neighbors' copies of a symmetric array by PE number, and
 NVSHMEM would turn those accesses into NVLink loads and stores or network
 RDMA. On the \GB{} I can only describe this, and I report no numbers for
 it.

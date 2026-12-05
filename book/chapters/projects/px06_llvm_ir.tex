@@ -1,0 +1,240 @@
+\suggestedproject{A Tiny Stencil Language Compiled to LLVM IR}\label{proj:px06_llvm_ir}
+
+Figure~\ref{fig:px06-hourglass} made the point that LLVM IR is the narrow waist
+between many languages and many machines; anybody who can write the IR gets an
+optimizer and a PTX back end for free. In this project we take advantage of that
+and write a compiler for a very small language of our own, a language of
+\emph{stencils}, in which each element of an output grid is an arithmetic
+expression of the elements of input grids at fixed offsets. The Jacobi
+iteration, the explicit heat equation, image blurs and the update of a cellular
+automaton are all programs of a few lines in such a language. Our compiler
+parses the program, checks it, and writes LLVM IR for a GPU kernel; a back end,
+either NVIDIA's libNVVM or the NVPTX back end of upstream LLVM, turns the IR into
+PTX; and a small driver loads the PTX and runs it. Since we write the IR
+ourselves, every topic of this chapter (address spaces, kernel metadata,
+intrinsics for the thread index, the two dialects of IR, contraction of
+floating-point operations) becomes a decision that we must take and get right.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A compiler, in Python or Julia, from a stencil language to LLVM IR
+  for the GPU, with a CPU interpreter as the reference, two back ends (libNVVM and
+  the upstream NVPTX back end), and a driver which runs the PTX on the GPU.
+\item[Builds on.] Sections~\ref{sec:px06-module}, \ref{sec:px06-gpu},
+  \ref{sec:px06-kernelmd}, \ref{sec:px06-nvvm} and~\ref{sec:px06-fp} of this
+  chapter, and the loader of Section~\ref{sec:px04-hand}.
+\item[Axes.] \exProg{} \exAlgo{}
+\item[Deliverables.] The compiler with a test suite, the generated IR and PTX for
+  four example programs, a comparison of that PTX with \code{nvcc}'s for the same
+  kernels written in CUDA C++, and a table of their speeds.
+\item[How to check.] The interpreter on the CPU; the same kernel written in CUDA
+  C++; bitwise agreement once contraction is controlled.
+\item[Effort and hardware.] Three weeks; any recent NVIDIA GPU with a CUDA
+  toolkit. Without a GPU, the project can be carried to verified PTX.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+A stencil program in our language has named input and output grids of one or
+two dimensions, scalar parameters, and one assignment per output, for example
+\begin{lstlisting}[style=base]
+stencil heat(in u: f32[2], out v: f32[2], r: f32)
+  v = u + r * (u[-1,0] + u[1,0] + u[0,-1] + u[0,1] - 4*u)
+\end{lstlisting}
+where \code{u[dx,dy]} denotes the element at offset $(dx, dy)$ from the point
+being computed, and a bare \code{u} means offset zero. The largest offset in each
+direction is the \emph{radius} of the stencil; the kernel computes only the
+points whose neighborhood lies inside the grid, and leaves a border of that
+width untouched, where the boundary conditions live. The host repeats the kernel
+for as many steps as wanted and exchanges the input and output grids after each
+one.
+
+The translation into IR follows the chapter almost line by line. The thread
+computes its indices from \code{llvm.nvvm.read.ptx.sreg.tid.x},
+\code{ctaid.x} and their \code{y} counterparts (Table~\ref{tab:px06-intr}),
+compares them with the bounds, and branches around the body; each grid access
+becomes a \code{getelementptr} and a \code{load} from a pointer in address space
+1, the global space (Table~\ref{tab:px06-as}); the expression becomes a
+sequence of \code{fadd} and \code{fmul}; and the result is stored. The function
+is made a kernel by the \code{ptx\_kernel} calling convention for upstream LLVM,
+or by an \code{nvvm.annotations} entry for libNVVM, and the module must use the
+dialect which its consumer accepts: opaque pointers for LLVM~17 and later, and
+for libNVVM the LLVM~7 dialect with typed pointers, which, as the measurement of
+Section~\ref{sec:px06-nvvm} showed, is the only one the older NVVM core parses.
+
+\projectpart{The Problem}
+
+Write the compiler for programs on one- and two-dimensional grids of
+\code{f32} or \code{f64}, with the operators \code{+}, \code{-}, \code{*},
+\code{/}, numeric literals, scalar parameters and offset references, and at
+least two outputs per program. It must reject programs which read an output,
+use an undefined name, or mix grid dimensions, with a message naming the line.
+Compile and run four examples: a three-point smoothing in one dimension, the
+five-point heat step above, a nine-point blur, and a two-output program (for
+example the two species of a Gray--Scott reaction-diffusion step, whose cubic
+term exercises the expression code). The generated code must be correct on
+grids whose size is not a multiple of the block size.
+
+\projectpart{Getting Started}
+
+Do not write a parser if your host language has one. In Julia,
+\code{Meta.parse} turns the right-hand side into an \code{Expr} tree, and a
+macro \code{@stencil} gives you the program as data; in Python, the \code{ast}
+module does the same. Write the interpreter next, which evaluates the tree at
+every interior point on the CPU, since it is your reference. Then emit IR as
+text, one instruction per tree node, with a fresh name for every value (the IR is
+in SSA form, Section~\ref{sec:px06-cfg}). For the one-dimensional smoothing
+$v_i = (u_{i-1} + 2u_i + u_{i+1})/4$ the generated module, for upstream LLVM and
+a fixed block size of 256, could be:
+
+\begin{lstlisting}[style=llvm]
+target triple = "nvptx64-nvidia-cuda"
+declare i32 @llvm.nvvm.read.ptx.sreg.tid.x()
+declare i32 @llvm.nvvm.read.ptx.sreg.ctaid.x()
+define ptx_kernel void @blur(ptr addrspace(1) %v, ptr addrspace(1) %u, i32 %n) {
+entry:
+  %t  = call i32 @llvm.nvvm.read.ptx.sreg.tid.x()
+  %b  = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x()
+  %b8 = shl i32 %b, 8
+  %im = add i32 %b8, %t                 ; i - 1
+  %i  = add i32 %im, 1
+  %nm = sub i32 %n, 1
+  %ok = icmp slt i32 %i, %nm
+  br i1 %ok, label %body, label %done
+body:
+  %pw = getelementptr float, ptr addrspace(1) %u, i32 %im
+  %pc = getelementptr float, ptr addrspace(1) %pw, i32 1
+  %pe = getelementptr float, ptr addrspace(1) %pw, i32 2
+  %w  = load float, ptr addrspace(1) %pw
+  %c  = load float, ptr addrspace(1) %pc
+  %e  = load float, ptr addrspace(1) %pe
+  %we = fadd float %w, %e
+  %cc = fadd float %c, %c
+  %s  = fadd float %we, %cc
+  %r  = fmul float %s, 0.25
+  %pv = getelementptr float, ptr addrspace(1) %v, i32 %i
+  store float %r, ptr addrspace(1) %pv
+  br label %done
+done:
+  ret void
+}
+\end{lstlisting}
+
+\noindent Figure~\ref{proj:px06_llvm_ir:fig:pipeline} shows the parts of the
+compiler and the two routes to PTX. For the upstream route, \code{llc
+-march=nvptx64 -mcpu=sm\_XY} from any LLVM build which includes the NVPTX target
+will do; note from Table~\ref{tab:px06-tools} that Apple's \code{clang} does not
+include it. For the NVIDIA route, the 44-line driver of
+Section~\ref{sec:px06-nvvm} is all you need, together with the long data layout
+string which NVVM IR prescribes. The PTX is then loaded with
+\code{cuModuleLoadData} and launched with \code{cuLaunchKernel}, as in
+Section~\ref{sec:px04-hand}, or from Julia with CUDA.jl's \code{CuModule} and
+\code{cudacall}.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\footnotesize, >=Stealth,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=9mm, fill=devc!60, text width=20mm},
+  file/.style={draw, align=center, minimum height=7mm, fill=memc, text width=16mm}]
+  \node[file] (src) at (0,0) {stencil\\program};
+  \node[box] (parse) at (2.9,0) {parse and\\check};
+  \node[box] (emit) at (5.9,0) {emit LLVM IR};
+  \node[file] (ir) at (8.9,0) {\code{.ll} module};
+  \node[box, fill=hostc] (nvvm) at (12.1,0.75) {libNVVM};
+  \node[box, fill=hostc] (llc) at (12.1,-0.75) {upstream \code{llc},\\NVPTX target};
+  \node[box, fill=hostc] (interp) at (2.9,-2.6) {interpreter\\on the CPU};
+  \node[file] (ref) at (5.6,-2.6) {reference\\grids};
+  \node[box, fill=gpu!30] (run) at (9.1,-2.6) {driver API:\\load, launch};
+  \node[file] (ptx) at (12.1,-2.6) {PTX};
+  \draw[->] (src) -- (parse);
+  \draw[->] (parse) -- node[above, font=\scriptsize] {AST} (emit);
+  \draw[->] (emit) -- (ir);
+  \draw[->] (ir.east) -- ++(0.3,0) |- (nvvm.west);
+  \draw[->] (ir.east) -- ++(0.3,0) |- (llc.west);
+  \draw[->] (nvvm.east) -- ++(0.3,0) |- (ptx.east);
+  \draw[->] (llc) -- (ptx);
+  \draw[->] (ptx) -- (run);
+  \draw[->] (parse) -- node[left, font=\scriptsize] {AST} (interp);
+  \draw[->] (interp) -- (ref);
+  \draw[<->, dashed] (run) -- node[above, font=\scriptsize] {compare} (ref);
+  \node[font=\scriptsize, align=center] at (5.9,-0.95) {one dialect\\per consumer};
+\end{tikzpicture}
+\caption{The parts of the stencil compiler. The checked syntax tree feeds both
+an interpreter, which computes the reference result on the CPU, and the emitter,
+which writes LLVM IR in the dialect required by its consumer: libNVVM for
+NVIDIA's route to PTX, or the NVPTX back end of upstream LLVM. The driver loads
+the PTX, runs the kernel on the GPU, and the results are compared with the
+reference.}
+\label{proj:px06_llvm_ir:fig:pipeline}
+\end{figure}
+
+Some pitfalls will save you time if you know them in advance. The IR verifier
+is strict and its messages are good; run every generated module through it
+(\code{opt -passes=verify}, or the parse step of libNVVM) before you look at
+anything else. Index arithmetic in two dimensions overflows 32 bits sooner than
+you expect, at $2^{31}$ elements; compute addresses in \code{i64} with
+\code{sext} or \code{zext}. And the back end may fuse an \code{fmul} and an
+\code{fadd} into an \code{fma} only if it is allowed to: Section~\ref{sec:px06-fp}
+explains the \code{contract} flag and the defaults which decide this, so state
+in your compiler which you want, and check that the PTX agrees.
+
+\projectpart{Milestones}
+\begin{enumerate}\setlength{\itemsep}{1pt}
+\item The language, the parser and checker, and the interpreter, with tests that
+  include rejected programs.
+\item IR emission for one-dimensional programs; the module accepted by the
+  verifier and translated to PTX by one back end; the PTX read by hand.
+\item The driver, and the first kernel run on the GPU and compared with the
+  interpreter.
+\item Two dimensions, \code{f64}, several outputs, and the second back end, with
+  the PTX of the two back ends set side by side.
+\item The same four kernels written in CUDA C++ and compiled with \code{nvcc};
+  their PTX compared with yours, and their speed measured in grid points per
+  second.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+The interpreter is the oracle. With contraction disabled (no \code{contract}
+flags, and \code{fma} generation turned off in the back end), the GPU must agree
+with an interpreter that performs the operations in the same order, in the same
+precision, bit for bit; any difference is a bug in the emitter. With contraction
+enabled, the differences must be at the level of a rounding per fused operation,
+and you should be able to predict which elements differ by evaluating the
+interpreter with \code{fma}. Further, the kernels written in CUDA C++ must give
+the same results as yours under the same contraction settings, and their PTX
+should contain the same loads, arithmetic and stores, perhaps in a different
+order. For the heat step, compare with the exact discrete solution given in the
+suggested project of Chapter~\ref{ch:devmem}.
+
+\projectpart{Extensions}
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item Generate a tiled kernel which stages its inputs and halo in shared memory
+  (address space 3) with a barrier (\code{llvm.nvvm.barrier0}), and let the
+  compiler choose between the two kernels by the radius of the stencil.
+\item Fuse several time steps into one kernel (temporal blocking), which needs a
+  wider halo and redundant computation, and let the compiler emit it.
+\item Emit the kernel from Julia through \code{Base.llvmcall} or through
+  CUDA.jl's own compiler, and compare with the text route.
+\item Grow the language toward the three-dimensional stencils of the multigrid
+  project in Section~\ref{sp:fdm}.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item C.~Lattner and V.~Adve, \emph{LLVM: A Compilation Framework for Lifelong
+  Program Analysis \& Transformation}, Proc.\ International Symposium on Code
+  Generation and Optimization (CGO), 2004. The design of the IR we emit.
+\item LLVM Project, \emph{LLVM Language Reference Manual} and \emph{User Guide
+  for NVPTX Back-end}. The syntax of every instruction in the listing, and the
+  intrinsics, address spaces and kernel conventions of the GPU target.
+\item J.~Ragan-Kelley, C.~Barnes, A.~Adams, S.~Paris, F.~Durand and
+  S.~Amarasinghe, \emph{Halide: A Language and Compiler for Optimizing
+  Parallelism, Locality, and Recomputation in Image Processing Pipelines}, Proc.\
+  PLDI, 2013. A mature stencil language which separates the algorithm from its
+  schedule.
+\item J.~Holewinski, L.-N.~Pouchet and P.~Sadayappan, \emph{High-Performance Code
+  Generation for Stencil Computations on GPU Architectures}, Proc.\ International
+  Conference on Supercomputing (ICS), 2012. Tiling and time-step fusion for
+  generated GPU stencil code.
+\end{itemize}

@@ -1,0 +1,246 @@
+\suggestedproject{Sample Sort and Top-$k$ Selection on a Billion Keys}\label{proj:ch10_basic_algorithms}
+
+In this chapter the bitonic network sorted $2^{22}$ keys 3.4 times faster than the
+twenty CPU threads of the \GB{}, and $2^{26}$ keys more slowly than they did,
+because it does asymptotically more work than the algorithm it competes with. In
+this project we write a sort which does not have that handicap, and we take it to
+a size at which every pass over memory counts: $10^9$ keys of 32 bits, four
+gigabytes of data. The algorithm is \emph{sample sort}, the multiway
+generalization of quicksort, in which a small random sample determines $p-1$
+splitters, every key is classified into one of $p$ buckets, the keys are
+scattered to their buckets, and each bucket is sorted independently. Its parts
+are the subjects of this chapter in a new arrangement: the classification is the
+branch-free table lookup of the table lookup section, the bucket sizes are
+histograms, the scatter offsets are a scan, and the small buckets can be finished
+by the bitonic network in shared memory, which is the place where we found it to
+be the right tool. The second half of the project asks a question which is often
+more important in practice than sorting, namely how to find the $k$ largest of a
+billion keys without sorting them at all.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] A GPU sample sort for up to $10^9$ 32-bit keys (and key--value
+  pairs), measured against CUB's radix sort and a parallel CPU sort, and a top-$k$
+  selection for $k = 1$ to $10^6$ measured against sorting.
+\item[Builds on.] Chapter~\ref{ch:basic}: the bitonic network
+  (Fig.~\ref{fig:ch10-bitonic}) and its measurements, the branch-free search of
+  the table lookup section, and \code{mix64} from the hashing section; CUB's
+  sorts and scans in Section~\ref{cudax:sec:cccl:big}
+  (Fig.~\ref{cudax:fig:cccl:sort}).
+\item[Axes.] \exAlgo{} \exProg{} \exArch{}
+\item[Deliverables.] The sort and the selection, both with CPU references, a
+  table of keys per second against $n$ for several key distributions, the number
+  of bytes each method moves per key, and a short report explaining the
+  measurements with that count.
+\item[How to check.] The output is non-decreasing and has the same multiset
+  fingerprint as the input; the top-$k$ set equals the last $k$ keys of a sorted
+  copy, compared as multisets.
+\item[Effort and hardware.] Three weeks; any recent NVIDIA GPU. With less than
+  about 12\,GB of device memory, sort $2^{28}$ keys in memory and treat $10^9$ as
+  the out-of-core extension below; the CPU fallback is the same algorithm with
+  OpenMP.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+\emph{Sample sort} (Frazer and McKellar) draws a random sample of $sp$ keys, sorts
+it, and takes every $s$-th element as a splitter, giving $p-1$ splitters
+$t_1\le\dots\le t_{p-1}$. Key $x$ belongs to bucket $b$ if
+$t_b\le x < t_{b+1}$ (with $t_0 = -\infty$ and $t_p = +\infty$), and all keys of
+bucket $b$ precede all keys of bucket $b+1$. With an \emph{oversampling factor}
+$s$, the probability that any bucket exceeds $(1+\varepsilon)\,n/p$ keys falls
+exponentially with $s\varepsilon^2$, so that a moderate $s$ gives well-balanced
+buckets. One level of sample sort costs $O(n\log p)$
+comparisons and reads and writes every key about twice (classify and scatter);
+with $p$ in the hundreds, two levels bring $10^9$ keys down to buckets of a few
+tens of thousands, which fit into the shared memory of one block.
+
+Note the contrast with radix sort, which CUB uses. A least-significant-digit radix
+sort of 32-bit keys with 8-bit digits makes four passes, each of which reads and
+writes every key, and it is independent of the distribution of the keys. Sample
+sort adapts to the distribution, needs no digits (it works for any ordered key),
+and makes fewer passes, but it pays for comparisons and for the imbalance of its
+buckets. Which of the two moves fewer bytes, and which runs faster, is the first
+question of the project.
+
+\emph{Selection} of the $k$ largest keys needs no sort. Floyd and Rivest showed
+that a sample also gives, with high probability, two thresholds between which the
+$k$-th largest key lies; one pass then discards all keys below the lower one,
+and only the few candidates which remain need to be sorted. On a GPU the
+analogue of this is \emph{radix select}: compute a histogram of the most
+significant 8 bits of all keys, find by a scan of the 256 counts the digit $d$
+of the $k$-th largest key, keep the keys whose top digit equals $d$ (and count
+those above it), and repeat on the next 8 bits. Four passes over a shrinking set
+determine the $k$-th largest key $\theta$ exactly, after which one compaction pass
+collects the keys $\ge\theta$ (with ties at $\theta$ handled by a count).
+
+Floating-point keys are sorted as unsigned integers after the order-preserving
+transformation which flips all bits of a negative number and only the sign bit of
+a non-negative one; the same mapping in reverse restores them.
+
+\projectpart{The Problem}
+
+Sort $n = 2^{20}, 2^{24}, 2^{28}$ and $10^9$ 32-bit unsigned keys (then key--value
+pairs, with 32-bit values) drawn from five distributions: uniform from
+\code{mix64}; sorted; reverse-sorted; few distinct values (keys modulo 16); and a
+skewed one, in which the key is the number of leading zeros of a random 64-bit word
+times a large constant plus a small random part. Report keys per second for your
+sample sort, CUB's \code{DeviceRadixSort}, the bitonic network of this chapter
+where it fits, and a parallel CPU sort. Then select the $k$ largest keys for
+$k = 1, 10^2, 10^4, 10^6$ from the uniform and the skewed inputs at $n = 2^{28}$
+and $10^9$, by sorting, by radix select, and by a sample-threshold filter, and
+report the time of each.
+
+\projectpart{Getting Started}
+
+Write the CPU references first (\code{std::sort} and \code{std::nth\_element}
+with \code{std::\allowbreak execution::\allowbreak par}, or \code{\_\_gnu\_parallel::\allowbreak sort}), and the check:
+the output must be non-decreasing and must have the same fingerprint as the input
+(the sum, the exclusive-or and the sum of hashes of the keys, as in
+Section~\ref{cudax:sec:cccl:big}). For the GPU, build one level of sample sort from
+four steps (Fig.~\ref{proj:ch10_basic_algorithms:fig:flow}): sample and sort the
+splitters (a few thousand keys, on one block or even on the host); classify the
+keys and count them per block and bucket; scan the counts; and scatter. The
+classification is the branch-free search of this chapter, with the splitters in
+shared memory:
+
+\begin{lstlisting}[style=cuda]
+// p buckets (a power of two, p <= 1024); spl[0..p-2] sorted splitters
+__global__ void classify(const uint32_t *key, size_t n, const uint32_t *spl,
+                         int p, uint8_t *bkt, uint32_t *counts) {
+  extern __shared__ uint32_t sh[];        // p-1 splitters, then p counters
+  uint32_t *s = sh, *cnt = sh + (p - 1);
+  for (int i = threadIdx.x; i < p - 1; i += blockDim.x) s[i] = spl[i];
+  for (int i = threadIdx.x; i < p; i += blockDim.x) cnt[i] = 0;
+  __syncthreads();
+  for (size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x; i < n;
+       i += (size_t)gridDim.x * blockDim.x) {
+    uint32_t k = key[i], b = 0;           // number of splitters <= k
+    for (int step = p >> 1; step > 0; step >>= 1)
+      if (k >= s[b + step - 1]) b += step;
+    bkt[i] = (uint8_t)b; atomicAdd(&cnt[b], 1u);   // uint16_t if p > 256
+  }
+  __syncthreads();
+  for (int i = threadIdx.x; i < p; i += blockDim.x)
+    counts[(size_t)i * gridDim.x + blockIdx.x] = cnt[i];   // bucket-major
+}
+\end{lstlisting}
+
+\noindent Because the counts are stored bucket-major, an exclusive scan over the
+whole array gives, for every block, the position at which its keys of each bucket
+begin; the scatter kernel then re-reads the keys and their bucket numbers and
+writes each key to its place. Within a block the order of the atomic additions is
+not deterministic, so this scatter is not stable. That is harmless for keys
+alone, but for key--value pairs which must be sorted stably, rank the keys within
+each warp with \code{\_\_match\_any\_sync} and shuffles instead of shared atomics.
+
+Expect the following difficulties. The few-distinct-values input defeats naive
+splitters: when many splitters are equal, one bucket receives a large fraction
+of the keys, and the recursion does not terminate. The standard remedy is to
+detect equal splitters and give them an \emph{equality bucket}, which needs no
+further sorting. Next, a billion keys and their output occupy 8\,GB, and the
+bucket numbers another gigabyte; on a smaller GPU the first level must be
+streamed (see the extensions), and even on a large one it pays to recompute the
+bucket in the scatter rather than store it. Finally, count the bytes. One level
+of sample sort with stored bucket numbers reads the keys twice, writes them once,
+and writes and reads the bucket numbers once; set this against the four read and
+write passes of the radix sort, and against the bandwidth of your GPU (on the
+\GB{} the triad of Chapter~\ref{ch:memory} reaches 239\,GB/s), before you
+measure.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}[font=\scriptsize, node distance=4mm and 5mm]
+  \node[mem, minimum width=10.4cm, minimum height=5mm] (in) {input keys $x_0,\dots,x_{n-1}$ \quad ($n = 10^9$, 4\,GB)};
+  \node[dev, below=of in.south west, anchor=north west, minimum width=2.6cm] (smp) {sample $sp$ keys,\\[-1pt]sort, take every $s$-th};
+  \node[mem, right=of smp, minimum width=2.0cm] (spl) {$p-1$ splitters\\[-1pt](shared memory)};
+  \node[dev, right=of spl, minimum width=3.0cm] (cls) {classify: branch-free\\[-1pt]search, block histogram};
+  \node[mem, below=of cls, minimum width=3.0cm] (cnt) {counts[$p$][blocks]};
+  \node[dev, left=of cnt, minimum width=2.0cm] (scan) {exclusive scan};
+  \node[dev, left=of scan, minimum width=2.6cm] (sct) {scatter keys\\[-1pt]to bucket offsets};
+  \draw[flow] (in.south -| smp.north) -- (smp);
+  \draw[flow] (smp) -- (spl); \draw[flow] (spl) -- (cls);
+  \draw[flow] (in.south -| cls.north) -- (cls);
+  \draw[flow] (cls) -- (cnt); \draw[flow] (cnt) -- (scan); \draw[flow] (scan) -- (sct);
+  % buckets
+  \foreach \b/\w/\x in {0/1.5/0, 1/2.1/1.6, 2/1.2/3.8, 3/1.8/5.1, 4/1.4/7.0, 5/1.9/8.5} {
+    \node[mem, anchor=north west, minimum width=\w cm, minimum height=5mm, inner sep=0pt]
+      (B\b) at ($(in.south west) + (\x, -3.3)$) {$B_\b$};
+  }
+  \draw[decorate, decoration={brace, amplitude=4pt}] ($(B0.north west)+(0,0.08)$) -- ($(B5.north east)+(0,0.08)$)
+    coordinate[midway, yshift=4pt] (bm);
+  \draw[flow] (sct.south) -- ++(0,-0.2) -| (bm);
+  \node[note, anchor=west] at ($(B5.east) + (0.05,0)$) {$\cdots B_{p-1}$};
+  \node[dev, below=8mm of B2.south east, anchor=north, minimum width=8.6cm] (fin)
+    {sort each bucket: recurse if large, bitonic network in shared memory if small};
+  \foreach \b in {0,...,5} \draw[flow] (B\b.south) -- (B\b.south |- fin.north);
+\end{tikzpicture}
+\caption{One level of sample sort on the GPU. A sample fixes the splitters; one
+pass classifies every key and counts the keys per block and bucket; a scan of the
+counts gives every block its output positions; a second pass scatters the keys.
+The buckets, of nearly equal size when the oversampling factor $s$ is large
+enough, are then sorted independently.}
+\label{proj:ch10_basic_algorithms:fig:flow}
+\end{figure}
+
+\projectpart{Milestones}
+
+\begin{enumerate}[itemsep=1pt]
+\item CPU references for sorting and selection, the fingerprint check, and the
+  five input generators.
+\item One level of GPU sample sort, with the buckets finished by CUB's segmented
+  sort (\code{cub::DeviceSegmentedSort}), correct on all five distributions,
+  including the equality buckets.
+\item Two levels, with the second level and the final bitonic sort of small
+  buckets in shared memory written by you; keys per second against $n$, and a
+  comparison with CUB's radix sort.
+\item Radix select and the sample-threshold filter for top-$k$, compared with a
+  full sort followed by taking the last $k$ keys.
+\item The byte count of every method, set against its measured time: which
+  methods run at the speed of memory, and which do not, and why.
+\item Key--value pairs and stable sorting, with the extra bytes the values add.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+A sort is correct if its output is non-decreasing and a permutation of its input;
+the first property is a single pass, and the fingerprint makes the second cheap
+and, for practical purposes, certain. A stable sort of pairs must in addition keep
+the values of equal keys in their input order, which is easy to check when the
+values are the input indices. For top-$k$, the $k$-th largest key $\theta$ must
+satisfy $\#\{x_i > \theta\} < k \le \#\{x_i\ge\theta\}$, and the selected multiset
+must equal the last $k$ keys of the sorted array. Report the sizes of the largest
+and smallest buckets for every distribution; on the uniform input with $s=32$
+they should lie within some tens of percent of $n/p$, and if they do not, the
+sample is not random.
+
+\projectpart{Extensions}
+
+\begin{itemize}[itemsep=1pt]
+\item Out-of-core sorting: stream the input through the GPU in chunks, run only
+  the classification and scatter on each chunk into buckets in host memory
+  (pinned, with copies overlapped as in Chapter~\ref{ch:transfer}), and then sort
+  every bucket on the device; the buckets are the natural units of an out-of-core
+  sort.
+\item Replace the binary search by the implicit search tree of Leischner, Osipov
+  and Sanders, held in registers, and measure the gain of avoiding shared-memory
+  reads.
+\item Compare with the radix sort built from split and scan in the nested
+  data-parallel style of Section~\ref{sp:radix}, and with a hash-based
+  distinct-count in the manner of Section~\ref{sp:cuckoo}.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}[itemsep=1pt]
+\item W.~D. Frazer and A.~C. McKellar, \emph{Samplesort: a sampling approach to
+  minimal storage tree sorting}, Journal of the ACM 17(3), 1970.
+\item N.~Leischner, V.~Osipov and P.~Sanders, \emph{GPU sample sort}, Proceedings
+  of the IEEE International Parallel and Distributed Processing Symposium (IPDPS),
+  2010.
+\item R.~W. Floyd and R.~L. Rivest, \emph{Expected time bounds for selection},
+  Communications of the ACM 18(3), 1975. Selection by sampling.
+\item D.~E. Knuth, \emph{The Art of Computer Programming}, Vol.~3, \emph{Sorting
+  and Searching}, 2nd ed., Addison-Wesley, 1998. Section~5.2.2 on quicksort and its
+  relatives, Section~5.2.5 on radix sorting and Section~5.3.3 on selection.
+\end{itemize}

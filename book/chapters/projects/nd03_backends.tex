@@ -1,0 +1,209 @@
+\suggestedproject{$k$-Means Clustering through the Compiling Back Ends}\label{proj:nd03_backends}
+
+In this chapter we followed vector code through five compiler paths---Julia (with the \texttt{@nesl}
+macro), XLA, cuTile, Triton and CCCL \texttt{cuda-coop-cutlass}---and the question which kept returning was a simple one: \emph{what fuses, and
+what does not?} The 24-operation region of Table~\ref{nesl:tab:fusion-bench} fuses completely, and
+there fusion is worth an order of magnitude; the subiso matcher, on the other hand, is full of packs,
+gathers and scatters, and there the compilers stop at every barrier. A real algorithm sits between
+these two extremes, and Lloyd's $k$-means iteration is the cleanest example I know of. Its assignment
+step is a map with a nested reduction (for every point, the nearest of $k$ centroids), which every
+compiler should fuse; its update step is a grouping by cluster, which is a scatter or a sort in
+disguise, and which no compiler fuses for free; and its convergence test is a reduction whose result
+the host must see. In this project you will write $k$-means once in NESL style and then push it
+through as many of the back ends as you can reach, and you will report, for each, which parts became
+one kernel and what the remaining boundaries cost.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] Implement Lloyd's algorithm in a nested-data-parallel style on at least three back ends
+  (\texttt{@nesl} or plain Julia, JAX/XLA, and CUDA, cuTile, Triton or \texttt{cuda-coop-cutlass}), identify the fusion boundaries of each
+  from its own intermediate representation and from a profile, and explain the measured time per
+  iteration from those boundaries.
+\item[Builds on.] Sections~\ref{nesl:sec:backend-julia}, \ref{nesl:sec:backend-xla},
+  \ref{nesl:sec:backend-cutile}, \ref{nesl:sec:backend-triton} and \ref{nesl:sec:backend-coop} (the five pipelines), \ref{nesl:sec:nesl-impl} (map and reduce
+  kernels, the kernel cache); lazy fusion and barriers in Chapter~\ref{ch:nesl-runtimes}.
+\item[Axes.] \exProg{} \exArch{} \exAlgo{}
+\item[Deliverables.] The specification and the implementations; for every back end the evidence of
+  fusion (\texttt{@code\_llvm}, the HLO after optimization, a kernel count from Nsight Systems); a
+  table of time per iteration and of bytes moved for a grid of $(n, d, k)$; a short discussion of the
+  mismatches in the assignments.
+\item[How to check.] A float64 CPU reference with the same initial centroids; the monotone decrease of
+  the objective; an explanation of every assignment that differs from the reference as a near-tie.
+\item[Effort and hardware.] Two to three weeks; any recent NVIDIA GPU for the XLA:GPU and CUDA parts,
+  and a CPU for the Julia and XLA:CPU parts.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+Given $n$ points $p_1, \ldots, p_n \in \mathbb{R}^d$ and $k$ centroids $c_1, \ldots, c_k$, $k$-means
+seeks to minimize the objective
+\[
+  J = \sum_{i=1}^{n} \min_{1 \le j \le k} \lVert p_i - c_j \rVert^2 .
+\]
+Lloyd's algorithm alternates two steps. The \emph{assignment} step sets
+$a_i = \arg\min_j \lVert p_i - c_j \rVert^2$ (ties to the smallest $j$); the \emph{update} step
+replaces every centroid by the mean of the points assigned to it,
+$c_j \leftarrow \frac{1}{|\{i : a_i = j\}|} \sum_{a_i = j} p_i$, leaving a centroid with no points
+where it was. Neither step can increase $J$, and so, in exact arithmetic, $J$ decreases monotonically
+until the assignments stop changing, which happens after finitely many iterations (there are only
+finitely many partitions). The result is a local minimum, and it depends on the initial centroids; the
+$k$-means++ seeding of Arthur and Vassilvitskii gives a provably good start, but for this project the
+only thing that matters is that every back end starts from the \emph{same} centroids.
+
+The cost of one iteration is $O(nkd)$ for the assignment and $O(nd)$ for the update. The assignment
+can also be written as a matrix product, since
+\[
+  \lVert p - c \rVert^2 = \lVert p \rVert^2 - 2\, p \cdot c + \lVert c \rVert^2 ,
+\]
+and the arg-min over $j$ does not depend on $\lVert p \rVert^2$; the dominant term is then the
+$n \times k$ product $P C^{\mathsf T}$, which a tensor core computes at a far higher rate than the
+direct form. The price is cancellation: when the points lie far from the origin compared with their
+distances to the centroids, the expanded form loses most of its significant digits, so center the data
+first and expect more near-ties to flip in low precision.
+
+In nested-data-parallel terms the assignment is a map over the points of a reduction over the
+centroids, which flattens to a segmented reduction with \emph{uniform} segments of length $k$
+(Section~\ref{nesl:sec:deepdive-uniform}); the update is a reduction \emph{by key}, which NESL can
+express either as a filter per centroid ($O(nk)$ work, perfectly regular) or as a sort by $a_i$
+followed by a segmented sum ($O(n)$ work after an $O(n)$ radix sort), and which CUDA and XLA express
+as a scatter-add with atomics.
+
+\projectpart{The Problem}
+Implement one Lloyd iteration, and a driver which runs it to convergence (no assignment changes, or
+a relative decrease of $J$ below $10^{-6}$), for float32 data with $n \in \{2^{20}, 2^{22}, 2^{24}\}$,
+$d \in \{2, 16, 64\}$ and $k \in \{8, 64, 1024\}$. Generate the data as $k_0 = 64$ Gaussian blobs with
+known centers, and initialize all back ends with the same $k$ centroids (a fixed random sample of the
+points). For each back end report the time per iteration (warm, excluding compilation), the number of
+kernels per iteration, the bytes moved per iteration (from the profiler where possible), and whether
+the $n \times k$ distance matrix was ever materialized. Note that for $n = 2^{24}$ and $k = 1024$ that
+matrix would occupy 64\,GiB in float32, so a back end which materializes it will simply fail, and this
+failure is itself a result.
+
+\projectpart{Getting Started}
+Write the specification first, in NESL style. The point and centroid sequences are sequences of
+length-$d$ sequences, which is exactly the nested structure that flattening handles:
+\begin{lstlisting}[style=nesl]
+function dist2(p, c) = sum({(x - y)^2 : x in p; y in c});
+
+function assign(ps, cs) = {min_index({dist2(p, c) : c in cs}) : p in ps};
+
+% the new centroid j: mean of its points, or the old one if it has none
+function centroid(ps, a, cj, j, d) =
+let mine = {p in ps; i in a | i == j};
+in if #mine == 0 then cj
+   else {sum({p[t] : p in mine}) / float(#mine) : t in [0:d]};
+
+function lloyd_step(ps, cs, d) =
+let a = assign(ps, cs);
+in ({centroid(ps, a, cj, j, d) : cj in cs; j in [0:#cs]}, a);
+\end{lstlisting}
+Under \texttt{@nesl} this is a few lines of nested comprehensions, and in JAX it is a broadcast
+difference, a sum over the last axis, an \texttt{argmin}, and two calls of
+\texttt{jax.ops.segment\_sum} (one for the coordinates and one for the counts). On CUDA, write it by
+hand as two kernels: one thread (or one warp, for large $d$) per point computing the arg-min with the
+centroids staged in shared memory, and a second kernel which accumulates sums and counts with
+\texttt{atomicAdd}, privatized per block as in the histogram project of
+Chapter~\ref{ch:exec}. The hand-written version is your ceiling.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize, node distance=5mm and 7mm]
+  \node[mem] (P) {points $P$\\ $n \times d$};
+  \node[mem, below=of P] (C) {centroids $C$\\ $k \times d$};
+  \node[dev, right=12mm of P, yshift=-6mm] (D) {distances\\ $n \times k$};
+  \node[dev, right=of D] (A) {arg-min\\ per point};
+  \node[dev, right=of A] (G) {group sums\\ and counts};
+  \node[dev, right=of G] (U) {divide:\\ new $C$};
+  \node[dev, below=of A, yshift=-2mm] (J) {objective $J$\\ (reduce)};
+  \node[host] (H) at (U |- J) {host:\\ converged?};
+  \draw[flow] (P) -- (D); \draw[flow] (C) -- (D);
+  \draw[flow] (D) -- (A); \draw[flow] (A) -- node[above, note] {$a$} (G);
+  \draw[flow] (G) -- (U); \draw[flow] (A) -- (J); \draw[flow] (J) -- (H);
+  \draw[flow] (P.north) -- ++(0,0.35) -| (G.north);
+  \begin{scope}[on background layer]
+    \node[draw=series1, dashed, thick, rounded corners, fill=series1!6, inner sep=5pt,
+          fit=(D)(A)(J)] (F1) {};
+  \end{scope}
+  \node[note, text=series1, anchor=north] at (F1.south) {fuses: map with nested reduction};
+  \draw[accent, very thick] ($(A.east)!0.5!(G.west)+(0,0.55)$) -- ($(A.east)!0.5!(G.west)+(0,-0.55)$);
+  \node[note, text=accent, anchor=north west, align=left] at ($(A.east)!0.5!(G.west)+(0.05,-0.6)$) {barrier:\\ scatter or sort};
+  \draw[accent, very thick, dashed] ($(J.east)!0.82!(H.west)+(0,0.45)$) -- ($(J.east)!0.82!(H.west)+(0,-0.45)$);
+\end{tikzpicture}
+\caption{The data flow of one Lloyd iteration. The distances, the arg-min and the objective form a
+map with a nested reduction and can become one kernel, provided the $n \times k$ distance matrix is
+never stored. The grouping by cluster is a barrier (a scatter-add, or a sort followed by a segmented
+sum), and the convergence test is a host round trip; both are what the project asks you to find and
+measure on every back end.}
+\label{proj:nd03_backends:fig:flow}
+\end{figure}
+
+Then go looking for the boundaries (Figure~\ref{proj:nd03_backends:fig:flow}). In Julia, read the
+\texttt{@code\_llvm} of the generated kernels as in Section~\ref{nesl:sec:backend-julia}, and count
+how many distinct map and reduce kernels the \texttt{@nesl} kernel cache holds after one iteration. In
+JAX, set \texttt{XLA\_FLAGS=--xla\_dump\_to=<dir>} and read the HLO after optimization: count the
+\texttt{fusion} computations, look for a \texttt{scatter}, and check whether the broadcast difference of
+shape $n \times k \times d$, or the $n \times k$ matrix of distances, appears as the output of a fusion
+(that is, in memory). On the GPU, an Nsight Systems trace gives the kernel count per iteration
+directly. Expect the answers to change with $d$ and $k$: a compiler may fuse the whole assignment for
+small $k$ and fall back to a materialized matrix, or to a library GEMM, for large $k$. Record what you
+see rather than what you expect.
+
+Three pitfalls deserve a warning. First, floating-point contraction: as the chapter showed for
+XLA:CPU, an FMA changes the last bit of $(x-y)^2$ sums, and an arg-min is \emph{discontinuous}, so a
+one-ulp difference in a distance flips the assignment of a point which is equidistant from two
+centroids. Do not expect bit-identical assignments across back ends unless you control contraction;
+expect a small number of flips, and prove that each one is a near-tie. Second, the counts: an empty
+cluster divides by zero unless you guard it, and the guard must be the same everywhere. Third,
+compilation: XLA compiles once per shape and Julia once per type signature, so time the second and
+later iterations and report the first one separately.
+
+\projectpart{Milestones}
+\begin{enumerate}[leftmargin=1.6em, itemsep=1pt]
+\item A float64 CPU reference of Lloyd's algorithm, the blob generator and the shared initialization;
+  record $J$ after every iteration.
+\item The NESL-style specification under \texttt{@nesl} (or as plain nested Julia comprehensions),
+  checked against the reference; then the two update formulations (filter per centroid, and sort plus
+  segmented sum), timed against each other as $k$ grows.
+\item The JAX version on XLA:CPU and XLA:GPU, with the HLO dumps and a table of fusions per
+  iteration for every $(d, k)$.
+\item The hand-written CUDA (or CUDA.jl) version with a fused assignment and a privatized atomic
+  update; and, if you have cuTile, the assignment as a tile of $T_M$ points by $T_K$ centroids.
+\item The GEMM formulation through cuBLAS in FP32, TF32 and BF16, with the number of assignment
+  flips and the change in $J$ for each precision.
+\item The report: time per iteration and bytes per iteration against $k$ for every back end, the
+  fusion boundaries you found, and a paragraph which explains the ranking from them.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+Run every back end from the same initial centroids for a fixed number of iterations and compare the
+final centroids with the float64 reference in relative error; a well-separated blob data set should
+agree to about the float32 rounding level. Check that $J$ never increases by more than the rounding
+level from one iteration to the next. For every point whose assignment differs from the reference,
+compute the two distances in float64 and verify that their relative difference is within a few ulps
+of float32; if it is not, you have a bug, not a rounding effect. Finally, the counts must sum to $n$
+and the sums of the coordinates over all clusters must equal the column sums of $P$ to within
+rounding, whatever the update formulation.
+
+\projectpart{Extensions}
+\begin{itemize}[leftmargin=1.4em, itemsep=1pt]
+\item Elkan's triangle-inequality bounds, which skip most distance computations after the first few
+  iterations and turn the regular assignment into an irregular, nested one: the ideal stress test for
+  flattening.
+\item Mini-batch $k$-means, and $k$-means++ seeding on the GPU (a weighted sampling, which is a scan
+  followed by a search).
+\item The SpMV of Section~\ref{sp:spmv} poses the same question of what fuses for an irregular
+  reduction; and the mixed-precision ideas of Chapter~\ref{ch:bwtensor} apply to the GEMM form.
+\end{itemize}
+
+\projectpart{Reading}
+\begin{itemize}[leftmargin=1.4em, itemsep=1pt]
+\item Stuart P. Lloyd, \emph{Least Squares Quantization in PCM}, IEEE Transactions on Information
+  Theory 28(2), 1982.
+\item David Arthur and Sergei Vassilvitskii, \emph{k-means++: The Advantages of Careful Seeding},
+  ACM-SIAM Symposium on Discrete Algorithms (SODA), 2007.
+\item Charles Elkan, \emph{Using the Triangle Inequality to Accelerate k-Means}, International
+  Conference on Machine Learning (ICML), 2003.
+\item Jeff Johnson, Matthijs Douze and Herv\'e J\'egou, \emph{Billion-Scale Similarity Search with
+  GPUs}, IEEE Transactions on Big Data 7(3), 2021. Distance computations as GEMMs, and $k$-selection
+  on the GPU.
+\end{itemize}

@@ -1,0 +1,236 @@
+\suggestedproject{Mandelbrot and Julia Sets}\label{proj:ch08_hello}
+
+The lower-case converter of this chapter gives every thread the same amount of
+work, and its speed is therefore set by memory alone. In this project we write
+the second classic first program, a renderer of the Mandelbrot set and of its
+Julia sets, whose cost per pixel is as irregular as a cost can be; a pixel
+outside the set may be finished after two iterations, while a pixel inside it
+runs to the iteration limit, which may be ten thousand or more. The project thus
+continues where the chapter stops. We keep the grid, block and thread of
+Fig.~\ref{ch08:fig:grid}, the host program and the timing, and we add the
+problem which the \code{collatz} kernel of Chapter~\ref{ch:basic} first showed
+us: how to distribute work whose cost we cannot know in advance. The atomic
+counter of the synchronization section turns out to be all we need. In the second
+half of the project we zoom deep into the boundary of the set, where double
+precision runs out, and implement double-double arithmetic with the fused
+multiply--add of the GPU.
+
+\begin{projectbrief}
+\begin{description}[leftmargin=0pt, itemsep=1pt]
+\item[Goal.] An escape-time renderer for the Mandelbrot and Julia sets on the
+  GPU, with static and dynamic work distribution measured against each other on
+  views of very different cost, and a deep-zoom mode in double-double arithmetic.
+\item[Builds on.] Chapter~\ref{ch:hello}: the kernel and its grid
+  (Fig.~\ref{ch08:fig:grid}), measuring time, and the atomic operations and
+  barriers of Table~\ref{ch08:tab:sync}; branch divergence as discussed in
+  Chapter~\ref{ch:foundations} (Table~\ref{ch06:tab:models}).
+\item[Axes.] \exProg{} \exArch{} \exAlgo{}
+\item[Deliverables.] The renderer (CPU and GPU builds from one source), images in
+  a simple format such as PGM or PPM, a table of times for several views and
+  distributions, and a short report on load balance and on precision.
+\item[How to check.] The CPU build gives the reference iteration counts; the
+  main cardioid and the period-2 disk have closed forms; the estimated area of
+  the set must decrease toward the published value as the limit grows.
+\item[Effort and hardware.] Two weeks; any recent NVIDIA GPU, and the OpenMP
+  build with \code{schedule(dynamic)} as the CPU fallback.
+\end{description}
+\end{projectbrief}
+
+\projectpart{Background}
+
+For a complex parameter $c$ consider the iteration
+\begin{equation}
+  z_0 = 0, \qquad z_{k+1} = z_k^2 + c .
+  \label{proj:ch08_hello:eq:iter}
+\end{equation}
+The Mandelbrot set $M$ is the set of $c$ for which $|z_k|$ stays bounded. Since
+$|z_k| > 2$ implies that the orbit escapes to infinity, the \emph{escape time}
+$n(c) = \min\{k : |z_k| > 2\}$ is computed by iterating until $|z_k|^2 > 4$ or
+until a limit $K$ is reached, in which case $c$ is taken to lie in $M$. The
+Julia set of a fixed $c$ is defined by the same iteration with $z_0$ as the
+variable and $c$ fixed; it is connected exactly when $c\in M$. A real iteration
+costs three multiplications and a few additions,
+\begin{equation}
+  x' = x^2 - y^2 + c_x, \qquad y' = 2xy + c_y ,
+\end{equation}
+and the whole image is embarrassingly parallel. The difficulty lies in the
+cost, which ranges from 1 to $K$ iterations per pixel, and in a typical view the
+expensive pixels are concentrated in a few regions of the image. A static
+assignment of rows or of blocks then leaves most of the GPU idle while a few
+blocks finish the interior, and within a warp the 32 threads wait for the slowest
+of them.
+
+Two closed-form tests save most of the interior work. A point lies in the main
+cardioid if, with $q = (x-\frac14)^2 + y^2$,
+$q\,\bigl(q + (x-\frac14)\bigr) \le \frac14 y^2$, and in the period-2 disk if
+$(x+1)^2 + y^2 \le \frac1{16}$. For deep zooms the question is precision. The
+pixel spacing of an image of width $w$ pixels around a point $c$ at zoom $Z$ is
+$\delta = 3/(wZ)$ for a view whose full width is 3; once $\delta$ is smaller than
+the spacing of floating-point numbers near $|c|$, neighboring pixels receive the
+same $c$ and the image dissolves into blocks (Fig.~\ref{proj:ch08_hello:fig:prec}).
+A double-double number represents $a = a_h + a_l$ with $|a_l| \le
+\frac12\mathrm{ulp}(a_h)$, which gives about 106 bits of significand. Its
+arithmetic rests on two error-free transformations, Knuth's two-sum and the
+fused multiply--add form of two-product,
+\begin{equation}
+  s = \mathrm{fl}(a+b),\; e = (a - (s - b')) + (b - b'),\; b' = \mathrm{fl}(s-a);
+  \qquad p = \mathrm{fl}(ab),\; e = \mathrm{fma}(a, b, -p),
+\end{equation}
+in which $s + e = a + b$ and $p + e = ab$ exactly.
+
+\projectpart{The Problem}
+
+Render $2048\times2048$ images of the following views, with $K$ from $256$ to
+$65\,536$: the whole set ($[-2.25, 0.75]\times[-1.5, 1.5]$), a view centered
+on the boundary near $c = -0.743643887 + 0.131825904\,i$ at zooms of $10^2$ to
+$10^{12}$, and the Julia set of $c = -0.8 + 0.156\,i$. For each, measure
+(i) one thread per pixel, (ii) a grid-stride loop with a fixed number of pixels
+per thread, and (iii) a persistent grid of blocks taking $16\times16$ tiles from
+an atomic counter; report the time, the total number of iterations, and the
+\emph{efficiency}, i.e.\ the iterations performed divided by the iterations that
+the busy lanes of the issued warps could have performed. Then extend the boundary
+view in double-double arithmetic to a zoom of $10^{25}$, and report the cost of
+double-double against double. At such zooms the center itself must be given to
+more than 25 significant digits; read it from a decimal string into a
+double-double, and choose any point near the boundary (a published deep-zoom
+location, for instance).
+
+\projectpart{Getting Started}
+
+Write the per-pixel function first, marked \code{HD}, returning the escape time
+as an integer, and make the check value the sum of the escape times over the
+image. Then write the three kernels around it. The dynamic one uses a counter in
+global memory which the host clears before every launch:
+
+\begin{lstlisting}[style=cuda]
+__device__ unsigned next_tile;            // set to 0 before each launch
+__global__ void mandel_tiles(uint32_t *it, int W, int H, int tiles_x,
+                             unsigned ntiles, View v, int K) {
+  __shared__ unsigned tile;               // block of 16 x 16 threads
+  for (;;) {
+    if (threadIdx.x == 0 && threadIdx.y == 0) tile = atomicAdd(&next_tile, 1u);
+    __syncthreads();
+    unsigned t = tile;                    // the same for the whole block
+    if (t >= ntiles) return;
+    int px = (t % tiles_x) * 16 + threadIdx.x;
+    int py = (t / tiles_x) * 16 + threadIdx.y;
+    if (px < W && py < H)
+      it[py * W + px] = escape(v.x0 + px * v.d, v.y0 + py * v.d, K);
+    __syncthreads();                      // all have read tile before reuse
+  }
+}
+\end{lstlisting}
+
+\noindent Launch it with a small number of blocks, a few per multiprocessor
+(\code{cudaOccupancy\allowbreak MaxActive\allowbreak BlocksPer\allowbreak Multiprocessor} tells you how many fit),
+so that the blocks stay resident and fetch tiles until none are left. Note that
+the \code{return} is safe only because every thread of the block reads the same
+\code{tile}, and that the second barrier keeps thread $(0,0)$ from overwriting
+\code{tile} while others still read it; the rule of the chapter, that a barrier
+may not sit in a branch which some threads skip, applies here in full. A
+two-dimensional tile also matters inside a warp: a warp of $16\times2$ pixels
+covers a compact patch of the plane, whose escape times are more alike than
+those of 32 pixels along a row.
+
+To measure the efficiency, record in each thread the number of iterations it
+performed, and in each warp the maximum over its lanes (\code{\_\_reduce\_max\_sync} on compute capability 8.0 and later, or a shuffle reduction); the ratio of the sum over threads to 32 times the sum
+over warps is the fraction of lane slots that did useful work.
+
+Expect the GPU and CPU check values to differ slightly. The compiler may contract
+$x^2 - y^2 + c_x$ into fused multiply--adds on one side and not on the other, and
+near the boundary a single rounding difference changes an escape time; the
+contraction remark of Chapter~\ref{ch:foundations} applies. Build both sides with
+contraction disabled to obtain identical images, and otherwise report the number
+of differing pixels. For double-double the opposite holds: the error-free
+transformations require that the compiler neither reassociates nor contracts the
+two-sum, so write it with the intrinsics \code{\_\_dadd\_rn} and
+\code{\_\_dsub\_rn} on the device, and with \code{-ffp-contract=off} on the host.
+Remember also that many GPUs execute FP64 at a small fraction of their FP32 rate,
+so measure the FP32, FP64 and double-double versions separately on your
+GPU before drawing conclusions.
+
+\begin{figure}[tbp]\centering
+\begin{tikzpicture}
+\begin{loglogaxis}[width=0.8\textwidth, height=6.2cm,
+  xlabel={zoom $Z$}, ylabel={spacing}, xmin=1, xmax=1e34, ymin=1e-36, ymax=1e-1,
+  label style={font=\footnotesize}, tick label style={font=\footnotesize},
+  grid=major, grid style={gray!25}, domain=1:1e34, samples=2,
+  legend style={font=\scriptsize}, legend pos=north east,
+  xtick={1,1e8,1e16,1e24,1e32}, ytick={1e-32,1e-24,1e-16,1e-8,1}]
+\addplot[thick, black] {3/(2048*x)}; \addlegendentry{pixel spacing $3/(2048Z)$}
+\addplot[thick, series3, dashed] {5.96e-8}; \addlegendentry{\code{float}, $2^{-24}$}
+\addplot[thick, series1, dashed] {1.11e-16}; \addlegendentry{\code{double}, $2^{-53}$}
+\addplot[thick, series4, dashed] {1.23e-32}; \addlegendentry{double-double, $2^{-106}$}
+\end{loglogaxis}
+\end{tikzpicture}
+\caption{The pixel spacing of a $2048$-pixel image of width $3/Z$, against half
+the relative spacing of floating-point numbers near $|c|\approx1$. Beyond the
+crossing, adjacent pixels map to the same $c$: at a zoom of about $10^4$ for
+\code{float}, about $10^{13}$ for \code{double} and about $10^{29}$ for
+double-double. In practice trouble begins earlier, since rounding errors in the
+orbit are amplified by the iteration.}
+\label{proj:ch08_hello:fig:prec}
+\end{figure}
+
+\projectpart{Milestones}
+
+\begin{enumerate}[itemsep=1pt]
+\item The CPU renderer with OpenMP, in \code{schedule(static)} and
+  \code{schedule(dynamic)} versions, writing PGM images and the check value.
+\item The one-thread-per-pixel GPU kernel; identical check values with
+  contraction disabled on both sides; times for the three views.
+\item The grid-stride and tile-queue kernels, with the efficiency counter, and a
+  table of time and efficiency for all views and $K$.
+\item The cardioid and period-2 tests, and their effect on the whole-set view
+  (they help there, and not at all on a view which contains no interior).
+\item Double-double arithmetic: the two error-free transformations, addition and
+  multiplication, unit tests against a multiprecision library on the host (MPFR,
+  or Julia's \code{BigFloat}), and the deep-zoom renderer.
+\item The report: images, the tables, and a discussion of when the dynamic
+  distribution pays and what its atomic operations cost.
+\end{enumerate}
+
+\projectpart{Checking Your Work}
+
+Points chosen inside the main cardioid and the period-2 disk by the closed forms
+above must reach the limit $K$, and points with $|c|>2$ must escape at the first
+step. Count the pixels which reach $K$ in the whole-set view, multiply by the
+pixel area, and watch the estimate of the area of $M$ decrease as $K$ grows; it
+should approach the published estimates of about $1.5066$, if slowly. For
+double-double, render the same view at a zoom of $10^{10}$ in double and in
+double-double; the two images must agree except at a small number of boundary
+pixels. At a zoom of $10^{15}$ the double image must show the blocky artifacts of
+Fig.~\ref{proj:ch08_hello:fig:prec}, and the double-double image must not.
+Finally, the total iteration count is independent of the distribution, which
+makes it a check of the tile-queue kernel: a lost or duplicated tile changes it.
+
+\projectpart{Extensions}
+
+\begin{itemize}[itemsep=1pt]
+\item Perturbation rendering: compute one reference orbit in high precision on
+  the host, and iterate the small difference $\delta_{k+1} = 2Z_k\delta_k +
+  \delta_k^2 + \delta c$ of each pixel in ordinary double precision on the GPU.
+\item Detect periodic orbits (with Brent's cycle detection) to stop interior
+  pixels early, and measure how this changes the balance between the static and
+  dynamic kernels.
+\item Anti-alias by adaptive supersampling of the pixels whose neighbors differ
+  strongly, which creates a second, data-dependent round of work and leads
+  toward the packed refinement trees of Section~\ref{sp:quadrature}.
+\end{itemize}
+
+\projectpart{Reading}
+
+\begin{itemize}[itemsep=1pt]
+\item B.~B. Mandelbrot, \emph{The Fractal Geometry of Nature}, W.~H. Freeman,
+  1982.
+\item H.-O. Peitgen and P.~H. Richter, \emph{The Beauty of Fractals}, Springer,
+  1986. Escape-time rendering and the Julia sets, with many images to compare
+  against.
+\item T.~J. Dekker, \emph{A floating-point technique for extending the available
+  precision}, Numerische Mathematik 18, 1971. The origin of double-double
+  arithmetic.
+\item Y.~Hida, X.~S. Li and D.~H. Bailey, \emph{Algorithms for quad-double
+  precision floating point arithmetic}, Proceedings of the 15th IEEE Symposium on
+  Computer Arithmetic (ARITH-15), 2001. Double-double and quad-double algorithms
+  as implemented in the QD library.
+\end{itemize}
